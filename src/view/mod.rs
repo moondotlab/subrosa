@@ -194,7 +194,7 @@ struct Records {
     form: Option<Value<project::Membership>>,
     /// The root `[workspace.metadata]` as JSON ([`project::WorkspaceMetadata`]).
     metadata: Option<String>,
-    packages: Vec<Value<Package>>,
+    packages: Vec<(usize, Value<Package>)>,
     locks: Vec<Value<Lock>>,
     requests: Vec<Value<ResolveRequest>>,
     paths: Vec<(String, Value<Package>)>,
@@ -220,8 +220,9 @@ impl Records {
             (None, None)
         };
         let mut packages = Vec::with_capacity(outline.packages.len());
-        for dir in outline.packages.iter() {
-            packages.push(cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?);
+        for (dir, &domain) in outline.packages.iter().zip(&outline.package_domains) {
+            let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
+            packages.push((domain, package));
         }
         let (mut locks, mut requests) = (Vec::new(), Vec::new());
         for domain in 0..outline.domains.len() {
@@ -269,7 +270,7 @@ impl Records {
         // A root `[patch]` or a path dependency can select a workspace member. Native locks omit these links.
         // Cargo must resolve them even when the store already contains every source.
         let patched = self.outline.settings.patches.iter().any(|patch| match &patch.source {
-            Source::Path(dir) => self.packages.iter().any(|member| member.dir == Path::new(dir)),
+            Source::Path(dir) => self.packages.iter().any(|(_, member)| member.dir == Path::new(dir)),
             _ => false,
         });
         let named = self
@@ -283,7 +284,7 @@ impl Records {
                 || patched
                 || named
                 || (trees.iter().chain(&self.paths).map(|(_, package)| package))
-                    .chain(&self.packages)
+                    .chain(self.packages.iter().map(|(_, package)| package))
                     .any(|package| crate::resolve::cargo::needs(&package.deps, &package.features, &names))
         };
         if needs {
@@ -349,13 +350,7 @@ impl Records {
             requests: &self.requests,
             missing,
         };
-        resolved(
-            &names,
-            &self.real,
-            &self.outline.domains,
-            &self.outline.package_domains,
-            &resolution,
-        )
+        resolved(&names, &self.real, &self.outline.domains, &resolution)
     }
 }
 
@@ -504,7 +499,7 @@ struct Resolution<'a> {
     default_members: Option<&'a [String]>,
     /// The root `[workspace.metadata]` as JSON.
     metadata: Option<&'a str>,
-    packages: &'a [Value<Package>],
+    packages: &'a [(usize, Value<Package>)],
     /// Each path package of a solution, by the directory of its record.
     paths: &'a [(String, Value<Package>)],
     /// Each tree of the store that a record names, by its directory in the store.
@@ -518,7 +513,7 @@ struct Resolution<'a> {
 
 /// Resolved-view text starts with `view`, whose identity digests all following lines. Then lists toolchain,
 /// registries, packages, domains, and each lock's member and record entries.
-fn resolved(n: &Interner, root: &Path, domains: &[Domain], of: &[usize], resolution: &Resolution<'_>) -> String {
+fn resolved(n: &Interner, root: &Path, domains: &[Domain], resolution: &Resolution<'_>) -> String {
     let mut body = Vec::new();
     let mut w = Writer::new();
     // A write into memory does not fail.
@@ -556,8 +551,8 @@ fn resolved(n: &Interner, root: &Path, domains: &[Domain], of: &[usize], resolut
             }
         });
     }
-    for (package, &domain) in resolution.packages.iter().zip(of) {
-        put(&mut |w| self::package(w, n, (domains, domain), package, None, &|_| true));
+    for (domain, package) in resolution.packages {
+        put(&mut |w| self::package(w, n, (domains, *domain), package, None, &|_| true));
     }
     for (_, package) in resolution.paths {
         put(&mut |w| self::package(w, n, (&[], 0), package, None, &|_| true));
@@ -576,9 +571,9 @@ fn resolved(n: &Interner, root: &Path, domains: &[Domain], of: &[usize], resolut
     for (at, ((domain, lock), request)) in solutions.enumerate() {
         let solved = Solved::new(lock.clone(), request.clone());
         for member in &lock.members {
-            let package = (resolution.packages.iter().zip(of))
-                .find(|(package, of)| **of == at && n.text(package.name) == member.name)
-                .map(|(package, _)| &**package);
+            let package = (resolution.packages.iter())
+                .find(|(of, package)| *of == at && n.text(package.name) == member.name)
+                .map(|(_, package)| &**package);
             put(&mut |w| {
                 w.key("type");
                 w.string("member");
