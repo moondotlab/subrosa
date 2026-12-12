@@ -1547,6 +1547,36 @@ async fn selection(
     Ok(selection)
 }
 
+/// Select Rust for an inventory without writing the native files of a Cargo trial.
+pub(crate) struct TrialSelection;
+
+impl Query for TrialSelection {
+    const NAME: &'static str = "TrialSelection";
+    type Key = Root;
+    type Value = toolchain::Selection;
+
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Self::Value, Failure> {
+        let trial = cx.get::<import::TrialLowering>(&root.dir.to_path_buf()).await?;
+        let file = |name: &str| {
+            trial
+                .files
+                .iter()
+                .find(|(path, _)| path == name)
+                .map(|(_, text)| text.as_str())
+        };
+        let text = file(crate::MANIFEST)
+            .ok_or_else(|| vec![Diagnostic::error("SR1001", "the Cargo trial has no root manifest")])?;
+        let document = discover::parse(crate::MANIFEST, text).map_err(|error| vec![error])?;
+        let role = if document.get(document.root(), "workspace").is_some() {
+            Role::Workspace
+        } else {
+            Role::Lone
+        };
+        let draft = manifest::lower(&document, role, crate::MANIFEST, text, &mut cx.names().write())?;
+        selection(cx, root, draft.settings.toolchain.as_ref(), file(TRIAL_RUSTUP)).await
+    }
+}
+
 /// Every query a project's state file may hold.
 pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::exec::LinkerEntry>(),

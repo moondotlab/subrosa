@@ -67,7 +67,11 @@ async fn inspect(runtime: &rt::Context, request: &Request<'_>, measure: bool) ->
         return Ok(installs);
     }
     let root = project::find(runtime, &mut engine, &here).await?;
-    let selection = engine.get::<project::Selected>(runtime, &root).await?;
+    let selection = if root.trial.is_some() {
+        engine.get::<project::TrialSelection>(runtime, &root).await?
+    } else {
+        engine.get::<project::Selected>(runtime, &root).await?
+    };
     let borrowed = engine.get::<Borrowed>(runtime, &selection).await?;
     if let Some(path) = borrowed.as_ref() {
         if let Some(entry) = installs.iter_mut().find(|entry| entry.path == *path) {

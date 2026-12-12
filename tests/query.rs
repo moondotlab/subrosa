@@ -2063,6 +2063,21 @@ fn rust_installations_keep_the_project_lock_on_failure() {
     );
     let id = names.split_once(r#""id":""#).unwrap().1.split('"').next().unwrap();
     let view = store.join("toolchains-v1/sysroots").join(id);
+    // A first inventory in a Cargo checkout reads its channel without writing the native files of a trial.
+    let trial = scratch.0.join("trial");
+    fs::create_dir_all(trial.join("src")).unwrap();
+    fs::write(
+        trial.join("Cargo.toml"),
+        "[package]\nname = \"trial\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(trial.join("src/lib.rs"), "").unwrap();
+    fs::write(trial.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.99.1\"\n").unwrap();
+    let local = format!("toolchains.1.99.1={}", view.display());
+    let chosen = run(&trial, &["--offline", "--set", &local, "toolchain", "list"], 0);
+    assert!(chosen.contains("selected   machine configuration"), "{chosen}");
+    assert!(!trial.join("target").exists());
+    assert!(!trial.join("subrosa.toml").exists());
     run(&root, &["toolchain", "keep", id], 0);
     assert!(run(&root, &["toolchain", "remove", id], 0).contains("kept for offline use"));
     assert!(view.is_dir());
