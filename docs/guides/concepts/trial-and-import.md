@@ -17,7 +17,9 @@ Generate a container build context with `sr query --view skeleton --out <dir>`. 
 Commands that need native manifests, such as `sr fmt` and `sr query toolchain`, report `SR1010`.
 
 Build scripts can read workspace members and metadata with [`$CARGO metadata --format-version 1 --no-deps`](../reference/build-facts.md#cargo-queries-that-subrosa-answers).
-The answer points to the source checkout. If a script changes a compiler variable, the rebuild reason can name that variable.
+The answer points to the source checkout. It omits a separate `cargo-fuzz` workspace under `fuzz/`.
+The query works offline when the store lacks a dependency that only the separate workspace needs.
+If a script changes a compiler variable, the rebuild reason can name that variable.
 
 If a path dependency changes `links`, Subrosa checks native library ownership again.
 If two packages claim the same library, `SR6010` stops the build before any action starts.

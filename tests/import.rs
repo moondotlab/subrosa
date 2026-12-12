@@ -5460,8 +5460,8 @@ fn a_trial_builds_a_cargo_checkout_in_its_own_output_directory() {
     assert_eq!(sr(&["build"]), "profile=dev · 0 compiled, 1 reused");
 }
 
-/// A workspace trial serves Cargo metadata and explains a changed script variable.
-/// Reading the native manifest from the checkout lost both the script answer and the previous build.
+/// A trial serves the root Cargo workspace and explains a changed script variable.
+/// Including a separate fuzz workspace adds a false member or loses the answer and build history offline.
 #[test]
 fn a_workspace_trial_serves_metadata_and_explains_a_rebuild() {
     let scratch = scratch::Scratch::new("trial-metadata").unwrap();
@@ -5472,6 +5472,7 @@ fn a_workspace_trial_serves_metadata_and_explains_a_rebuild() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains(r#""metadata":{"fixture":{"level":1}}"#), "{}", text);
+    assert!(text.contains(r#""name":"app""#) && !text.contains(r#""name":"parser-fuzz""#), "{}", text);
     println!("cargo:rerun-if-changed=revision");
     println!("cargo:rustc-env=BUILD_ID={}", std::fs::read_to_string("revision").unwrap());
 }
@@ -5489,6 +5490,7 @@ fn a_workspace_trial_serves_metadata_and_explains_a_rebuild() {
             ),
             ("app/build.rs", script),
             ("app/src/lib.rs", "pub const ID: &str = env!(\"BUILD_ID\");\n"),
+            ("fuzz/fuzz_targets/parse.rs", "#![no_main]\n"),
         ],
     );
     let run = |args: &[&str]| {
@@ -5500,7 +5502,11 @@ fn a_workspace_trial_serves_metadata_and_explains_a_rebuild() {
         assert_eq!(output.status.code(), Some(0), "{stdout}");
         stdout
     };
-    for revision in ["first", "second"] {
+    let fuzz = "[package]\nname = 'parser-fuzz'\nversion = '0.0.1'\nedition = '2024'\npublish = false\n\
+                [package.metadata]\ncargo-fuzz = true\n[workspace]\nmembers = ['.']\n\
+                [[bin]]\nname = 'parse'\npath = 'fuzz_targets/parse.rs'\ntest = false\ndoc = false\n";
+    for (revision, deps) in [("first", "[dependencies]\nlibfuzzer-sys = '0.4'\n"), ("second", "")] {
+        fs::write(ws.join("fuzz/Cargo.toml"), format!("{fuzz}{deps}")).unwrap();
         fs::write(ws.join("app/revision"), revision).unwrap();
         run(&["build"]);
     }

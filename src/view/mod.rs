@@ -6,6 +6,7 @@ pub(crate) mod read;
 pub mod skeleton;
 
 use std::{
+    borrow::Cow,
     io,
     path::{Path, PathBuf},
 };
@@ -47,9 +48,8 @@ const UNSOURCED: &[&str] = &["sources", "compiler-facts"];
 /// What the resolved view leaves out when the store holds the tree of each record of a registry.
 const SOURCED: &[&str] = &["compiler-facts"];
 
-/// The project's resolved view as JSON Lines. Matches `sr query --view resolved --format json`, which
-/// subrosa `$CARGO` reads. It reads the lock of each domain as a plan reads it, through `Replayed`, so a current lock
-/// replays with no index read.
+/// The resolved view for `sr query --view resolved --format json` and `$CARGO`.
+/// A native project includes every domain. A trial serves the Cargo workspace at its root.
 #[derive(Debug)]
 pub struct Facts;
 
@@ -219,13 +219,18 @@ impl Records {
         } else {
             (None, None)
         };
+        // A trial adds an independent cargo-fuzz workspace as a separate domain for explicit builds.
+        // The root Cargo workspace needs neither its packages nor its lock.
+        let domains = if root.trial.is_some() { 1 } else { outline.domains.len() };
         let mut packages = Vec::with_capacity(outline.packages.len());
         for (dir, &domain) in outline.packages.iter().zip(&outline.package_domains) {
-            let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
-            packages.push((domain, package));
+            if domain < domains {
+                let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
+                packages.push((domain, package));
+            }
         }
         let (mut locks, mut requests) = (Vec::new(), Vec::new());
-        for domain in 0..outline.domains.len() {
+        for domain in 0..domains {
             locks.push(cx.get::<Replayed>(&(root.clone(), domain)).await?);
             requests.push(cx.get::<Request>(&(root.clone(), domain)).await?);
         }
@@ -336,10 +341,18 @@ impl Records {
     /// record.
     fn view(&self, cx: &Cx<'_>, trees: &[(String, Value<Package>)], missing: &[&str]) -> String {
         let names = cx.names().read();
+        let mut form = self.form.as_deref().map(Cow::Borrowed);
+        if self.locks.len() < self.outline.domains.len()
+            && let Some(form) = &mut form
+        {
+            let (members, exclude, _) = form.to_mut();
+            members.retain(|dir| dir != project::import::FUZZ);
+            exclude.push(project::import::FUZZ.to_owned());
+        }
         let resolution = Resolution {
             toolchain: self.toolchain.as_deref(),
             registries: &self.outline.settings.registries,
-            form: self.form.as_deref(),
+            form: form.as_deref(),
             default_members: self.outline.settings.default_members.as_deref(),
             metadata: self.metadata.as_deref(),
             packages: &self.packages,
@@ -350,7 +363,12 @@ impl Records {
             requests: &self.requests,
             missing,
         };
-        resolved(&names, &self.real, &self.outline.domains, &resolution)
+        resolved(
+            &names,
+            &self.real,
+            &self.outline.domains[..self.locks.len()],
+            &resolution,
+        )
     }
 }
 
