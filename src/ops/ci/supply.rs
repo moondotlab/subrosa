@@ -137,7 +137,6 @@ async fn assess(
             Ok(snapshot) => snapshot,
             Err(error) => return Ok(Err(error)),
         };
-    let hash = snapshot.hash;
     let restored = if snapshot.parsed.is_zero() {
         acquired.elapsed()
     } else {
@@ -420,6 +419,11 @@ async fn assess(
             .or_default();
     }
     used.unused(policy, &packages, &mut findings);
+    Ok(Ok(report(policy, &snapshot, packages.len(), findings, started.elapsed() + restored)))
+}
+
+fn report(policy: &Supply, snapshot: &advisory::Snapshot, packages: usize, findings: Findings, checked: Duration) -> Report {
+    let hash = snapshot.hash;
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     for ((name, version, rule, fix), contexts) in findings {
@@ -464,16 +468,16 @@ async fn assess(
         }
         out.push(error);
     }
-    Ok(Ok(Report {
+    Report {
         snapshot: hash,
         waited: snapshot.waited,
         parsed: snapshot.parsed,
-        checked: started.elapsed() + restored,
+        checked,
         bytes: snapshot.stored,
-        packages: packages.len(),
+        packages,
         findings: errors,
         warnings,
-    }))
+    }
 }
 
 #[derive(Default)]
@@ -585,15 +589,7 @@ impl Check<'_> {
         }
     }
 
-    fn package(
-        &mut self,
-        advisories: &[advisory::Advisory],
-        (os, arch): (Option<&str>, Option<&str>),
-        review: &License,
-        source: &str,
-        allowed_source: bool,
-        manifest: &project::Package,
-    ) {
+    fn advisories(&mut self, advisories: &[advisory::Advisory], (os, arch): (Option<&str>, Option<&str>), source: &str) {
         let (name, version, policy) = (self.name, self.version, self.policy);
         let start = advisories.partition_point(|a| a.package.as_str() < name);
         for advisory in advisories[start..]
@@ -621,6 +617,19 @@ impl Check<'_> {
                 self.record(&advisory.id, advisory.fix());
             }
         }
+    }
+
+    fn package(
+        &mut self,
+        advisories: &[advisory::Advisory],
+        (os, arch): (Option<&str>, Option<&str>),
+        review: &License,
+        source: &str,
+        allowed_source: bool,
+        manifest: &project::Package,
+    ) {
+        let (name, version, policy) = (self.name, self.version, self.policy);
+        self.advisories(advisories, (os, arch), source);
         let private = policy.private_licenses.as_ref().is_some_and(|registries| {
             manifest
                 .publish

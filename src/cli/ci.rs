@@ -592,6 +592,41 @@ async fn run(
     ended
 }
 
+fn supply_report(
+    report: &ci::supply::Report,
+    format: Format,
+    environment: Environment,
+    (stdout, stderr): (&mut impl Write, &mut String),
+) {
+    super::reports(&report.warnings, format, environment, (stdout, stderr));
+    if format == Format::Json {
+        let mut row = crate::format::json::Writer::new();
+        row.object_start();
+        row.key("type");
+        row.string("supply-chain");
+        row.key("snapshot");
+        row.string(report.snapshot.hex().digits(64));
+        for (key, value) in [
+            ("packages", report.packages as u64),
+            ("stored_bytes", report.bytes as u64),
+            (
+                "acquisition_us",
+                u64::try_from(report.waited.as_micros()).unwrap_or(u64::MAX),
+            ),
+            ("parse_us", u64::try_from(report.parsed.as_micros()).unwrap_or(u64::MAX)),
+            (
+                "check_us",
+                u64::try_from(report.checked.as_micros()).unwrap_or(u64::MAX),
+            ),
+        ] {
+            row.key(key);
+            row.u64(value);
+        }
+        row.object_end();
+        super::emit_line(stdout, format_args!("{}", row.finish()));
+    }
+}
+
 /// Runs the supply-chain check of the plan. A missing snapshot is a distinct CI status.
 async fn supply(
     runtime: &rt::Context,
@@ -625,33 +660,7 @@ async fn supply(
         }
         Ok(Ok(report)) => report,
     };
-    super::reports(&report.warnings, format, environment, (stdout, stderr));
-    if format == Format::Json {
-        let mut row = crate::format::json::Writer::new();
-        row.object_start();
-        row.key("type");
-        row.string("supply-chain");
-        row.key("snapshot");
-        row.string(report.snapshot.hex().digits(64));
-        for (key, value) in [
-            ("packages", report.packages as u64),
-            ("stored_bytes", report.bytes as u64),
-            (
-                "acquisition_us",
-                u64::try_from(report.waited.as_micros()).unwrap_or(u64::MAX),
-            ),
-            ("parse_us", u64::try_from(report.parsed.as_micros()).unwrap_or(u64::MAX)),
-            (
-                "check_us",
-                u64::try_from(report.checked.as_micros()).unwrap_or(u64::MAX),
-            ),
-        ] {
-            row.key(key);
-            row.u64(value);
-        }
-        row.object_end();
-        super::emit_line(stdout, format_args!("{}", row.finish()));
-    }
+    supply_report(&report, format, environment, (stdout, stderr));
     Ok(if report.findings.is_empty() {
         Ok(())
     } else {
