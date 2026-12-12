@@ -244,7 +244,10 @@ async fn check(
                         (&at, top.as_deref()),
                         &needed,
                         (None, None, None),
-                        trace::Scope::Compile(None),
+                        trace::Scope::Compile {
+                            backend: None,
+                            clippy: None,
+                        },
                     )
                 };
                 let mut trace = runtime.blocking(0, read).await;

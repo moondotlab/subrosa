@@ -24,13 +24,6 @@ use crate::{
     toolchain::{Facts, Sanitizer},
 };
 
-/// The Cargo information that the enabled Clippy lints read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Metadata {
-    Workspace,
-    Graph,
-}
-
 /// The lint severity of the compile of a member. It enters no invocation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Lints {
@@ -955,31 +948,6 @@ impl Lowering {
     /// Whether the compile of `unit` runs Clippy.
     pub(crate) fn runs_clippy(&self, unit: usize) -> bool {
         self.clippy.is_some() && self.abi[self.package[unit] as usize].clippy
-    }
-
-    /// Apply the member lint priorities. Only `multiple_crate_versions` needs the dependency graph.
-    pub(crate) fn clippy_metadata(&self, unit: usize) -> Option<Metadata> {
-        const METADATA: [(&str, Metadata); 5] = [
-            ("cargo_common_metadata", Metadata::Workspace),
-            ("multiple_crate_versions", Metadata::Graph),
-            ("negative_feature_names", Metadata::Workspace),
-            ("redundant_feature_names", Metadata::Workspace),
-            ("wildcard_dependencies", Metadata::Workspace),
-        ];
-        if !self.runs_clippy(unit) {
-            return None;
-        }
-        let mut on = [None; METADATA.len()];
-        let lints = self.member_lints(unit, false);
-        for lint in lints.into_iter().filter(|lint| lint.tool == Some("clippy")) {
-            let name = lint.name.replace('-', "_");
-            for (at, (member, needs)) in METADATA.into_iter().enumerate() {
-                if name == "cargo" || name == member {
-                    on[at] = (lint.level != "allow").then_some(needs);
-                }
-            }
-        }
-        on.into_iter().flatten().max()
     }
 
     /// Each variable that the run of the build script of the package of `unit` gave its compiles (`cargo::rustc-env`).
@@ -1983,17 +1951,18 @@ impl Lowering {
         }
     }
 
-    /// The lint levels of member `unit` for rustc, or for rustdoc with `rustdoc`, from
-    /// [`Lowering::member_lints`]. A deny becomes a warn, because severity applies after the run. `allow` and `forbid`
-    /// change what the tool reports or accepts, so they stay. A warn or deny of `warnings` changes nothing for the tool.
+    /// Clippy must see the project levels before it applies source overrides and the warnings group.
+    /// Other compilers leave project denials to the severity query.
     fn member_levels(&self, unit: usize, rustdoc: bool, out: &mut Parts<'_, impl Sink>) {
+        let clippy = !rustdoc && self.runs_clippy(unit);
         for lint in self.member_lints(unit, rustdoc) {
-            if lint.tool.is_none() && lint.name == "warnings" && matches!(lint.level, "warn" | "deny") {
+            if !clippy && lint.tool.is_none() && lint.name == "warnings" && matches!(lint.level, "warn" | "deny") {
                 continue;
             }
             let level = match lint.level {
                 "allow" => "--allow=",
                 "forbid" => "--forbid=",
+                "deny" if clippy => "--deny=",
                 _ => "--warn=",
             };
             match lint.tool {
@@ -2003,7 +1972,7 @@ impl Lowering {
         }
     }
 
-    /// The lints of member `unit`: root lints and same-name member overrides. Orders by priority, then name. The lints
+    /// Use root lints and same-name member overrides. Cargo breaks priority ties by descending name for Clippy. The lints
     /// of rustdoc stay out, and with `rustdoc` those of Clippy stay out instead. subrosa owns `unused_crate_dependencies`,
     /// so its level sets only the check of each package. A compile with no record, and each run of
     /// rustdoc, leaves that level out too. With one, `--force-warn` comes first and wins.
@@ -2024,18 +1993,25 @@ impl Lowering {
                 false => lint.tool != Some("rustdoc") && (self.unused_externs[unit] || !owned(lint)),
             })
             .collect();
-        lints.sort_by(|a, b| (a.priority, &a.name).cmp(&(b.priority, &b.name)));
+        let clippy = !rustdoc && self.runs_clippy(unit);
+        lints.sort_by(|a, b| {
+            a.priority.cmp(&b.priority).then_with(|| {
+                if clippy {
+                    b.name.cmp(&a.name)
+                } else {
+                    a.name.cmp(&b.name)
+                }
+            })
+        });
         lints
     }
 
-    /// Whether a lint other than `warnings` is denied, so severity needs the lint groups of the compiler: of rustc, of
-    /// Clippy where a member runs it, and of rustdoc where a doc request runs steps.
+    /// Whether rustc or rustdoc groups can affect the severity query.
     pub(crate) fn denies_lints(&self) -> bool {
         (self.lints.iter())
             .chain(self.abi.iter().flat_map(|abi| &abi.lints))
             .filter(|lint| match lint.tool {
                 None => true,
-                Some("clippy") => self.clippy.is_some(),
                 Some("rustdoc") => !self.steps.is_empty(),
                 Some(_) => false,
             })
@@ -2049,19 +2025,17 @@ impl Lowering {
         let mut severity = Vec::new();
         for action in 0..self.len() + self.steps.len() {
             let (unit, run) = self.unit(action);
-            if run || !units.units[unit].member() {
+            let rustdoc = action >= self.len();
+            if run || !units.units[unit].member() || !rustdoc && self.runs_clippy(unit) {
                 continue;
             }
             let mut lints = Lints::default();
             let mut deny = FastSet::default();
-            // A compile takes the lints of Clippy when it runs Clippy, and a step those of rustdoc.
-            let rustdoc = action >= self.len();
-            let tools = rustdoc || self.runs_clippy(unit);
             for lint in self.member_lints(unit, rustdoc) {
-                let denied = lint.level == "deny";
-                if lint.tool.is_some() && !tools {
+                if lint.tool.is_some() && !rustdoc {
                     continue;
                 }
+                let denied = lint.level == "deny";
                 if lint.tool.is_none() && lint.name == "warnings" {
                     lints.warnings = denied;
                     continue;

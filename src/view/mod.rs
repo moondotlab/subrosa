@@ -384,12 +384,7 @@ impl Records {
             requests: &self.requests,
             missing,
         };
-        resolved(
-            &names,
-            &self.real,
-            &self.outline.domains[..self.domains],
-            &resolution,
-        )
+        resolved(&names, &self.real, &self.outline.domains[..self.domains], &resolution)
     }
 }
 

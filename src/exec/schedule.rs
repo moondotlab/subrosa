@@ -110,6 +110,21 @@ pub(super) struct Emitted {
 const SAID: usize = 16 * 1024;
 
 impl Emitted {
+    // Only a complete trace may publish a failed check. Keep crashes, compiler errors and other output out.
+    fn lint_failure(&self) -> bool {
+        if !self.said.0.is_empty() || self.said.1 != 0 {
+            return false;
+        }
+        let mut denied = false;
+        for error in self.rendered.iter().filter(|d| d.is_error()) {
+            if !error.code().is_some_and(|code| code.starts_with("clippy::")) {
+                return false;
+            }
+            denied = true;
+        }
+        denied
+    }
+
     pub(super) fn say(&mut self, line: &str) {
         let (said, past) = &mut self.said;
         if *past == 0 && said.len() + line.len() < SAID {
@@ -1590,6 +1605,15 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 self.schedule.nodes[index].phase = Phase::Unclaimed(invocation);
                 self.schedule.queue_action(self.exec, index);
             }
+            Stepped::Done(index, done, _) if done.rejected => {
+                // A diagnostic record fails this node before any dependent can consume its outputs.
+                let failure = PendingFailure {
+                    errors: Vec::new(),
+                    process: true,
+                    unsaid: Vec::new(),
+                };
+                self.schedule.failure(index, failure, self.exec.speculative[index] != 0);
+            }
             Stepped::Done(index, done, end) => {
                 self.schedule.validate(self.exec, index, &done);
                 self.exec.flush_diagnostics(self.cx, index);
@@ -2019,7 +2043,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         if !std::mem::replace(&mut self.schedule.nodes[index].ran, true) {
             report(self.cx, |report| report.ran += 1);
         }
-        let run = self.exec.lowering.unit(index).1;
+        let (unit, run) = self.exec.lowering.unit(index);
         let missing = || {
             let names: Vec<_> = missing
                 .iter()
@@ -2040,7 +2064,19 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             })
         };
         let failure = match ended {
-            Ok(result) if self.exec.gives(index, result.status) => {
+            Ok(result)
+                if self.exec.gives(index, result.status)
+                    || result.status == Status::Exited(1)
+                        && !run
+                        && self.exec.lowering.checks(unit)
+                        && self.exec.lowering.runs_clippy(unit)
+                        && self.exec.needs_trace(index)
+                        && !result.memory.oom
+                        && result.stderr.complete()
+                        && refused.is_empty()
+                        && missing().is_none()
+                        && emitted.lint_failure() =>
+            {
                 let heard = (emitted, timing);
                 let step = Step::Observe(index, Box::new(miss), heard, (result, token));
                 self.schedule.lane.push_back(step);
@@ -2142,6 +2178,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                             .map(|unsaid| format!("`{name}` {unsaid}"))
                             .collect();
                         report(self.cx, |report| {
+                            report.reused_failures += usize::from(!self.schedule.nodes[index].ran);
                             report.failed.push(name);
                             report.dependencies.extend(path);
                             report.unsaid.extend(unsaid);

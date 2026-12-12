@@ -714,12 +714,12 @@ impl Lowering {
     }
 
     /// Whether action `index` can start processes. Includes build script runs, compiles that link, compiles that can
-    /// load a proc macro or a selected backend, and Clippy compiles that run `cargo metadata`. Re-exported proc macros count.
+    /// load a proc macro or backend, and Clippy checks. Source directives can enable Cargo queries.
     pub(crate) fn processes(&self, units: &Units, names: &Interner, index: usize) -> bool {
         let (unit, run) = self.unit(index);
         run || (!self.checks(unit) && linked(&units.units[unit]))
             || self.expands[unit]
-            || self.clippy_metadata(unit).is_some()
+            || self.runs_clippy(unit)
             || self.backend(units, names, unit).is_some()
     }
 

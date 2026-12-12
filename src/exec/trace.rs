@@ -731,7 +731,11 @@ pub(super) enum Scope<'a> {
     /// reply that code which the compiler loaded received ([`trace::LATER`]) keys as for an action. A reply of the root
     /// or of a directory above it keeps only the kind: its fields tell where the worktree is, which no input of the
     /// macro holds, so a second worktree shares the result.
-    Compile(Option<&'a Path>),
+    Compile {
+        backend: Option<&'a Path>,
+        /// The member directory of a Cargo trial that runs Clippy against the original manifests.
+        clippy: Option<&'a Path>,
+    },
     Test,
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
     /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]).
@@ -747,7 +751,7 @@ pub(super) enum Scope<'a> {
 impl Scope<'_> {
     /// Whether the action is a compile, whose tools key only the kind of a path from a metadata reply.
     fn compiles(&self) -> bool {
-        matches!(self, Self::Compile(_) | Self::Candidate(_, _, _, true, ..))
+        matches!(self, Self::Compile { .. } | Self::Candidate(_, _, _, true, ..))
     }
 }
 
@@ -819,7 +823,7 @@ pub(super) fn read(
         // A record that can hold a reply of a proc macro with no mark keys each reply as for an action.
         let compile = scope.compiles() && !record.unattributed && !record.events.iter().any(|event| {
             let Event::MetadataLibrary(path) = event else { return false };
-            !matches!(scope, Scope::Compile(Some(known)) if token == b"0" && native::name(path).as_deref().map(Path::new) == Some(known))
+            !matches!(scope, Scope::Compile { backend: Some(known), .. } if token == b"0" && native::name(path).as_deref().map(Path::new) == Some(known))
         });
         if record.unverified && !compile {
             seen.impure.get_or_insert_with(|| {
@@ -1575,6 +1579,17 @@ impl Seen {
             .collect();
         if let Some(missed) = needed.iter().find(|path| {
             if tracer.skips(path) || read.contains(&normal(path)) {
+                return false;
+            }
+            // Clippy declares both Cargo manifests even when it disables the lint that opens them.
+            // Check the declared bytes and their stability like any other compiler input.
+            if let Scope::Compile {
+                clippy: Some(member), ..
+            } = scope
+                && path.file_name() == Some(OsStr::new("Cargo.toml"))
+                && path.parent().is_some_and(|dir| dir == place.0 || dir == member)
+            {
+                self.paths.push(((*path).clone(), Look::Content));
                 return false;
             }
             // rustc writes the requested workspace path into dep-info when it reads a generated Cargo file.

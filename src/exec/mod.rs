@@ -217,6 +217,8 @@ pub(crate) struct Done {
     pub(crate) shared: Vec<(String, crate::sys::fs::Stat)>,
     /// Whether its record holds diagnostics.
     pub(crate) diagnostics: bool,
+    /// A failed check can replay its diagnostics. It can never supply an artifact or enter a successful outcome.
+    rejected: bool,
     /// What it discovered, when it runs a build script.
     pub(crate) found: Option<Arc<Found>>,
     /// The microseconds that its process ran, in the run that created its record, and those before the metadata of its
@@ -239,6 +241,8 @@ pub struct Report {
     pub fresh: bool,
     /// The number of actions that ran.
     pub ran: usize,
+    /// Failed checks replayed from the store. Their terminal events record the failure.
+    pub reused_failures: usize,
     /// Results restored from the team store during this command.
     pub remote: store::team::Measurement,
     /// The first optional team store outage in this command.
@@ -958,9 +962,7 @@ async fn scope<'p>(
     Ok(exec)
 }
 
-/// The lint severity of each compile of a plan that denies a warning. It is a query apart
-/// from `Built`, so a change between `warn` and `deny` keys no action again. A denied lint other than `warnings` needs
-/// the lint groups of the compiler: `rustc -W help`, which a warm build does not run again.
+/// Apply project denials after a rustc or rustdoc run. Clippy enforces its own levels during the check.
 #[derive(Debug)]
 pub(crate) struct Severity;
 
@@ -974,21 +976,12 @@ impl Query for Severity {
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
         let mut groups = String::new();
         if lowering.denies_lints() {
-            let compiler = match lowering.clippy {
-                Some(_) => view(cx, (root, request), &lowering)
-                    .await?
-                    .1
-                    .join("bin")
-                    .join(format!("clippy-driver{}", std::env::consts::EXE_SUFFIX)),
-                None => request.toolchain(cx, root).await?.rustc.clone(),
-            };
-            // The steps of a doc request take the groups of rustdoc too, which `rustdoc -W help` gives after those of
-            // rustc.
-            let mut compilers = vec![compiler];
+            let toolchain = request.toolchain(cx, root).await?;
+            let mut compilers = vec![toolchain.rustc.clone()];
             if !lowering.steps.is_empty() {
-                let sysroot = request.toolchain(cx, root).await?.sysroot.clone();
                 compilers.push(
-                    sysroot
+                    toolchain
+                        .sysroot
                         .join("bin")
                         .join(format!("rustdoc{}", std::env::consts::EXE_SUFFIX)),
                 );
@@ -1561,6 +1554,7 @@ impl Persist for Outcome {
 
 impl Persist for Done {
     fn encode(&self, e: &mut Writer<'_, impl digest::Sink>) {
+        assert!(!self.rejected);
         e.digest(&self.invocation);
         e.digest(&self.observed);
         e.digest(&self.unit);
@@ -1590,6 +1584,7 @@ impl Persist for Done {
             artifacts: d.seq(|d| Some((String::decode(d)?, d.digest()?)))?,
             shared: Persist::decode(d)?,
             diagnostics: d.bool()?,
+            rejected: false,
             found: d.option(Found::decode)?.map(Arc::new),
             duration: d.u64()?,
             front: d.u64()?,

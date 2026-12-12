@@ -1398,9 +1398,12 @@ fn finished(
     // A failed build has no outcome. Its terminal events count each action that took an earlier result.
     let reused = match &run.outcome {
         Ok(outcome) => outcome.done().count().saturating_sub(ran),
-        Err(_) => (report.log.events.iter())
-            .filter(|event| matches!(event.kind, Kind::End(End::Reused, _)))
-            .count(),
+        Err(_) => {
+            report.reused_failures
+                + (report.log.events.iter())
+                    .filter(|event| matches!(event.kind, Kind::End(End::Reused, _)))
+                    .count()
+        }
     };
     match format {
         Format::Human if !streamed => {

@@ -259,8 +259,8 @@ fn sr_fmt_stdin_prints_a_text_as_sr_fmt_writes_its_file() {
 /// Contract: where the root `[lints]` has a `clippy` table, also an empty one, `sr check` runs the
 /// `clippy-driver` of the toolchain for each compile of a member, and `sr build` runs none. A warm check runs no
 /// driver. A root `clippy.toml` checks again, also code that did not change, because the key holds the configuration. A
-/// second worktree of the same files reuses each check. A denied Clippy lint or group fails its check after the
-/// compile, with the groups of the driver. A lint of the group `cargo` gets the answer of `cargo metadata` from subrosa, and a
+/// second worktree of the same files reuses each check. The driver applies project levels before source overrides.
+/// A denied lint stops consumers of that crate. A lint of the group `cargo` gets the answer of `cargo metadata` from subrosa, and a
 /// warm check of it runs no driver. An `msrv` in the `clippy.toml` of the root is SR1021. A member takes the nearest
 /// `clippy.toml` from its directory up to the root, as `cargo clippy` does, and another member does not. A project
 /// reads no `clippy.toml` above its root. Catches a check that runs rustc, a driver that runs again warm, a
@@ -339,15 +339,45 @@ fn sr_check_runs_clippy_where_the_lints_name_it() {
     let (code, ran, stderr) = runs_in(&other, &["check"]);
     assert_eq!((code, ran), (Some(0), 0), "{stderr}");
     fs::remove_dir_all(&other).unwrap();
-    // A denied lint also runs `clippy-driver -W help` once, for the groups of severity.
-    let denied = "error[SR5003]: build failed · 1 crate had errors (util)\n  = note: the `[lints]` of the project deny 1 \
-                  warning above\nRun `sr explain SR5003` for the explanation.\n";
-    lints("needless_return = \"deny\"\n");
+    // The driver resolves its own groups. An error in util stops app before it starts.
+    // At equal priority Cargo applies `all` after `needless_return`.
+    for table in [
+        "needless_return = 'deny'",
+        "style = 'deny'",
+        "all = 'deny'",
+        "all = 'deny'\nneedless_return = 'allow'",
+    ] {
+        lints(table);
+        let (code, ran, stderr) = runs(&["check"]);
+        assert_eq!(
+            (code, ran, stderr.contains("error: unneeded `return` statement")),
+            (Some(1), 1, true),
+            "{stderr}"
+        );
+    }
+    // A direct source warning overrides the project group. An allowance of warnings cannot hide a denied lint.
+    scratch.write(
+        "util/src/lib.rs",
+        &format!("#[warn(clippy::needless_return)]\n{library}"),
+    );
     let (code, ran, stderr) = runs(&["check"]);
-    assert_eq!((code, ran, stderr.ends_with(denied)), (Some(1), 3, true), "{stderr}");
-    lints("style = \"deny\"\n");
+    assert_eq!(
+        (
+            code,
+            ran,
+            stderr.matches("warning: unneeded `return` statement").count()
+        ),
+        (Some(0), 2, 1),
+        "{stderr}"
+    );
+    scratch.write("util/src/lib.rs", &format!("#![allow(warnings)]\n{library}"));
     let (code, ran, stderr) = runs(&["check"]);
-    assert_eq!((code, ran, stderr.ends_with(denied)), (Some(1), 2, true), "{stderr}");
+    assert_eq!(
+        (code, ran, stderr.contains("error: unneeded `return` statement")),
+        (Some(1), 1, true),
+        "{stderr}"
+    );
+    scratch.write("util/src/lib.rs", library);
     lints("");
     scratch.write("clippy.toml", "msrv = \"1.70\"\n");
     let (code, _, stderr) = runs(&["check"]);
@@ -382,8 +412,8 @@ fn sr_check_runs_clippy_where_the_lints_name_it() {
     let negative = "the \"no-\" prefix in the feature name \"no-std\" is negative\n";
     let (code, ran, stderr) = runs(&["check"]);
     let denied = format!("error: {negative}");
-    // Both members check again, and the groups of the driver are in the state from the deny above.
-    assert_eq!((code, ran, stderr.contains(&denied)), (Some(1), 2, true), "{stderr}");
+    // A traced package denial can replay without a compiler. The dependent stays blocked.
+    assert_eq!((code, ran, stderr.contains(&denied)), (Some(1), 1, true), "{stderr}");
     let (code, ran, stderr) = runs(&["check"]);
     assert_eq!((code, ran, stderr.contains(&denied)), (Some(1), 0, true), "{stderr}");
     lints("cargo = \"warn\"\n");

@@ -5639,6 +5639,7 @@ fn cargo_metadata_without_dependencies_keeps_workspaces_separate() {
 /// A lookup in the checkout or resolution of the separate fuzz lock loses the facts file offline.
 /// Only the private empty configuration maps to the crate root. A real configuration keeps its location.
 /// The pinned driver denies `no-std`. A second check reuses the finding. A feature rename clears it.
+/// Replacing the original Cargo manifest with generated declarations hides equal lint priorities.
 #[test]
 fn a_trial_serves_workspace_metadata_to_clippy() {
     let scratch = scratch::Scratch::new("trial-clippy").unwrap();
@@ -5710,6 +5711,44 @@ fn a_trial_serves_workspace_metadata_to_clippy() {
     check(&[negative], 0, true);
     feature("std");
     check(&[], 0, true);
+
+    // Clippy still declares the manifest when no lint reads its tables. Reuse must check those bytes.
+    fs::write(ws.join("lib/src/lib.rs"), "#![allow(clippy::all)]\n").unwrap();
+    check(&[], 0, true);
+    check(&[], 1, true);
+    // Only the source enables this graph query. The separate fuzz workspace must stay out.
+    fs::write(ws.join("lib/src/lib.rs"), "#![warn(clippy::multiple_crate_versions)]\n").unwrap();
+    check(&[], 0, true);
+    check(&[], 1, true);
+
+    // Moving just the table changes the diagnostic location. Never replay the previous offset.
+    for prefix in ["", "# Δ\n"] {
+        let manifest = format!("{prefix}{workspace}complexity = \"warn\"\n");
+        let start = manifest.find("complexity").unwrap();
+        fs::write(ws.join("Cargo.toml"), manifest).unwrap();
+        let output = trial_command(&scratch, &ws, None, &["check", "--offline", "--format", "json"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{text}");
+        let rows: Vec<_> = text.lines().map(json::Json::parse).collect();
+        let mut messages = rows.iter().filter(|row| row.get("reason").text() == "compiler-message");
+        let message = messages.next().expect("lint group priority").get("message");
+        assert!(messages.next().is_none(), "{text}");
+        assert_eq!(message.get("code").get("code").text(), "clippy::lint_groups_priority");
+        let span = message
+            .get("spans")
+            .items()
+            .iter()
+            .find(|s| s.get("is_primary") == &json::Json::Bool(true))
+            .unwrap();
+        assert!(Path::new(span.get("file_name").text()).ends_with("Cargo.toml"));
+        assert_eq!(span.get("byte_start"), &json::Json::Number(start.try_into().unwrap()));
+        assert_eq!(
+            span.get("byte_end"),
+            &json::Json::Number((start + "complexity".len()).try_into().unwrap())
+        );
+    }
 }
 
 /// Contract (overview §3.3, "Trial"; task 05-2, deliverable 4): with no `Cargo.lock`, a trial resolves as `sr import`

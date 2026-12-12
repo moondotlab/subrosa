@@ -7657,7 +7657,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (423, "879abfb33cd8c848717cfa60362746640853fe49a4a6db9e997342cbff4fb248");
+    const PINNED: (u32, &str) = (424, "54697449d90c9dc98df87a2a7d6c09ac8c0936754d3ec031af55307a064cb6af");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -7677,6 +7677,8 @@ fn the_observation_version_pins_its_sources() {
         include_str!("trace.rs"),
         include_str!("team.rs"),
         include_str!("action.rs"),
+        include_str!("schedule.rs"),
+        include_str!("../plan/actions.rs"),
         // A failed Cargo query can leave no input for a later check.
         include_str!("../view/mod.rs"),
         include_str!("../view/read.rs"),

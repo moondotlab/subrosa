@@ -67,7 +67,7 @@ pub(super) struct Exec<'p> {
     pub(super) candidate: Option<Arc<crate::engine::inputs::Candidate>>,
     /// subrosa itself: the `$CARGO` of build-time code.
     pub(super) sr: PathBuf,
-    /// Clippy shares one set of declarations. Scripts can need a different view in the same build.
+    /// Shared workspace declarations when the resolved view is unavailable.
     pub(super) workspace_view: Option<Arc<ScriptView>>,
     /// Whether the reports of the operation hold the facts of the project.
     pub(super) facts: bool,
@@ -1406,8 +1406,8 @@ impl Exec<'_> {
         Ok(operation)
     }
 
-    /// Keep the full view for build scripts, procedural macros and compiler backends.
-    /// Clippy can read declarations alone when no other code in its process needs a lock.
+    /// Source attributes can enable a full graph query. Share the resolved view with the other actions.
+    /// If the graph is unavailable, Clippy can still read the workspace declarations offline.
     async fn link_facts(
         &mut self,
         cx: &mut Cx<'_>,
@@ -1415,24 +1415,19 @@ impl Exec<'_> {
         index: usize,
     ) -> Result<Option<Arc<ScriptView>>, Failed> {
         let (unit, run) = self.lowering.unit(index);
-        if !run
-            && !self.lowering.expands[unit]
-            && self.lowering.clippy_metadata(unit) == Some(crate::toolchain::lower::Metadata::Workspace)
-            && self.lowering.backend(self.units, &self.names.read(), unit).is_none()
-        {
-            if self.workspace_view.is_none() {
-                let facts = cx.get::<view::CargoWorkspace>(&(self.project.clone(), true)).await?;
-                self.workspace_view = Some(Arc::new(self.private_view(cx, operation, facts).await?));
-            }
-            return Ok(self.workspace_view.clone());
-        }
-        // A script can build without Cargo. Its report stays empty if the resolved view is unavailable.
         if !self.facts {
             self.facts = true;
             // Each Cargo query and served file records its own dependency through `view::Answer`.
             if let Ok(facts) = cx.prepare::<view::Facts>(&self.project).await {
                 self.served = Some(self.place_facts(cx, facts, &operation.reports()).await?);
             }
+        }
+        if self.served.is_none() && !run && self.lowering.runs_clippy(unit) {
+            if self.workspace_view.is_none() {
+                let facts = cx.get::<view::CargoWorkspace>(&(self.project.clone(), true)).await?;
+                self.workspace_view = Some(Arc::new(self.private_view(cx, operation, facts).await?));
+            }
+            return Ok(self.workspace_view.clone());
         }
         Ok(None)
     }
@@ -1923,6 +1918,8 @@ impl Exec<'_> {
         }
         if access != Access::Read {
             self.rendered(cx, index, &recorded.diagnostics, Some(&recorded.observed));
+        } else if !self.ui(index) && recorded.diagnostics.iter().any(Reported::is_error) {
+            return Ok(None);
         }
         let tree = recorded.tree;
         Ok(Some(Reused {
@@ -1939,6 +1936,7 @@ impl Exec<'_> {
         let (unit, run) = self.identity(index);
         let ui = self.ui(index);
         let diagnostics = !ui && recorded.diagnostics.iter().any(Reported::renders);
+        let rejected = diagnostics && recorded.diagnostics.iter().any(Reported::is_error);
         if ui {
             self.cases.insert(index, recorded.diagnostics);
         }
@@ -1952,6 +1950,7 @@ impl Exec<'_> {
             artifacts: recorded.artifacts,
             shared: recorded.shared,
             diagnostics,
+            rejected,
             found: recorded.found.map(Arc::new),
             duration: recorded.duration,
             front: recorded.front,
@@ -3012,7 +3011,9 @@ impl Exec<'_> {
         let skip = self
             .skipped(index)
             .or_else(|| miss.relative_out.as_ref().map(|path| self.root.join(path)));
-        let run = self.lowering.unit(index).1;
+        let (unit, run) = self.lowering.unit(index);
+        let clippy = (!run && self.project.trial.is_some() && self.lowering.runs_clippy(unit))
+            .then(|| self.root.join(self.names.read().text(self.units.units[unit].dir)));
         let component = self
             .observed_backend(&self.names.read(), index)
             .filter(|backend| backend.distribution)
@@ -3022,7 +3023,10 @@ impl Exec<'_> {
                 let place = (root.as_path(), top.as_deref());
                 let scope = match run {
                     true => trace::Scope::Action,
-                    false => trace::Scope::Compile(component.as_deref()),
+                    false => trace::Scope::Compile {
+                        backend: component.as_deref(),
+                        clippy: clippy.as_deref(),
+                    },
                 };
                 trace::read(
                     &tracer,
