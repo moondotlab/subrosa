@@ -2868,7 +2868,7 @@ pub(crate) async fn dist(cx: &mut Cx<'_>) -> Result<Option<Location>, Failure> {
 /// The build toolchain record for `channel` from its manifest in `dist`. The store supplies
 /// it when it holds that manifest. `None` for a channel that names no manifest. SR6006 for a manifest
 /// that does not read.
-async fn published(cx: &mut Cx<'_>, channel: &str, dist: &Location) -> Result<Option<lock::Toolchain>, Failure> {
+pub(crate) async fn published(cx: &mut Cx<'_>, channel: &str, dist: &Location) -> Result<Option<lock::Toolchain>, Failure> {
     let Some(relative) = crate::toolchain::manifest(channel) else {
         return Ok(None);
     };

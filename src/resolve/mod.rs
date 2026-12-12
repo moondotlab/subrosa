@@ -31,7 +31,7 @@ pub use lock::{
 };
 pub(crate) use lock::{
     CargoLock, Stable, ToolBindings, ToolSolution, cargo_edges, cargo_source, dist, duplicates, identity, identity_of,
-    keeps_cargo_lock, pinned, translate,
+    keeps_cargo_lock, pinned, published as published_toolchain, translate,
 };
 pub(crate) use lock::{UpdateEdits, YankStatus};
 pub use policy::{Exclusion, Filter, Filtered};

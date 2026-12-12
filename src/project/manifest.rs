@@ -3417,15 +3417,7 @@ impl<'d, 'a> Cx<'d, 'a> {
     /// `[toolchain] channel`: a release, `stable`, `beta`, or `nightly-YYYY-MM-DD`. A release names its patch, or not, as
     /// rustup reads it: `1.92` is the newest patch release of 1.92.
     fn channel(&mut self, text: &str, span: Span) -> bool {
-        if dated(text) || text == "stable" || text == "beta" {
-            return true;
-        }
-        let parts: Vec<&str> = text.split('.').collect();
-        if (parts.len() == 2 || parts.len() == 3)
-            && parts
-                .iter()
-                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        {
+        if valid_channel(text) {
             return true;
         }
         let message =
@@ -3496,6 +3488,16 @@ pub(crate) fn between(from: &str, to: &Path) -> String {
         true => ".".to_owned(),
         false => path.join("/"),
     }
+}
+
+/// A release or channel that the project can select for a build.
+pub(crate) fn valid_channel(text: &str) -> bool {
+    if dated(text) || text == "stable" || text == "beta" {
+        return true;
+    }
+    let mut parts = text.split('.');
+    matches!(parts.clone().count(), 2 | 3)
+        && parts.all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// Whether `text` is a dated nightly channel, `nightly-YYYY-MM-DD`.
