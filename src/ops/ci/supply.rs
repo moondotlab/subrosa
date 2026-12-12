@@ -87,356 +87,366 @@ pub(crate) async fn run(
     wanted: &crate::plan::Request,
 ) -> Answer<Result<Report, Diagnostic>> {
     Session::found(runtime, request, async |session, root| {
-        let (project, _) = project::load_in(runtime, &mut session.engine, root).await?;
-        let default = Supply::default();
-        let policy = project.settings.supply.as_deref().unwrap_or(&default);
-        let store = Store::new(session.store("supply-chain")?);
-        let acquired = Instant::now();
-        let snapshot =
-            match advisory::snapshot(runtime, &session.client, &store, policy.snapshot.as_ref(), &root.dir).await {
-                Ok(snapshot) => snapshot,
-                Err(error) => return Ok(Err(error)),
-            };
-        let hash = snapshot.hash;
-        let restored = if snapshot.parsed.is_zero() {
-            acquired.elapsed()
-        } else {
-            Duration::ZERO
-        };
-        let toolchain_issues: Vec<_> = snapshot.records.iter().filter(|a| a.toolchain).collect();
-        session.lend_resolves(request.locked);
-        let started = Instant::now();
-        let now = crate::resolve::instant();
-        let mut findings = Findings::new();
-        for exception in policy.exceptions.iter().filter(|e| now >= e.expires) {
-            findings
-                .entry((
-                    exception.package.clone(),
-                    String::new(),
-                    "expired-exception".into(),
-                    format!(
-                        "the exception for `{}` expired. Review its expiry and reason ({})",
-                        exception.rule, exception.reason
-                    ),
-                ))
-                .or_default();
-        }
-        let compiler = if toolchain_issues.is_empty() {
-            None
-        } else {
-            let selection = session.engine.get::<project::Selected>(runtime, root).await?;
-            Some(
-                session
-                    .engine
-                    .get::<crate::toolchain::Find>(runtime, &compiler(&selection))
-                    .await?,
-            )
-        };
-        let mut packages = BTreeSet::new();
-        let mut selected = BTreeSet::new();
-        let mut licenses = BTreeMap::new();
-        let used = Usage::default();
-        let check_toolchain = |os: Option<&str>, arch: Option<&str>, label: &str, findings: &mut Findings| {
-            let Some(compiler) = &compiler else { return };
-            for issue in toolchain_issues
-                .iter()
-                .filter(|a| a.affects(&compiler.release, os, arch))
-            {
-                if let Some(i) = policy.exceptions.iter().position(|e| {
-                    (e.package.as_str(), e.rule.as_str()) == (issue.package.as_str(), issue.id.as_str())
-                        && now < e.expires
-                        && e.via.is_empty()
-                }) {
-                    used.exceptions.borrow_mut().insert(i);
-                    continue;
-                }
-                findings
-                    .entry((
-                        issue.package.clone(),
-                        compiler.release.to_string(),
-                        issue.id.clone(),
-                        issue.fix(),
-                    ))
-                    .or_default()
-                    .insert(label.to_owned());
-            }
-        };
-        let coverage = if policy.full_lock {
-            Some(session.engine.get::<lock::Coverage>(runtime, root).await?)
-        } else {
-            None
-        };
-        let needs_plan = !policy.full_lock
-            || !policy.features.is_empty()
-            || policy.std_replacements.as_deref().is_some_and(|level| level != "allow");
-        let mut targets: Vec<_> = policy.targets.iter().map(|t| Some(t.as_str())).collect();
-        if let Some(target) = wanted.target.as_deref()
-            && !targets.contains(&Some(target))
-        {
-            targets.push(Some(target));
-        }
-        if targets.is_empty() {
-            targets.push(None)
-        }
-        if !needs_plan {
-            check_toolchain(None, None, "full lock", &mut findings);
-        }
-        for target in targets.into_iter().filter(|_| needs_plan) {
-            for mut context in crate::plan::contexts(&project, target)? {
-                if !wanted.packages.is_empty() && !context.request.packages.iter().any(|p| wanted.packages.contains(p))
-                {
-                    continue;
-                }
-                context.request.profile.clone_from(&wanted.profile);
-                context.request.all_features |= policy.all_features;
-                context.request.default_features &= !policy.no_default_features;
-                let planned = session
-                    .planned(runtime, request, root, (&context.request, Mode::Check), None)
-                    .await?;
-                let label = context.label();
-                for (_, facts) in &planned.actions.facts {
-                    let cfg = |key: &str| {
-                        facts
-                            .cfg
-                            .iter()
-                            .find(|(name, _)| name == key)
-                            .and_then(|(_, value)| value.as_deref())
-                    };
-                    check_toolchain(
-                        cfg("target_os"),
-                        cfg("target_arch"),
-                        &format!("{label} ({})", facts.target),
-                        &mut findings,
-                    );
-                }
-                let manifests = manifests(session, runtime, root, &planned).await?;
-                let reviewed = license_files(
-                    runtime,
-                    (&planned, &manifests),
-                    policy,
-                    &root.dir,
-                    &store,
-                    &mut licenses,
-                )
-                .await;
-                inspect(
-                    (&planned, &manifests),
-                    policy,
-                    (&snapshot.records, &reviewed),
-                    &label,
-                    now,
-                    (&mut packages, &mut findings, &used),
-                );
-                for (i, unit) in planned.units.units.iter().enumerate() {
-                    if let Place::Store { registry, .. } = unit.place
-                        && let Some(version) = &planned.actions.abi[planned.actions.package[i] as usize].version
-                    {
-                        selected.insert((
-                            planned.names.read().text(registry).to_owned(),
-                            planned.names.read().text(unit.package).to_owned(),
-                            version.as_ref().clone(),
-                        ));
-                    }
-                }
-                if !policy.full_lock && policy.wildcards.as_deref().is_some_and(|level| level != "allow") {
-                    wildcard(&planned, &manifests, policy, &label, &mut findings);
-                }
-            }
-        }
-        if let Some(closure) = coverage {
-            let mut versions = Versions::new();
-            let members: BTreeSet<_> = closure.iter().filter(|e| e.member).map(|e| e.name.as_str()).collect();
-            for entry in closure.iter() {
-                let manifest = match &entry.source {
-                    project::Source::Path(_) if entry.member => {
-                        session
-                            .engine
-                            .get::<project::Resolve>(runtime, &(root.as_ref().clone(), entry.dir.clone().into()))
-                            .await?
-                    }
-                    project::Source::Path(_) => {
-                        session
-                            .engine
-                            .get::<project::Dependency>(runtime, &(root.dir.clone(), entry.dir.clone().into()))
-                            .await?
-                    }
-                    _ => {
-                        session
-                            .engine
-                            .get::<crate::source::Acquired>(runtime, &entry.dir)
-                            .await?
-                    }
-                };
-                let (source, allowed_source) = match &entry.source {
-                    project::Source::Registry(registry) => {
-                        let origin = project::registry(&project.settings.registries, registry);
-                        selected.insert((registry.to_string(), entry.name.clone(), entry.version.clone()));
-                        (origin, policy.registry(origin))
-                    }
-                    project::Source::Git { url, .. } => (url.as_str(), policy.git_source(url)),
-                    project::Source::Path(dir) => (dir.as_str(), entry.member || allowed_path(dir)),
-                };
-                let name = entry.name.as_str();
-                let parents = entry.parents.iter().map(String::as_str).collect();
-                let mut check = Check {
-                    member: entry.member,
-                    registry: matches!(entry.source, project::Source::Registry(_)),
-                    source_git: matches!(entry.source, project::Source::Git { .. }),
-                    direct: entry.parents.iter().any(|s| members.contains(s.as_str())),
-                    transitive: entry.parents.iter().any(|s| !members.contains(s.as_str())),
-                    policy,
-                    name,
-                    version: Some(&entry.version),
-                    parents: &parents,
-                    now,
-                    context: "full lock".into(),
-                    findings: &mut findings,
-                    used: &used,
-                };
-                let dir = match entry.source {
-                    project::Source::Path(_) => root.dir.join(&entry.dir),
-                    _ => store.path(&entry.dir),
-                };
-                let license =
-                    reviewed_license(runtime, name, &manifest, (&dir, &root.dir), policy, &mut licenses).await;
-                check.package(
-                    &snapshot.records,
-                    (None, None),
-                    &license,
-                    source,
-                    allowed_source,
-                    &manifest,
-                );
-                for dep in &entry.wildcards {
-                    check.record(
-                        "wildcards",
-                        format!("give dependency `{dep}` a bounded version requirement"),
-                    );
-                }
-                packages.insert((name.to_owned(), entry.version.to_string(), source.to_owned()));
-                if !entry.skip_duplicates && counts_duplicate(policy, name, &parents) {
-                    versions
-                        .entry(name)
-                        .or_default()
-                        .insert((entry.version.to_string(), source, &entry.dir));
-                }
-            }
-            duplicates(versions, policy, "full lock", &mut findings);
-        }
-        if !selected.is_empty() && policy.yanked.as_deref() != Some("allow") {
-            let selected: Vec<_> = selected.into_iter().collect();
-            for batch in selected.chunks(crate::resolve::YankStatus::BATCH) {
-                let key = (root.as_ref().clone(), batch.to_vec());
-                let statuses = session.engine.get::<crate::resolve::YankStatus>(runtime, &key).await?;
-                for ((registry, name, version), status) in key.1.iter().zip(statuses.iter()) {
-                    if *status != Some(false) {
-                        let why = if status.is_some() {
-                            "yanked the version"
-                        } else {
-                            "does not list the version"
-                        };
-                        findings
-                            .entry((
-                                name.to_owned(),
-                                version.to_string(),
-                                "yanked".to_owned(),
-                                format!("`{registry}` {why}. Update or replace the dependency"),
-                            ))
-                            .or_default();
-                    }
-                }
-            }
-        }
-        let license_hits: BTreeSet<_> = used
-            .exceptions
-            .borrow()
-            .iter()
-            .map(|&i| &policy.exceptions[i])
-            .filter(|e| e.rule.starts_with("license:"))
-            .map(|e| (&e.package, &e.via, e.expires))
-            .collect();
-        for (_, exception) in policy
-            .exceptions
-            .iter()
-            .enumerate()
-            .filter(|(i, e)| now < e.expires && !used.exceptions.borrow().contains(i))
-        {
-            let rule = if exception.rule.starts_with("RUSTSEC-") || exception.rule.starts_with("CVE-") {
-                "unused-advisories"
-            } else if exception.rule.starts_with("license:") {
-                if license_hits.contains(&(&exception.package, &exception.via, exception.expires)) {
-                    continue;
-                }
-                "unused-licenses"
-            } else {
-                continue;
-            };
-            findings
-                .entry((
-                    exception.package.clone(),
-                    String::new(),
-                    rule.to_owned(),
-                    format!("remove the unused exception for `{}`", exception.rule),
-                ))
-                .or_default();
-        }
-        used.unused(policy, &packages, &mut findings);
-        let mut errors = Vec::new();
-        let mut warnings = Vec::new();
-        for ((name, version, rule, fix), contexts) in findings {
-            let level = match rule.as_str() {
-                "unused-allowed-licenses" => policy.unused_allowed_licenses.as_deref().unwrap_or("allow"),
-                "no-license-field"
-                | "unlicensed"
-                | "license-parse"
-                | "license-file"
-                | "unmatched-allow-build-script"
-                | "allowed-script-without-script"
-                | "unnecessary-skip"
-                | "unmatched-skip"
-                | "unmatched-skip-root" => "warn",
-                "unknown-registry" => policy.unknown_registries.as_deref().unwrap_or("deny"),
-                "unknown-git" => policy.unknown_git.as_deref().unwrap_or("deny"),
-                "yanked" => policy.yanked.as_deref().unwrap_or("deny"),
-                "duplicates" => policy.duplicates.as_deref().unwrap_or("allow"),
-                "wildcards" => policy.wildcards.as_deref().unwrap_or("allow"),
-                "std-replacements" => policy.std_replacements.as_deref().unwrap_or("allow"),
-                "unused-advisories" => policy.unused_advisories.as_deref().unwrap_or("allow"),
-                "unused-licenses" => policy.unused_licenses.as_deref().unwrap_or("allow"),
-                _ => "deny",
-            };
-            let subject = if version.is_empty() {
-                name
-            } else {
-                format!("{name} {version}")
-            };
-            let message = format!("package `{subject}` violates `{rule}`");
-            let (mut error, out) = match level {
-                "allow" => continue,
-                "warn" => (Diagnostic::warning("SR6020", message), &mut warnings),
-                _ => (Diagnostic::error("SR6020", message), &mut errors),
-            };
-            error = error.help(fix).note(format!("RustSec snapshot {hash}"));
-            if !contexts.is_empty() {
-                error = error.note(format!(
-                    "required by {}",
-                    contexts.into_iter().collect::<Vec<_>>().join(", ")
-                ))
-            }
-            out.push(error);
-        }
-        Ok(Ok(Report {
-            snapshot: hash,
-            waited: snapshot.waited,
-            parsed: snapshot.parsed,
-            checked: started.elapsed() + restored,
-            bytes: snapshot.stored,
-            packages: packages.len(),
-            findings: errors,
-            warnings,
-        }))
+        assess(session, runtime, request, root, wanted).await
     })
     .await
+}
+
+async fn assess(
+    session: &mut Session,
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    root: &project::Root,
+    wanted: &crate::plan::Request,
+) -> Result<Result<Report, Diagnostic>, Vec<Diagnostic>> {
+    let (project, _) = project::load_in(runtime, &mut session.engine, root).await?;
+    let default = Supply::default();
+    let policy = project.settings.supply.as_deref().unwrap_or(&default);
+    let store = Store::new(session.store("supply-chain")?);
+    let acquired = Instant::now();
+    let snapshot =
+        match advisory::snapshot(runtime, &session.client, &store, policy.snapshot.as_ref(), &root.dir).await {
+            Ok(snapshot) => snapshot,
+            Err(error) => return Ok(Err(error)),
+        };
+    let hash = snapshot.hash;
+    let restored = if snapshot.parsed.is_zero() {
+        acquired.elapsed()
+    } else {
+        Duration::ZERO
+    };
+    let toolchain_issues: Vec<_> = snapshot.records.iter().filter(|a| a.toolchain).collect();
+    session.lend_resolves(request.locked);
+    let started = Instant::now();
+    let now = crate::resolve::instant();
+    let mut findings = Findings::new();
+    for exception in policy.exceptions.iter().filter(|e| now >= e.expires) {
+        findings
+            .entry((
+                exception.package.clone(),
+                String::new(),
+                "expired-exception".into(),
+                format!(
+                    "the exception for `{}` expired. Review its expiry and reason ({})",
+                    exception.rule, exception.reason
+                ),
+            ))
+            .or_default();
+    }
+    let compiler = if toolchain_issues.is_empty() {
+        None
+    } else {
+        let selection = session.engine.get::<project::Selected>(runtime, root).await?;
+        Some(
+            session
+                .engine
+                .get::<crate::toolchain::Find>(runtime, &compiler(&selection))
+                .await?,
+        )
+    };
+    let mut packages = BTreeSet::new();
+    let mut selected = BTreeSet::new();
+    let mut licenses = BTreeMap::new();
+    let used = Usage::default();
+    let check_toolchain = |os: Option<&str>, arch: Option<&str>, label: &str, findings: &mut Findings| {
+        let Some(compiler) = &compiler else { return };
+        for issue in toolchain_issues
+            .iter()
+            .filter(|a| a.affects(&compiler.release, os, arch))
+        {
+            if let Some(i) = policy.exceptions.iter().position(|e| {
+                (e.package.as_str(), e.rule.as_str()) == (issue.package.as_str(), issue.id.as_str())
+                    && now < e.expires
+                    && e.via.is_empty()
+            }) {
+                used.exceptions.borrow_mut().insert(i);
+                continue;
+            }
+            findings
+                .entry((
+                    issue.package.clone(),
+                    compiler.release.to_string(),
+                    issue.id.clone(),
+                    issue.fix(),
+                ))
+                .or_default()
+                .insert(label.to_owned());
+        }
+    };
+    let coverage = if policy.full_lock {
+        Some(session.engine.get::<lock::Coverage>(runtime, root).await?)
+    } else {
+        None
+    };
+    let needs_plan = !policy.full_lock
+        || !policy.features.is_empty()
+        || policy.std_replacements.as_deref().is_some_and(|level| level != "allow");
+    let mut targets: Vec<_> = policy.targets.iter().map(|t| Some(t.as_str())).collect();
+    if let Some(target) = wanted.target.as_deref()
+        && !targets.contains(&Some(target))
+    {
+        targets.push(Some(target));
+    }
+    if targets.is_empty() {
+        targets.push(None)
+    }
+    if !needs_plan {
+        check_toolchain(None, None, "full lock", &mut findings);
+    }
+    for target in targets.into_iter().filter(|_| needs_plan) {
+        for mut context in crate::plan::contexts(&project, target)? {
+            if !wanted.packages.is_empty() && !context.request.packages.iter().any(|p| wanted.packages.contains(p))
+            {
+                continue;
+            }
+            context.request.profile.clone_from(&wanted.profile);
+            context.request.all_features |= policy.all_features;
+            context.request.default_features &= !policy.no_default_features;
+            let planned = session
+                .planned(runtime, request, root, (&context.request, Mode::Check), None)
+                .await?;
+            let label = context.label();
+            for (_, facts) in &planned.actions.facts {
+                let cfg = |key: &str| {
+                    facts
+                        .cfg
+                        .iter()
+                        .find(|(name, _)| name == key)
+                        .and_then(|(_, value)| value.as_deref())
+                };
+                check_toolchain(
+                    cfg("target_os"),
+                    cfg("target_arch"),
+                    &format!("{label} ({})", facts.target),
+                    &mut findings,
+                );
+            }
+            let manifests = manifests(session, runtime, root, &planned).await?;
+            let reviewed = license_files(
+                runtime,
+                (&planned, &manifests),
+                policy,
+                &root.dir,
+                &store,
+                &mut licenses,
+            )
+            .await;
+            inspect(
+                (&planned, &manifests),
+                policy,
+                (&snapshot.records, &reviewed),
+                &label,
+                now,
+                (&mut packages, &mut findings, &used),
+            );
+            for (i, unit) in planned.units.units.iter().enumerate() {
+                if let Place::Store { registry, .. } = unit.place
+                    && let Some(version) = &planned.actions.abi[planned.actions.package[i] as usize].version
+                {
+                    selected.insert((
+                        planned.names.read().text(registry).to_owned(),
+                        planned.names.read().text(unit.package).to_owned(),
+                        version.as_ref().clone(),
+                    ));
+                }
+            }
+            if !policy.full_lock && policy.wildcards.as_deref().is_some_and(|level| level != "allow") {
+                wildcard(&planned, &manifests, policy, &label, &mut findings);
+            }
+        }
+    }
+    if let Some(closure) = coverage {
+        let mut versions = Versions::new();
+        let members: BTreeSet<_> = closure.iter().filter(|e| e.member).map(|e| e.name.as_str()).collect();
+        for entry in closure.iter() {
+            let manifest = match &entry.source {
+                project::Source::Path(_) if entry.member => {
+                    session
+                        .engine
+                        .get::<project::Resolve>(runtime, &(root.clone(), entry.dir.clone().into()))
+                        .await?
+                }
+                project::Source::Path(_) => {
+                    session
+                        .engine
+                        .get::<project::Dependency>(runtime, &(root.dir.clone(), entry.dir.clone().into()))
+                        .await?
+                }
+                _ => {
+                    session
+                        .engine
+                        .get::<crate::source::Acquired>(runtime, &entry.dir)
+                        .await?
+                }
+            };
+            let (source, allowed_source) = match &entry.source {
+                project::Source::Registry(registry) => {
+                    let origin = project::registry(&project.settings.registries, registry);
+                    selected.insert((registry.to_string(), entry.name.clone(), entry.version.clone()));
+                    (origin, policy.registry(origin))
+                }
+                project::Source::Git { url, .. } => (url.as_str(), policy.git_source(url)),
+                project::Source::Path(dir) => (dir.as_str(), entry.member || allowed_path(dir)),
+            };
+            let name = entry.name.as_str();
+            let parents = entry.parents.iter().map(String::as_str).collect();
+            let mut check = Check {
+                member: entry.member,
+                registry: matches!(entry.source, project::Source::Registry(_)),
+                source_git: matches!(entry.source, project::Source::Git { .. }),
+                direct: entry.parents.iter().any(|s| members.contains(s.as_str())),
+                transitive: entry.parents.iter().any(|s| !members.contains(s.as_str())),
+                policy,
+                name,
+                version: Some(&entry.version),
+                parents: &parents,
+                now,
+                context: "full lock".into(),
+                findings: &mut findings,
+                used: &used,
+            };
+            let dir = match entry.source {
+                project::Source::Path(_) => root.dir.join(&entry.dir),
+                _ => store.path(&entry.dir),
+            };
+            let license =
+                reviewed_license(runtime, name, &manifest, (&dir, &root.dir), policy, &mut licenses).await;
+            check.package(
+                &snapshot.records,
+                (None, None),
+                &license,
+                source,
+                allowed_source,
+                &manifest,
+            );
+            for dep in &entry.wildcards {
+                check.record(
+                    "wildcards",
+                    format!("give dependency `{dep}` a bounded version requirement"),
+                );
+            }
+            packages.insert((name.to_owned(), entry.version.to_string(), source.to_owned()));
+            if !entry.skip_duplicates && counts_duplicate(policy, name, &parents) {
+                versions
+                    .entry(name)
+                    .or_default()
+                    .insert((entry.version.to_string(), source, &entry.dir));
+            }
+        }
+        duplicates(versions, policy, "full lock", &mut findings);
+    }
+    if !selected.is_empty() && policy.yanked.as_deref() != Some("allow") {
+        let selected: Vec<_> = selected.into_iter().collect();
+        for batch in selected.chunks(crate::resolve::YankStatus::BATCH) {
+            let key = (root.clone(), batch.to_vec());
+            let statuses = session.engine.get::<crate::resolve::YankStatus>(runtime, &key).await?;
+            for ((registry, name, version), status) in key.1.iter().zip(statuses.iter()) {
+                if *status != Some(false) {
+                    let why = if status.is_some() {
+                        "yanked the version"
+                    } else {
+                        "does not list the version"
+                    };
+                    findings
+                        .entry((
+                            name.to_owned(),
+                            version.to_string(),
+                            "yanked".to_owned(),
+                            format!("`{registry}` {why}. Update or replace the dependency"),
+                        ))
+                        .or_default();
+                }
+            }
+        }
+    }
+    let license_hits: BTreeSet<_> = used
+        .exceptions
+        .borrow()
+        .iter()
+        .map(|&i| &policy.exceptions[i])
+        .filter(|e| e.rule.starts_with("license:"))
+        .map(|e| (&e.package, &e.via, e.expires))
+        .collect();
+    for (_, exception) in policy
+        .exceptions
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| now < e.expires && !used.exceptions.borrow().contains(i))
+    {
+        let rule = if exception.rule.starts_with("RUSTSEC-") || exception.rule.starts_with("CVE-") {
+            "unused-advisories"
+        } else if exception.rule.starts_with("license:") {
+            if license_hits.contains(&(&exception.package, &exception.via, exception.expires)) {
+                continue;
+            }
+            "unused-licenses"
+        } else {
+            continue;
+        };
+        findings
+            .entry((
+                exception.package.clone(),
+                String::new(),
+                rule.to_owned(),
+                format!("remove the unused exception for `{}`", exception.rule),
+            ))
+            .or_default();
+    }
+    used.unused(policy, &packages, &mut findings);
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    for ((name, version, rule, fix), contexts) in findings {
+        let level = match rule.as_str() {
+            "unused-allowed-licenses" => policy.unused_allowed_licenses.as_deref().unwrap_or("allow"),
+            "no-license-field"
+            | "unlicensed"
+            | "license-parse"
+            | "license-file"
+            | "unmatched-allow-build-script"
+            | "allowed-script-without-script"
+            | "unnecessary-skip"
+            | "unmatched-skip"
+            | "unmatched-skip-root" => "warn",
+            "unknown-registry" => policy.unknown_registries.as_deref().unwrap_or("deny"),
+            "unknown-git" => policy.unknown_git.as_deref().unwrap_or("deny"),
+            "yanked" => policy.yanked.as_deref().unwrap_or("deny"),
+            "duplicates" => policy.duplicates.as_deref().unwrap_or("allow"),
+            "wildcards" => policy.wildcards.as_deref().unwrap_or("allow"),
+            "std-replacements" => policy.std_replacements.as_deref().unwrap_or("allow"),
+            "unused-advisories" => policy.unused_advisories.as_deref().unwrap_or("allow"),
+            "unused-licenses" => policy.unused_licenses.as_deref().unwrap_or("allow"),
+            _ => "deny",
+        };
+        let subject = if version.is_empty() {
+            name
+        } else {
+            format!("{name} {version}")
+        };
+        let message = format!("package `{subject}` violates `{rule}`");
+        let (mut error, out) = match level {
+            "allow" => continue,
+            "warn" => (Diagnostic::warning("SR6020", message), &mut warnings),
+            _ => (Diagnostic::error("SR6020", message), &mut errors),
+        };
+        error = error.help(fix).note(format!("RustSec snapshot {hash}"));
+        if !contexts.is_empty() {
+            error = error.note(format!(
+                "required by {}",
+                contexts.into_iter().collect::<Vec<_>>().join(", ")
+            ))
+        }
+        out.push(error);
+    }
+    Ok(Ok(Report {
+        snapshot: hash,
+        waited: snapshot.waited,
+        parsed: snapshot.parsed,
+        checked: started.elapsed() + restored,
+        bytes: snapshot.stored,
+        packages: packages.len(),
+        findings: errors,
+        warnings,
+    }))
 }
 
 #[derive(Default)]
