@@ -1501,38 +1501,50 @@ impl Query for Selected {
         let key = (root.native(), PathBuf::new(), role(root, Path::new("")));
         let draft = cx.get::<Manifest>(&key).await?;
         let settings = (*draft).as_ref().and_then(|draft| draft.settings.toolchain.as_ref());
-        let channel = settings.and_then(|settings| settings.channel.clone());
-        let (mut std, mut components) = settings
-            .map(|settings| {
-                (
-                    [&*settings.targets, &*settings.std].concat(),
-                    settings.components.clone(),
-                )
-            })
-            .unwrap_or_default();
-        for list in [&mut std, &mut components] {
-            list.sort_unstable();
-            list.dedup();
-        }
-        let mut selection = toolchain::Selection {
-            channel,
-            pin: None,
-            std,
-            components,
-            rustup: None,
+        let rustup = if root.trial.is_some() {
+            cx.read(&root.native().join(TRIAL_RUSTUP)).await?
+        } else {
+            None
         };
-        // A trial takes the sysroot of rustup that serves it, with no lock record, so it needs no dist.
-        if root.trial.is_some()
-            && let Some(bytes) = cx.read(&root.native().join(TRIAL_RUSTUP)).await?
-            && let Ok(selected) = std::str::from_utf8(&bytes)
-        {
-            selection.rustup = toolchain::rustup_trial(cx, Path::new(selected), &selection).await?;
-        }
-        if selection.rustup.is_none() {
-            selection.pin = crate::resolve::pinned(cx, root, selection.channel.as_deref()).await?;
-        }
-        Ok(selection)
+        let rustup = rustup.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok());
+        selection(cx, root, settings, rustup).await
     }
+}
+
+async fn selection(
+    cx: &mut Cx<'_>,
+    root: &Root,
+    settings: Option<&Toolchain>,
+    rustup: Option<&str>,
+) -> Result<toolchain::Selection, Failure> {
+    let channel = settings.and_then(|settings| settings.channel.clone());
+    let (mut std, mut components) = settings
+        .map(|settings| {
+            (
+                [&*settings.targets, &*settings.std].concat(),
+                settings.components.clone(),
+            )
+        })
+        .unwrap_or_default();
+    for list in [&mut std, &mut components] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let mut selection = toolchain::Selection {
+        channel,
+        pin: None,
+        std,
+        components,
+        rustup: None,
+    };
+    // A trial takes the sysroot of rustup that serves it, with no lock record, so it needs no dist.
+    if let Some(selected) = rustup {
+        selection.rustup = toolchain::rustup_trial(cx, Path::new(selected), &selection).await?;
+    }
+    if selection.rustup.is_none() {
+        selection.pin = crate::resolve::pinned(cx, root, selection.channel.as_deref()).await?;
+    }
+    Ok(selection)
 }
 
 /// Every query a project's state file may hold.
