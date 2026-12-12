@@ -501,12 +501,21 @@ async fn run(
 ) -> Vec<(&'static str, Status)> {
     let mut ended = Vec::new();
     let shared = Some(ci);
-    for &name in wanted {
-        let io = (&mut *stdout, &mut *stderr);
-        let holds = |shard: &Shard| shard.items().any(|(_, item)| item.obligation == name);
-        if ci.shard.as_ref().is_some_and(|shard| !holds(shard)) {
+    let assigned = |name: &str| ci.shard.as_ref().is_none_or(|shard| shard.items().any(|(_, item)| item.obligation == name));
+    let executes = |name: &str| match name {
+        "fuzz" => unfuzzed.is_none(),
+        "msrv" => !unbounded,
+        _ => matches!(name, "check" | "test" | "features"),
+    };
+    let checks = wanted.iter().copied().filter(|name| assigned(name));
+    let first = checks.clone().any(executes) && checks.clone().any(|name| name == "supply-chain");
+    let mut refused = false;
+    for name in first.then_some("supply-chain").into_iter().chain(checks.filter(|&name| !first || name != "supply-chain")) {
+        if refused && executes(name) {
+            ended.push((name, Status::Missing("the required supply-chain check did not pass".to_owned())));
             continue;
         }
+        let io = (&mut *stdout, &mut *stderr);
         let started = Instant::now();
         let environment = Environment {
             check: Some(name),
@@ -571,7 +580,14 @@ async fn run(
         if let Some(shard) = &ci.shard {
             shard.command(name, status == Status::Passed);
         }
+        if name == "supply-chain" {
+            refused = status != Status::Passed;
+        }
         ended.push((name, status));
+    }
+    // Retain the manifest table order in summaries and shard records.
+    if first {
+        ended.sort_unstable_by_key(|(name, _)| wanted.iter().position(|value| value == name));
     }
     ended
 }

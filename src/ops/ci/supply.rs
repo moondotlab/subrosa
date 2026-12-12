@@ -87,9 +87,37 @@ pub(crate) async fn run(
     wanted: &crate::plan::Request,
 ) -> Answer<Result<Report, Diagnostic>> {
     Session::found(runtime, request, async |session, root| {
-        assess(session, runtime, request, root, wanted).await
+        session.lend_resolves(request.locked);
+        let report = assess(session, runtime, request, root, wanted).await?;
+        if report.as_ref().is_ok_and(|result| result.findings.is_empty()) {
+            session.admitted = Some(root.as_ref().clone());
+        }
+        Ok(report)
     })
     .await
+}
+
+/// Direct builds and shards without the policy item must check the same captured inputs before execution or reuse.
+pub(in crate::ops) async fn admit(
+    session: &mut Session,
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    root: &project::Root,
+    wanted: &crate::plan::Request,
+) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+    if root.trial.is_some() || session.admitted.as_ref() == Some(root) {
+        return Ok(Vec::new());
+    }
+    let outline = session.engine.get::<project::Load>(runtime, root).await?;
+    if !outline.settings.required.contains(&"supply-chain") {
+        return Ok(Vec::new());
+    }
+    let report = assess(session, runtime, request, root, wanted).await?.map_err(|error| vec![error])?;
+    if report.findings.is_empty() {
+        Ok(report.warnings)
+    } else {
+        Err(report.findings)
+    }
 }
 
 async fn assess(
@@ -116,7 +144,6 @@ async fn assess(
         Duration::ZERO
     };
     let toolchain_issues: Vec<_> = snapshot.records.iter().filter(|a| a.toolchain).collect();
-    session.lend_resolves(request.locked);
     let started = Instant::now();
     let now = crate::resolve::instant();
     let mut findings = Findings::new();

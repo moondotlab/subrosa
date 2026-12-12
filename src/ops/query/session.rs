@@ -53,6 +53,8 @@ pub(in crate::ops) struct Session {
     pub(in crate::ops) collect: bool,
     /// The holder that takes the session at its close, for the next command of `sr ci`.
     held: Option<Held>,
+    /// The root whose required contexts passed the supply-chain check in this CI capture.
+    pub(in crate::ops) admitted: Option<Root>,
     /// The digest of each diagnostic of rustc that a build of a held session gave. A later build of `sr ci` gives it as a
     /// repeat, so the output of `sr ci` shows it once.
     seen: crate::model::hash::FastSet<crate::digest::B3>,
@@ -161,6 +163,7 @@ impl Session {
             set,
             collect: true,
             held: request.held.cloned(),
+            admitted: None,
             seen: crate::model::hash::FastSet::default(),
             recovered,
             start: start.clone(),
@@ -258,6 +261,7 @@ impl Session {
         (plan, mode, store): (&crate::plan::Request, crate::toolchain::Mode, PathBuf),
         (fail_fast, feed, mut tests): RunOptions,
     ) -> Result<Build, Vec<Diagnostic>> {
+        let warnings = crate::ops::ci::supply::admit(self, runtime, request, root, plan).await?;
         // A trial whose input changes while it builds, such as the `Cargo.lock` that a `cargo build` beside it writes,
         // lowers again and builds again, once (task 05-2, acceptance 5). A trial runs no bundle, so its tests come
         // back in the report. A new lowering that changes the root keeps SR5032.
@@ -271,6 +275,7 @@ impl Session {
             let built = self.built(runtime, request, root, (plan, mode, store.clone()), options);
             let mut build = rt::both(installed, built).await.1?;
             if !again || build.stale.is_none() || !self.lowered_again(runtime, (root, request.locked)).await? {
+                build.warnings.extend(warnings);
                 return Ok(build);
             }
             again = false;

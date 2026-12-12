@@ -2096,6 +2096,56 @@ fn sr_ci_fails_on_a_missing_check_and_on_format_drift() {
     );
 }
 
+/// A required advisory check must stop execution and reuse before a denied package reaches a build.
+/// The affected archive covers util 0.9.0. A build shard must refuse it even if another shard owns the check.
+#[test]
+fn supply_chain_stops_work_before_execution_and_reuse() {
+    let scratch = Scratch::new("supply-admission");
+    scratch.write("util/subrosa.toml", "[package]\nname='util'\nversion='0.9.0'\nlicense='MIT'\n");
+    scratch.write("util/build.rs", "fn main() { println!(\"cargo:rustc-env=BUILT=yes\"); }\n");
+    fs::write(scratch.0.join("affected.gz"), include_bytes!("../fixtures/advisory/affected.tar.gz")).unwrap();
+    fs::write(scratch.0.join("fixed.gz"), include_bytes!("../fixtures/advisory/fixed.tar.gz")).unwrap();
+    let policy = |checks: &str, file: &str, hash: &str| {
+        scratch.root(&["util"], &format!(
+            "[policy]\nrequired=[{checks}]\n[policy.supply-chain]\nsnapshot={{source='{file}.gz',sha256='{hash}'}}\n"
+        ));
+    };
+    let refuse = |store: &str, args: &[&str]| {
+        let (code, stdout) = scratch.sr_in(store, &[args, &["--format", "json", "--offline"]].concat());
+        assert_eq!(code, Some(1), "{stdout}");
+        assert!(records(&stdout, "diagnostic").iter().any(|line| {
+            let error = Json::parse(line);
+            error.get("code").text() == "SR6020"
+                && error.get("message").text() == "package `util 0.9.0` violates `RUSTSEC-2026-9999`"
+        }), "{stdout}");
+        assert!(records(&stdout, "event").is_empty(), "{stdout}");
+        assert!(records(&stdout, "build").is_empty(), "{stdout}");
+    };
+    let affected = "e9f1a49561884c9027bf77ac9ca7268b844d91dc5e4ed6df36cf07cd795d71ad";
+    policy("'supply-chain','check'", "affected", affected);
+    assert_eq!(scratch.sr(&["lock"]).status.code(), Some(0));
+    refuse("cold", &["ci", "--locked"]);
+    git::run(&scratch.0, &["init", "-q"]);
+    git::run(&scratch.0, &["add", "-A"]);
+    git::run(&scratch.0, &["commit", "-q", "-m", "base"]);
+    let (code, plan) = scratch.sr_in("plan", &["ci", "--plan", "--shards", "2", "--format", "json"]);
+    assert_eq!(code, Some(0), "{plan}");
+    let items = assignments(&plan);
+    let shard = |name| items.iter().find(|(_, _, work)| work == name).unwrap().1;
+    let build = shard("check util lib");
+    assert_ne!(build, shard("supply-chain"));
+    let path = scratch.0.parent().unwrap().join("plan.jsonl");
+    fs::write(&path, plan).unwrap();
+    refuse("shard", &["ci", "--partition", &format!("{build}/2"), "--plan-file", path.to_str().unwrap()]);
+    policy("'check','supply-chain'", "fixed", "653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f");
+    let (code, allowed) = scratch.sr_in("warm", &["ci", "--locked", "--format", "json"]);
+    assert_eq!(code, Some(0), "{allowed}");
+    assert_eq!(checks(&allowed), [3]);
+    policy("'check','supply-chain'", "affected", affected);
+    refuse("warm", &["ci", "--locked"]);
+    refuse("warm", &["check", "--locked"]);
+}
+
 /// A change to the verified snapshot or exception must change the verdict of the same locked package.
 /// The two archives place the fixed release on opposite sides of the linked version 0.9.0.
 #[test]

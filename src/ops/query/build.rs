@@ -121,7 +121,15 @@ pub async fn unbundled(
     tests: crate::exec::Tests,
 ) -> Answer<Build> {
     Session::stored(runtime, request, "run a bundle", async |session, root, store| {
-        session.unbundled(runtime, root, store, (fail_fast, feed, tests)).await
+        let plan = crate::plan::Request {
+            target: tests.bundled.as_ref().map(|bundle| bundle.bundle.target.clone()),
+            ..Default::default()
+        };
+        session.lend_resolves(request.locked);
+        let warnings = crate::ops::ci::supply::admit(session, runtime, request, root, &plan).await?;
+        let mut build = session.unbundled(runtime, root, store, (fail_fast, feed, tests)).await?;
+        build.warnings.extend(warnings);
+        Ok(build)
     })
     .await
 }
