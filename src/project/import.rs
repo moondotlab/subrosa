@@ -595,7 +595,7 @@ fn config_text(
     if !workspace_features {
         policy.insert_str(0, "unify-exempt = [\"*\"]\n");
     }
-    if inherited.supply.iter().any(Option::is_some) {
+    if inherited.supply.is_some() {
         policy.push_str("required = [\"check\", \"test\", \"supply-chain\"]\n");
     }
     if !policy.is_empty() {
@@ -868,8 +868,7 @@ fn translate(
         root_text.push_str(&text);
         report.extend(lines);
     }
-    if inherited.supply.iter().any(Option::is_some) {
-        let (policy, lines) = supply::convert(inherited.supply);
+    if let Some((policy, lines)) = inherited.supply {
         root_text.push_str(&policy);
         report.extend(lines);
     }
@@ -1085,6 +1084,25 @@ fn unified_tests(
     }
 }
 
+/// The root policy and each setting that needs review. Cargo-deny uses the first file in its search order.
+async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<Option<(String, Vec<Line>)>, Failure> {
+    let mut deny = None;
+    for path in supply::DENY {
+        if let Some(bytes) = r.read(&root.join(path)).await? {
+            deny = Some((path, bytes));
+            break;
+        }
+    }
+    let audit = r.read(&root.join(supply::AUDIT)).await?;
+    if deny.is_none() && audit.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(supply::convert([
+        deny.as_ref().map(|(path, bytes)| (*path, &bytes[..])),
+        audit.as_deref().map(|bytes| (supply::AUDIT, &bytes[..])),
+    ])))
+}
+
 /// Everything import reads from the Cargo workspace at an absolute root and its Cargo and rustup build configuration,
 /// with the variables of the environment. Gives the translation and each member package as Cargo lowers it, keyed by directory.
 /// `revisions` gives the full revision of each short `rev`.
@@ -1182,14 +1200,7 @@ pub(crate) async fn plan(
         packages.push(package);
     }
     let nextest = r.read(&root.join(nextest::FILE)).await?;
-    let mut deny = None;
-    for path in supply::DENY {
-        if let Some(bytes) = r.read(&root.join(path)).await? {
-            deny = Some((path, bytes));
-            break;
-        }
-    }
-    let audit = r.read(&root.join(supply::AUDIT)).await?;
+    let supply = supply_policy(r, &root).await?;
     // A virtual workspace has no root package, so its manifest is not a member.
     let virtual_root;
     let root_manifest = match members.iter().position(|member| member.dir.is_empty()) {
@@ -1236,10 +1247,7 @@ pub(crate) async fn plan(
         configs,
         config,
         paths,
-        supply: [
-            deny.as_ref().map(|(path, bytes)| (*path, &bytes[..])),
-            audit.as_deref().map(|bytes| (supply::AUDIT, &bytes[..])),
-        ],
+        supply,
         nextest: nextest.as_deref().map(|bytes| &bytes[..]),
         walk: &walk,
         spelled,
