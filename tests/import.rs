@@ -5460,6 +5460,57 @@ fn a_trial_builds_a_cargo_checkout_in_its_own_output_directory() {
     assert_eq!(sr(&["build"]), "profile=dev · 0 compiled, 1 reused");
 }
 
+/// A workspace trial serves Cargo metadata and explains a changed script variable.
+/// Reading the native manifest from the checkout lost both the script answer and the previous build.
+#[test]
+fn a_workspace_trial_serves_metadata_and_explains_a_rebuild() {
+    let scratch = scratch::Scratch::new("trial-metadata").unwrap();
+    let ws = scratch.join("ws");
+    let script = r##"fn main() {
+    let output = std::process::Command::new(std::env::var_os("CARGO").unwrap())
+        .args(["metadata", "--format-version=1", "--no-deps"]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains(r#""metadata":{"fixture":{"level":1}}"#), "{}", text);
+    println!("cargo:rerun-if-changed=revision");
+    println!("cargo:rustc-env=BUILD_ID={}", std::fs::read_to_string("revision").unwrap());
+}
+"##;
+    write_files(
+        &ws,
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = ['app']\n[workspace.metadata.fixture]\nlevel = 1\n",
+            ),
+            (
+                "app/Cargo.toml",
+                "[package]\nname = 'app'\nversion = '1.0.0'\nedition = '2024'\n",
+            ),
+            ("app/build.rs", script),
+            ("app/src/lib.rs", "pub const ID: &str = env!(\"BUILD_ID\");\n"),
+        ],
+    );
+    let run = |args: &[&str]| {
+        let output = trial_command(&scratch, &ws, None, args)
+            .args(["--offline", "--format", "json"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        stdout
+    };
+    for revision in ["first", "second"] {
+        fs::write(ws.join("app/revision"), revision).unwrap();
+        run(&["build"]);
+    }
+    let why = json::Json::parse(&run(&["why", "rebuild", "app"]));
+    assert_eq!(
+        (why.get("reason").text(), why.get("input").text()),
+        ("variable", "BUILD_ID")
+    );
+}
+
 /// Contract (overview §3.3, "Trial"; task 05-2, deliverable 4): with no `Cargo.lock`, a trial resolves as `sr import`
 /// does, and its output directory keeps the solution. A later trial takes it as a lock, so a newer release of the
 /// registry does not move it. Catches a trial that resolves again at each run. Oracle: the fixture index, and the

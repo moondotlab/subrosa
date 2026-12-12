@@ -210,12 +210,14 @@ impl Records {
             false => None,
         };
         let real = project::real(cx, root).await?;
-        let (form, metadata) = match root.workspace {
-            true => (
-                Some(cx.get::<project::CargoForm>(&root.dir).await?),
-                (*cx.get::<project::WorkspaceMetadata>(&root.dir).await?).clone(),
-            ),
-            false => (None, None),
+        let (form, metadata) = if root.workspace {
+            let native = root.native();
+            (
+                Some(cx.get::<project::CargoForm>(&native).await?),
+                (*cx.get::<project::WorkspaceMetadata>(&native).await?).clone(),
+            )
+        } else {
+            (None, None)
         };
         let mut packages = Vec::with_capacity(outline.packages.len());
         for dir in outline.packages.iter() {
