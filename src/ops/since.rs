@@ -342,6 +342,14 @@ async fn decide(
     let lowered = (root.clone(), request.clone(), mode);
     planned.extend(engine.inputs::<Lowered>(runtime, &lowered).await.unwrap_or_default());
     planned.extend(engine.inputs::<view::Facts>(runtime, root).await.unwrap_or_default());
+    // The answers to workspace queries and the served manifests read declarations without the toolchain.
+    let declarations = (root.clone(), false);
+    planned.extend(
+        engine
+            .inputs::<view::CargoWorkspace>(runtime, &declarations)
+            .await
+            .unwrap_or_default(),
+    );
     // `Lowered` reads the lint decision of each member through `project::CanRecordUnused`.
     // Each unit that compiles the file observes it. Its contents do not change the plan.
     let roots: FastSet<PathBuf> = {

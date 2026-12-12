@@ -318,13 +318,21 @@ impl Reported {
     /// The first primary span of its top level: the location that rustc names after `-->`. `None` when it has none,
     /// or when its spans have another shape than in rustc.
     pub fn primary(&self) -> Option<Span> {
+        self.primary_at().map(|(_, span)| span)
+    }
+
+    /// The offset after the opening brace identifies this span in the unmodified JSON record.
+    pub(crate) fn primary_at(&self) -> Option<(usize, Span)> {
         let mut reader = Reader::new(self.json().as_bytes()).ok()?;
         (reader.next_event().ok()? == Some(Event::ObjectStart)).then_some(())?;
         loop {
             match reader.next_event().ok()?? {
                 Event::Key(key) if key.is("spans") => {
                     let spans = spans(&mut reader)?;
-                    return spans.into_iter().find(|read| read.primary).map(|read| read.span);
+                    return spans
+                        .into_iter()
+                        .find(|read| read.primary)
+                        .map(|read| (read.offset, read.span));
                 }
                 Event::Key(_) => reader.skip_value().ok()?,
                 _ => return None,
@@ -518,6 +526,7 @@ fn edits(reader: &mut Reader<'_>) -> Option<Vec<Edit>> {
 /// One span object of rustc: its range, whether it is primary, its suggested replacement, whether that replacement is
 /// machine-applicable, and whether the span is in the code that a macro expands.
 struct Spanned {
+    offset: usize,
     span: Span,
     primary: bool,
     replacement: Option<String>,
@@ -538,6 +547,7 @@ fn spans(reader: &mut Reader<'_>) -> Option<Vec<Spanned>> {
             Some(Event::ObjectStart) => {}
             _ => return None,
         }
+        let offset = reader.offset();
         let (mut span, mut primary, mut machine, mut replacement) = (Span::default(), false, false, None);
         let mut expanded = false;
         loop {
@@ -579,6 +589,7 @@ fn spans(reader: &mut Reader<'_>) -> Option<Vec<Spanned>> {
             return None;
         }
         spans.push(Spanned {
+            offset,
             span,
             primary,
             replacement,

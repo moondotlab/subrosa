@@ -719,7 +719,7 @@ impl Lowering {
         let (unit, run) = self.unit(index);
         run || (!self.checks(unit) && linked(&units.units[unit]))
             || self.expands[unit]
-            || self.asks_cargo(unit)
+            || self.clippy_metadata(unit).is_some()
             || self.backend(units, names, unit).is_some()
     }
 

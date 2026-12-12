@@ -194,15 +194,9 @@ pub(crate) fn export(view: &View, inputs: &Inputs<'_>) -> Result<Export, Vec<Dia
 /// Then each lock binds no record of such a dependency, and each record that no binding reaches goes, so Cargo writes no
 /// lock again.
 fn built(view: &View) -> Cow<'_, View> {
-    // The package of cargo-fuzz that was the root of its own Cargo workspace: the import takes that workspace as a
-    // domain of its own, and the package keeps `cargo-fuzz = true` of its `[package.metadata]`.
-    let own = |package: &Package| {
-        cargo_fuzz(package.metadata.as_deref())
-            && (view.members.iter()).any(|member| member.name == package.name && member.domain != "default")
-    };
     let fuzzed = |package: &&Package| {
         package.member
-            && (own(package)
+            && (package.separate
                 || (!cargo_fuzz(package.metadata.as_deref())
                     && package.crates.iter().any(|krate| krate.kind == "fuzz")))
     };
@@ -212,7 +206,7 @@ fn built(view: &View) -> Cow<'_, View> {
     let mut built = view.clone();
     let mut apart = Vec::new();
     for package in built.packages.iter_mut().filter(|package| package.member) {
-        if own(package) {
+        if package.separate {
             apart.push((package.dir.clone(), package.name.clone()));
             continue;
         }

@@ -172,6 +172,12 @@ impl Ask {
         Ok(self)
     }
 
+    /// A stored tree needs the locked view even when the caller omits its dependencies.
+    pub(super) fn workspace_query(query: &str) -> bool {
+        let (args, at) = query.split_once(" in ").unwrap_or((query, ""));
+        !at.starts_with(STORE) && (args.starts_with("cargo locate-project ") || args.ends_with(" --no-deps"))
+    }
+
     /// The question of the canonical text `query`, which [`Ask::text`] gives, in the project of `view`.
     pub(crate) fn of(query: &str, view: &View) -> Option<Self> {
         let (args, at) = query.split_once(" in ").unwrap_or((query, ""));
@@ -337,6 +343,9 @@ pub(crate) fn answer(view: &View, ask: &Ask, root: &Path) -> Result<String, Stri
 /// `at`. At the root, the workspace selects its default members. A member selects itself. A tree at `at`
 /// answers as a workspace of its own with `--no-deps`. Full metadata needs a source tree for every reachable dependency.
 fn metadata(view: &View, deps: bool, at: &str, selection: &Selection, root: &Path) -> Result<String, String> {
+    if deps && view.unresolved {
+        return Err("full Cargo metadata requires a resolved dependency graph".to_owned());
+    }
     let lone = match at.strip_prefix(STORE) {
         Some(tree) if !deps => Some(
             (view.packages.iter())
@@ -344,6 +353,10 @@ fn metadata(view: &View, deps: bool, at: &str, selection: &Selection, root: &Pat
                 .ok_or_else(|| format!("the view holds no tree at `{tree}`"))?,
         ),
         Some(tree) => return Err(format!("`cargo metadata` of the tree `{tree}` takes `--no-deps`")),
+        None if !deps => view
+            .packages
+            .iter()
+            .find(|package| package.separate && package.dir == at),
         None => None,
     };
     let lookup = Lookup::of(view);
@@ -352,7 +365,7 @@ fn metadata(view: &View, deps: bool, at: &str, selection: &Selection, root: &Pat
         Some(package) => vec![(package, id(view, &lookup, package, root))],
         None => (view.packages.iter())
             .filter(|package| {
-                package.member
+                (package.member && (deps || !package.separate))
                     || graph
                         .as_ref()
                         .is_some_and(|graph| graph.contains_key(&features::key(package)))
@@ -408,7 +421,7 @@ fn metadata(view: &View, deps: bool, at: &str, selection: &Selection, root: &Pat
     w.key("workspace_root");
     w.display(workspace.display());
     w.key("metadata");
-    match &view.metadata {
+    match view.metadata.as_ref().filter(|_| lone.is_none()) {
         Some(metadata) => w.raw(metadata),
         None => w.null(),
     }
@@ -1148,7 +1161,9 @@ pub(crate) fn served(view: &View) -> Vec<(String, String)> {
         .map(|package| (format!("{}/Cargo.toml", package.dir), member(&members, package)))
         .collect();
     files.push(("Cargo.toml".to_owned(), workspace(view, &members)));
-    files.push(("Cargo.lock".to_owned(), lock(view)));
+    if !view.unresolved {
+        files.push(("Cargo.lock".to_owned(), lock(view)));
+    }
     files
 }
 
@@ -1180,7 +1195,7 @@ pub(crate) fn logical(path: &Path) -> Option<String> {
 pub(crate) fn file(view: &View, name: &str) -> Option<String> {
     let members = members(view);
     match name {
-        "Cargo.lock" => Some(lock(view)),
+        "Cargo.lock" => (!view.unresolved).then(|| lock(view)),
         "Cargo.toml" => Some(workspace(view, &members)),
         _ => {
             let dir = name.strip_suffix("/Cargo.toml")?;

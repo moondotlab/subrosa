@@ -268,7 +268,15 @@ pub(super) fn native(given: &Given) -> Option<Diagnostic> {
 pub(crate) fn reported(given: &Given, color: bool) -> String {
     match native(given) {
         Some(diagnostic) => heading(human(&diagnostic, Style { color }), given.denied),
-        None => heading(compiler(&given.reported.rendered(), color), given.denied),
+        None => {
+            let mut text = heading(compiler(&given.reported.rendered(), color), given.denied);
+            if let Some((_, path)) = &given.clippy_root
+                && let Some(at) = text.find('\n')
+            {
+                text.insert_str(at, &format!("\n --> {}:1:1", display(&path.to_string_lossy())));
+            }
+            text
+        }
     }
 }
 

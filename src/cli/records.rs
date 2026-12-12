@@ -1353,16 +1353,15 @@ fn sources(given: &Given) -> Vec<(Cow<'_, str>, B3)> {
         .collect()
 }
 
-/// Writes the object of rustc in `given` as rustc wrote it, with three changes. A denied warning has the level `error`,
-/// also in the heading of its rendered text. Each relative `file_name` is absolute below `root`. Rendered text has no
-/// SGR sequence, and each other character of it stays. The object streams through the reader, and each other string
-/// keeps its bytes.
+/// Show absolute paths, the effective severity and uncolored text. Only the primary span of the private
+/// Clippy configuration moves to the crate root. Suggestions and secondary spans keep their original locations.
 fn message(w: &mut Writer, given: &Given, root: &Path) {
     let json = given.reported.json();
     let Ok(mut reader) = Reader::new(json.as_bytes()) else {
         return w.null();
     };
     let (mut depth, mut name) = (0usize, None);
+    let mut location = None;
     while let Ok(Some(event)) = reader.next_event() {
         // A member name names the value that comes next, and no value after it.
         let key = name.take();
@@ -1372,6 +1371,14 @@ fn message(w: &mut Writer, given: &Given, root: &Path) {
                 w.key(&next.decode());
                 name = Some(next);
             }
+            Event::Str(_)
+                if is("file_name")
+                    && depth == 2
+                    && let Some(file) = location =>
+            {
+                w.display(root.join(file).display());
+            }
+            Event::Number(_) if location.is_some() && depth == 2 && (is("line_start") || is("line_end")) => w.u64(1),
             Event::Str(text) if is("file_name") => w.string(&absolute(root, &text.decode())),
             Event::Str(_) if is("rendered") && depth == 1 && render::native(given).is_some() => {
                 w.string(&render::reported(given, false));
@@ -1393,6 +1400,13 @@ fn message(w: &mut Writer, given: &Given, root: &Path) {
             Event::Null => w.null(),
             Event::ObjectStart => {
                 depth += 1;
+                if depth == 2 {
+                    location = given
+                        .clippy_root
+                        .as_ref()
+                        .filter(|(offset, _)| *offset == reader.offset())
+                        .map(|(_, file)| file);
+                }
                 w.object_start();
             }
             Event::ObjectEnd => {

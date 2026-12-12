@@ -347,13 +347,19 @@ pub async fn resolved(runtime: &rt::Context, request: &Request<'_>) -> Answer<(D
 }
 
 /// The Cargo view for an external tool. Only full metadata needs to acquire dependency sources.
-pub(crate) async fn cargo_facts(runtime: &rt::Context, request: &Request<'_>, full: bool) -> Answer<Value<String>> {
+pub(crate) async fn cargo_facts(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    ask: &crate::view::cargo::Ask,
+) -> Answer<Value<String>> {
+    use crate::view::{CargoMetadata, CargoWorkspace, cargo::Ask};
     Session::found(runtime, request, async |session, root| {
-        session.lend_resolves(request.locked);
-        if full {
-            session.engine.get::<crate::view::CargoMetadata>(runtime, root).await
+        if matches!(ask, Ask::Metadata { deps: true, .. }) {
+            session.lend_resolves(request.locked);
+            session.engine.get::<CargoMetadata>(runtime, root).await
         } else {
-            session.engine.get::<crate::view::Facts>(runtime, root).await
+            let key = ((**root).clone(), *ask == Ask::Version);
+            session.engine.get::<CargoWorkspace>(runtime, &key).await
         }
     })
     .await

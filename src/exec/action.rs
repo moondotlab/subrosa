@@ -67,6 +67,8 @@ pub(super) struct Exec<'p> {
     pub(super) candidate: Option<Arc<crate::engine::inputs::Candidate>>,
     /// subrosa itself: the `$CARGO` of build-time code.
     pub(super) sr: PathBuf,
+    /// Clippy shares one set of declarations. Scripts can need a different view in the same build.
+    pub(super) workspace_view: Option<Arc<ScriptView>>,
     /// Whether the reports of the operation hold the facts of the project.
     pub(super) facts: bool,
     /// The directory of the Cargo files that subrosa serves to a traced run, once it holds them.
@@ -321,8 +323,8 @@ pub(super) struct Miss {
     pub(super) lines: Vec<String>,
     /// Each variable that the run of a build script declared and that subrosa has, with its exact value.
     pub(super) declared: Vec<(String, OsString)>,
-    /// The private report directory and complete Cargo view for one metadata retry.
-    pub(super) metadata: Option<Box<ScriptView>>,
+    /// The declarations for Clippy or the complete graph for a script that requested sources.
+    pub(super) metadata: Option<Arc<ScriptView>>,
     /// The stamp of the private copy of its package in its output directory that the run of a build script of a package
     /// of the store goes on ([`crate::sys::fs::stamp`]).
     pub(super) copy: Option<B3>,
@@ -1041,9 +1043,11 @@ impl Exec<'_> {
             self.bases.insert(index, sources);
         }
         let operation = self.begun(cx).await?;
-        if self.asks(index) {
-            self.link_facts(cx, &operation).await?;
-        }
+        let metadata = if self.asks(index) {
+            self.link_facts(cx, &operation, index).await?
+        } else {
+            None
+        };
         let place = {
             let names = self.names.read();
             self.lowering.slot(self.units, &names, index).map(|mut plan| {
@@ -1119,7 +1123,7 @@ impl Exec<'_> {
                 operation,
                 lines,
                 declared,
-                metadata: None,
+                metadata,
                 copy: None,
                 place,
                 slot: None,
@@ -1402,25 +1406,41 @@ impl Exec<'_> {
         Ok(operation)
     }
 
-    /// Links the facts of the project into the reports of `operation`, once ([`Operation::reports`]), where build-time
-    /// code finds them beside the report of `$CARGO`. The first operation that needs the view publishes it. A project
-    /// whose facts do not render gives none, and subrosa as `$CARGO` then answers nothing.
-    async fn link_facts(&mut self, cx: &mut Cx<'_>, operation: &Operation) -> Result<(), Failed> {
-        if self.facts {
-            return Ok(());
+    /// Keep the full view for build scripts, procedural macros and compiler backends.
+    /// Clippy can read declarations alone when no other code in its process needs a lock.
+    async fn link_facts(
+        &mut self,
+        cx: &mut Cx<'_>,
+        operation: &Operation,
+        index: usize,
+    ) -> Result<Option<Arc<ScriptView>>, Failed> {
+        let (unit, run) = self.lowering.unit(index);
+        if !run
+            && !self.lowering.expands[unit]
+            && self.lowering.clippy_metadata(unit) == Some(crate::toolchain::lower::Metadata::Workspace)
+            && self.lowering.backend(self.units, &self.names.read(), unit).is_none()
+        {
+            if self.workspace_view.is_none() {
+                let facts = cx.get::<view::CargoWorkspace>(&(self.project.clone(), true)).await?;
+                self.workspace_view = Some(Arc::new(self.private_view(cx, operation, facts).await?));
+            }
+            return Ok(self.workspace_view.clone());
         }
-        self.facts = true;
-        // Each Cargo query and served file records its own dependency through `view::Answer`.
-        if let Ok(facts) = cx.prepare::<view::Facts>(&self.project).await {
-            self.served = Some(self.place_facts(cx, facts, &operation.reports()).await?);
+        // A script can build without Cargo. Its report stays empty if the resolved view is unavailable.
+        if !self.facts {
+            self.facts = true;
+            // Each Cargo query and served file records its own dependency through `view::Answer`.
+            if let Ok(facts) = cx.prepare::<view::Facts>(&self.project).await {
+                self.served = Some(self.place_facts(cx, facts, &operation.reports()).await?);
+            }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Publishes a complete view under a new report directory. Concurrent scripts keep their original view.
     pub(super) async fn complete_metadata(&mut self, cx: &mut Cx<'_>, miss: &mut Miss) -> Result<(), Failed> {
         let facts = cx.get::<view::CargoMetadata>(&self.project).await?;
-        miss.metadata = Some(Box::new(self.private_view(cx, &miss.operation, facts).await?));
+        miss.metadata = Some(Arc::new(self.private_view(cx, &miss.operation, facts).await?));
         Ok(())
     }
 

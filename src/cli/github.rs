@@ -182,10 +182,16 @@ impl Github {
             (false, _) if reported.is_error() => Severity::Error,
             (false, _) => return self.guarded(shown),
         };
-        let at = reported.primary().map(|span| At {
-            file: span.file,
-            lines: [span.line, span.column, span.end_line, span.end_column],
-        });
+        let at = match &given.clippy_root {
+            Some((_, file)) => Some(At {
+                file: file.display().to_string(),
+                lines: [1; 4],
+            }),
+            None => reported.primary().map(|span| At {
+                file: span.file,
+                lines: [span.line, span.column, span.end_line, span.end_column],
+            }),
+        };
         self.annotate(severity, at, root, &render::reported(given, false))
     }
 

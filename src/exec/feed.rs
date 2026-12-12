@@ -111,6 +111,9 @@ pub struct Given {
     pub reported: Reported,
     /// The Cargo identity of the unit of the action, for a reader of JSON records.
     pub named: Option<Arc<Named>>,
+    /// Display the crate root for this primary span of the private Clippy configuration.
+    /// The compiler record and all edits keep their original positions.
+    pub(crate) clippy_root: Option<(usize, PathBuf)>,
     /// The sources of the action, for a reader of JSON records.
     pub sources: Option<Sources>,
     /// Whether it comes from the record of an earlier run.

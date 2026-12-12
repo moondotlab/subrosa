@@ -24,6 +24,13 @@ use crate::{
     toolchain::{Facts, Sanitizer},
 };
 
+/// The Cargo information that the enabled Clippy lints read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Metadata {
+    Workspace,
+    Graph,
+}
+
 /// The lint severity of the compile of a member. It enters no invocation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Lints {
@@ -950,30 +957,29 @@ impl Lowering {
         self.clippy.is_some() && self.abi[self.package[unit] as usize].clippy
     }
 
-    /// Whether the Clippy compile of `unit` runs `cargo metadata`: Clippy does when a lint of its group
-    /// `cargo` that reads the metadata is on, after the settings of the member in the order of their priority.
-    pub(crate) fn asks_cargo(&self, unit: usize) -> bool {
-        const METADATA: [&str; 5] = [
-            "cargo_common_metadata",
-            "multiple_crate_versions",
-            "negative_feature_names",
-            "redundant_feature_names",
-            "wildcard_dependencies",
+    /// Apply the member lint priorities. Only `multiple_crate_versions` needs the dependency graph.
+    pub(crate) fn clippy_metadata(&self, unit: usize) -> Option<Metadata> {
+        const METADATA: [(&str, Metadata); 5] = [
+            ("cargo_common_metadata", Metadata::Workspace),
+            ("multiple_crate_versions", Metadata::Graph),
+            ("negative_feature_names", Metadata::Workspace),
+            ("redundant_feature_names", Metadata::Workspace),
+            ("wildcard_dependencies", Metadata::Workspace),
         ];
         if !self.runs_clippy(unit) {
-            return false;
+            return None;
         }
-        let mut on = [false; METADATA.len()];
+        let mut on = [None; METADATA.len()];
         let lints = self.member_lints(unit, false);
         for lint in lints.into_iter().filter(|lint| lint.tool == Some("clippy")) {
             let name = lint.name.replace('-', "_");
-            for (at, member) in METADATA.iter().enumerate() {
-                if name == "cargo" || name == *member {
-                    on[at] = lint.level != "allow";
+            for (at, (member, needs)) in METADATA.into_iter().enumerate() {
+                if name == "cargo" || name == member {
+                    on[at] = (lint.level != "allow").then_some(needs);
                 }
             }
         }
-        on.contains(&true)
+        on.into_iter().flatten().max()
     }
 
     /// Each variable that the run of the build script of the package of `unit` gave its compiles (`cargo::rustc-env`).

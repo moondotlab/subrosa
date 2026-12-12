@@ -143,7 +143,7 @@ pub(super) async fn run(runtime: &rt::Context, args: &[OsString]) -> ExitCode {
             locked: words.iter().any(|arg| matches!(*arg, "--locked" | "--frozen")),
             held: None,
         };
-        let facts = query::cargo_facts(runtime, &request, matches!(ask, Ask::Metadata { deps: true, .. })).await;
+        let facts = query::cargo_facts(runtime, &request, &ask).await;
         diagnostics(&facts.warnings);
         let facts = facts.result?;
         let view = crate::view::read::read(&facts).ok_or_else(crate::view::read::unread)?;

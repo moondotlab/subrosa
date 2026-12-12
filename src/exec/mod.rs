@@ -900,6 +900,7 @@ async fn scope<'p>(
         project: root.clone(),
         candidate: cx.candidate().cloned(),
         sr: std::env::current_exe().unwrap_or_default(),
+        workspace_view: None,
         facts: false,
         served: None,
         rustc,
@@ -1062,7 +1063,7 @@ const MSBUILD_ENV: [(&str, &str); 2] = [("MSBUILDDISABLENODEREUSE", "1"), ("COMP
 
 /// Gives `report` each diagnostic in `outcome`, in plan order. A warm no-op at `root` replays
 /// these from `store`. A reader of JSON records also gets the header of the run, and the Cargo identity of each
-/// action from the section of the outcome. Human output decodes no section.
+/// action from the section of the outcome. Human output needs that section only for a Clippy location.
 ///
 /// # Errors
 ///
@@ -1104,6 +1105,12 @@ pub(crate) async fn replay(
             root: (feed.workspace.get().cloned()).unwrap_or_else(|| project::real_of(root, (*manifest).as_deref())),
             store: store.to_path_buf(),
         });
+    }
+    if json
+        || replayed
+            .iter()
+            .any(|(_, record)| record.diagnostics.iter().any(private_config))
+    {
         named = feed::read_section(&outcome.named).unwrap_or_default();
     }
     for (index, recorded) in replayed {
@@ -1240,7 +1247,7 @@ impl Exec<'_> {
         }
         report(cx, |report| {
             let json = report.json();
-            let named = json.then(|| self.named(index));
+            let named = (json || diagnostics.iter().any(private_config)).then(|| self.named(index));
             let sources = match recorded {
                 Some(observed) => report.needs_sources().then(|| sources(observed)).flatten(),
                 None => self.bases.get(&index).cloned(),
@@ -1306,6 +1313,31 @@ impl Named {
     }
 }
 
+/// Only these diagnostics can need a crate identity for human output.
+fn private_config(reported: &Reported) -> bool {
+    reported.code().is_some_and(|code| code.starts_with("clippy::")) && reported.json().contains(store::EMPTY)
+}
+
+/// Clippy puts a workspace diagnostic at line zero of our empty configuration.
+/// Compare the complete path because a project can have its own empty configuration.
+fn clippy_root(reported: &Reported, unit: &Named, store: &Store) -> Option<(usize, PathBuf)> {
+    if !private_config(reported) || unit.source.is_some() {
+        return None;
+    }
+    let (offset, span) = reported.primary_at()?;
+    let start = (span.start, span.line, span.column);
+    let end = (span.end, span.end_line, span.end_column);
+    if start != (0, 0, 1) || end != start {
+        return None;
+    }
+    let file = crate::sys::fs::plain(PathBuf::from(span.file));
+    let empty = store.path(store::EMPTY).join("clippy.toml");
+    if file != empty && crate::sys::fs::real(&empty).ok().as_ref() != Some(&file) {
+        return None;
+    }
+    Some((offset, crate::sys::fs::normal(&Path::new(&unit.dir).join(&unit.path))))
+}
+
 impl Report {
     /// Orders the failed crate names after parallel builds and cached diagnostic replay.
     pub(crate) fn ordered(mut self) -> Self {
@@ -1349,7 +1381,12 @@ impl Report {
             self.failed.push(lints.krate.clone());
         }
         let repeat = !self.seen.insert(Given::identity(&reported, denied));
+        let clippy_root = named
+            .as_ref()
+            .zip(self.operation.as_ref())
+            .and_then(|(unit, shared)| clippy_root(&reported, unit, &shared.store));
         let given = Given {
+            clippy_root,
             action,
             reported,
             named,

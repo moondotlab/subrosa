@@ -5562,8 +5562,82 @@ fn a_workspace_trial_serves_metadata_and_explains_a_rebuild() {
     );
 }
 
+/// Cargo lists only the selected workspace with `--no-deps`. A separate fuzz lock must not block this query.
+/// A corrupt lock must still stop a full graph request. The declarations give the two member lists.
+#[test]
+fn cargo_metadata_without_dependencies_keeps_workspaces_separate() {
+    let scratch = scratch::Scratch::new("declared-cargo").unwrap();
+    let root = scratch.join("ws");
+    write_files(
+        &root,
+        &[
+            (
+                "subrosa.toml",
+                "[workspace]\nmembers = ['lib', 'fuzz']\n[domains.fuzz]\nmembers = ['fuzz']\n",
+            ),
+            ("lib/subrosa.toml", "[package]\nname = 'member'\n"),
+            ("lib/src/lib.rs", ""),
+            (
+                "fuzz/subrosa.toml",
+                "[package]\nname = 'member-fuzz'\n[package.metadata]\ncargo-fuzz = true\n[deps]\nlibfuzzer-sys = '0.4'\n",
+            ),
+            ("fuzz/src/lib.rs", ""),
+            ("subrosa.lock", "invalid lock"),
+        ],
+    );
+    let home = scratch.join("home");
+    let config = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        home.clone()
+    };
+    let pin = format!("[toolchains]\nstable = '{}'\n", pinned::sysroot());
+    write_files(&config, &[("subrosa/config.toml", pin)]);
+    let metadata = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sr"));
+        host(&mut command);
+        command
+            .current_dir(&root)
+            .env("HOME", &home)
+            .env("APPDATA", &home)
+            .env("XDG_CONFIG_HOME", &home)
+            .env("SUBROSA_STORE", scratch.join("store"))
+            .args(["cargo", "metadata", "--format-version=1", "--offline"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for (manifest, name) in [("Cargo.toml", "member"), ("fuzz/Cargo.toml", "member-fuzz")] {
+        let output = metadata(&["--no-deps", "--manifest-path", manifest]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).unwrap();
+        let view = json::Json::parse(&text);
+        let packages: Vec<_> = view
+            .get("packages")
+            .items()
+            .iter()
+            .map(|package| package.get("name").text())
+            .collect();
+        assert_eq!(packages, [name], "{text}");
+        let id = view.get("packages").items()[0].get("id").text();
+        assert_eq!(view.get("workspace_members").texts(), [id], "{text}");
+        assert_eq!(view.get("workspace_default_members").texts(), [id], "{text}");
+        assert!(text.contains("\"resolve\":null"), "{text}");
+    }
+    let full = metadata(&[]);
+    assert_eq!((full.status.code(), full.stdout), (Some(101), Vec::new()));
+    let error = String::from_utf8(full.stderr).unwrap();
+    assert!(error.contains("SR6007"), "{error}");
+}
+
 /// Clippy reads the native manifests in the output directory of a Cargo trial.
-/// A lookup in the checkout loses the facts file. Clippy then reports a metadata error for a valid workspace.
+/// A lookup in the checkout or resolution of the separate fuzz lock loses the facts file offline.
+/// Only the private empty configuration maps to the crate root. A real configuration keeps its location.
 /// The pinned driver denies `no-std`. A second check reuses the finding. A feature rename clears it.
 #[test]
 fn a_trial_serves_workspace_metadata_to_clippy() {
@@ -5571,11 +5645,22 @@ fn a_trial_serves_workspace_metadata_to_clippy() {
     let ws = scratch.join("ws");
     let workspace = "[workspace]\nmembers = [\"lib\"]\n[workspace.lints.clippy]\nnegative_feature_names = \"deny\"\n";
     let member = "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lints]\nworkspace = true\n";
-    write_files(&ws, &[("Cargo.toml", workspace), ("lib/src/lib.rs", "")]);
+    let fuzz = "[workspace]\n[package]\nname = 'member-fuzz'\nversion = '0.0.0'\nedition = '2021'\n\
+                [package.metadata]\ncargo-fuzz = true\n[dependencies]\nlibfuzzer-sys = '0.4'\n\
+                [[bin]]\nname = 'parse'\npath = 'fuzz_targets/parse.rs'\ntest = false\ndoc = false\nbench = false\n";
+    write_files(
+        &ws,
+        &[
+            ("Cargo.toml", workspace),
+            ("lib/src/lib.rs", ""),
+            ("fuzz/Cargo.toml", fuzz),
+            ("fuzz/fuzz_targets/parse.rs", ""),
+        ],
+    );
     let feature = |name: &str| {
         fs::write(ws.join("lib/Cargo.toml"), format!("{member}[features]\n{name} = []\n")).unwrap();
     };
-    let check = |expected: &[&str], reused| {
+    let check = |expected: &[&str], reused, configured| {
         let output = trial_command(&scratch, &ws, None, &["check", "--offline", "--format", "json"])
             .output()
             .unwrap();
@@ -5588,16 +5673,43 @@ fn a_trial_serves_workspace_metadata_to_clippy() {
             .map(|row| row.get("message").get("message").text())
             .collect();
         assert_eq!(findings, expected, "{text}");
+        for row in rows.iter().filter(|row| row.get("reason").text() == "compiler-message") {
+            let message = row.get("message");
+            let [span] = message.get("spans").items() else {
+                panic!("{text}")
+            };
+            let file = if configured {
+                Path::new(row.get("manifest_path").text())
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("clippy.toml")
+            } else {
+                Path::new(row.get("target").get("src_path").text()).to_owned()
+            };
+            assert_eq!(Path::new(span.get("file_name").text()), file, "{text}");
+            assert_eq!(span.get("is_primary"), &json::Json::Bool(true));
+            for field in ["byte_start", "byte_end"] {
+                assert_eq!(span.get(field), &json::Json::Number(0), "{field}: {text}");
+            }
+            for field in ["line_start", "line_end", "column_start", "column_end"] {
+                assert_eq!(span.get(field), &json::Json::Number(1), "{field}: {text}");
+            }
+            assert_eq!(span.get("suggested_replacement"), &json::Json::Null);
+        }
         let build = rows.iter().find(|row| row.get("type").text() == "build").unwrap();
         assert_eq!(build.get("compiled"), &json::Json::Number(1 - reused), "{text}");
         assert_eq!(build.get("reused"), &json::Json::Number(reused), "{text}");
     };
     let negative = r#"the "no-" prefix in the feature name "no-std" is negative"#;
     feature("no-std");
-    check(&[negative], 0);
-    check(&[negative], 1);
+    check(&[negative], 0, false);
+    check(&[negative], 1, false);
+    fs::write(ws.join("clippy.toml"), "# Project configuration\n").unwrap();
+    check(&[negative], 0, true);
     feature("std");
-    check(&[], 0);
+    check(&[], 0, true);
 }
 
 /// Contract (overview §3.3, "Trial"; task 05-2, deliverable 4): with no `Cargo.lock`, a trial resolves as `sr import`

@@ -1,5 +1,5 @@
 //! The views of a project (overview §12.2) as JSON records: the declared view, and the resolved view of the query
-//! [`Facts`]. `sr query` prints them, and subrosa as `$CARGO` answers from the resolved view.
+//! [`Facts`]. Cargo clients can read workspace declarations without a dependency graph.
 
 pub mod cargo;
 pub(crate) mod read;
@@ -120,6 +120,20 @@ async fn acquire(cx: &mut Cx<'_>, root: &Root, records: &Records, store: &Path) 
     Ok(())
 }
 
+/// Cargo declarations for a workspace query. Only an action or a version query needs the toolchain.
+pub(crate) struct CargoWorkspace;
+
+impl Query for CargoWorkspace {
+    const NAME: &'static str = "CargoWorkspace";
+    type Key = (Root, bool);
+    type Value = String;
+
+    async fn compute(cx: &mut Cx<'_>, (root, toolchain): &Self::Key) -> Result<String, Failure> {
+        let records = Records::declared(cx, root, *toolchain).await?;
+        Ok(records.view(cx, &[], MISSING))
+    }
+}
+
 /// The full dependency graph for an external Cargo client.
 pub(crate) struct CargoMetadata;
 
@@ -187,6 +201,8 @@ pub(crate) async fn exported<T>(
 /// each domain, and each path package of a solution by the directory of its record.
 struct Records {
     outline: Value<Outline>,
+    /// Selected domains, including those whose declarations need no lock.
+    domains: usize,
     toolchain: Option<Value<Toolchain>>,
     real: PathBuf,
     /// The `members` and `exclude` of the root `Cargo.toml`, and each `!` entry with no Cargo form
@@ -201,11 +217,6 @@ struct Records {
 }
 
 impl Records {
-    // A Cargo trial keeps a separate fuzz workspace for explicit builds only.
-    fn domains(root: &Root, outline: &Outline) -> usize {
-        if root.trial.is_some() { 1 } else { outline.domains.len() }
-    }
-
     /// Read the workspace declarations without opening a lock or a dependency tree.
     async fn declared(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<Self, Failure> {
         let outline = cx.get::<Load>(root).await?;
@@ -223,7 +234,8 @@ impl Records {
         } else {
             (None, None)
         };
-        let domains = Self::domains(root, &outline);
+        // A trial keeps the separate fuzz workspace for explicit builds only.
+        let domains = if root.trial.is_some() { 1 } else { outline.domains.len() };
         let mut packages = Vec::with_capacity(outline.packages.len());
         for (dir, &domain) in outline.packages.iter().zip(&outline.package_domains) {
             if domain < domains {
@@ -233,6 +245,7 @@ impl Records {
         }
         Ok(Self {
             outline,
+            domains,
             toolchain,
             real,
             form,
@@ -248,7 +261,7 @@ impl Records {
     /// `Replayed`, as a plan reads it.
     async fn read(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<Self, Failure> {
         let mut records = Self::declared(cx, root, toolchain).await?;
-        for domain in 0..Self::domains(root, &records.outline) {
+        for domain in 0..records.domains {
             records.locks.push(cx.get::<Replayed>(&(root.clone(), domain)).await?);
             records.requests.push(cx.get::<Request>(&(root.clone(), domain)).await?);
         }
@@ -350,7 +363,7 @@ impl Records {
     fn view(&self, cx: &Cx<'_>, trees: &[(String, Value<Package>)], missing: &[&str]) -> String {
         let names = cx.names().read();
         let mut form = self.form.as_deref().map(Cow::Borrowed);
-        if self.locks.len() < self.outline.domains.len()
+        if self.domains < self.outline.domains.len()
             && let Some(form) = &mut form
         {
             let (members, exclude, _) = form.to_mut();
@@ -374,7 +387,7 @@ impl Records {
         resolved(
             &names,
             &self.real,
-            &self.outline.domains[..self.locks.len()],
+            &self.outline.domains[..self.domains],
             &resolution,
         )
     }
@@ -494,7 +507,16 @@ impl Query for Answer {
             let toolchain = project::toolchain(cx, root).await?;
             return Ok(Some(B3::of(cargo::version(&toolchain.release).as_bytes())));
         }
-        let facts = cx.get::<Facts>(root).await?;
+        // The observed answer must use the same declarations as the action that read it.
+        let workspace = match look {
+            Look::Served => name != "Cargo.lock",
+            _ => cargo::Ask::workspace_query(name),
+        };
+        let facts = if workspace {
+            cx.get::<CargoWorkspace>(&(root.clone(), false)).await?
+        } else {
+            cx.get::<Facts>(root).await?
+        };
         let Some(view) = read::shared(&facts) else {
             return Ok(None);
         };

@@ -27,6 +27,8 @@ pub(crate) struct View {
     pub(crate) root: PathBuf,
     pub(crate) store: PathBuf,
     pub(crate) release: String,
+    /// The view contains declarations only. It cannot supply a lock or a dependency graph.
+    pub(crate) unresolved: bool,
     /// The root `[registries]`: each alternative registry and the URL of its index.
     pub(crate) registries: Vec<(String, String)>,
     /// The `members` of the root `Cargo.toml` of a workspace. Each member is its directory, and a
@@ -67,6 +69,8 @@ pub(crate) struct Package {
     pub(crate) metadata: Option<String>,
     /// Whether it is first-party: it has a domain.
     pub(crate) member: bool,
+    /// The import kept this cargo-fuzz workspace in its own domain.
+    pub(crate) separate: bool,
     pub(crate) version: Option<String>,
     /// `None` means each registry.
     pub(crate) publish: Option<Vec<String>>,
@@ -299,7 +303,10 @@ fn parse(text: &str, deep: bool) -> Option<View> {
                     "root" => view.root = PathBuf::from(reader.next_string::<String>()?),
                     "store" => view.store = reader.next_nullable::<String>()?.map(PathBuf::from).unwrap_or_default(),
                     "missing" => {
-                        reader.next_strings::<Cow<'_, str>>()?;
+                        view.unresolved = reader
+                            .next_strings::<Cow<'_, str>>()?
+                            .iter()
+                            .any(|name| name == "resolution");
                     }
                     _ => reader.skip_value().ok()?,
                 }
@@ -374,7 +381,11 @@ fn package(reader: &mut Reader<'_>, line: &str, deep: bool) -> Option<Package> {
             key if !deep && !matches!(key, "name" | "dir" | "domain" | "tree") => reader.skip_value().ok()?,
             "name" => package.name = reader.next_string()?,
             "dir" => package.dir = reader.next_string()?,
-            "domain" => package.member = reader.next_nullable::<Cow<'_, str>>()?.is_some(),
+            "domain" => {
+                let domain = reader.next_nullable::<Cow<'_, str>>()?;
+                package.member = domain.is_some();
+                package.separate = domain.is_some_and(|name| name != "default");
+            }
             "version" => package.version = reader.next_nullable()?,
             "publish" => package.publish = reader.next_nullable_strings()?,
             "edition" => package.edition = reader.next_string()?,
@@ -454,6 +465,7 @@ fn package(reader: &mut Reader<'_>, line: &str, deep: bool) -> Option<Package> {
         }
         Some(())
     })?;
+    package.separate = package.separate && cargo_fuzz(package.metadata.as_deref());
     Some(package)
 }
 
