@@ -122,7 +122,7 @@ A package ban or feature restriction can change which version `sr lock` selects.
 A package can satisfy an SPDX `OR` expression with either license. It must satisfy both licenses in an `AND` expression.
 
 The release includes the checksum of a RustSec snapshot. The first check reads the archive and stores its verified index.
-RustSec publishes most records under CC0. Records adapted from GitHub use CC BY 4.0 and identify their source. [RustSec license](https://github.com/RustSec/advisory-db/blob/35cac1c5054654c38bccc4e77818412dd03f1f3d/LICENSE.txt)
+RustSec publishes most records under CC0. Records adapted from GitHub use CC BY 4.0 and identify their source. [RustSec license](https://github.com/RustSec/advisory-db/blob/9af89d8dc6de67777f9d58b78106c8add835ea2b/LICENSE.txt)
 
 Later checks reuse that index. To update it, set `snapshot = { source = "advisories.tar.gz", sha256 = "<64 lowercase hex digits>" }`.
 The source can also be an HTTPS URL. The JSON `supply-chain` record gives the checksum, stored bytes, and acquisition, parsing, and check times.
