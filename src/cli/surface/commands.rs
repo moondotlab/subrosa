@@ -1424,6 +1424,23 @@ pub(super) const COMMANDS: &[Command] = &[
         subcommands: &[],
     },
     Command {
+        name: "audit",
+        summary: "Check locked dependencies without building",
+        detail: "Check the native workspace policy or inspect a Cargo workspace in place. An unsupported Cargo policy stops the audit. Use --file for registry advisories alone.",
+        group: Group::Build,
+        hidden: false,
+        options: &[Opt {
+            long: "file",
+            short: None,
+            value: Some("Cargo.lock"),
+            values: &[],
+            repeatable: false,
+            summary: "Check only registry advisories in this Cargo lockfile. Skip workspace policy and yanks",
+        }],
+        args: &[],
+        subcommands: &[],
+    },
+    Command {
         name: "ci",
         summary: "Run each required check",
         detail: "In a Cargo workspace, `sr ci` runs check and test for every member. Native projects take the checks from `[policy] required`.",

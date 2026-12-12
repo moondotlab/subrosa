@@ -97,6 +97,98 @@ pub(crate) async fn run(
     .await
 }
 
+/// Inspects a workspace under its lock. Cargo trials keep all translated files in the store.
+pub(crate) async fn audit(runtime: &rt::Context, request: &Request<'_>) -> Answer<Result<Report, Diagnostic>> {
+    Session::found(runtime, request, async |session, root| {
+        let mut root = root.as_ref().clone();
+        if root.trial.is_some() {
+            project::import::audit_policy(
+                &mut crate::engine::At {
+                    runtime,
+                    engine: &mut session.engine,
+                },
+                &root.dir,
+            )
+            .await?;
+            // A build keeps translated files under target. An audit must leave even a fresh checkout untouched.
+            let store = Store::new(session.store("audit Cargo.lock")?);
+            let operation = session.operation(&store);
+            let dir = runtime
+                .blocking(0, move || operation.dir())
+                .await
+                .map_err(|error| vec![crate::ops::store::failed(&error)])?;
+            root.trial = Some(dir.join("audit").into());
+            let (_, wrote) = crate::ops::import::trial_native(runtime, &mut session.engine, &root, true).await?;
+            if wrote {
+                session.engine.next_revision();
+            }
+        }
+        session.lend_resolves(true);
+        assess(session, runtime, request, &root, &crate::plan::Request::default()).await
+    })
+    .await
+}
+
+/// An explicit lockfile has no workspace, target or source tree. Only registry advisories apply.
+pub(crate) async fn audit_lock(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    bytes: &[u8],
+) -> Result<Report, Vec<Diagnostic>> {
+    let packages = crate::format::lock::cargo::read(bytes).map_err(|e| {
+        vec![Diagnostic::error(
+            "SR6007",
+            format!("cannot check Cargo.lock: {}", e.message),
+        )]
+    })?;
+    let (session, start) = Session::start(runtime, request).await?;
+    let store = Store::new(session.store("audit Cargo.lock")?);
+    let snapshot = advisory::snapshot(runtime, &session.client, &store, None, &start).await;
+    let result = snapshot.map_err(|error| vec![error]).map(|snapshot| {
+        let started = Instant::now();
+        let policy = Supply {
+            registry_advisories_only: true,
+            ..Supply::default()
+        };
+        let mut findings = Findings::new();
+        let now = crate::resolve::instant();
+        let mut count = 0;
+        for package in &packages {
+            let Some(index) = package
+                .source
+                .as_deref()
+                .and_then(|src| src.strip_prefix("registry+").or_else(|| src.strip_prefix("sparse+")))
+            else {
+                continue;
+            };
+            let registry = crate::resolve::cargo_source(package);
+            let index = match &registry {
+                Some((project::Source::Registry(name), _)) => name.as_ref(),
+                _ => index,
+            };
+            count += 1;
+            Check {
+                policy: &policy,
+                member: false,
+                source_git: false,
+                registry: true,
+                direct: false,
+                transitive: false,
+                name: &package.name,
+                version: Some(&package.version),
+                parents: &BTreeSet::new(),
+                now,
+                context: "Cargo.lock".into(),
+                findings: &mut findings,
+                used: &Usage::default(),
+            }
+            .advisories(&snapshot.records, (None, None), index);
+        }
+        report(None, &snapshot, count, findings, started.elapsed())
+    });
+    session.answer(runtime, None, false, (result, Vec::new())).await.result
+}
+
 /// Direct builds and shards without the policy item must check the same captured inputs before execution or reuse.
 pub(in crate::ops) async fn admit(
     session: &mut Session,
@@ -112,7 +204,9 @@ pub(in crate::ops) async fn admit(
     if !outline.settings.required.contains(&"supply-chain") {
         return Ok(Vec::new());
     }
-    let report = assess(session, runtime, request, root, wanted).await?.map_err(|error| vec![error])?;
+    let report = assess(session, runtime, request, root, wanted)
+        .await?
+        .map_err(|error| vec![error])?;
     if report.findings.is_empty() {
         Ok(report.warnings)
     } else {
@@ -130,13 +224,24 @@ async fn assess(
     let (project, _) = project::load_in(runtime, &mut session.engine, root).await?;
     let default = Supply::default();
     let policy = project.settings.supply.as_deref().unwrap_or(&default);
+    let cargo;
+    let policy = if root.trial.is_some() {
+        cargo = Supply {
+            full_lock: true,
+            registry_advisories_only: true,
+            ..policy.clone()
+        };
+        &cargo
+    } else {
+        policy
+    };
     let store = Store::new(session.store("supply-chain")?);
     let acquired = Instant::now();
-    let snapshot =
-        match advisory::snapshot(runtime, &session.client, &store, policy.snapshot.as_ref(), &root.dir).await {
-            Ok(snapshot) => snapshot,
-            Err(error) => return Ok(Err(error)),
-        };
+    let snapshot = match advisory::snapshot(runtime, &session.client, &store, policy.snapshot.as_ref(), &root.dir).await
+    {
+        Ok(snapshot) => snapshot,
+        Err(error) => return Ok(Err(error)),
+    };
     let restored = if snapshot.parsed.is_zero() {
         acquired.elapsed()
     } else {
@@ -219,66 +324,71 @@ async fn assess(
     if !needs_plan {
         check_toolchain(None, None, "full lock", &mut findings);
     }
+    let mut plans = Vec::new();
+    if needs_plan && wanted.selects_features() {
+        plans.push(("selected build".to_owned(), wanted.clone()));
+    }
     for target in targets.into_iter().filter(|_| needs_plan) {
         for mut context in crate::plan::contexts(&project, target)? {
-            if !wanted.packages.is_empty() && !context.request.packages.iter().any(|p| wanted.packages.contains(p))
-            {
+            if !wanted.packages.is_empty() && !context.request.packages.iter().any(|p| wanted.packages.contains(p)) {
                 continue;
             }
             context.request.profile.clone_from(&wanted.profile);
             context.request.all_features |= policy.all_features;
             context.request.default_features &= !policy.no_default_features;
-            let planned = session
-                .planned(runtime, request, root, (&context.request, Mode::Check), None)
-                .await?;
-            let label = context.label();
-            for (_, facts) in &planned.actions.facts {
-                let cfg = |key: &str| {
-                    facts
-                        .cfg
-                        .iter()
-                        .find(|(name, _)| name == key)
-                        .and_then(|(_, value)| value.as_deref())
-                };
-                check_toolchain(
-                    cfg("target_os"),
-                    cfg("target_arch"),
-                    &format!("{label} ({})", facts.target),
-                    &mut findings,
-                );
-            }
-            let manifests = manifests(session, runtime, root, &planned).await?;
-            let reviewed = license_files(
-                runtime,
-                (&planned, &manifests),
-                policy,
-                &root.dir,
-                &store,
-                &mut licenses,
-            )
-            .await;
-            inspect(
-                (&planned, &manifests),
-                policy,
-                (&snapshot.records, &reviewed),
-                &label,
-                now,
-                (&mut packages, &mut findings, &used),
+            plans.push((context.label(), context.request));
+        }
+    }
+    for (label, plan) in plans {
+        let planned = session
+            .planned(runtime, request, root, (&plan, Mode::Check), None)
+            .await?;
+        for (_, facts) in &planned.actions.facts {
+            let cfg = |key: &str| {
+                facts
+                    .cfg
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .and_then(|(_, value)| value.as_deref())
+            };
+            check_toolchain(
+                cfg("target_os"),
+                cfg("target_arch"),
+                &format!("{label} ({})", facts.target),
+                &mut findings,
             );
-            for (i, unit) in planned.units.units.iter().enumerate() {
-                if let Place::Store { registry, .. } = unit.place
-                    && let Some(version) = &planned.actions.abi[planned.actions.package[i] as usize].version
-                {
-                    selected.insert((
-                        planned.names.read().text(registry).to_owned(),
-                        planned.names.read().text(unit.package).to_owned(),
-                        version.as_ref().clone(),
-                    ));
-                }
+        }
+        let manifests = manifests(session, runtime, root, &planned).await?;
+        let reviewed = license_files(
+            runtime,
+            (&planned, &manifests),
+            policy,
+            &root.dir,
+            &store,
+            &mut licenses,
+        )
+        .await;
+        inspect(
+            (&planned, &manifests),
+            policy,
+            (&snapshot.records, &reviewed),
+            &label,
+            now,
+            (&mut packages, &mut findings, &used),
+        );
+        for (i, unit) in planned.units.units.iter().enumerate() {
+            if let Place::Store { registry, .. } = unit.place
+                && let Some(version) = &planned.actions.abi[planned.actions.package[i] as usize].version
+            {
+                selected.insert((
+                    planned.names.read().text(registry).to_owned(),
+                    planned.names.read().text(unit.package).to_owned(),
+                    version.as_ref().clone(),
+                ));
             }
-            if !policy.full_lock && policy.wildcards.as_deref().is_some_and(|level| level != "allow") {
-                wildcard(&planned, &manifests, policy, &label, &mut findings);
-            }
+        }
+        if !policy.full_lock && policy.wildcards.as_deref().is_some_and(|level| level != "allow") {
+            wildcard(&planned, &manifests, policy, &label, &mut findings);
         }
     }
     if let Some(closure) = coverage {
@@ -335,8 +445,7 @@ async fn assess(
                 project::Source::Path(_) => root.dir.join(&entry.dir),
                 _ => store.path(&entry.dir),
             };
-            let license =
-                reviewed_license(runtime, name, &manifest, (&dir, &root.dir), policy, &mut licenses).await;
+            let license = reviewed_license(runtime, name, &manifest, (&dir, &root.dir), policy, &mut licenses).await;
             check.package(
                 &snapshot.records,
                 (None, None),
@@ -419,10 +528,26 @@ async fn assess(
             .or_default();
     }
     used.unused(policy, &packages, &mut findings);
-    Ok(Ok(report(policy, &snapshot, packages.len(), findings, started.elapsed() + restored)))
+    Ok(Ok(report(
+        Some(policy),
+        &snapshot,
+        packages.len(),
+        findings,
+        started.elapsed() + restored,
+    )))
 }
 
-fn report(policy: &Supply, snapshot: &advisory::Snapshot, packages: usize, findings: Findings, checked: Duration) -> Report {
+/// Detached Cargo locks follow cargo-audit's default severity. The workspace sets its own levels.
+fn report(
+    policy: Option<&Supply>,
+    snapshot: &advisory::Snapshot,
+    packages: usize,
+    findings: Findings,
+    checked: Duration,
+) -> Report {
+    let detached = policy.is_none();
+    let default = Supply::default();
+    let policy = policy.unwrap_or(&default);
     let hash = snapshot.hash;
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
@@ -446,6 +571,14 @@ fn report(policy: &Supply, snapshot: &advisory::Snapshot, packages: usize, findi
             "std-replacements" => policy.std_replacements.as_deref().unwrap_or("allow"),
             "unused-advisories" => policy.unused_advisories.as_deref().unwrap_or("allow"),
             "unused-licenses" => policy.unused_licenses.as_deref().unwrap_or("allow"),
+            _ if detached
+                && snapshot
+                    .records
+                    .binary_search_by(|a| (&a.package, &a.id).cmp(&(&name, &rule)))
+                    .is_ok_and(|i| snapshot.records[i].informational.is_some()) =>
+            {
+                "warn"
+            }
             _ => "deny",
         };
         let subject = if version.is_empty() {
@@ -589,7 +722,12 @@ impl Check<'_> {
         }
     }
 
-    fn advisories(&mut self, advisories: &[advisory::Advisory], (os, arch): (Option<&str>, Option<&str>), source: &str) {
+    fn advisories(
+        &mut self,
+        advisories: &[advisory::Advisory],
+        (os, arch): (Option<&str>, Option<&str>),
+        source: &str,
+    ) {
         let (name, version, policy) = (self.name, self.version, self.policy);
         let start = advisories.partition_point(|a| a.package.as_str() < name);
         for advisory in advisories[start..]
@@ -695,7 +833,7 @@ impl Check<'_> {
         if !allowed_source {
             let rule = if self.source_git && self.policy.unknown_git.is_some() {
                 "unknown-git"
-            } else if self.policy.unknown_registries.is_some() && !self.source_git {
+            } else if self.registry && self.policy.unknown_registries.is_some() {
                 "unknown-registry"
             } else {
                 "source"

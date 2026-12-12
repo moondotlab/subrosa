@@ -102,6 +102,9 @@ Use Subrosa 0.2.0 or later for `sr skill install`. [Build from source](#try-it-o
 
 Watch the agent migrate ast-grep, from a clean clone through the final search. [Terminal walkthrough](assets/ast-grep-migration.mp4)
 
+Run `sr audit` in a Cargo workspace to check locked dependencies without writing project files.
+Use `sr audit --file Cargo.lock` for registry advisories alone. This skips yanks and workspace policy.
+
 Import a workspace when your team wants native CI policy or sharding.
 
 1. Run `sr import --check` to preview migration and build a private copy.
@@ -110,8 +113,8 @@ Import a workspace when your team wants native CI policy or sharding.
 `sr import` translates supported rules from `deny.toml` and `.cargo/audit.toml` into `[policy.supply-chain]`. It reports settings that need review.
 Package bans and feature restrictions can change which versions `sr lock` selects.
 Include `supply-chain` in `[policy] required` to check advisories, licenses, and sources for the configured targets and features.
-`sr ci --locked` uses a checksum-pinned RustSec snapshot and checks exception expiry even when builds reuse cached libraries.
-Keep any whole-lock audit or additional rules your team requires. [Dependency policy](docs/guides/ci.md#check-dependency-policy)
+Native builds and `sr ci --locked` check the required policy before execution or reuse.
+Set `scope = "full-lock"` to include packages outside the selected plans. Keep separate checks for unsupported rules. [Dependency policy](docs/guides/ci.md#check-dependency-policy)
 
 To return to Cargo, run `sr export`. Review its warnings and run Cargo's locked build and tests.
 

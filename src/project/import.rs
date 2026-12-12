@@ -1103,6 +1103,23 @@ async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<Option<(String
     ])))
 }
 
+/// An audit must refuse a policy that needs review before the trial selects a compiler.
+pub(crate) async fn audit_policy(r: &mut impl Reads, root: &Path) -> Result<(), Failure> {
+    if let Some((_, lines)) = supply_policy(r, root).await?
+        && !lines.is_empty()
+    {
+        return Err(lines
+            .into_iter()
+            .map(|line| {
+                let mut error = line.diagnostic;
+                error.severity = crate::diagnostic::Severity::Error;
+                error
+            })
+            .collect());
+    }
+    Ok(())
+}
+
 /// Everything import reads from the Cargo workspace at an absolute root and its Cargo and rustup build configuration,
 /// with the variables of the environment. Gives the translation and each member package as Cargo lowers it, keyed by directory.
 /// `revisions` gives the full revision of each short `rev`.

@@ -62,8 +62,9 @@ required = ["check", "test", "fmt"]
 | `fmt` | `sr fmt --check`, which changes no file. |
 | `supply-chain` | Check the selected plans or the full lock against the root policy and a checksum-pinned RustSec snapshot. |
 
-`sr ci` runs the checks in the order of this table. When git tracks a native project's exported Cargo file, `sr ci` also
-checks that the file equals its export.
+The summary lists checks in table order. A required `supply-chain` check runs before the work it protects.
+Each build shard checks its own inputs, even when a different shard reports the policy result.
+When Git tracks an exported Cargo file, `sr ci` also checks that the file matches its export.
 
 A check that has nothing to check is missing, and `sr ci` fails with SR5030. `fuzz` is missing when no fuzz crate has
 an input, and `msrv` when no member states `rust-version`. SR6019 names a missing or invalid supply-chain snapshot.
@@ -73,7 +74,35 @@ For a failed test, the diagnostic names the test and gives the command that runs
 
 ## Check dependency policy
 
-Add `supply-chain` to the required checks in the root manifest. This policy permits two licenses.
+Run `sr audit` in a workspace to check dependencies without building the project.
+Subrosa keeps downloaded sources, advisory data, and temporary manifests in its store. It leaves the checkout unchanged.
+
+| Input | What Subrosa checks |
+| --- | --- |
+| Cargo workspace | The packages in `Cargo.lock` and supported rules from the root cargo-deny and cargo-audit files. SR3003 identifies settings that need review. |
+| Native workspace | The root policy in `subrosa.toml`. The default scope covers the selected plans. Use `scope = "full-lock"` to include other locked packages. |
+| `sr audit --file path/to/Cargo.lock` | Registry advisories only. This command skips workspace policy, yanks, path dependencies, and Git dependencies. |
+
+Use `--file` when you have only a lockfile. SR6007 reports an invalid lockfile or one larger than 64 MiB.
+Vulnerabilities fail this check. Informational advisories produce warnings.
+A workspace check can also need package sources, registry data, and compiler information for the selected targets.
+Use `--offline` to prohibit downloads. Subrosa reports missing inputs.
+Use `--format json` for JSON Lines. Read the `diagnostic` records and the exit status. The `supply-chain` record describes the evidence.
+
+For example, a Cargo project that excludes development dependencies needs a policy review.
+
+```console
+$ sr audit --offline
+error[SR3003]: deny.toml: graph.exclude-dev is not imported as written
+  = note: review this policy key before enabling the native supply-chain check
+Run `sr explain SR3003` for the explanation.
+```
+
+1. Run `sr audit` alongside your existing checks on the same revision.
+2. Compare the packages, rules, exceptions, advisory dates, and failures. Keep each existing check until the same rules pass.
+3. Keep separate checks for compiled binaries, unsupported settings, and automation that requires the other tools' output formats.
+
+For automatic checks, add `supply-chain` to the required checks in the native root manifest. This policy permits two licenses.
 
 ```toml
 [policy]
@@ -85,10 +114,11 @@ registries = ["crates-io"]
 deny = [{ package = "obsolete", reason = "The team removed this dependency" }]
 ```
 
-Run `sr ci --locked`. SR6020 names the package, the rule, and the fix.
+Run `sr audit` to check the policy. Then use `sr check`, `sr build`, `sr test`, or `sr ci --locked` as usual.
+Subrosa checks the required policy before it runs a build script or reuses a build result.
+SR6020 names the package, the rule, and the fix.
 The check uses the sources, versions, features, and dependent packages that the build plan selects.
 A package ban or feature restriction can change which version `sr lock` selects. If no permitted version fits, resolution reports the conflict.
-CI checks advisories and licenses against the selected host and target packages, including after a build cache hit.
 A package can satisfy an SPDX `OR` expression with either license. It must satisfy both licenses in an `AND` expression.
 
 The release includes the checksum of a RustSec snapshot. The first check reads the archive and stores its verified index.

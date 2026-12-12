@@ -5192,6 +5192,7 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         ("fmt", Class::Refused(&["fmt"])),
         ("fmt", Class::Refused(&["fmt", "--stdin", "src/main.rs"])),
         ("fix", Class::Refused(&["fix"])),
+        ("audit", Class::Trial),
         ("ci", Class::Trial),
         ("ci", Class::Refused(&["ci", "--plan"])),
         (
@@ -6446,4 +6447,61 @@ fn workspace_check_reports_errors_in_every_cargo_member_pattern() {
             "{pattern}: {output} {errors}"
         );
     }
+}
+
+/// A read-only Cargo audit must refuse policy gaps by name before using the registry. An empty store
+/// exposes an attempted fetch. The complete tree catches generated manifests under target or beside Cargo.toml.
+#[test]
+fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
+    let scratch = scratch::Scratch::new("audit-policy").unwrap();
+    let ws = scratch.join("project");
+    write_files(
+        &ws,
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname='review'\nversion='0.1.0'\nedition='2021'\nlicense='MIT'\n",
+            ),
+            ("Cargo.lock", "version=4\n[[package]]\nname='review'\nversion='0.1.0'\n"),
+            ("src/lib.rs", ""),
+            (
+                "build.rs",
+                "compile_error!(\"the audit must never compile this script\");\n",
+            ),
+            ("deny.toml", "[graph]\nexclude-dev=true\n"),
+            (".cargo/audit.toml", "[database]\nstale=true\n"),
+        ],
+    );
+    let before = tree(&ws);
+    let output = support::sr(&ws)
+        .args([
+            "audit",
+            "--offline",
+            "--format",
+            "json",
+            "--set",
+            &format!("store={}", scratch.join("store").display()),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    let mut messages: Vec<_> = stdout
+        .lines()
+        .map(|line| {
+            let record = json::Json::parse(line);
+            assert_eq!(record.get("code").text(), "SR3003", "{stdout}");
+            assert_eq!(record.get("severity").text(), "error");
+            record.get("message").text().to_owned()
+        })
+        .collect();
+    messages.sort();
+    assert_eq!(
+        messages,
+        [
+            ".cargo/audit.toml: database.stale is not imported as written",
+            "deny.toml: graph.exclude-dev is not imported as written",
+        ]
+    );
+    assert_eq!(tree(&ws), before);
 }

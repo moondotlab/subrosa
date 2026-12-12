@@ -127,7 +127,9 @@ pub async fn unbundled(
         };
         session.lend_resolves(request.locked);
         let warnings = crate::ops::ci::supply::admit(session, runtime, request, root, &plan).await?;
-        let mut build = session.unbundled(runtime, root, store, (fail_fast, feed, tests)).await?;
+        let mut build = session
+            .unbundled(runtime, root, store, (fail_fast, feed, tests))
+            .await?;
         build.warnings.extend(warnings);
         Ok(build)
     })

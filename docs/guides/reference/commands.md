@@ -26,6 +26,7 @@ Build
   doc             Document the project with rustdoc
   fmt             Format each crate of the project with rustfmt
   fix             Write each confirmed fix, then check again
+  audit           Check locked dependencies without building
   ci              Run each required check
   preinstantiate  Preview a helper that compiles selected async methods
 
@@ -706,6 +707,33 @@ Options
   -j, --jobs <n>         Run at most this many actions and tool threads at once
                          (the machine key `jobs`)
       --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr audit`
+
+```text
+sr audit — Check locked dependencies without building
+
+Check the native workspace policy or inspect a Cargo workspace in place. An
+unsupported Cargo policy stops the audit. Use --file for registry advisories
+alone.
+
+Usage: sr audit [options]
+
+Options
+      --file <Cargo.lock>  Check only registry advisories in this Cargo
+                           lockfile. Skip workspace policy and yanks
+  -h, --help               Show help
+  -V, --version            Show version
+      --format <format>    human or json
+      --color <when>       auto, always, or never
+      --set <key=value>    Override a configuration key for this run
+      --offline            Use no network, and name what the store lacks
+  -j, --jobs <n>           Run at most this many actions and tool threads at
+                           once (the machine key `jobs`)
+      --trace <file>       Write a Chrome trace of the command to this file
 
 Everything is experimental in 0.x.
 ```

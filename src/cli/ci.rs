@@ -501,7 +501,11 @@ async fn run(
 ) -> Vec<(&'static str, Status)> {
     let mut ended = Vec::new();
     let shared = Some(ci);
-    let assigned = |name: &str| ci.shard.as_ref().is_none_or(|shard| shard.items().any(|(_, item)| item.obligation == name));
+    let assigned = |name: &str| {
+        ci.shard
+            .as_ref()
+            .is_none_or(|shard| shard.items().any(|(_, item)| item.obligation == name))
+    };
     let executes = |name: &str| match name {
         "fuzz" => unfuzzed.is_none(),
         "msrv" => !unbounded,
@@ -510,9 +514,16 @@ async fn run(
     let checks = wanted.iter().copied().filter(|name| assigned(name));
     let first = checks.clone().any(executes) && checks.clone().any(|name| name == "supply-chain");
     let mut refused = false;
-    for name in first.then_some("supply-chain").into_iter().chain(checks.filter(|&name| !first || name != "supply-chain")) {
+    for name in first
+        .then_some("supply-chain")
+        .into_iter()
+        .chain(checks.filter(|&name| !first || name != "supply-chain"))
+    {
         if refused && executes(name) {
-            ended.push((name, Status::Missing("the required supply-chain check did not pass".to_owned())));
+            ended.push((
+                name,
+                Status::Missing("the required supply-chain check did not pass".to_owned()),
+            ));
             continue;
         }
         let io = (&mut *stdout, &mut *stderr);
@@ -590,6 +601,58 @@ async fn run(
         ended.sort_unstable_by_key(|(name, _)| wanted.iter().position(|value| value == name));
     }
     ended
+}
+
+/// Checks dependencies without compiling or writing project files.
+pub(super) async fn audit(
+    runtime: &rt::Context,
+    parsed: &Parsed,
+    format: Format,
+    environment: Environment,
+    (stdout, stderr): (&mut impl Write, &mut String),
+) -> Result<(), Failed> {
+    let started = Instant::now();
+    let inputs = inputs(parsed)?;
+    let request = Request {
+        locked: true,
+        ..inputs.request()
+    };
+    let file = parsed.value("file");
+    let report = if let Some(path) = file {
+        let bytes = file_bytes(path, "Cargo lockfile")?;
+        if bytes.len() > plans::BYTES {
+            return Err(fail(
+                Diagnostic::error("SR6007", "the Cargo lockfile exceeds 64 MiB"),
+                EXIT_FAILED,
+            ));
+        }
+        ci::supply::audit_lock(runtime, &request, &bytes)
+            .await
+            .map_err(|errors| (errors, EXIT_FAILED))?
+    } else {
+        let answer = ci::supply::audit(runtime, &request).await;
+        super::reports(&answer.warnings, format, environment, (stdout, stderr));
+        answer
+            .result
+            .map_err(|errors| (errors, EXIT_FAILED))?
+            .map_err(|error| (vec![error], EXIT_FAILED))?
+    };
+    supply_report(&report, format, environment, (stdout, stderr));
+    if format == Format::Human {
+        let label = if file.is_some() { "registry package" } else { "package" };
+        let status = if report.findings.is_empty() { "passed" } else { "failed" };
+        let detail = format!(
+            "{} · RustSec {}",
+            super::term::count(report.packages, label),
+            report.snapshot
+        );
+        super::term::outcome(stderr, "audit", status, started.elapsed(), &detail);
+    }
+    if report.findings.is_empty() {
+        Ok(())
+    } else {
+        Err((report.findings, EXIT_FAILED))
+    }
 }
 
 fn supply_report(

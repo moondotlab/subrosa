@@ -155,9 +155,11 @@ path of the store. For each dependency that you step into, map its name to that 
 | In a linked worktree, the private copy of `sr import --check` shares the objects and the refs of the main repository. A git command of build-time code that writes an object or a ref writes that repository. | | [Migrate from Cargo](../migrate.md#preview-the-changes) |
 | After a change of `subrosa.lock`, the packages that only Cargo locks can be stale in the export. Cargo then refuses `--locked` until one run of Cargo completes `Cargo.lock`, which `sr export` keeps. | | [Return to Cargo](../export.md#limits) |
 | SQLx needs the preparation of its database. | | [Other tools](tools.md) |
+| `sr audit --file` checks registry advisories only. It accepts a Cargo lockfile up to 64 MiB. | SR6007 | [Dependency policy](../ci.md#check-dependency-policy) |
+| An unsupported cargo-deny or cargo-audit setting stops a Cargo workspace audit. Review the named key. | SR3003 | [Dependency policy](../ci.md#check-dependency-policy) |
 | The supply-chain check needs a verified RustSec snapshot. Restore access to its HTTPS source or configure a local archive and its SHA-256. | SR6019 | [Dependency policy](../ci.md#check-dependency-policy) |
 | Version 0.2.0 shares native release libraries on macOS Arm64, GNU/Linux x64 and Arm64, and Windows x64 with MSVC. Linux producers need Landlock ABI 3 or later. Custom backends stay local. | SR5080 | [Team store](../ci.md#share-a-protected-branchs-builds) |
-| A linked package violates the root policy. Review the package, rule, and fix in the diagnostic. | SR6020 | [Dependency policy](../ci.md#check-dependency-policy) |
+| A package violates the root policy. Review the package, rule, and fix in the diagnostic. | SR6020 | [Dependency policy](../ci.md#check-dependency-policy) |
 | `sr test --since` runs ordinary Rust tests when runtime input coverage is incomplete. It can omit a verified, unchanged compile-fail case on supported hosts. | | [Affected tests](../ci.md#affected-work) |
 | A Cargo workspace supports unsharded `sr ci`. Import the workspace to create a CI shard plan. | SR1010 | [Cargo CI trial](../ci.md#try-ci-on-a-cargo-workspace) |
 | `sr ci` assigns each test binary to one shard. It cannot split the tests of one binary across shards. | | [CI](../ci.md#shards) |

@@ -343,6 +343,71 @@ impl Graph {
     }
 }
 
+/// Cargo records a local package by name and version alone. Follow only declared paths to missing
+/// identities. Each new identity can extend the search once, even for a cycle of dev dependencies.
+async fn cargo_paths(
+    cx: &mut Cx<'_>,
+    root: &Root,
+    cargo: &[lock::cargo::Locked],
+    locals: &mut BTreeMap<(String, Version), String>,
+    members: &crate::sys::fs::Paths,
+) -> Result<(), Failure> {
+    let missing: BTreeSet<_> = cargo
+        .iter()
+        .filter(|p| p.source.is_none() && !locals.contains_key(&(p.name.clone(), p.version.clone())))
+        .map(|p| (p.name.as_str(), &p.version))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let names: BTreeSet<_> = missing.iter().map(|(name, _)| *name).collect();
+    let mut pending = BTreeSet::new();
+    let paths = |cx: &Cx<'_>, package: &project::Package, pending: &mut BTreeSet<String>| {
+        let interner = cx.names().read();
+        for dep in &package.deps {
+            if let project::Target::External(req) = &dep.target
+                && let Source::Path(path) = &req.source
+                && names.contains(interner.text(req.name))
+            {
+                pending.insert(path.clone());
+            }
+        }
+    };
+    for dir in members.iter() {
+        let package = cx.get::<project::Resolve>(&(root.clone(), dir.to_path_buf())).await?;
+        paths(cx, &package, &mut pending);
+    }
+    while let Some(dir) = pending.pop_first() {
+        let package = cx
+            .get::<project::Dependency>(&(root.dir.clone(), dir.clone().into()))
+            .await?;
+        let name = cx.names().read().text(package.name).to_owned();
+        let version = package
+            .version
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| Version::new(0, 0, 0));
+        if !missing.contains(&(name.as_str(), &version)) {
+            continue;
+        }
+        match locals.entry((name, version)) {
+            btree_map::Entry::Vacant(slot) => {
+                slot.insert(dir);
+                paths(cx, &package, &mut pending);
+            }
+            btree_map::Entry::Occupied(slot) if *slot.get() != dir => {
+                return Err(invalid(format!(
+                    "two directories for {} {}",
+                    slot.key().0,
+                    slot.key().1
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Query for Coverage {
     const NAME: &'static str = "SupplyLockCoverage";
     type Key = Root;
@@ -384,6 +449,7 @@ impl Query for Coverage {
         if let Some(bytes) = cx.read(&root.dir.join("Cargo.lock")).await? {
             let cargo =
                 lock::cargo::read(&bytes).map_err(|e| invalid(format!("cannot check Cargo.lock: {}", e.message)))?;
+            cargo_paths(cx, root, &cargo, &mut locals, &outline.packages).await?;
             graph.cargo(&cargo, &locals, &outline.settings.registries)?;
         } else if !locked {
             return Err(invalid(

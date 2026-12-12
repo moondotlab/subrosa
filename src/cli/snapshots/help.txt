@@ -19,6 +19,7 @@ Build
   doc             Document the project with rustdoc
   fmt             Format each crate of the project with rustfmt
   fix             Write each confirmed fix, then check again
+  audit           Check locked dependencies without building
   ci              Run each required check
   preinstantiate  Preview a helper that compiles selected async methods
 

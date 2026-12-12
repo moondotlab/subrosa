@@ -552,6 +552,7 @@ async fn respond(
         ["build"] => boxed!(plan::plan, (parsed, None), Mode::Build),
         ["doc" | "check"] => boxed!(plan::plan, (parsed, None), Mode::Check),
         ["ci", "verify"] => return ci::verify(parsed, format, environment, stdout).map(|()| String::new()),
+        ["audit"] => boxed!(ci::audit, parsed),
         ["ci"] => boxed!(ci::ci, (parsed, None)),
         ["fmt"] => match parsed.value("stdin") {
             Some(path) => boxed!(fmt::stdin, parsed, (path, parsed.flag("check"))),
@@ -639,7 +640,7 @@ async fn respond(
 /// gives it a class.
 async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> Result<(), Failed> {
     match command {
-        ["check" | "build" | "test" | "run" | "doc" | "clean"]
+        ["check" | "build" | "test" | "run" | "doc" | "clean" | "audit"]
         | [
             "init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank" | "why" | "editor"
             | "cargo" | "tool" | "toolchain",

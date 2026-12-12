@@ -2101,10 +2101,24 @@ fn sr_ci_fails_on_a_missing_check_and_on_format_drift() {
 #[test]
 fn supply_chain_stops_work_before_execution_and_reuse() {
     let scratch = Scratch::new("supply-admission");
-    scratch.write("util/subrosa.toml", "[package]\nname='util'\nversion='0.9.0'\nlicense='MIT'\n");
-    scratch.write("util/build.rs", "fn main() { println!(\"cargo:rustc-env=BUILT=yes\"); }\n");
-    fs::write(scratch.0.join("affected.gz"), include_bytes!("../fixtures/advisory/affected.tar.gz")).unwrap();
-    fs::write(scratch.0.join("fixed.gz"), include_bytes!("../fixtures/advisory/fixed.tar.gz")).unwrap();
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='util'\nversion='0.9.0'\nlicense='MIT'\n",
+    );
+    scratch.write(
+        "util/build.rs",
+        "fn main() { println!(\"cargo:rustc-env=BUILT=yes\"); }\n",
+    );
+    fs::write(
+        scratch.0.join("affected.gz"),
+        include_bytes!("../fixtures/advisory/affected.tar.gz"),
+    )
+    .unwrap();
+    fs::write(
+        scratch.0.join("fixed.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
     let policy = |checks: &str, file: &str, hash: &str| {
         scratch.root(&["util"], &format!(
             "[policy]\nrequired=[{checks}]\n[policy.supply-chain]\nsnapshot={{source='{file}.gz',sha256='{hash}'}}\n"
@@ -2113,11 +2127,14 @@ fn supply_chain_stops_work_before_execution_and_reuse() {
     let refuse = |store: &str, args: &[&str]| {
         let (code, stdout) = scratch.sr_in(store, &[args, &["--format", "json", "--offline"]].concat());
         assert_eq!(code, Some(1), "{stdout}");
-        assert!(records(&stdout, "diagnostic").iter().any(|line| {
-            let error = Json::parse(line);
-            error.get("code").text() == "SR6020"
-                && error.get("message").text() == "package `util 0.9.0` violates `RUSTSEC-2026-9999`"
-        }), "{stdout}");
+        assert!(
+            records(&stdout, "diagnostic").iter().any(|line| {
+                let error = Json::parse(line);
+                error.get("code").text() == "SR6020"
+                    && error.get("message").text() == "package `util 0.9.0` violates `RUSTSEC-2026-9999`"
+            }),
+            "{stdout}"
+        );
         assert!(records(&stdout, "event").is_empty(), "{stdout}");
         assert!(records(&stdout, "build").is_empty(), "{stdout}");
     };
@@ -2136,8 +2153,21 @@ fn supply_chain_stops_work_before_execution_and_reuse() {
     assert_ne!(build, shard("supply-chain"));
     let path = scratch.0.parent().unwrap().join("plan.jsonl");
     fs::write(&path, plan).unwrap();
-    refuse("shard", &["ci", "--partition", &format!("{build}/2"), "--plan-file", path.to_str().unwrap()]);
-    policy("'check','supply-chain'", "fixed", "653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f");
+    refuse(
+        "shard",
+        &[
+            "ci",
+            "--partition",
+            &format!("{build}/2"),
+            "--plan-file",
+            path.to_str().unwrap(),
+        ],
+    );
+    policy(
+        "'check','supply-chain'",
+        "fixed",
+        "653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f",
+    );
     let (code, allowed) = scratch.sr_in("warm", &["ci", "--locked", "--format", "json"]);
     assert_eq!(code, Some(0), "{allowed}");
     assert_eq!(checks(&allowed), [3]);
@@ -2895,4 +2925,81 @@ fn a_build_for_ci_takes_no_incremental_slot() {
     assert_eq!((run("unset", Some("false"), &["check"]), slots("unset")), (Some(0), 2));
     assert_eq!((run("host", Some("true"), &["check"]), slots("host")), (Some(0), 0));
     assert_eq!((run("ci", Some("true"), &["ci"]), slots("ci")), (Some(0), 0));
+}
+
+/// Cargo omits the directories of path dependencies from its lock. An audit must inspect a package outside
+/// the workspace through its declared path, even when the dependency uses an alias.
+#[test]
+fn full_lock_follows_external_cargo_paths() {
+    let scratch = Scratch::new("audit-path");
+    scratch.root(&["util"], concat!(
+        "[policy.supply-chain]\nscope='full-lock'\n",
+        "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
+        "unknown-registries='allow'\ndeny=[{package='external',reason='replace this crate'}]\n",
+    ));
+    scratch.write("util/subrosa.toml", "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[deps]\nother={package='external',path='../../external'}\n");
+    scratch.write(
+        "../external/Cargo.toml",
+        "[package]\nname='external'\nversion='1.2.3'\nlicense='MIT'\n",
+    );
+    scratch.write("../external/src/lib.rs", "");
+    scratch.write(
+        "Cargo.lock",
+        concat!(
+            "version=4\n[[package]]\nname='util'\nversion='1.0.0'\ndependencies=['external']\n",
+            "[[package]]\nname='external'\nversion='1.2.3'\n",
+        ),
+    );
+    fs::write(
+        scratch.0.join("snapshot.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    let (code, stdout) = scratch.sr_in("audit", &["audit", "--offline", "--format", "json"]);
+    assert_eq!(code, Some(1), "{stdout}");
+    let messages: Vec<_> = records(&stdout, "diagnostic")
+        .into_iter()
+        .map(|line| Json::parse(line).get("message").text().to_owned())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "package `external 1.2.3` violates `denied-package`",
+            "package `external 1.2.3` violates `source`",
+        ],
+        "{stdout}"
+    );
+}
+
+/// An explicitly selected feature can enable code that the default plan omits. A denied feature must stop
+/// the build before the script runs, even when the default plan passes.
+#[test]
+fn supply_chain_checks_the_requested_features() {
+    let scratch = Scratch::new("audit-features");
+    scratch.root(&["util"], concat!(
+        "[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\n",
+        "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
+        "features=[{package='util',deny=['extra']}]\n",
+    ));
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[features]\nextra=[]\n",
+    );
+    scratch.write("util/build.rs", "compile_error!(\"the denied feature ran a build\");\n");
+    fs::write(
+        scratch.0.join("snapshot.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    let (code, stdout) = scratch.sr_in(
+        "features",
+        &["check", "--features", "extra", "--offline", "--format", "json"],
+    );
+    assert_eq!(code, Some(1), "{stdout}");
+    let messages: Vec<_> = records(&stdout, "diagnostic")
+        .into_iter()
+        .map(|line| Json::parse(line).get("message").text().to_owned())
+        .collect();
+    assert_eq!(messages, ["package `util 1.0.0` violates `features`"], "{stdout}");
+    assert!(records(&stdout, "event").is_empty(), "{stdout}");
 }
