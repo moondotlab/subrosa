@@ -49,7 +49,7 @@ persist!(Lints { krate, deny, warnings });
 pub(crate) struct SlotPlan {
     /// The full identity of the unit and its selected compiler driver.
     pub(crate) unit: B3,
-    /// `check` for a compile that stops at metadata, `clippy` for a Clippy check, else `build`.
+    /// A metadata compile uses `check` or `clippy`. Both drivers use `build` when they emit code.
     pub(crate) mode: &'static str,
     /// Whether rustc writes through the link `out` of the slot.
     pub(crate) through: bool,
@@ -1742,15 +1742,14 @@ impl Lowering {
             return None;
         }
         let u = &units.units[self.twin(unit)];
+        let clippy = self.runs_clippy(unit);
         let (mode, libraries) = match self.checks(unit) {
-            true if self.runs_clippy(unit) => ("clippy", false),
+            true if clippy => ("clippy", false),
             true => ("check", false),
             false => ("build", self.libraries_in_slot(u)),
         };
         Some(SlotPlan {
-            unit: if mode == "clippy"
-                && let Some(driver) = &self.clippy
-            {
+            unit: if clippy && let Some(driver) = &self.clippy {
                 let mut key = crate::digest::Encoder::new(crate::digest::Domain::Fingerprint);
                 key.str("clippy slot");
                 key.digest(&u.id);

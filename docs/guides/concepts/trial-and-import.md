@@ -16,6 +16,10 @@ Inspect the last build that scheduled actions with `sr query timings`. Use `sr w
 Generate a container build context with `sr query --view skeleton --out <dir>`. Use `sr clean` to remove this trial's outputs.
 Commands that need native manifests, such as `sr fmt` and `sr query toolchain`, report `SR1010`.
 
+If a path dependency changes `links`, Subrosa checks native library ownership again.
+If two packages claim the same library, `SR6010` stops the build before any action starts.
+Fix the conflicting dependency declarations. Keep the trial outputs and `Cargo.lock`.
+
 ## After import
 
 Edit `subrosa.toml` and commit the native lockfiles. When a tool reads Cargo files, update them with `sr export`.

@@ -682,6 +682,45 @@ fn a_library_of_a_build_script_and_a_binary_compiles_once() {
     assert_eq!(metadata(&[]), 2);
 }
 
+/// A Clippy check must preserve rustc's incremental files for a library that a build script links.
+/// Sharing the build slot let Clippy replace the previous rustc session.
+#[test]
+fn clippy_preserves_the_host_library_build_slot() {
+    let scratch = Scratch::new("clippy-host");
+    scratch.root(&["util", "app"], "\n[lints.clippy]\n");
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = 'app'\n[build-deps]\nutil = true\n",
+    );
+    scratch.write(
+        "app/build.rs",
+        "fn main() { println!(\"cargo::rustc-env=MSG={}\", util::greet()); }\n",
+    );
+    scratch.write("app/src/main.rs", "fn main() { println!(\"{}\", env!(\"MSG\")); }\n");
+    let run = || {
+        let result = scratch.sr(&["run", "-p", "app"]);
+        assert_eq!(result.status.code(), Some(0));
+        result.stdout
+    };
+    assert_eq!(run(), b"hi\n");
+    let slot = super::entries(&scratch.0.join("store/incr-v1"))
+        .iter()
+        .flat_map(|dir| super::entries(dir))
+        .find(|dir| {
+            dir.is_dir()
+                && dir.to_string_lossy().ends_with("-build")
+                && super::entries(dir)
+                    .iter()
+                    .any(|path| path.file_name().unwrap().to_string_lossy().starts_with("util-"))
+        })
+        .unwrap();
+    let built = super::basics::tree(&slot);
+    scratch.write("util/src/lib.rs", "pub fn greet() -> &'static str { \"hello\" }\n");
+    assert_eq!(scratch.sr(&["check", "-p", "app"]).status.code(), Some(0));
+    assert_eq!(super::basics::tree(&slot), built);
+    assert_eq!(run(), b"hello\n");
+}
+
 /// Contract: a member library that a build script and a binary both link compiles
 /// once in a build, as Cargo compiles one unit of it. Its target compile is incremental, and its host unit takes the
 /// result of that compile. An edit of the member compiles it once, and the build script and the binary both read the

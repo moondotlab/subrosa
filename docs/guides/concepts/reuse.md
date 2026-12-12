@@ -7,6 +7,9 @@ An unchanged test binary can still need to run. Subrosa checks build results and
 A build action can reuse an output from the machine store when the compiler, settings, and recorded inputs match.
 A change to a feature, target, compiler backend, or library can invalidate the result even when the crate's source stays unchanged.
 
+A build script can depend on a workspace library. When `sr check` uses Clippy, it builds that library for the host.
+Clippy and rustc keep separate incremental files. A later `sr build` can still use the files from the previous rustc build.
+
 A build script can read more than it declares to Cargo. If the recorded value changes, Subrosa runs the script again.
 For example, a script that embeds the Git revision can rebuild after a commit that changes no Rust source.
 Use `sr why rebuild <crate>` in a trial or an imported project to see what changed.

@@ -5504,6 +5504,84 @@ fn a_trial_with_no_cargo_lock_keeps_its_first_solution() {
     assert_eq!(trial(), first);
 }
 
+/// A trial must reject two owners of a native library before any action starts.
+/// A proof for the old path manifest and a plan without a proof both missed this conflict.
+#[test]
+fn a_trial_checks_native_owners_after_a_path_edit() {
+    let scratch = scratch::Scratch::new("trial-links").unwrap();
+    let ws = scratch.join("ws");
+    let lock = "version = 4\n[[package]]\nname = 'app'\nversion = '1.0.0'\ndependencies = ['left', 'right']\n\
+                [[package]]\nname = 'left'\nversion = '1.0.0'\n[[package]]\nname = 'right'\nversion = '1.0.0'\n";
+    write_files(
+        &ws,
+        &[
+            ("Cargo.lock", lock),
+            (
+                "Cargo.toml",
+                "[package]\nname = 'app'\nversion = '1.0.0'\nedition = '2024'\n\
+              [dependencies]\nleft = { path = 'left' }\nright = { path = 'right' }\n",
+            ),
+            ("src/lib.rs", ""),
+        ],
+    );
+    let package = |name: &str, links: &str| {
+        let manifest = format!("[package]\nname = '{name}'\nversion = '1.0.0'\nedition = '2024'\n{links}");
+        write_files(
+            &ws.join(name),
+            &[
+                ("Cargo.toml", manifest.as_str()),
+                ("build.rs", "fn main() {}"),
+                ("src/lib.rs", ""),
+            ],
+        );
+    };
+    package("left", "links = 'native'\n");
+    let build = |store: &Path, root: &Path, plan: bool| {
+        let mut command = trial_command(
+            store,
+            root,
+            None,
+            &["build", "--offline", "--locked", "--format", "json"],
+        );
+        if plan {
+            command.arg("--plan");
+        }
+        let result = command.output().unwrap();
+        (result.status.code(), String::from_utf8(result.stdout).unwrap())
+    };
+    let valid = |links: &str| {
+        package("right", links);
+        let (code, stdout) = build(&scratch, &ws, true);
+        assert_eq!(code, Some(0), "{stdout}");
+        assert!(stdout.contains(r#""type":"action""#), "{stdout}");
+    };
+    valid("links = 'original'\n");
+    let saved = trial_dirs(&ws)[0].join(".manifests/subrosa.lock");
+    let original = fs::read(&saved).unwrap();
+    valid("links = 'other'\n");
+    valid("");
+    package("right", "links = 'native'\n");
+    let fresh = scratch.join("fresh");
+    copy(&ws, &fresh);
+    for (store, root) in [
+        (&*scratch, &ws),
+        (&scratch.join("empty"), &ws),
+        (&scratch.join("clean"), &fresh),
+    ] {
+        let (code, stdout) = build(store, root, false);
+        let rows: Vec<_> = stdout.lines().map(json::Json::parse).collect();
+        let events: Vec<_> = rows
+            .iter()
+            .map(|row| (row.get("type").text(), row.get("code").text()))
+            .collect();
+        assert_eq!((code, events), (Some(1), vec![("diagnostic", "SR6010")]), "{stdout}");
+        assert!(stdout.contains("both link `native`"), "{stdout}");
+    }
+    valid("links = 'repaired'\n");
+    assert_eq!(fs::read(saved).unwrap(), original);
+    assert_eq!(fs::read_to_string(ws.join("Cargo.lock")).unwrap(), lock);
+}
+
 /// Contract (overview §3.3, "Trial"; owner, 2026-12-02 and 2026-12-03): in a trial, `--locked` has the meaning of
 /// Cargo: `Cargo.lock` must exist and must not change. On a fresh checkout, the trial completes its own lock with each
 /// version of `Cargo.lock` and with the record of the build toolchain from the dist. A later change of a manifest alone

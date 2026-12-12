@@ -1,8 +1,8 @@
 //! The lock of a domain. [`Locked`] replays the lock when its inputs match the request. Otherwise, it
 //! resolves with the locked versions as preferences, writes the lock, and returns it.
 //!
-//! The inputs of a lock are text: each value in the canonical TOML that [`lock::write()`] keeps. So a replay
-//! compares text, and reads no index file.
+//! Replay compares the canonical lock inputs and checks the current path manifests. A local proof
+//! covers constraints that the lock omits. Replay reads no index file.
 
 mod tools;
 pub(crate) use tools::{ToolBindings, ToolSolution};
@@ -518,7 +518,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     .await?;
     // git can merge two locks cleanly into records that no resolve chose together. So only a lock whose bytes this
     // store checked replays, and a plan checks what it reads instead.
-    let current = match &read {
+    let (current, proof) = match &read {
         Some(Read::One(lock))
             if update.is_none()
                 && lock.build == inputs.build
@@ -526,9 +526,9 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
                 && tools.len() == lock.tools.len()
                 && tools.iter().zip(&lock.tools).all(|(decl, held)| decl.matches(held)) =>
         {
-            paths_current(cx, root, &outline.packages, lock).await?
+            path_inputs(cx, root, Some(&outline.packages), lock, policy).await?
         }
-        _ => false,
+        _ => (false, None),
     };
     let store = cx.store().map(|store| crate::store::Store::new(store.to_path_buf()));
     let planned = matches!(how, Settle::Plan | Settle::Minimum(_) | Settle::Nightly);
@@ -537,12 +537,12 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         let checked = store
             .as_ref()
             .zip(seen)
-            .is_some_and(|(store, seen)| store.checked(&proof_key(seen, policy)));
+            .is_some_and(|(store, seen)| store.checked(&proof_key(seen, proof)));
         if planned && !checked {
             let now = cx.lent::<Report>().map_or_else(instant, |report| report.now);
             forbidden = self::forbidden(&file, lock, &request, cx.names(), now).map_err(resource)?;
         }
-        if checked || (policy.is_none() && planned && forbidden.is_empty()) {
+        if checked || (proof.is_none() && planned && forbidden.is_empty()) {
             replays(cx, draft, &file);
             return Ok(std::mem::take(lock));
         }
@@ -685,7 +685,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     if current && let Some(Read::One(lock)) = &mut read {
         if same_records(lock, &new) {
             if let (Some(store), Some(seen)) = (&store, seen) {
-                store.check(&proof_key(seen, policy));
+                store.check(&proof_key(seen, proof));
             }
             metadata.end(runtime, solution).await;
             replays(cx, draft, &file);
@@ -1013,13 +1013,13 @@ impl Completion {
     }
 }
 
-/// A checked lock without policy keeps its existing key and performs no extra hashing.
-fn proof_key(lock: B3, policy: Option<B3>) -> B3 {
-    let Some(policy) = policy else { return lock };
+/// A lock that holds all the inputs of its proof needs no extra hash.
+fn proof_key(lock: B3, inputs: Option<B3>) -> B3 {
+    let Some(inputs) = inputs else { return lock };
     let mut key = Encoder::new(Domain::Fingerprint);
     key.str("supply-chain lock proof");
     key.digest(&lock);
-    key.digest(&policy);
+    key.digest(&inputs);
     key.finish()
 }
 
@@ -1052,6 +1052,7 @@ async fn write<'e>(
         .transpose()
         .map_err(|error| vec![unwritten(file, &error)])?
         .flatten();
+    let (_, proof) = path_inputs(cx, root, None, new, policy).await?;
     let note = store.cloned().zip(completed);
     let written = runtime.blocking(usize::MAX, move || {
         if let Some((store, (completion, indexes, warnings))) = note {
@@ -1065,7 +1066,7 @@ async fn write<'e>(
         round.wrote(&path, digest);
     }
     if let Some(store) = store {
-        store.check(&proof_key(digest, policy));
+        store.check(&proof_key(digest, proof));
     }
     metadata.beside(runtime, cx.renew::<Written>(&path)).await?;
 
@@ -3097,27 +3098,50 @@ fn reaches(lock: &Lock) -> Vec<(&str, &str)> {
     reached
 }
 
-/// Whether each path package of `lock` still has its locked version and requirements.
-async fn paths_current(cx: &mut Cx<'_>, root: &Root, members: &Paths, lock: &Lock) -> Result<bool, Failure> {
-    for package in lock
-        .packages
-        .iter()
-        .chain(lock.tools.iter().flat_map(|tool| &tool.packages))
-    {
+/// Check the locked versions and requirements on replay. On both write and replay, bind the proof
+/// to each path package that claims a native library. Only the solver sees the other packages' claims.
+async fn path_inputs(
+    cx: &mut Cx<'_>,
+    root: &Root,
+    members: Option<&Paths>,
+    lock: &Lock,
+    policy: Option<B3>,
+) -> Result<(bool, Option<B3>), Failure> {
+    let mut owners = Vec::new();
+    for package in lock.records().chain(lock.tools.iter().flat_map(|tool| &tool.packages)) {
+        if !package.identity.contains(" (path ") {
+            continue;
+        }
         let Some((_, _, Source::Path(dir))) = identity_of(&package.identity) else {
             continue;
         };
         let read = cx
             .get::<project::Dependency>(&(root.dir.clone(), PathBuf::from(&dir)))
             .await?;
-        let candidate = path_candidate(cx, root, members, &read, &dir).await?;
-        if candidate.version != package.version
-            || path_requires(&candidate.deps, &cx.names().read()) != package.requires
-        {
-            return Ok(false);
+        if let Some(members) = members {
+            let candidate = path_candidate(cx, root, members, &read, &dir).await?;
+            if candidate.version != package.version
+                || path_requires(&candidate.deps, &cx.names().read()) != package.requires
+            {
+                return Ok((false, None));
+            }
+        }
+        if let Some(links) = read.links {
+            owners.push((&package.identity, links));
         }
     }
-    Ok(true)
+    if owners.is_empty() {
+        return Ok((true, policy));
+    }
+    let names = cx.names().read();
+    let mut key = Encoder::new(Domain::Fingerprint);
+    key.str("path package links");
+    key.option(policy.as_ref(), Encoder::digest);
+    key.seq(&owners, |key, (identity, links)| {
+        key.str(identity);
+        key.str(names.text(*links));
+    });
+    Ok((true, Some(key.finish())))
 }
 
 /// The lock of `solution`: `inputs`, with the records of the solution and the bindings of each member. A prerelease
