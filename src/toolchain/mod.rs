@@ -322,20 +322,31 @@ pub(crate) async fn declared(
     let (Some(pin), Origin::Installed(name), Some(settings)) = (&selection.pin, &toolchain.origin, settings) else {
         return Ok(Vec::new());
     };
-    let host = toolchain.host.as_str();
-    let mut wanted: Vec<(&str, &str)> = (settings.std.iter())
+    extras(cx, pin, name, &toolchain.host, &settings.std, &settings.components).await
+}
+
+/// Resolve each target library and requested tool before installing any of them.
+async fn extras(
+    cx: &mut Cx<'_>,
+    pin: &lock::Toolchain,
+    name: &str,
+    host: &str,
+    std: &[String],
+    components: &[String],
+) -> Result<Vec<Component>, Failure> {
+    let mut wanted: Vec<(&str, &str)> = (std.iter())
         .map(|target| ("rust-std", target.as_str()))
         .collect();
-    for component in &settings.components {
+    for component in components {
         wanted.extend([(component.as_str(), host), (component.as_str(), "*")]);
     }
     let mut published = install::published(cx, pin, &wanted).await?.into_iter();
-    let mut found = Vec::with_capacity(settings.std.len() + settings.components.len());
-    for target in &settings.std {
+    let mut found = Vec::with_capacity(std.len() + components.len());
+    for target in std {
         let library = published.next().flatten();
         found.push(library.ok_or_else(|| vec![install::lacks(name, "rust-std", target)])?);
     }
-    for component in &settings.components {
+    for component in components {
         // Each component has two slots. Prefer its host archive and consume both.
         let host_archive = published.next().flatten();
         let untargeted = published.next().flatten();

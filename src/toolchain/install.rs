@@ -252,25 +252,31 @@ impl Query for Install {
         if super::has_local(cx, selection).await? || discover::rustup(cx, selection).await?.is_some() {
             return Ok(None);
         }
-        let name = discover::named(pin);
-        let Some(host) = host() else {
-            let message = format!("subrosa installs no toolchain on this host, and `subrosa.lock` records `{name}`");
-            return Err(vec![Diagnostic::error("SR2001", message)]);
-        };
-        let wanted = COMPONENTS.map(|component| (component, host.as_str()));
-        let published = published(cx, pin, &wanted).await?;
-        let [rustc, std, tools @ ..] = <[_; 5]>::try_from(published).unwrap_or_default();
-        let Some(rustc) = rustc else {
-            return Err(vec![lacks(&name, "rustc", &host)]);
-        };
-        let Some(std) = std else {
-            return Err(vec![lacks(&name, "rust-std", &host)]);
-        };
-        let mut set: Vec<Component> = [rustc, std].into_iter().chain(tools.into_iter().flatten()).collect();
-        set.sort_by_cached_key(Component::id);
+        let set = base(cx, pin).await?;
         let (_, _, dist) = installer(cx).await?;
         Ok(Some((dist, set)))
     }
+}
+
+/// The host compiler, standard library and available default tools for one distribution.
+pub(super) async fn base(cx: &mut Cx<'_>, pin: &lock::Toolchain) -> Result<Vec<Component>, Failure> {
+    let name = discover::named(pin);
+    let Some(host) = host() else {
+        let message = format!("subrosa installs no toolchain on this host, and `subrosa.lock` records `{name}`");
+        return Err(vec![Diagnostic::error("SR2001", message)]);
+    };
+    let wanted = COMPONENTS.map(|component| (component, host.as_str()));
+    let published = published(cx, pin, &wanted).await?;
+    let [rustc, std, tools @ ..] = <[_; 5]>::try_from(published).unwrap_or_default();
+    let Some(rustc) = rustc else {
+        return Err(vec![lacks(&name, "rustc", &host)]);
+    };
+    let Some(std) = std else {
+        return Err(vec![lacks(&name, "rust-std", &host)]);
+    };
+    let mut set: Vec<Component> = [rustc, std].into_iter().chain(tools.into_iter().flatten()).collect();
+    set.sort_by_cached_key(Component::id);
+    Ok(set)
 }
 
 /// The toolchain that subrosa installs for `selection`: the view of the components of [`Install`], with those
