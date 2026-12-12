@@ -201,9 +201,13 @@ struct Records {
 }
 
 impl Records {
-    /// The records of the project at `root`, with its toolchain when `toolchain` holds. Each lock replays through
-    /// `Replayed`, as a plan reads it.
-    async fn read(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<Self, Failure> {
+    // A Cargo trial keeps a separate fuzz workspace for explicit builds only.
+    fn domains(root: &Root, outline: &Outline) -> usize {
+        if root.trial.is_some() { 1 } else { outline.domains.len() }
+    }
+
+    /// Read the workspace declarations without opening a lock or a dependency tree.
+    async fn declared(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<Self, Failure> {
         let outline = cx.get::<Load>(root).await?;
         let toolchain = match toolchain {
             true => Some(project::toolchain(cx, root).await?),
@@ -219,36 +223,13 @@ impl Records {
         } else {
             (None, None)
         };
-        // A trial adds an independent cargo-fuzz workspace as a separate domain for explicit builds.
-        // The root Cargo workspace needs neither its packages nor its lock.
-        let domains = if root.trial.is_some() { 1 } else { outline.domains.len() };
+        let domains = Self::domains(root, &outline);
         let mut packages = Vec::with_capacity(outline.packages.len());
         for (dir, &domain) in outline.packages.iter().zip(&outline.package_domains) {
             if domain < domains {
                 let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
                 packages.push((domain, package));
             }
-        }
-        let (mut locks, mut requests) = (Vec::new(), Vec::new());
-        for domain in 0..domains {
-            locks.push(cx.get::<Replayed>(&(root.clone(), domain)).await?);
-            requests.push(cx.get::<Request>(&(root.clone(), domain)).await?);
-        }
-        let mut dirs: Vec<String> = (locks.iter().flat_map(|lock| &lock.packages))
-            .filter_map(|record| match identity_of(&record.identity)?.2 {
-                Source::Path(dir) => Some(dir),
-                _ => None,
-            })
-            .collect();
-        dirs.sort();
-        dirs.dedup();
-        let mut paths = Vec::with_capacity(dirs.len());
-        for dir in dirs {
-            let key = (
-                root.dir.clone(),
-                PathBuf::from(project::inside(cx, &root.dir, &dir).await?),
-            );
-            paths.push((dir, cx.get::<Dependency>(&key).await?));
         }
         Ok(Self {
             outline,
@@ -257,10 +238,37 @@ impl Records {
             form,
             metadata,
             packages,
-            locks,
-            requests,
-            paths,
+            locks: Vec::new(),
+            requests: Vec::new(),
+            paths: Vec::new(),
         })
+    }
+
+    /// The records of the project at `root`, with its toolchain when `toolchain` holds. Each lock replays through
+    /// `Replayed`, as a plan reads it.
+    async fn read(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<Self, Failure> {
+        let mut records = Self::declared(cx, root, toolchain).await?;
+        for domain in 0..Self::domains(root, &records.outline) {
+            records.locks.push(cx.get::<Replayed>(&(root.clone(), domain)).await?);
+            records.requests.push(cx.get::<Request>(&(root.clone(), domain)).await?);
+        }
+        let mut dirs: Vec<String> = (records.locks.iter().flat_map(|lock| &lock.packages))
+            .filter_map(|record| match identity_of(&record.identity)?.2 {
+                Source::Path(dir) => Some(dir),
+                _ => None,
+            })
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        records.paths = Vec::with_capacity(dirs.len());
+        for dir in dirs {
+            let key = (
+                root.dir.clone(),
+                PathBuf::from(project::inside(cx, &root.dir, &dir).await?),
+            );
+            records.paths.push((dir, cx.get::<Dependency>(&key).await?));
+        }
+        Ok(records)
     }
 
     /// Replaces the native locks when Cargo needs to resolve the graph and returns whether it did so.

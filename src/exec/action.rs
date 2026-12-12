@@ -1420,15 +1420,25 @@ impl Exec<'_> {
     /// Publishes a complete view under a new report directory. Concurrent scripts keep their original view.
     pub(super) async fn complete_metadata(&mut self, cx: &mut Cx<'_>, miss: &mut Miss) -> Result<(), Failed> {
         let facts = cx.get::<view::CargoMetadata>(&self.project).await?;
-        let reports = miss.operation.report("metadata");
+        miss.metadata = Some(Box::new(self.private_view(cx, &miss.operation, facts).await?));
+        Ok(())
+    }
+
+    /// Link immutable facts in a separate directory. Running actions keep their original view.
+    async fn private_view(
+        &mut self,
+        cx: &mut Cx<'_>,
+        operation: &Operation,
+        facts: crate::engine::Value<String>,
+    ) -> Result<ScriptView, Failed> {
+        let reports = operation.report("metadata");
         let directory = reports.clone();
         cx.runtime()
             .blocking(0, move || std::fs::create_dir(&directory).at(&directory))
             .await
             .map_err(|error| vec![store_error(&error)])?;
         let served = self.place_facts(cx, facts, &reports).await?;
-        miss.metadata = Some(Box::new(ScriptView { reports, served }));
-        Ok(())
+        Ok(ScriptView { reports, served })
     }
 
     fn served<'a>(&'a self, miss: &'a Miss) -> Option<&'a PathBuf> {
