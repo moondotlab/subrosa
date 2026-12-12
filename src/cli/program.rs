@@ -60,3 +60,21 @@ pub(super) fn run(command: Command) -> io::Result<ExitCode> {
     let code = ExitCode::from(u8::try_from(code).map_err(io::Error::other)?);
     Ok(code)
 }
+
+/// Stay alive with the installation lock until the tool exits. Inherit the terminal and the editor pipes.
+pub(super) fn tool(command: Command) -> io::Result<ExitCode> {
+    #[cfg(windows)]
+    return Err(crate::sys::process::replace(command));
+    #[cfg(unix)]
+    {
+        let mut command = command;
+        let status = command.status()?;
+        if let Some(signal) = status.signal() {
+            return Ok(crate::sys::process::end_by(signal));
+        }
+        let code = status
+            .code()
+            .ok_or_else(|| io::Error::other("missing tool exit status"))?;
+        Ok(ExitCode::from(u8::try_from(code).map_err(io::Error::other)?))
+    }
+}

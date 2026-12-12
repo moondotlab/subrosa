@@ -35,6 +35,7 @@ mod store;
 pub(crate) mod surface;
 pub mod term;
 mod timings;
+mod toolchain;
 mod width_table;
 
 use std::{
@@ -78,7 +79,14 @@ pub(crate) struct Output {
     /// The summary line of an operation, or the message of its last error: the last program status report.
     pub(crate) summary: String,
     /// The program of `sr run`, which runs in place of subrosa once its output is written.
-    pub(crate) program: Option<process::Command>,
+    pub(crate) program: Option<Program>,
+}
+
+/// A child process and the optional lock that keeps its Rust installation in the store.
+#[derive(Debug)]
+pub struct Program {
+    command: process::Command,
+    guard: Option<crate::sys::fs::Lock>,
 }
 
 /// How `sr` ends: with an exit code, or with a program in its place: that of `sr run`, or an extension.
@@ -87,7 +95,7 @@ pub enum Exit {
     /// The exit code of subrosa.
     Code(ExitCode),
     /// The program, which runs once the runtime of subrosa ends.
-    Run(Box<process::Command>),
+    Run(Box<Program>),
     /// An interrupt stopped the command, so subrosa ends as its signal ends a process.
     Interrupted,
 }
@@ -173,7 +181,7 @@ async fn extension(runtime: &rt::Context, program: PathBuf, args: &[OsString]) -
     match std::env::current_exe() {
         Ok(sr) => {
             command.env("SUBROSA", sr);
-            Exit::Run(Box::new(command))
+            Exit::Run(Box::new(Program { command, guard: None }))
         }
         Err(failed) => {
             let message = format!(
@@ -191,12 +199,17 @@ pub fn end(args: &[OsString], exit: Exit) -> ExitCode {
         Exit::Code(code) => code,
         Exit::Interrupted => crate::sys::rt::end_interrupted(),
         Exit::Run(program) => {
-            let path = Path::new(program.get_program()).display().to_string();
+            let Program { command, guard } = *program;
+            let path = Path::new(command.get_program()).display().to_string();
             // An extension owns each word after its name, so subrosa reads none of them.
             let own = args::extension(&SURFACE, args).map_or(args, |_| &[]);
             let failed = match format(own) {
-                Format::Human => crate::sys::process::replace(*program),
-                Format::Json => match program::run(*program) {
+                Format::Human if guard.is_some() => match program::tool(command) {
+                    Ok(code) => return code,
+                    Err(error) => error,
+                },
+                Format::Human => crate::sys::process::replace(command),
+                Format::Json => match program::run(command) {
                     Ok(code) => return code,
                     // A consumer that closed stdout ended the stream.
                     Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return ExitCode::SUCCESS,
@@ -424,7 +437,7 @@ async fn dispatch(
     format: Format,
     environment: Environment,
     stdout: &mut impl Write,
-    output: (&mut String, &mut Option<process::Command>),
+    output: (&mut String, &mut Option<Program>),
 ) -> Result<(), Failed> {
     let text = respond(runtime, surface, parsed, format, environment, stdout, output).await?;
     emit(stdout, text.as_bytes());
@@ -440,7 +453,7 @@ async fn respond(
     format: Format,
     environment: Environment,
     stdout: &mut impl Write,
-    (stderr, program): (&mut String, &mut Option<process::Command>),
+    (stderr, program): (&mut String, &mut Option<Program>),
 ) -> Result<String, Failed> {
     let style = Style {
         color: environment.stdout_color,
@@ -550,7 +563,8 @@ async fn respond(
         ["fuzz"] => boxed!(plan::fuzz, parsed),
         ["tool", "install"] => boxed!(plan::install_tools, parsed),
         ["run"] | ["tool", "run"] => Box::pin(async move {
-            *program = Some(plan::run(runtime, parsed, format, environment, (stdout, stderr)).await?);
+            let command = plan::run(runtime, parsed, format, environment, (stdout, stderr)).await?;
+            *program = Some(Program { command, guard: None });
             Ok(())
         }),
         ["editor", "project"] => boxed!(editor::project, parsed),
@@ -572,6 +586,13 @@ async fn respond(
         ["publish"] => boxed!(publish::publish, parsed),
         ["yank"] => boxed!(publish::yank, parsed),
         ["clean"] => boxed!(store::clean, parsed),
+        ["toolchain", action @ ("install" | "pin" | "update")] => boxed!(toolchain::change, parsed, action),
+        ["toolchain", "run"] => Box::pin(async move {
+            *program = Some(toolchain::run(runtime, parsed, format, environment, (stdout, stderr)).await?);
+            Ok(())
+        }),
+        ["toolchain", action @ ("keep" | "remove")] => boxed!(toolchain::cleanup, parsed, action),
+        ["toolchain", "list"] => boxed!(toolchain::list, parsed),
         ["store", "gc"] => boxed!(store::gc, parsed),
         ["store", "stats"] => boxed!(store::stats, parsed),
         ["store", "publish"] => boxed!(store::publish, parsed),
@@ -623,6 +644,7 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
             | "cargo" | "tool",
         ]
         | ["self" | "skill" | "store" | "debug", ..]
+        | ["toolchain", "list" | "install" | "run" | "keep" | "remove"]
         | ["query", "config" | "timings"]
         | ["why", "rebuild"]
         | ["ci", "verify"]

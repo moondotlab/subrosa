@@ -40,6 +40,78 @@ The command registers the skill in the project's agent instructions. [Use the mi
 To install in another directory, set `SUBROSA_INSTALL`. If `sr` is already installed, the installer updates it and
 keeps the old executable as `sr-previous`.
 
+## Inspect Rust installations
+
+Run `sr toolchain list --offline` from any directory. The command installs nothing.
+Run it inside a project to see which compiler the project selects and why.
+
+Subrosa reads a *borrowed* installation from rustup or a machine setting.
+Its owner controls the files. Subrosa stores a *managed* installation in the shared store.
+The host runs the compiler. Each target has an installed Rust standard library.
+
+This excerpt shows a borrowed installation on an Apple Silicon Mac.
+Subrosa cannot track every use of an external tool.
+
+```text
+  host       aarch64-apple-darwin
+  components cargo clippy llvm-tools rust-analyzer rust-docs rust-src rustc rustfmt
+  last use   unknown · 0 B reclaimable
+```
+
+For scripts, run `sr toolchain list --format json`. Read one `rust-installation` record per line.
+Check `origin`, `selected`, `workspaces` and `retained` before removal. A null `last_use` means unknown.
+The `reclaimable` field counts bytes that this installation alone can release.
+Stop on a nonzero exit status. Read the diagnostic before you change the project.
+
+## Use the project compiler
+
+Subrosa can install Rust without rustup. The first installation needs access to the Rust distribution or a local mirror.
+In a native project, run `sr lock` first if the project has no lock.
+
+1. Run `sr toolchain install` in the project. The command uses the compiler and components of the project.
+2. Run `sr toolchain run rustc -- -vV`. Compare the release and commit with `subrosa.lock`.
+3. Run other tools through the same command. Put their arguments after `--`.
+
+```sh
+sr toolchain run cargo -- --version
+sr toolchain run rustfmt -- --version
+sr toolchain run cargo-clippy -- --version
+sr toolchain run rust-analyzer -- --version
+```
+
+For an editor, set the server command to `sr toolchain run rust-analyzer` and the working directory to the project root.
+The child process gets the selected compiler on its search path. Your shell keeps its settings.
+
+If a borrowed release lacks the formatter, run `sr toolchain install --component rustfmt`.
+Run `sr toolchain run rustfmt -- src/lib.rs` to use the managed copy.
+For a target library, run `sr toolchain install --target wasm32-unknown-unknown`.
+Include the target in the project's `[toolchain]` settings if every checkout needs it.
+
+## Change Rust without updating packages
+
+1. Run `sr toolchain update --plan` in the native project. Check the old and new releases.
+2. Run `sr toolchain update` to update stable or beta. The command preserves the locked package records.
+3. To change an exact release or dated nightly, run `sr toolchain pin 1.99.1` or `sr toolchain pin nightly-2026-10-15`.
+4. Review `subrosa.toml` and `subrosa.lock` together. Restore both files to return to the previous selection.
+
+If the distribution lacks a required component, the project keeps the previous compiler.
+Choose another release that supplies the component. A script can compare `previous` and `release` in the `rust-change` record.
+
+## Keep or remove Rust installations
+
+1. Copy the managed installation ID from `sr toolchain list`. Replace `ID` below with that value.
+2. Run `sr toolchain keep ID` to protect an installation for offline use. Run `sr toolchain keep ID --release` to end protection.
+3. Run `sr toolchain remove ID --plan` for one installation or `sr toolchain remove --unused --plan` for unused installations.
+4. Check the workspace paths and the bytes that removal can free. Remove `--plan` to apply the change.
+
+To remove one optional component, run `sr toolchain remove ID --component rust-src`.
+For one target library, run `sr toolchain remove ID --target wasm32-unknown-unknown`.
+Subrosa keeps the host compiler and its standard library for both commands.
+
+The `rust-removal` record gives each decision in `items`. The total in `bytes` counts shared files once.
+Active operations can prevent removal. Check the plan again after they finish.
+To install a removed release again, run `sr toolchain install` in the project that locks it.
+
 ## Install one version
 
 Give the version to the installer. Add the revision as a second argument to require that exact build.

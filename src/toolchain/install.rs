@@ -921,5 +921,94 @@ fn note(rates: &Path, key: &str, rate: f64) {
     }
 }
 
+/// Resolve the next compiler without touching the workspace lock. Only an explicit update requests this query.
+pub(crate) struct Release;
+impl Query for Release {
+    const NAME: &'static str = "RustRelease";
+    type Key = String;
+    type Value = lock::Toolchain;
+
+    async fn compute(cx: &mut Cx<'_>, channel: &String) -> Result<Self::Value, Failure> {
+        let Some(dist) = crate::resolve::dist(cx).await? else {
+            return Err(vec![Diagnostic::error("SR6006", "set `dist` to a Rust distribution")]);
+        };
+        let record = crate::resolve::published_toolchain(cx, channel, &dist).await?;
+        let invalid = || {
+            vec![Diagnostic::error(
+                "SR2004",
+                format!("the distribution does not supply `{channel}`"),
+            )]
+        };
+        let pin = record.ok_or_else(invalid)?;
+        let matches = match channel.as_str() {
+            "stable" => pin.release.pre.is_empty(),
+            "beta" => pin.release.pre.as_str().starts_with("beta"),
+            _ if channel.starts_with("nightly-") => discover::named(&pin) == *channel,
+            _ => {
+                pin.release.pre.is_empty()
+                    && (*channel == pin.release.to_string()
+                        || *channel == format!("{}.{}", pin.release.major, pin.release.minor))
+            }
+        };
+        if !matches {
+            return Err(invalid());
+        }
+        Ok(pin)
+    }
+}
+
+/// Preflight the entire component set before the installer publishes a view.
+pub(crate) struct Requested;
+impl Query for Requested {
+    const NAME: &'static str = "RequestedRustComponents";
+    type Key = Selection;
+    type Value = Vec<Component>;
+
+    async fn compute(cx: &mut Cx<'_>, selection: &Selection) -> Result<Self::Value, Failure> {
+        let Some(pin) = &selection.pin else {
+            return Err(vec![Diagnostic::error(
+                "SR2001",
+                "the project has no Rust distribution record",
+            )]);
+        };
+        let mut set = base(cx, pin).await?;
+        let host = host().ok_or_else(|| vec![Diagnostic::error("SR2001", "no distribution for this host")])?;
+        set.extend(
+            super::extras(
+                cx,
+                pin,
+                &discover::named(pin),
+                &host,
+                &selection.std,
+                &selection.components,
+            )
+            .await?,
+        );
+        set.sort_by_cached_key(Component::id);
+        set.dedup();
+        Ok(set)
+    }
+}
+
+/// Read only the records named by a validated installation. A missing record cannot authorize deletion.
+pub(super) fn files_of(store: &Store, ids: &[String]) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for id in ids {
+        if id.is_empty() || id.contains(['/', '\\', ':']) || id.starts_with('.') || id.ends_with(".lock") {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let record = store
+            .component(id)
+            .as_deref()
+            .and_then(read)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        files.push(store.toolchains("components").join(id));
+        files.extend(blobs(store, &record).map(|(path, ..)| path));
+    }
+    files.sort_unstable();
+    files.dedup();
+    Ok(files)
+}
+
 #[cfg(test)]
 mod tests;

@@ -1710,3 +1710,122 @@ fn record(fill: impl FnOnce(&mut Writer)) -> String {
     out.push('\n');
     out
 }
+
+/// One directory from the offline Rust inventory.
+pub(super) fn installation(
+    item: &crate::toolchain::inventory::Installation,
+    origin: &str,
+    last: Option<&str>,
+) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("rust-installation");
+        w.key("path");
+        w.display(item.path.display());
+
+        for (name, text) in [
+            ("origin", origin),
+            ("channel", &item.channel),
+            ("release", &item.release),
+            ("host", &item.host),
+        ] {
+            w.key(name);
+            w.string(text);
+        }
+        w.key("id");
+        if item.manifest.is_some() {
+            w.display(item.path.file_name().unwrap_or_default().display());
+        } else {
+            w.null();
+        }
+        w.key("retained");
+        w.bool(item.retained);
+        w.key("components");
+        w.strings(&item.components);
+        w.key("targets");
+        w.strings(&item.targets);
+        w.key("workspaces");
+        w.array_start();
+        for path in &item.workspaces {
+            w.display(path.display());
+        }
+        w.array_end();
+        for (name, value) in [("selected", item.selected.as_deref()), ("last_use", last)] {
+            w.key(name);
+            match value {
+                Some(text) => w.string(text),
+                None => w.null(),
+            }
+        }
+        w.key("reclaimable");
+        w.u64(item.reclaimable);
+    })
+}
+
+/// The selected distribution before and after a Rust command.
+pub(super) fn rust_change(item: &crate::ops::toolchain::Change, plan: bool) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("rust-change");
+        w.key("plan");
+        w.bool(plan);
+        w.key("previous");
+        match &item.previous {
+            Some(release) => w.string(release),
+            None => w.null(),
+        }
+        w.key("channel");
+        w.string(&item.channel);
+        w.key("release");
+        w.string(&item.release);
+        w.key("path");
+        w.display(item.path.display());
+    })
+}
+
+/// One cleanup decision, with all owners and the total across the selected installations.
+pub(super) fn rust_removal(result: &crate::ops::toolchain::Removal, plan: bool) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("rust-removal");
+        w.key("plan");
+        w.bool(plan);
+        w.key("items");
+        w.array_start();
+        for item in &result.items {
+            w.object_start();
+            w.key("path");
+            w.display(item.path.display());
+            w.key("remove");
+            w.bool(item.reason.is_none());
+            w.key("reason");
+            if let Some(reason) = item.reason {
+                w.string(reason);
+            } else {
+                w.null();
+            }
+            w.key("workspaces");
+            w.array_start();
+            for path in &item.workspaces {
+                w.display(path.display());
+            }
+            w.array_end();
+            w.object_end();
+        }
+        w.array_end();
+        w.key("components");
+        w.strings(&result.components);
+        w.key("targets");
+        w.strings(&result.targets);
+        w.key("replacement");
+        if let Some(path) = &result.replacement {
+            w.display(path.display());
+        } else {
+            w.null();
+        }
+        w.key("bytes");
+        w.u64(result.bytes);
+        w.key("shared");
+        w.u64(result.shared as u64);
+    })
+}

@@ -58,6 +58,7 @@ Setup
   skill           Manage the bundled migration skill
   completions     Print a shell completion script
   clean           Remove the build state of this workspace
+  toolchain       Manage Rust installations
   store           Manage the store of this machine
 
 Options
@@ -1743,6 +1744,236 @@ and `target/` of Cargo stays. It keeps each output that the store shares.
 Usage: sr clean [options]
 
 Options
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr toolchain`
+
+```text
+sr toolchain — Manage Rust installations
+
+Usage: sr toolchain <command> [options]
+
+Commands
+  list     Show Rust installations and their workspaces offline
+  keep     Keep a managed installation for offline use
+  remove   Remove a managed installation, component or target
+  install  Install a Rust distribution in the machine store
+  pin      Select a Rust channel for this project
+  update   Update the project compiler within stable or beta
+  run      Run a tool from the project compiler installation
+
+Options
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Run `sr toolchain <command> --help` for details.
+```
+
+## `sr toolchain list`
+
+```text
+sr toolchain list — Show Rust installations and their workspaces offline
+
+Show the host, installed targets, components, last use and reclaimable bytes.
+Inside a workspace, show which installation it selects.
+
+Usage: sr toolchain list [options]
+
+Options
+      --offline          Use no network, and name what the store lacks
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr toolchain keep`
+
+```text
+sr toolchain keep — Keep a managed installation for offline use
+
+Store collection keeps its distribution manifest, components and files.
+
+Usage: sr toolchain keep [options] <id>
+
+Arguments
+  <id>  The managed installation ID from `sr toolchain list`
+
+Options
+      --release          Let the store collect this installation again
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr toolchain remove`
+
+```text
+sr toolchain remove — Remove a managed installation, component or target
+
+Give one installation ID or use `--unused`. Borrowed installations stay with
+their owners.
+
+Usage: sr toolchain remove [options] [id]
+
+Arguments
+  <id>  The managed installation ID from `sr toolchain list`
+
+Options
+      --unused            Remove installations without a known workspace or an
+                          offline retention request
+      --plan              Preview removal and show the bytes that it can free
+      --component <name>  Remove this optional component
+      --target <triple>   Remove this target library
+  -h, --help              Show help
+  -V, --version           Show version
+      --format <format>   human or json
+      --color <when>      auto, always, or never
+      --set <key=value>   Override a configuration key for this run
+      --offline           Use no network, and name what the store lacks
+  -j, --jobs <n>          Run at most this many actions and tool threads at once
+                          (the machine key `jobs`)
+      --trace <file>      Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr toolchain install`
+
+```text
+sr toolchain install — Install a Rust distribution in the machine store
+
+Omit the channel to install the compiler and components of the current project.
+
+Usage: sr toolchain install [options] [channel]
+
+Arguments
+  <channel>  A release, stable, beta or nightly-YYYY-MM-DD
+
+Options
+      --plan              Show the release and check availability without
+                          installing or changing the selection
+      --component <name>  Include this Rust component
+      --target <triple>   Include the Rust standard library for this target
+      --offline           Use no network, and name what the store lacks
+  -h, --help              Show help
+  -V, --version           Show version
+      --format <format>   human or json
+      --color <when>      auto, always, or never
+      --set <key=value>   Override a configuration key for this run
+      --offline           Use no network, and name what the store lacks
+  -j, --jobs <n>          Run at most this many actions and tool threads at once
+                          (the machine key `jobs`)
+      --trace <file>      Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr toolchain pin`
+
+```text
+sr toolchain pin — Select a Rust channel for this project
+
+Install the compiler before changing subrosa.toml and subrosa.lock.
+
+Usage: sr toolchain pin [options] <channel>
+
+Arguments
+  <channel>  A release, stable, beta or nightly-YYYY-MM-DD
+
+Options
+      --plan             Show the release and check availability without
+                         installing or changing the selection
+      --offline          Use no network, and name what the store lacks
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr toolchain update`
+
+```text
+sr toolchain update — Update the project compiler within stable or beta
+
+Keep all locked package versions. Use `pin` to change an exact release or dated
+nightly.
+
+Usage: sr toolchain update [options]
+
+Options
+      --plan             Show the release and check availability without
+                         installing or changing the selection
+      --offline          Use no network, and name what the store lacks
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr toolchain run`
+
+```text
+sr toolchain run — Run a tool from the project compiler installation
+
+Pass the tool's arguments after `--`. The shell keeps its current settings.
+
+Usage: sr toolchain run [options] <tool> [-- <args>...]
+
+Arguments
+  <tool>  The program to run: cargo, rustc, rustfmt, clippy-driver,
+          cargo-clippy, rust-analyzer
+  <args>  Arguments after `--`
+
+Options
+      --offline          Use no network, and name what the store lacks
   -h, --help             Show help
   -V, --version          Show version
       --format <format>  human or json

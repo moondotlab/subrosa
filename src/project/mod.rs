@@ -1558,6 +1558,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<Selected>(),
     Kind::of::<crate::resolve::Stable>(),
     Kind::of::<toolchain::Find>(),
+    Kind::of::<toolchain::inventory::Borrowed>(),
     Kind::of::<toolchain::Target>(),
     Kind::of::<toolchain::ArtifactName>(),
     Kind::of::<toolchain::Sysroot>(),

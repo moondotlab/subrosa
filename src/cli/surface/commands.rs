@@ -266,6 +266,40 @@ pub(in crate::cli) const LOCKED: Opt = Opt {
     summary: "Fail when a lock needs a change",
 };
 
+const RUST_PLAN: Opt = Opt {
+    summary: "Show the release and check availability without installing or changing the selection",
+    ..CI[1]
+};
+const CHANNEL: Arg = Arg {
+    name: "channel",
+    summary: "A release, stable, beta or nightly-YYYY-MM-DD",
+    required: true,
+    values: &[],
+    rest: false,
+    many: false,
+};
+const INSTALLATION: Arg = Arg {
+    name: "id",
+    summary: "The managed installation ID from `sr toolchain list`",
+    ..CHANNEL
+};
+const COMPONENT: Opt = Opt {
+    long: "component",
+    short: None,
+    value: Some("name"),
+    values: &[],
+    repeatable: true,
+    summary: "Include this Rust component",
+};
+const RUST_TARGET: Opt = Opt {
+    long: "target",
+    short: None,
+    value: Some("triple"),
+    values: &[],
+    repeatable: true,
+    summary: "Include the Rust standard library for this target",
+};
+
 /// The options of `sr ci`.
 const CI: [Opt; 9] = [
     LOCKED,
@@ -2060,6 +2094,139 @@ pub(super) const COMMANDS: &[Command] = &[
         options: &[],
         args: &[],
         subcommands: &[],
+    },
+    Command {
+        name: "toolchain",
+        summary: "Manage Rust installations",
+        detail: "",
+        group: Group::Setup,
+        hidden: false,
+        options: &[],
+        args: &[],
+        subcommands: &[
+            Command {
+                name: "list",
+                summary: "Show Rust installations and their workspaces offline",
+                detail: "Show the host, installed targets, components, last use and reclaimable bytes. Inside a workspace, show which installation it selects.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[OFFLINE],
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "keep",
+                summary: "Keep a managed installation for offline use",
+                detail: "Store collection keeps its distribution manifest, components and files.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[Opt {
+                    long: "release",
+                    summary: "Let the store collect this installation again",
+                    ..OFFLINE
+                }],
+                args: &[INSTALLATION],
+                subcommands: &[],
+            },
+            Command {
+                name: "remove",
+                summary: "Remove a managed installation, component or target",
+                detail: "Give one installation ID or use `--unused`. Borrowed installations stay with their owners.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[
+                    Opt {
+                        long: "unused",
+                        summary: "Remove installations without a known workspace or an offline retention request",
+                        ..OFFLINE
+                    },
+                    Opt {
+                        summary: "Preview removal and show the bytes that it can free",
+                        ..RUST_PLAN
+                    },
+                    Opt {
+                        summary: "Remove this optional component",
+                        ..COMPONENT
+                    },
+                    Opt {
+                        summary: "Remove this target library",
+                        ..RUST_TARGET
+                    },
+                ],
+                args: &[Arg {
+                    required: false,
+                    ..INSTALLATION
+                }],
+                subcommands: &[],
+            },
+            Command {
+                name: "install",
+                summary: "Install a Rust distribution in the machine store",
+                detail: "Omit the channel to install the compiler and components of the current project.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[RUST_PLAN, COMPONENT, RUST_TARGET, OFFLINE],
+                args: &[Arg {
+                    required: false,
+                    ..CHANNEL
+                }],
+                subcommands: &[],
+            },
+            Command {
+                name: "pin",
+                summary: "Select a Rust channel for this project",
+                detail: "Install the compiler before changing subrosa.toml and subrosa.lock.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[RUST_PLAN, OFFLINE],
+                args: &[CHANNEL],
+                subcommands: &[],
+            },
+            Command {
+                name: "update",
+                summary: "Update the project compiler within stable or beta",
+                detail: "Keep all locked package versions. Use `pin` to change an exact release or dated nightly.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[RUST_PLAN, OFFLINE],
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "run",
+                summary: "Run a tool from the project compiler installation",
+                detail: "Pass the tool's arguments after `--`. The shell keeps its current settings.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[OFFLINE],
+                args: &[
+                    Arg {
+                        name: "tool",
+                        summary: "The program to run",
+                        required: true,
+                        values: &[
+                            "cargo",
+                            "rustc",
+                            "rustfmt",
+                            "clippy-driver",
+                            "cargo-clippy",
+                            "rust-analyzer",
+                        ],
+                        rest: false,
+                        many: false,
+                    },
+                    Arg {
+                        name: "args",
+                        summary: "Arguments after `--`",
+                        required: false,
+                        values: &[],
+                        rest: true,
+                        many: false,
+                    },
+                ],
+                subcommands: &[],
+            },
+        ],
     },
     Command {
         name: "store",

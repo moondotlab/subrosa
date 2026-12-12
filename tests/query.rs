@@ -1446,6 +1446,30 @@ fn sr_uses_the_sysroot_that_rustup_installed_for_the_locked_release() {
     let found = sr(&["--format", "json", "--offline", "query", "toolchain"]);
     assert!(found.starts_with(&head("local", "1.99.1", Some(&sysroot))), "{found}");
     assert_eq!(origin::taken(&log), Vec::<String>::new());
+    let selected = sr(&["--offline", "toolchain", "run", "rustc", "--", "-vV"]);
+    assert_eq!(selected.lines().next(), Some("rustc 1.99.1 (58cf8f9c3 2026-10-15)"));
+    let inventory = sr(&["--offline", "--format", "json", "toolchain", "list"]);
+    assert!(
+        inventory.contains(&format!(
+            r#""origin":"borrowed","channel":"1.99.1","release":"1.99.1","host":"{host}""#
+        )),
+        "{inventory}"
+    );
+    assert!(inventory.contains(&format!(r#""targets":["{host}"]"#)), "{inventory}");
+    assert!(
+        inventory.contains(r#""selected":"rustup matches the lock","last_use":null,"reclaimable":0"#),
+        "{inventory}"
+    );
+    let root = project.canonicalize().unwrap();
+    assert!(
+        inventory.contains(&format!(r#""workspaces":["{}"]"#, root.display())),
+        "{inventory}"
+    );
+    let external = format!("toolchains.1.99.1={}", sysroot.display());
+    let configured = sr(&["--offline", "--set", &external, "toolchain", "list"]);
+    assert!(configured.contains("selected   machine configuration"), "{configured}");
+    assert!(sr(&["toolchain", "remove", "--unused"]).contains("borrowed installation"));
+    assert_eq!(held(), before);
     // The minimal profile of rustup, as `rustup toolchain install --profile minimal` and the `rust` images of Docker
     // install it, lists no `rustfmt` and no `clippy`, also where the manifest of rustup offers both. The sysroot serves
     // with no download, and `sr fmt` stops with SR2005, whose help adds `rustfmt` through rustup.
@@ -1478,6 +1502,7 @@ fn sr_uses_the_sysroot_that_rustup_installed_for_the_locked_release() {
     let message = format!("error[SR2005]: the toolchain `{}` has no `rustfmt`", sysroot.display());
     let help = format!("run `rustup component add rustfmt --toolchain 1.99.1-{host}`");
     assert!(stderr.contains(&message) && stderr.contains(&help), "{stderr}");
+    assert!(stderr.contains("sr toolchain run rustfmt"), "{stderr}");
     assert_eq!(origin::taken(&log), Vec::<String>::new());
     fs::remove_dir_all(project.join("src")).unwrap();
     fs::write(
@@ -1920,4 +1945,165 @@ fn an_extension_runs_in_place_of_sr() {
         (bad.status.code(), text(bad.stdout), text(bad.stderr)),
         (Some(1), String::new(), failed)
     );
+}
+
+/// A project can recover a locked compiler without rustup. A missing component must leave both project files intact.
+/// Running a tool must use the locked view even when a different compiler is on PATH.
+#[cfg(unix)]
+#[test]
+fn rust_installations_keep_the_project_lock_on_failure() {
+    let scratch = Scratch::new("rust-selection");
+    let dist = scratch.0.join("dist");
+    let dated = dist.join("2026-10-15");
+    let root = scratch.0.join("project");
+    let store = scratch.0.join("store");
+    fs::create_dir_all(&dated).unwrap();
+    fs::create_dir_all(&root).unwrap();
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/toolchain");
+    for name in ["rustc", "rust-std-a", "rust-src"] {
+        let file = format!("{name}.tar.gz");
+        fs::copy(files.join(&file), dated.join(file)).unwrap();
+    }
+    let write = |channel: &str, text: &str| {
+        let name = if let Some(date) = channel.strip_prefix("nightly-") {
+            fs::create_dir_all(dist.join(date)).unwrap();
+            format!("{date}/channel-rust-nightly.toml")
+        } else {
+            format!("channel-rust-{channel}.toml")
+        };
+        fs::write(dist.join(&name), text).unwrap();
+        let hash = subrosa::digest::Sha256::of(text.as_bytes()).hex();
+        fs::write(
+            dist.join(format!("{name}.sha256")),
+            format!("{}  {name}\n", hash.digits(64)),
+        )
+        .unwrap();
+    };
+    let original = manifest(false);
+    write("stable", &original);
+    write("1.99.1", &original);
+    let run = |dir: &Path, args: &[&str], status| {
+        let out = crate::support::sr(dir)
+            .env("SUBROSA_STORE", &store)
+            .env("SUBROSA_DIST", &dist)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(status), "{args:?}: {out:?}");
+        String::from_utf8(if status == 0 { out.stdout } else { out.stderr }).unwrap()
+    };
+    let manifest_path = root.join("subrosa.toml");
+    let lock = root.join("subrosa.lock");
+    let before = "[package]\nname = \"project\"\n\n[toolchain]\nchannel = \"stable\"\ncomponents = [\"rust-src\"]\n";
+    fs::write(&manifest_path, before).unwrap();
+    run(&root, &["lock"], 0);
+    let saved = fs::read(&lock).unwrap();
+    assert_eq!(
+        run(&root, &["--format", "json", "toolchain", "list", "--offline"], 0),
+        ""
+    );
+    assert!(!store.join("toolchains-v1/sysroots").exists());
+    run(&root, &["toolchain", "install", "--offline"], 0);
+    let names = run(&scratch.0, &["--format", "json", "toolchain", "list"], 0);
+    assert!(
+        names.contains(r#""origin":"managed","channel":"stable","release":"1.99.1""#),
+        "{names}"
+    );
+    assert!(names.contains(r#""components":["rust-src","rustc"]"#), "{names}");
+    assert!(names.contains(&root.display().to_string()), "{names}");
+    let selected = run(&root, &["toolchain", "list"], 0);
+    assert!(
+        selected.contains("selected   subrosa.lock pins stable to 1.99.1"),
+        "{selected}"
+    );
+    let version = run(&root, &["toolchain", "run", "rustc", "--offline", "--", "-vV"], 0);
+    assert_eq!(version.lines().next(), Some("rustc 1.99.1 (58cf8f9c3 2026-10-15)"));
+    let short = original
+        .split("[pkg.rust-src]")
+        .next()
+        .unwrap()
+        .replace("1.99.1", "1.99.2");
+    write("stable", &short);
+    let error = run(&root, &["toolchain", "update"], 1);
+    assert!(error.contains("no `rust-src`"), "{error}");
+    assert_eq!(fs::read(&lock).unwrap(), saved);
+    assert_eq!(fs::read_to_string(&manifest_path).unwrap(), before);
+    assert!(error.contains("1.99.1") && error.contains("1.99.2"), "{error}");
+    let absent = short.replace("1.99.2", "1.100.0-nightly");
+    write("nightly-2026-10-15", &absent);
+    let rejected = run(&root, &["toolchain", "pin", "nightly-2026-10-15"], 1);
+    assert!(rejected.contains("no `rust-src`"), "{rejected}");
+    assert_eq!(fs::read(&lock).unwrap(), saved);
+    assert_eq!(fs::read_to_string(&manifest_path).unwrap(), before);
+    let updated = original.replace("1.99.1", "1.99.2");
+    write("stable", &updated);
+    let plan = run(&root, &["toolchain", "update", "--plan"], 0);
+    assert!(plan.contains("1.99.1 → 1.99.2"), "{plan}");
+    assert_eq!(fs::read(&lock).unwrap(), saved);
+    run(&root, &["toolchain", "update"], 0);
+    let revised = fs::read_to_string(&lock).unwrap();
+    assert!(revised.contains("1.99.2"), "{revised}");
+    let digest = |text: &str| subrosa::digest::Sha256::of(text.as_bytes()).hex().digits(64).to_owned();
+    assert_eq!(
+        String::from_utf8(saved.clone())
+            .unwrap()
+            .replace("1.99.1", "1.99.2")
+            .replace(&digest(&original), &digest(&updated)),
+        revised
+    );
+    run(&root, &["toolchain", "pin", "1.99.1"], 0);
+    assert_eq!(
+        fs::read_to_string(&manifest_path).unwrap(),
+        before.replace("stable", "1.99.1")
+    );
+    assert!(run(&root, &["toolchain", "update"], 1).contains("pins a Rust release"));
+    assert_eq!(
+        fs::read(&lock).unwrap(),
+        String::from_utf8(saved).unwrap().replace("stable", "1.99.1").as_bytes()
+    );
+    let id = names.split_once(r#""id":""#).unwrap().1.split('"').next().unwrap();
+    let view = store.join("toolchains-v1/sysroots").join(id);
+    run(&root, &["toolchain", "keep", id], 0);
+    assert!(run(&root, &["toolchain", "remove", id], 0).contains("kept for offline use"));
+    assert!(view.is_dir());
+    run(&root, &["toolchain", "keep", id, "--release"], 0);
+    let preview = run(&root, &["--format", "json", "toolchain", "remove", id, "--plan"], 0);
+    assert!(view.is_dir());
+    let removal = run(&root, &["--format", "json", "toolchain", "remove", id], 0);
+    assert_eq!(preview.replace(r#""plan":true"#, r#""plan":false"#), removal);
+    assert!(!removal.contains(r#""shared":0"#), "{removal}");
+    assert!(!view.exists());
+    assert_eq!(
+        run(&root, &["toolchain", "run", "rustc", "--offline", "--", "-vV"], 0),
+        version
+    );
+    run(&root, &["toolchain", "remove", id, "--component", "rust-src"], 0);
+    let remaining = run(&scratch.0, &["toolchain", "list", "--format", "json"], 0);
+    assert!(!view.exists());
+    assert!(remaining.contains(r#""release":"1.99.1""#), "{remaining}");
+    assert!(remaining.contains(r#""components":["rustc"]"#), "{remaining}");
+    // Eight dated releases share the same archives with both stable installations.
+    for day in 16..=23 {
+        let date = format!("2026-10-{day}");
+        let nightly = format!("nightly-{date}");
+        write(&nightly, &absent.replacen("2026-10-15", &date, 1));
+        run(&scratch.0, &["toolchain", "install", &nightly], 0);
+    }
+    let all = run(&scratch.0, &["--offline", "--format", "json", "toolchain", "list"], 0);
+    let preview = run(&scratch.0, &["toolchain", "remove", "--unused", "--plan"], 0);
+    for day in 16..=23 {
+        let channel = format!(r#""channel":"nightly-2026-10-{day}""#);
+        let line = all.lines().find(|line| line.contains(&channel)).unwrap();
+        let id = line.split_once(r#""id":""#).unwrap().1.split('"').next().unwrap();
+        assert!(
+            preview
+                .lines()
+                .any(|line| line.starts_with("remove ") && line.ends_with(id)),
+            "{preview}"
+        );
+    }
+    let removed = run(&scratch.0, &["toolchain", "remove", "--unused"], 0);
+    assert_eq!(preview.replace("reclaimable", "reclaimed"), removed);
+    let after = run(&scratch.0, &["toolchain", "list"], 0);
+    assert!(!after.contains("nightly-"), "{after}");
 }

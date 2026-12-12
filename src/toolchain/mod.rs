@@ -7,6 +7,7 @@ mod channel;
 mod discover;
 mod facts;
 mod install;
+pub(crate) mod inventory;
 pub(crate) mod lower;
 
 use std::{
@@ -23,7 +24,7 @@ pub use discover::named as locked_rustup_name;
 pub(crate) use discover::{RUSTC, has_local, on_path, trial as rustup_trial};
 pub(crate) use facts::ArtifactName;
 pub use facts::{Facts, Sanitizer, Target};
-pub(crate) use install::{Install, Sysroot, held, held_by, host};
+pub(crate) use install::{Install, Release, Requested, Sysroot, held, held_by, host};
 pub use lower::{Arg, Found, Lowering, Mode, Part, Sink, Symbol};
 
 use crate::{
@@ -253,7 +254,7 @@ pub(crate) enum Tool {
 /// # Errors
 ///
 /// SR2005 for a toolchain that has none. Its help for a sysroot that rustup installed, which holds the channel manifest
-/// of rustup, gives the command of rustup that adds the component.
+/// of rustup, gives both the managed tool and the command that adds the component to rustup.
 pub(crate) async fn tool(
     cx: &mut Cx<'_>,
     (selection, toolchain): (&Selection, &Toolchain),
@@ -277,7 +278,17 @@ pub(crate) async fn tool(
             cx.get::<inputs::PathKind>(&rustup).await?.is_some(),
             toolchain.sysroot.file_name(),
         ) {
-            (true, Some(dir)) => format!("run `rustup component add {component} --toolchain {}`", dir.display()),
+            (true, Some(dir)) => {
+                let tool = if component == "clippy" {
+                    "cargo-clippy"
+                } else {
+                    component
+                };
+                format!(
+                    "run `rustup component add {component} --toolchain {}` or use `sr toolchain run {tool} -- <args>` for a managed copy",
+                    dir.display()
+                )
+            }
             _ => format!("install its `{component}` component"),
         };
         return Err(no(&name, help));
@@ -334,9 +345,7 @@ async fn extras(
     std: &[String],
     components: &[String],
 ) -> Result<Vec<Component>, Failure> {
-    let mut wanted: Vec<(&str, &str)> = (std.iter())
-        .map(|target| ("rust-std", target.as_str()))
-        .collect();
+    let mut wanted: Vec<(&str, &str)> = (std.iter()).map(|target| ("rust-std", target.as_str())).collect();
     for component in components {
         wanted.extend([(component.as_str(), host), (component.as_str(), "*")]);
     }

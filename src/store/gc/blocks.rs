@@ -181,6 +181,16 @@ impl Blocks {
             .ok_or_else(|| io::Error::other("physical extents exceed the fork allocation"))
     }
 
+    /// A clone can reserve blocks past the end of its data fork. The store charges the reservation.
+    /// At unlink Darwin credits only mapped blocks and private bytes outside those maps.
+    pub(super) fn for_removal(&mut self) {
+        for file in self.files.values_mut() {
+            if !file.ranges.is_empty() {
+                file.extra = file.extra.min(file.private);
+            }
+        }
+    }
+
     /// The bytes of the files that `owners` name, with each allocation once. [`Blocks::assign`] takes each file, so
     /// this count comes before it.
     pub(super) fn held(&self, owners: impl Iterator<Item = usize>) -> u64 {

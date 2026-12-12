@@ -57,11 +57,14 @@ pub async fn gc(runtime: &rt::Context, request: &Request<'_>, ci: bool) -> Answe
 
 /// Sweeps a store whose caller holds the sweep lock. The worker checks for an interrupt at each item.
 async fn sweep(runtime: &rt::Context, store: Store, budget: Budgets, env: &Variables, ci: bool) -> io::Result<Swept> {
-    let roots = roots(runtime, &store, env).await;
+    let mut roots = roots(runtime, &store, env).await;
     let (filesystem, _) = crate::sys::fs::free(store.root())?;
     let target = move |_, working| budget.budget(filesystem, Some(working)) / 5 * 4;
     runtime
-        .blocking(usize::MAX, move || store.sweep(&roots, target, ci, None))
+        .blocking(usize::MAX, move || {
+            crate::toolchain::inventory::protect(&store, &mut roots)?;
+            store.sweep(&roots, target, ci, None)
+        })
         .await
 }
 
@@ -191,10 +194,11 @@ pub(super) async fn headroom(
         });
         let mut waiting = 0;
         if lost.await >= wanted / 4 && !crate::sys::fs::held(&store.gc("run")) {
-            let roots = roots(runtime, store, request.env).await;
+            let mut roots = roots(runtime, store, request.env).await;
             let (held, short) = (store.clone(), wanted.saturating_mul(2).saturating_sub(left));
             let swept = runtime.blocking(0, move || {
                 let _run = held.run_lock()?;
+                crate::toolchain::inventory::protect(&held, &mut roots)?;
                 let deadline = Instant::now() + Duration::from_secs(10);
                 held.sweep(&roots, |bytes, _| bytes.saturating_sub(short), false, Some(deadline))
             });
@@ -268,13 +272,14 @@ async fn evict(
             let due = (estimate > most / 100 * 95 || lacks > 0) && estimate >= next;
             if room.asked() || due {
                 let target = (most / 10 * 9).min(estimate.saturating_sub(lacks));
-                let roots = roots(runtime, store, request.env).await;
+                let mut roots = roots(runtime, store, request.env).await;
                 grown = store.growing();
                 let (held, workspace) = (store.clone(), workspace.to_owned());
                 let evicted = runtime
                     .blocking(0, move || {
                         let _pass = PASS.lock();
                         let _run = held.try_run_lock().ok()?;
+                        crate::toolchain::inventory::protect(&held, &mut roots).ok()?;
                         held.evict(&roots, target, &workspace).ok()
                     })
                     .await;
@@ -308,14 +313,17 @@ pub async fn stats(runtime: &rt::Context, request: &Request<'_>) -> Answer<Stats
         return Answer::failed(vec![error.help("set the `store` key to a directory")]);
     };
     let store = Store::new(root);
-    let roots = roots(runtime, &store, request.env).await;
+    let mut roots = roots(runtime, &store, request.env).await;
     let filesystem = match crate::sys::fs::free(store.root()) {
         Ok((filesystem, _)) => filesystem,
         Err(error) => return Answer::failed(vec![failed(&error)]),
     };
     let budgets = machine.budget;
     let stats = runtime
-        .blocking(0, move || store.stats(&roots, (budgets, filesystem)))
+        .blocking(0, move || {
+            crate::toolchain::inventory::protect(&store, &mut roots)?;
+            store.stats(&roots, (budgets, filesystem))
+        })
         .await;
     Answer::done(stats.map_err(|error| vec![failed(&error)]))
 }
@@ -643,4 +651,54 @@ pub fn team_verifier(namespace: &str) -> Result<String, Diagnostic> {
     })()
     .map_err(|e| Diagnostic::error("SR5080", e.to_string()))?;
     Ok(key.to_string())
+}
+
+/// The saved compiler queries name both borrowed installations and managed component sets.
+/// Read them without starting a session, which would change the workspace's last use.
+pub(super) async fn compiler_users(
+    runtime: &rt::Context,
+    store: &Store,
+    env: &Variables,
+    installs: &mut [crate::toolchain::inventory::Installation],
+) {
+    let held = store.clone();
+    let (workspaces, _) = runtime.blocking(0, move || held.workspaces()).await;
+    let build = crate::store::build();
+    for workspace in workspaces {
+        let path = state_path(&store.root().join("state"), &workspace.root, &build);
+        let Ok(Some(mut engine)) = load(runtime, &path, &build, env).await else {
+            // Unreadable or missing compiler state gives no evidence of use.
+            continue;
+        };
+        let mut paths = crate::model::hash::FastSet::default();
+        for key in engine.keys::<crate::toolchain::Find>() {
+            if let Some(tool) = engine.saved::<crate::toolchain::Find>(runtime, &key).await {
+                paths.insert(tool.sysroot.clone());
+            }
+        }
+        for key in engine.keys::<crate::toolchain::inventory::Borrowed>() {
+            if let Some(found) = engine
+                .saved::<crate::toolchain::inventory::Borrowed>(runtime, &key)
+                .await
+                && let Some(view) = found.as_ref()
+            {
+                paths.insert(view.clone());
+            }
+        }
+        for key in engine.keys::<crate::toolchain::Sysroot>() {
+            if let Some(view) = engine.saved::<crate::toolchain::Sysroot>(runtime, &key).await {
+                paths.insert((*view).clone());
+            }
+        }
+        runtime.release(engine).await;
+        for install in installs.iter_mut().filter(|install| paths.contains(&install.path)) {
+            install.workspaces.push(workspace.root.clone());
+            if install.manifest.is_some() {
+                install.last_use = install.last_use.max(Some(workspace.used));
+            }
+        }
+    }
+    for install in installs {
+        install.workspaces.sort_unstable();
+    }
 }

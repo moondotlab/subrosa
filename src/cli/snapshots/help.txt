@@ -51,6 +51,7 @@ Setup
   skill           Manage the bundled migration skill
   completions     Print a shell completion script
   clean           Remove the build state of this workspace
+  toolchain       Manage Rust installations
   store           Manage the store of this machine
 
 Options

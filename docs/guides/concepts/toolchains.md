@@ -5,9 +5,9 @@ your shell unchanged.
 
 ## How Subrosa finds Rust
 
-1. The lock names a channel and an exact release.
-2. When rustup already holds that release with the components that the project needs, Subrosa uses it.
-3. Otherwise, Subrosa downloads the release into the store and checks its checksums.
+1. A machine setting can name a local compiler with `toolchains.<name>`.
+2. Otherwise, Subrosa checks rustup for the locked release and the components that the project needs.
+3. If rustup has no match, Subrosa installs the release in the store and verifies its checksums.
 
 Subrosa never writes into rustup. In a Cargo trial, it reads `rust-toolchain.toml`. Without one, it uses the stable
 release of rustup when that release meets `rust-version`.
@@ -32,9 +32,12 @@ components = ["rustfmt"]
 std = ["wasm32-unknown-unknown"]
 ```
 
-Commit `subrosa.lock` so that every developer and CI job uses the same release. `sr update` moves a floating channel,
-such as `stable`, to a newer release. An exact version or a dated nightly stays fixed.
+Commit `subrosa.lock` so that every developer and CI job uses the same release.
+Run `sr toolchain update --plan` to check the next stable or beta release.
+Run `sr toolchain update` to change only Rust. Use `sr toolchain pin` to change an exact version or a dated nightly.
+The general `sr update` command can also change packages.
 
 ## Next
 
+- [Inspect and manage Rust installations](../install.md#inspect-rust-installations)
 - [Output and diagnostics](output.md)

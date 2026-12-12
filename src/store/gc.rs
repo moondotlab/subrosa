@@ -859,6 +859,122 @@ pub fn footprint(paths: &[impl AsRef<Path>]) -> io::Result<Footprint> {
     Ok(size)
 }
 
+impl Store {
+    /// Charge a component set only for the allocations that disappear with its last reference.
+    pub(crate) fn reclaimable(sets: &[Vec<PathBuf>]) -> io::Result<Vec<u64>> {
+        let mut scan = Scan::default();
+        let mut owners = FastMap::default();
+        for (index, paths) in sets.iter().enumerate() {
+            for path in paths {
+                owners
+                    .entry(path)
+                    .and_modify(|owner| *owner = sets.len())
+                    .or_insert(index);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        let mut bytes = vec![0u64; sets.len()];
+        #[cfg(not(target_os = "macos"))]
+        let mut allocations = Vec::from_iter((0..sets.len()).map(|_| credits::Allocation::default()));
+        for (path, index) in owners {
+            go_on()?;
+            #[cfg(target_os = "macos")]
+            let (_, size) = scan.walk_with(path, index, None);
+            #[cfg(not(target_os = "macos"))]
+            scan.walk_with(path, index, allocations.get_mut(index));
+            if let Some(error) = scan.failed.take() {
+                return Err(error);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(total) = bytes.get_mut(index) {
+                *total = total.saturating_add(size);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            scan.blocks.for_removal();
+            let all = scan.blocks.held(0..=sets.len());
+            for (index, size) in bytes.iter_mut().enumerate() {
+                let kept = scan.blocks.held((0..=sets.len()).filter(|&other| other != index));
+                *size = size.saturating_add(all.saturating_sub(kept));
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let bytes = allocations.into_iter().map(|allocation| allocation.bytes).collect();
+        Ok(bytes)
+    }
+
+    /// A command that already runs can start to use any component before it releases its operation lock.
+    pub(crate) fn busy(&self) -> io::Result<bool> {
+        Ok(!self.operations()?.is_empty())
+    }
+
+    /// The caller holds the collection lock. Publish one batch so later readers can take it back.
+    /// An earlier reader or a change to the inventory cancels the whole request.
+    pub(crate) fn remove_rust(&self, views: &[PathBuf], paths: &[PathBuf]) -> io::Result<u64> {
+        go_on()?;
+        let changed = || {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "the store changed or is in use. Check the removal plan again",
+            )
+        };
+        let names = paths
+            .iter()
+            .map(|path| {
+                let name = self.item_at(None, path).ok_or_else(changed)?;
+                if !name.starts_with(super::TOOLCHAINS) || self.root.join(&name) != *path {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                Ok(name)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let scanned = crate::sys::fs::nanos(SystemTime::now()).unsigned_abs();
+        self.change_sweep(|sweep| {
+            if !sweep.batches.is_empty() || self.busy()? {
+                return Err(changed());
+            }
+            sweep.batches.push(Batch {
+                scanned,
+                names: names.clone(),
+                operations: Vec::new(),
+            });
+            Ok(())
+        })??;
+        let dir = self.toolchains("sysroots");
+        let check = || {
+            if self.busy()?
+                || paths
+                    .iter()
+                    .any(|path| path.parent() == Some(dir.as_path()) && crate::toolchain::inventory::in_use(self, path))
+                || entries(&dir)?
+                    .into_iter()
+                    .map(|name| dir.join(name))
+                    .any(|view| view.is_dir() && !views.contains(&view))
+            {
+                return Err(changed());
+            }
+            Ok(())
+        };
+        self.change_sweep(|sweep| {
+            let ready = check().and_then(|()| match sweep.batches.first() {
+                Some(batch) if batch.names == names => Ok(()),
+                _ => Err(changed()),
+            });
+            if ready.is_err() {
+                sweep.batches.clear();
+            }
+            ready
+        })??;
+        let mut swept = Swept::default();
+        self.complete(&Roots::default(), (None, false), &mut swept)?;
+        if !swept.left.is_empty() || swept.items != names.len() as u64 {
+            return Err(changed());
+        }
+        Ok(swept.removed)
+    }
+}
+
 /// The bytes of one class of the store.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counted {

@@ -13,3 +13,4 @@ pub mod release;
 pub mod since;
 pub mod store;
 pub mod timings;
+pub(crate) mod toolchain;
