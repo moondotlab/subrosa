@@ -5562,6 +5562,44 @@ fn a_workspace_trial_serves_metadata_and_explains_a_rebuild() {
     );
 }
 
+/// Clippy reads the native manifests in the output directory of a Cargo trial.
+/// A lookup in the checkout loses the facts file. Clippy then reports a metadata error for a valid workspace.
+/// The pinned driver denies `no-std`. A second check reuses the finding. A feature rename clears it.
+#[test]
+fn a_trial_serves_workspace_metadata_to_clippy() {
+    let scratch = scratch::Scratch::new("trial-clippy").unwrap();
+    let ws = scratch.join("ws");
+    let workspace = "[workspace]\nmembers = [\"lib\"]\n[workspace.lints.clippy]\nnegative_feature_names = \"deny\"\n";
+    let member = "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lints]\nworkspace = true\n";
+    write_files(&ws, &[("Cargo.toml", workspace), ("lib/src/lib.rs", "")]);
+    let feature = |name: &str| {
+        fs::write(ws.join("lib/Cargo.toml"), format!("{member}[features]\n{name} = []\n")).unwrap();
+    };
+    let check = |expected: &[&str], reused| {
+        let output = trial_command(&scratch, &ws, None, &["check", "--offline", "--format", "json"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(i32::from(!expected.is_empty())), "{text}");
+        let rows: Vec<_> = text.lines().map(json::Json::parse).collect();
+        let findings: Vec<_> = rows
+            .iter()
+            .filter(|row| row.get("reason").text() == "compiler-message")
+            .map(|row| row.get("message").get("message").text())
+            .collect();
+        assert_eq!(findings, expected, "{text}");
+        let build = rows.iter().find(|row| row.get("type").text() == "build").unwrap();
+        assert_eq!(build.get("compiled"), &json::Json::Number(1 - reused), "{text}");
+        assert_eq!(build.get("reused"), &json::Json::Number(reused), "{text}");
+    };
+    let negative = r#"the "no-" prefix in the feature name "no-std" is negative"#;
+    feature("no-std");
+    check(&[negative], 0);
+    check(&[negative], 1);
+    feature("std");
+    check(&[], 0);
+}
+
 /// Contract (overview §3.3, "Trial"; task 05-2, deliverable 4): with no `Cargo.lock`, a trial resolves as `sr import`
 /// does, and its output directory keeps the solution. A later trial takes it as a lock, so a newer release of the
 /// registry does not move it. Catches a trial that resolves again at each run. Oracle: the fixture index, and the
