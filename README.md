@@ -30,6 +30,9 @@ For coding agents, use `sr --format json test` and check the exit status. [Agent
 To build Subrosa from source, run `cargo xtask dist build` in a clean checkout with its pinned toolchain.
 Extract the native archive from `target/dist/release/`. Put `sr` on your path. [Toolchain pin](rust-toolchain.toml)
 
+On `main`, run [the workspace's Rust tools](docs/guides/workspace-rust.md) without changing your shell default.
+Check for `sr toolchain --help` first. The 0.2.0 release predates this command.
+
 Subrosa 0.2.0 adds these features.
 
 - `sr test --since HEAD` can omit a verified, unchanged compile-fail case. It runs ordinary Rust tests when their runtime inputs are uncertain. [Affected tests](docs/guides/ci.md#affected-work)

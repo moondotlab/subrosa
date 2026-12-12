@@ -107,6 +107,11 @@ Set `scope = "full-lock"` in `[policy.supply-chain]` to check packages outside t
 The check reads each domain lock and the original `Cargo.lock`. It includes optional packages and packages for other targets.
 The default `scope = "plans"` checks the packages in the selected build plans. Feature rules use the features of each selected plan.
 
+For standard library suggestions, set `std-replacements = "warn"` under `[policy.supply-chain]`.
+Subrosa checks direct crates.io dependencies of workspace members in the selected build plans.
+For example, Rust 1.70 added `std::sync::OnceLock`. Check which parts of `once_cell` your code uses before removing it.
+Subrosa ships the replacement list with the executable. Updating the RustSec snapshot changes only advisory data.
+
 The full-lock check covered all 39 pinned projects in the comparison with cargo-deny 0.22.3.
 It found each package warning and error that cargo-deny reported. A full lock can expose additional findings in optional and target-specific dependencies.
 An allowance that cargo-deny calls unused can apply to one of those packages.

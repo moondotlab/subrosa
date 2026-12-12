@@ -14,6 +14,7 @@ Try it in an existing Cargo workspace to see which work a second build or test r
 - [Migrate from Cargo](migrate.md) — Install the migration skill, select an assessment or import, and verify the build and tests.
 - [Return to Cargo](export.md) — Export the project and check it with stock Cargo.
 - [Parallel work](parallel-work.md) — Use the same store from multiple worktrees.
+- [Workspace Rust](workspace-rust.md) — Run the same Rust release in the terminal and editor when you switch projects.
 - [Editors](editors.md) — Connect rust-analyzer to a native workspace.
 - [Continuous integration](ci.md) — Run a Cargo trial with [Subrosa Action](https://github.com/marketplace/actions/subrosa-action), select checks, and verify reused tests.
 - [Container images](containers.md) — Keep dependency builds in a separate image layer.

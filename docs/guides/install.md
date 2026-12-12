@@ -42,6 +42,9 @@ keeps the old executable as `sr-previous`.
 
 ## Inspect Rust installations
 
+The `sr toolchain` commands in this guide require a build newer than the 0.2.0 tag.
+Run `sr toolchain --help` to check your executable.
+
 Run `sr toolchain list --offline` from any directory. The command installs nothing.
 Run it inside a project to see which compiler the project selects and why.
 
@@ -64,6 +67,8 @@ The `reclaimable` field counts bytes that this installation alone can release.
 Stop on a nonzero exit status. Read the diagnostic before you change the project.
 
 ## Use the project compiler
+
+[Match your terminal and editor](workspace-rust.md) when you switch between workspaces.
 
 Subrosa can install Rust without rustup. The first installation needs access to the Rust distribution or a local mirror.
 In a native project, run `sr lock` first if the project has no lock.

@@ -4,6 +4,9 @@ Connect rust-analyzer to Subrosa, and format on save.
 
 ## Connect rust-analyzer
 
+To start the language server from the project's Rust installation, [select the workspace compiler](workspace-rust.md).
+The settings below control project discovery, checks and formatting after the server starts.
+
 1. Put `sr` on the path of the editor process.
 2. Configure project discovery, checks on save, and format on save. VS Code accepts these settings in
    `.vscode/settings.json`.

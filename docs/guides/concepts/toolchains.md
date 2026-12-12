@@ -39,5 +39,6 @@ The general `sr update` command can also change packages.
 
 ## Next
 
+- [Use the workspace compiler in your terminal and editor](../workspace-rust.md)
 - [Inspect and manage Rust installations](../install.md#inspect-rust-installations)
 - [Output and diagnostics](output.md)
