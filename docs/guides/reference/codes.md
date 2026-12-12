@@ -426,6 +426,10 @@ rustdoc writes the docs of a crate into the directory of its crate name, so the 
 
 Two entries link different packages under one local name on the target of a crate. The diagnostic names both packages, the target, and the requirements. Give different packages different local names. For two versions of the same package, use a common requirement or conditions that cannot apply together. `sr lock` checks versions that must agree on a declared target or everywhere under one condition. An entry of `[deps]` and an entry of `[test-deps]` with no common version take a version each, as in Cargo. Then each crate that links one of them builds, and only a test crate, which links both, stops.
 
+## SR4030: two owners of one native library
+
+Two packages declare the same native library with `links`. A linker can silently select the wrong implementation. Use one package for the library in each resolution domain. Separate domains can choose different owners for separate programs. If one program links both, change its dependencies to use the same owner.
+
 ## SR5001: no store
 
 A build writes each output into the store, which the `store` configuration key names. Its value is empty. Set it to a directory, or remove the empty value to use the default. Without a store, nothing builds, and no build has an event log.

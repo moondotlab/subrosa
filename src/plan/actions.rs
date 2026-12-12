@@ -186,6 +186,9 @@ impl Query for Lowered {
             steps: Vec::new(),
             left: Vec::new(),
         };
+        if outline.domains.len() > 1 {
+            lowering.native_owners(&units, &cx.names().read())?;
+        }
         // trybuild checks the cases of a set with no pass case, and builds those of a set with one, so an error after
         // monomorphization fails them.
         let passes: Vec<(Sym, Option<Sym>)> = (units.units.iter())
@@ -324,6 +327,63 @@ const SCRIPT_VARIABLE: u8 = 9;
 const GENERATED_DIRECTORY: u8 = 10;
 
 impl Lowering {
+    /// Each domain resolves separately. Only a final link can bring two owners together.
+    /// A build script and a proc macro link their own inputs, apart from their callers.
+    fn native_owners(&self, units: &Units, names: &Interner) -> Result<(), Failure> {
+        let mut claimed = FastSet::default();
+        if !self
+            .abi
+            .iter()
+            .filter_map(|abi| abi.links)
+            .any(|name| !claimed.insert(name))
+        {
+            return Ok(());
+        }
+        let links = Id::range(units.units.len())
+            .zip(&units.units)
+            .filter(|(_, unit)| linked(unit))
+            .map(|(id, unit)| (id, &unit.inputs));
+        let mut owners = FastMap::default();
+        for (root, inputs) in links.chain(units.doctests.iter().map(|(lib, inputs)| (*lib, inputs))) {
+            owners.clear();
+            let unit = &units.units[root.index()];
+            let libraries = units.closure(inputs);
+            let own = (unit.kind != CrateKind::Build).then_some(root);
+            let linked = libraries
+                .iter()
+                .filter(|id| units.units[id.index()].kind != CrateKind::ProcMacro);
+            for id in own.into_iter().chain(linked) {
+                let package = self.package[id.index()];
+                if let Some(name) = self.abi[package as usize].links
+                    && let Some(other) = owners.insert(name, id)
+                    && self.package[other.index()] != package
+                {
+                    let owner = |id: Id<Unit>| {
+                        let u = &units.units[id.index()];
+                        let name = names.text(u.package);
+                        if u.member() {
+                            format!("`{name}`")
+                        } else {
+                            format!("`{name}` ({})", names.text(u.dir))
+                        }
+                    };
+                    let message = format!(
+                        "`{}` links two owners of native library `{}`",
+                        names.text(unit.krate),
+                        names.text(name)
+                    );
+                    let note = format!("{} and {} both declare `links`", owner(other), owner(id));
+                    return Err(vec![
+                        Diagnostic::error("SR4030", message)
+                            .note(note)
+                            .help("use one package for this library in all dependencies of this crate"),
+                    ]);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A compiler that reads a dependency's spans needs the same source map as that dependency.
     /// Units follow their inputs, so each linked library already knows whether it needs the map.
     async fn generated_sources(&mut self, cx: &mut Cx<'_>, units: &Units) -> Result<(), Failure> {

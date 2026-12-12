@@ -388,7 +388,8 @@ const PACKAGE: &[ManifestKey] = &[
     key("name", "The name of the package, which `-p` takes."),
     key(
         "links",
-        "The native library that the build script of the package links. One package of a domain at most links a name.",
+        "The native library that the build script of the package links. Each domain can have one owner per library. \
+         A program that links packages from several domains must also have one owner per library (`SR4030`).",
     ),
     key(
         "default-run",

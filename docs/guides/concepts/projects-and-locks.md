@@ -22,6 +22,12 @@ default-members = ["editor"]
 ```
 
 A workspace can divide its members into domains. Each domain has its own lock and dependency policy.
+A package claims a native library with `links`. Use one owner for each library in a domain.
+Separate programs in different domains can use different owners.
+If two members claim the same library in a domain, `sr lock` reports `SR4030`.
+If a program links both owners across domains, `sr build --plan` reports `SR4030`.
+Change the dependencies of that program to use one owner.
+
 [The native manifest](../manifest.md)
 
 ## The lock

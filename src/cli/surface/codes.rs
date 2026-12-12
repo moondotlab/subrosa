@@ -914,6 +914,13 @@ pub(super) const CODES: &[Code] = &[
                       them builds, and only a test crate, which links both, stops.",
     },
     Code {
+        code: "SR4030",
+        summary: "two owners of one native library",
+        explanation: "Two packages declare the same native library with `links`. A linker can silently select the wrong implementation. \
+                      Use one package for the library in each resolution domain. Separate domains can choose different owners for \
+                      separate programs. If one program links both, change its dependencies to use the same owner.",
+    },
+    Code {
         code: "SR5001",
         summary: "no store",
         explanation: "A build writes each output into the store, which the `store` configuration key names. Its \

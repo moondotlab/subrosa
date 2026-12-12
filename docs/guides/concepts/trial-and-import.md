@@ -22,7 +22,8 @@ The query works offline when the store lacks a dependency that only the separate
 If a script changes a compiler variable, the rebuild reason can name that variable.
 
 If a path dependency changes `links`, Subrosa checks native library ownership again.
-If two packages claim the same library, `SR6010` stops the build before any action starts.
+A conflict with a path dependency stops the build with `SR6010` before any action starts.
+Two workspace members that claim the same library in one domain cause [`SR4030`](projects-and-locks.md#the-manifest).
 Fix the conflicting dependency declarations. Keep the trial outputs and `Cargo.lock`.
 
 ## After import

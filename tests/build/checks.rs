@@ -1625,6 +1625,48 @@ fn the_rows_of_contexts_pass_only_on_the_results_of_each_context() {
     assert_eq!(rows()[3], refused);
 }
 
+/// One domain has one owner of each native library. Separate domains can choose different owners until one
+/// program links both. Catches a lock with two member claims and a link that silently used the second library
+/// for both calls. The hand-written graph reaches north through util and south directly.
+#[test]
+fn native_owners_must_agree_in_a_domain_and_in_a_program() {
+    let scratch = Scratch::new("native-owners");
+    let members = ["north", "south", "util", "app"];
+    for name in ["north", "south"] {
+        scratch.write(
+            &format!("{name}/subrosa.toml"),
+            &format!("[package]\nname = \"{name}\"\nlinks = \"reading\"\n"),
+        );
+        scratch.write(&format!("{name}/build.rs"), "fn main() {}\n");
+        scratch.write(&format!("{name}/src/lib.rs"), "pub fn read() {}\n");
+    }
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n\n[deps]\nnorth = true\n",
+    );
+    scratch.write("util/src/lib.rs", "pub use north::read;\n");
+    scratch.root(&members, "\n[domains.private]\nmembers = [\"north\", \"util\"]\n");
+    let app = "[package]\nname = \"app\"\n\n[build-deps]\nsouth = true\n\n[deps]\nutil = true\n";
+    scratch.write("app/subrosa.toml", app);
+    scratch.write("app/build.rs", "fn main() { south::read(); }\n");
+    scratch.write("app/src/main.rs", "fn main() { util::read(); }\n");
+    let plan = || scratch.sr(&["build", "-p", "app", "--plan"]);
+    let separate = plan();
+    assert_eq!(separate.status.code(), Some(0));
+    scratch.write("app/subrosa.toml", &format!("{app}south = true\n"));
+    scratch.write("app/src/main.rs", "fn main() { util::read(); south::read(); }\n");
+    let together = plan();
+    scratch.root(&members, "");
+    let lock = scratch.sr(&["lock"]);
+    for (output, scope) in [(together, "`app`"), (lock, "`default`")] {
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        for part in ["error[SR4030]", scope, "`north`", "`south`", "`reading`"] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
+}
+
 /// Contract (SR4029): a crate links one package under each dependency name. Two entries of `alpha` that apply on the
 /// host, and that no one version satisfies, stop the plan before a compile. The error names both packages, and its
 /// note names the target and the requirement and the condition of each entry. Entries with conditions that never hold

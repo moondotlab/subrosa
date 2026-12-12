@@ -2,6 +2,7 @@
 
 use super::{Key, Member, Policy, Requirement, ResolveRequest, release};
 use crate::{
+    diagnostic::Diagnostic,
     engine::{Cx, Failure, Query, Value},
     model::{Interner, Sym, hash::FastMap},
     project::{self, CrateKind, Dep, DepClass, Entry, Package, Root, Target},
@@ -110,7 +111,24 @@ impl Query for Request {
         // Each `[features]` entry `x/f` of a member: each feature of a root is on, so it asks for `f` of the edge `x`.
         let mut asks: Vec<(u32, Sym, String)> = Vec::new();
         let names = cx.names().read();
+        // Members are fixed roots. The solver compares candidates with roots, never two roots.
+        let mut owners = FastMap::default();
         for (index, package) in packages.iter().enumerate() {
+            if let Some(links) = package.links
+                && let Some(other) = owners.insert(links, package.name)
+            {
+                let domain = &outline.domains[*domain].name;
+                let library = names.text(links);
+                let message = format!("domain `{domain}` has two owners of native library `{library}`");
+                let note = format!(
+                    "`{}` and `{}` both declare `links`",
+                    names.text(other),
+                    names.text(package.name)
+                );
+                return Err(vec![Diagnostic::error("SR4030", message).note(note).help(
+                    "use one package for this library or put independent programs in separate domains",
+                )]);
+            }
             let member = super::narrow(index);
             request.roots.push(Member {
                 name: package.name,

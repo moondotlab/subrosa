@@ -35,7 +35,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | Key | What it sets |
 | --- | --- |
 | `name` | The name of the package, which `-p` takes. |
-| `links` | The native library that the build script of the package links. One package of a domain at most links a name. |
+| `links` | The native library that the build script of the package links. Each domain can have one owner per library. A program that links packages from several domains must also have one owner per library (`SR4030`). |
 | `default-run` | The binary that `sr run` runs when the request names none. |
 | `discover` | The crate kinds that the directory conventions find: `lib`, `bin`, `test`, `bench`, `example`, and `build`. The default finds each kind. |
 | `test-layout` | `cargo` keeps one test crate for each file of `tests/`, as Cargo builds them. A legacy form (SR1018). Values: `cargo`. |
