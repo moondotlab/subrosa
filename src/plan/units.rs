@@ -189,13 +189,18 @@ impl Request {
         }
     }
 
+    /// Feature flags and isolation can change the units of dependencies of the selected packages.
+    pub(crate) fn selects_features(&self) -> bool {
+        !self.features.is_empty() || self.all_features || !self.default_features || self.isolated
+    }
+
     /// The doc request of this request. Its root crates are the library and the binaries of
     /// each root package. Each member is a root package, so `-p` changes no unit of a dependency. A request that names
     /// features or `--isolated` keeps its root packages, because those flags change the units of their dependencies.
     /// `deps` is false with `--no-deps`, and `private` is `--document-private-items`.
     #[must_use]
     pub fn documented(self, deps: bool, private: bool) -> Self {
-        let named = !self.features.is_empty() || self.all_features || !self.default_features || self.isolated;
+        let named = self.selects_features();
         let docs = Docs {
             packages: self.packages.clone(),
             deps,
