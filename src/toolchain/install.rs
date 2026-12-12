@@ -584,13 +584,14 @@ async fn unpack(
     let mut body = Body::open(net, source, None).await?;
     counts.installing.fetch_add(1, Ordering::Relaxed);
     let state = (
-        Reading::new(archive.hash, xz),
+        archive.hash,
+        Reading::new(xz),
         Extract::new(runtime.buffers().clone(), store, id, body.length()),
     );
-    let feed = |(reading, extract): &mut (Reading, Extract), batch: archive::Batch| {
+    let feed = |(_, reading, extract): &mut (Sha256, Reading, Extract), batch: archive::Batch| {
         batch.consume(|bytes| reading.feed(bytes, &mut |event| extract.write(event)))
     };
-    let finish = |(reading, extract): (Reading, Extract)| reading.finish().and_then(|()| extract.finish());
+    let finish = |(hash, reading, extract): (Sha256, Reading, Extract)| reading.finish(hash).and_then(|()| extract.finish());
     archive::stream(runtime, &mut body, state, (feed, finish), archive::Bound::Cpu).await
 }
 

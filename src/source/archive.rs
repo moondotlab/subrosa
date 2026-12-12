@@ -122,6 +122,7 @@ impl fmt::Display for Refused {
 pub struct Unpack {
     /// The identity of the registry of the archive, which its receipt names.
     registry: String,
+    expected: Sha256,
     reading: Reading,
     writer: Writer,
     /// The tree, relative to the store.
@@ -133,7 +134,6 @@ pub struct Unpack {
 /// event to a writer.
 #[derive(Debug)]
 pub(crate) struct Reading {
-    expected: Sha256,
     hash: Sha256Stream,
     decompress: Decompress,
     tar: tar::Reader,
@@ -150,11 +150,9 @@ enum Decompress {
 }
 
 impl Reading {
-    /// The readers of an archive that must have the SHA-256 `expected`: an xz stream when `xz` holds, else a gzip
-    /// member.
-    pub(crate) fn new(expected: Sha256, xz: bool) -> Self {
+    /// Reads an xz stream when `xz` holds, or a gzip member.
+    pub(crate) fn new(xz: bool) -> Self {
         Self {
-            expected,
             hash: Sha256Stream::default(),
             decompress: match xz {
                 true => Decompress::Xz(Box::default()),
@@ -218,7 +216,16 @@ impl Reading {
     /// # Errors
     ///
     /// An earlier read failed, the archive ended early, or its SHA-256 differs.
-    pub(crate) fn finish(&self) -> Result<(), Refused> {
+    pub(crate) fn finish(&self, expected: Sha256) -> Result<(), Refused> {
+        let actual = self.digest()?;
+        if actual != expected {
+            return Err(Refused::Checksum { expected, actual });
+        }
+        Ok(())
+    }
+
+    /// Only a complete compressed stream and tar have a digest.
+    fn digest(&self) -> Result<Sha256, Refused> {
         if self.failed {
             return Err(Refused::Io(io::Error::other("the unpack failed")));
         }
@@ -233,14 +240,7 @@ impl Reading {
                 rule: "the archive ends before its zero blocks",
             }));
         }
-        let actual = self.hash.digest();
-        if actual != self.expected {
-            return Err(Refused::Checksum {
-                expected: self.expected,
-                actual,
-            });
-        }
-        Ok(())
+        Ok(self.hash.digest())
     }
 }
 
@@ -316,7 +316,8 @@ impl Unpack {
         let (parent, tree) = dir.rsplit_once('/').unwrap_or(("", dir.as_str()));
         Ok(Self {
             registry: registry.to_owned(),
-            reading: Reading::new(expected, false),
+            expected,
+            reading: Reading::new(false),
             writer: Writer::new(
                 budget,
                 &store.join(parent),
@@ -346,10 +347,11 @@ impl Unpack {
     ///
     /// The checksum differs from the lock, the archive ended early, or a write fails.
     pub fn finish(self) -> Result<PathBuf, Refused> {
-        self.reading.finish()?;
+        self.reading.finish(self.expected)?;
         let Self {
             registry,
-            reading,
+            expected,
+            reading: _,
             writer,
             dir,
             store,
@@ -359,7 +361,7 @@ impl Unpack {
             let store = Store::new(store);
             store.grew(crate::store::Class::Sources, digests.bytes);
             // A receipt that cannot be written leaves the tree with none, and an audit walks the tree.
-            files.extend(store.receipt(&dir, &registry, &reading.expected, &digests.root).ok());
+            files.extend(store.receipt(&dir, &registry, &expected, &digests.root).ok());
             store.published(files);
         })
     }

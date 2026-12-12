@@ -13,7 +13,7 @@ use super::{Format, Git, Origin, Reference, Revision, github, modules};
 use crate::{
     diagnostic::Diagnostic,
     sys::{
-        net::client::{Class, Method, Net},
+        net::client::Net,
         process::{self, Capture, ProcessResult, ProcessSpec, Status},
         rt,
     },
@@ -244,9 +244,7 @@ pub async fn resolve(
         return Ok(*revision);
     }
     if let Some(url) = github::url(origin, reference) {
-        let fields = vec![("accept".to_owned(), github::ACCEPT.to_owned())];
-        if let Ok((status, _, body)) = crate::source::send(net, (Method::Get, &url, None), Class::Wait, fields).await
-            && let Some(revision) = github::answer(status, &body)
+        if let Ok(revision) = github::lookup(net, &url).await
         {
             return Ok(revision);
         }
@@ -286,9 +284,7 @@ pub async fn expand(
 ) -> Result<Revision, Diagnostic> {
     let starts = |revision: &Revision| !short.is_empty() && revision.hex().starts_with(short);
     if let Some(url) = github::commit(origin, short) {
-        let fields = vec![("accept".to_owned(), github::ACCEPT.to_owned())];
-        if let Ok((status, _, body)) = crate::source::send(net, (Method::Get, &url, None), Class::Wait, fields).await
-            && let Some(revision) = github::answer(status, &body).filter(starts)
+        if let Ok(revision) = github::lookup(net, &url).await && starts(&revision)
         {
             return Ok(revision);
         }

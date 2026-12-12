@@ -324,6 +324,13 @@ pub(crate) async fn snapshot(
     })
 }
 
+fn index_key(hash: Sha256) -> B3 {
+    let mut key = Encoder::new(Domain::Index);
+    key.str("rustsec-v3");
+    key.bytes(hash.as_bytes());
+    key.finish()
+}
+
 /// Gets the index by checksum. Only a complete verified archive can publish a new index.
 async fn load(
     runtime: &rt::Context,
@@ -333,10 +340,7 @@ async fn load(
     hash: Sha256,
     root: &Path,
 ) -> Result<Snapshot, Diagnostic> {
-    let mut key = Encoder::new(Domain::Index);
-    key.str("rustsec-v3");
-    key.bytes(hash.as_bytes());
-    let key: B3 = key.finish();
+    let key = index_key(hash);
     let owned = store.clone();
     if let Some((records, stored)) = runtime
         .blocking(0, move || {
@@ -371,12 +375,12 @@ async fn load(
     let opening = Instant::now();
     let mut body = Body::open(net, &input, None).await.map_err(error)?;
     let opened = opening.elapsed();
-    let state = (Reading::new(hash, false), Index::default());
-    let feed = |(reading, index): &mut (Reading, Index), batch: archive::Batch| {
+    let state = (hash, Reading::new(false), Index::default());
+    let feed = |(_, reading, index): &mut (Sha256, Reading, Index), batch: archive::Batch| {
         batch.consume(|bytes| reading.feed(bytes, &mut |event| index.take(event)))
     };
-    let finish = |(reading, mut index): (Reading, Index)| {
-        reading.finish()?;
+    let finish = |(hash, reading, mut index): (Sha256, Reading, Index)| {
+        reading.finish(hash)?;
         if index.records.is_empty() {
             return Err(Refused::Tar(tar::Error {
                 rule: "the archive contains no package advisories",
