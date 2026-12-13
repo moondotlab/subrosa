@@ -627,7 +627,10 @@ pub(super) async fn audit(
                 EXIT_FAILED,
             ));
         }
-        ci::supply::audit_lock(runtime, &request, &bytes, refresh)
+        let packages = crate::format::lock::cargo::read(&bytes).map_err(|e| {
+            fail(Diagnostic::error("SR6007", format!("cannot check Cargo.lock: {}", e.message)), EXIT_FAILED)
+        })?;
+        ci::supply::audit_packages(runtime, &request, &packages, "Cargo.lock", refresh)
             .await
             .map_err(|errors| (errors, EXIT_FAILED))?
     } else {

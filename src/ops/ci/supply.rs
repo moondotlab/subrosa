@@ -141,19 +141,14 @@ pub(crate) async fn audit(
     .await
 }
 
-/// An explicit lockfile has no workspace, target or source tree. Only registry advisories apply.
-pub(crate) async fn audit_lock(
+/// Detached inputs have no workspace, target or source tree. Only registry advisories apply.
+pub(crate) async fn audit_packages(
     runtime: &rt::Context,
     request: &Request<'_>,
-    bytes: &[u8],
+    packages: &[crate::format::lock::cargo::Locked],
+    context: &str,
     refresh: bool,
 ) -> Result<Report, Vec<Diagnostic>> {
-    let packages = crate::format::lock::cargo::read(bytes).map_err(|e| {
-        vec![Diagnostic::error(
-            "SR6007",
-            format!("cannot check Cargo.lock: {}", e.message),
-        )]
-    })?;
     let (session, start) = Session::start(runtime, request).await?;
     let store = Store::new(session.store("audit Cargo.lock")?);
     let snapshot = advisory::snapshot(runtime, &session.client, &store, None, &start, refresh).await;
@@ -166,7 +161,7 @@ pub(crate) async fn audit_lock(
         let mut findings = Findings::new();
         let now = crate::resolve::instant();
         let mut count = 0;
-        for package in &packages {
+        for package in packages {
             let Some(index) = package
                 .source
                 .as_deref()
@@ -191,7 +186,7 @@ pub(crate) async fn audit_lock(
                 version: Some(&package.version),
                 parents: &BTreeSet::new(),
                 now,
-                context: "Cargo.lock".into(),
+                context: context.into(),
                 findings: &mut findings,
                 used: &Usage::default(),
             }

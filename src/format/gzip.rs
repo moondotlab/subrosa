@@ -408,6 +408,21 @@ impl Reader {
 
     /// Moves through the member as far as the input goes, or until the sink stops.
     fn run(&mut self, sink: &mut impl FnMut(&[u8]) -> ControlFlow<()>) -> Result<ControlFlow<()>, Error> {
+        let flow = self.blocks(sink)?;
+        if flow.is_continue() && matches!(self.state, State::Trailer) {
+            let mut bits = Bits { bytes: &self.input, at: self.bit };
+            let result = trailer(&mut bits, self.crc.value(), self.length);
+            self.bit = bits.at;
+            if let Ok(checked) = result {
+                checked?;
+                self.state = State::Done;
+            }
+        }
+        Ok(flow)
+    }
+
+    /// Stops after the last bit of the final deflate block.
+    fn blocks(&mut self, sink: &mut impl FnMut(&[u8]) -> ControlFlow<()>) -> Result<ControlFlow<()>, Error> {
         loop {
             let mut bits = Bits {
                 bytes: &self.input,
@@ -443,10 +458,7 @@ impl Reader {
                         Err(Short) => Err(Short),
                     }
                 }
-                State::Trailer => {
-                    trailer(&mut bits, self.crc.value(), self.length).map(|done| done.map(|()| State::Done))
-                }
-                State::Done => return Ok(ControlFlow::Continue(())),
+                State::Trailer | State::Done => return Ok(ControlFlow::Continue(())),
             };
             match step {
                 Ok(Ok(next)) => {

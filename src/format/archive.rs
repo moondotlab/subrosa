@@ -219,8 +219,8 @@ fn invalid() -> io::Error {
 /// `None` for an object of a known format whose section does not read.
 fn section(data: &[u8]) -> Option<Option<Range<usize>>> {
     match data {
-        [0x7f, b'E', b'L', b'F', 2, 1, ..] => elf(data).map(Some),
-        [0xcf, 0xfa, 0xed, 0xfe, ..] => mach(data).map(Some),
+        [0x7f, b'E', b'L', b'F', 2, 1, ..] => elf(data, b".rmeta-link\0").map(Some),
+        [0xcf, 0xfa, 0xed, 0xfe, ..] => mach(data, b".rmeta-link\0\0\0\0\0").map(Some),
         [0x64, 0x86, ..] => coff(data).map(Some),
         [..] if data.len() < 4 => None,
         _ => Some(None),
@@ -246,8 +246,8 @@ fn coff(data: &[u8]) -> Option<Range<usize>> {
     (start >= 60 && end <= symbols).then_some(start..end)
 }
 
-/// The `.rmeta-link` section of the 64-bit little-endian ELF object `data`.
-fn elf(data: &[u8]) -> Option<Range<usize>> {
+/// The section named `wanted` of the 64-bit little-endian ELF object `data`.
+pub(super) fn elf(data: &[u8], wanted: &[u8]) -> Option<Range<usize>> {
     let (table, names) = (wide(data, 0x28)?, usize::from(word(data, 0x3e)?));
     if word(data, 0x3a)? != 64 {
         return None;
@@ -265,7 +265,7 @@ fn elf(data: &[u8]) -> Option<Range<usize>> {
         let (name, range) = section(index)?;
         if data
             .get(strings.start.checked_add(name)?..strings.end)?
-            .starts_with(b".rmeta-link\0")
+            .starts_with(wanted)
         {
             return Some(range);
         }
@@ -273,8 +273,8 @@ fn elf(data: &[u8]) -> Option<Range<usize>> {
     None
 }
 
-/// The `.rmeta-link` section of the 64-bit little-endian Mach-O object `data`, in its segment.
-fn mach(data: &[u8]) -> Option<Range<usize>> {
+/// The section named `wanted` of the 64-bit little-endian Mach-O object `data`, in its segment.
+pub(super) fn mach(data: &[u8], wanted: &[u8]) -> Option<Range<usize>> {
     let mut at = 32usize;
     for _ in 0..number(data, 16)? {
         let size = number(data, at.checked_add(4)?)?;
@@ -282,7 +282,7 @@ fn mach(data: &[u8]) -> Option<Range<usize>> {
         if number(data, at)? == 0x19 {
             for index in 0..number(data, at.checked_add(64)?)? {
                 let entry = at.checked_add(72)?.checked_add(index.checked_mul(80)?)?;
-                if data.get(entry..entry.checked_add(16)?)? == b".rmeta-link\0\0\0\0\0" {
+                if data.get(entry..entry.checked_add(16)?)? == wanted {
                     let start = number(data, entry.checked_add(48)?)?;
                     let end = start.checked_add(wide(data, entry.checked_add(40)?)?)?;
                     data.get(start..end)?;
