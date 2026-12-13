@@ -2,11 +2,13 @@
 
 use std::{fmt::Write as _, io::Write};
 
-use super::{EXIT_FAILED, EXIT_USAGE, Environment, Failed, Format, args::Parsed, fail, query, records};
+use super::{
+    EXIT_FAILED, EXIT_USAGE, Environment, Failed, Format, args::Parsed, fail, query, records, render::sanitize,
+};
 use crate::{
     diagnostic::Diagnostic,
     ops::lint,
-    project::lint::Example,
+    project::lint::{Example, catalog::Catalog},
     sys::{fs::slashed, rt},
 };
 
@@ -45,6 +47,21 @@ pub(super) async fn run(
     let inputs = query::inputs(parsed)?;
     let file = parsed.args.first().map(String::as_str);
     let example = example(parsed)?;
+    if parsed.flag("list") {
+        if file.is_some() || example.is_some() {
+            return Err(fail(
+                Diagnostic::error("SR0004", "use `--list` without a file or example"),
+                EXIT_USAGE,
+            ));
+        }
+        let operation = query::Operation::start("Listing", format, environment, &inputs.counts);
+        let answer = lint::catalog(runtime, &inputs.request()).await;
+        let ((packages, definitions), _) = operation.answer(answer, (stdout, stderr))?;
+        let bytes: &[u8] = definitions.as_deref().map_or(&[], |bytes| bytes);
+        let catalog = Catalog::read(bytes, &packages).map_err(|errors| (errors, EXIT_FAILED))?;
+        list(&catalog, format, stdout);
+        return Ok(());
+    }
     let operation = query::Operation::start("Linting", format, environment, &inputs.counts);
     let answer = lint::check(runtime, &inputs.request(), file, example).await;
     let result = operation.answer(answer, (stdout, stderr));
@@ -59,7 +76,7 @@ pub(super) async fn run(
             writeln!(
                 stderr,
                 "Checked `{}` · {} · {revision}",
-                super::render::sanitize(scope),
+                sanitize(scope),
                 super::term::count(files.len(), "file")
             )
             .unwrap_or_default();
@@ -97,4 +114,38 @@ pub(super) async fn run(
         }
     }
     if failed { Err((Vec::new(), EXIT_FAILED)) } else { Ok(()) }
+}
+
+fn list(catalog: &Catalog<'_>, format: Format, stdout: &mut impl Write) {
+    for scope in &catalog.scopes {
+        let rows = catalog.rows(scope);
+        if format == Format::Json {
+            super::emit(stdout, records::lint_catalog(scope.name, rows).as_bytes());
+            continue;
+        }
+        let mut text = format!(
+            "{} · {} · project levels before source attributes\n",
+            sanitize(scope.name),
+            rsc_lint::catalog::CHANNEL
+        );
+        for row in rows {
+            write!(
+                text,
+                "{}  {} (default {})  {}",
+                row.entry.name, row.level, row.default, row.provider
+            )
+            .unwrap_or_default();
+            if let Some((name, file)) = row.setting {
+                write!(text, "  {name} in {}", sanitize(file)).unwrap_or_default();
+            }
+            for group in row.entry.groups {
+                write!(text, "  {group}").unwrap_or_default();
+            }
+            for alias in row.entry.aliases() {
+                write!(text, "  alias {alias}").unwrap_or_default();
+            }
+            writeln!(text, "  {}", sanitize(row.entry.description)).unwrap_or_default();
+        }
+        super::emit(stdout, text.as_bytes());
+    }
 }

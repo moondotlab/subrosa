@@ -1,0 +1,213 @@
+//! Capture manifest settings once. Join them with the catalog without caching a copy of every rule per member.
+
+use std::{collections::BTreeMap, path::Path};
+
+use rsc_lint::catalog::{Entry, Provider};
+
+use super::{
+    CargoMembers, Cx, Diagnostic, Failure, Lint, Load, Manifest, Policy, Query, Root, apply_native, level_name, role,
+    slashed,
+};
+use crate::{
+    project::{cargo, discover::display, import, manifest::LEVELS},
+    toolchain::lower::ordered_lints,
+};
+
+/// Qualified selector, level and manifest in compiler order.
+type Setting = (String, String, String);
+pub(crate) type Packages = Vec<(String, Vec<Setting>)>;
+
+pub(crate) struct Settings;
+
+impl Query for Settings {
+    const NAME: &'static str = "LintSettings";
+    type Key = Root;
+    type Value = Packages;
+
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Packages, Failure> {
+        let here = Path::new("");
+        let mut packages = Vec::new();
+        if root.trial.is_some() {
+            let members = cx.get::<CargoMembers>(&root.dir.to_path_buf()).await?;
+            let workspace = cargo::load(cx, &root.dir, here).await?;
+            for member in &members.0 {
+                let dir = Path::new(&member.dir);
+                let manifest = cargo::load(cx, &root.dir, dir).await?;
+                let local = import::apart(&workspace, &member.dir, &manifest);
+                let owner = if local { &manifest } else { &workspace };
+                let inherited = matches!(manifest.lints, Some(cargo::Field::Inherited));
+                let origin = if inherited && !local { here } else { dir };
+                let mut lints = Vec::new();
+                for lint in import::given_lints(&manifest, owner.workspace.as_ref()) {
+                    let tool = match lint.tool.as_deref() {
+                        Some("clippy") => Some("clippy"),
+                        None if lint.name == "warnings" => None,
+                        _ => continue,
+                    };
+                    let level = LEVELS.iter().find(|&&word| word == lint.level).ok_or_else(|| {
+                        vec![Diagnostic::error(
+                            "SR8101",
+                            format!("invalid level `{}` for `{}`", lint.level, lint.name),
+                        )]
+                    })?;
+                    lints.push(Lint {
+                        tool,
+                        name: lint.name.clone(),
+                        level,
+                        priority: lint.priority.unwrap_or(0),
+                    });
+                }
+                let file = display(origin, "Cargo.toml");
+                packages.push(package(dir, &[], &lints, &file));
+            }
+        } else {
+            let loaded = cx.get::<Load>(root).await?;
+            let workspace = cx
+                .get::<Manifest>(&(root.native(), here.to_owned(), role(root, here)))
+                .await?;
+            let Some(workspace) = workspace.as_ref() else {
+                return Err(vec![Diagnostic::error("SR8102", "missing workspace lint settings")]);
+            };
+            let shared = &workspace.settings.lints;
+            for dir in loaded.packages.iter() {
+                let draft = cx
+                    .get::<Manifest>(&(root.native(), dir.to_owned(), role(root, dir)))
+                    .await?;
+                let Some(draft) = draft.as_ref() else {
+                    return Err(vec![Diagnostic::error(
+                        "SR8102",
+                        format!("missing lint settings for `{}`", slashed(dir)),
+                    )]);
+                };
+                let member = draft.package.as_ref().filter(|_| !dir.as_os_str().is_empty());
+                let root_lints = if member.is_some_and(|p| p.apart) {
+                    &[][..]
+                } else {
+                    shared
+                };
+                let own = member.map_or(&[][..], |p| &p.lints[..]);
+                // Check a forbidden native override before the compiler drops the shadowed root setting.
+                let mut native = BTreeMap::new();
+                apply_native(&mut native, root_lints)?;
+                apply_native(&mut native, own)?;
+                packages.push(package(dir, root_lints, own, &draft.file));
+            }
+        }
+        if packages.is_empty() {
+            return Err(vec![Diagnostic::error(
+                "SR8102",
+                "no workspace package covers this selection",
+            )]);
+        }
+        Ok(packages)
+    }
+}
+
+fn package(dir: &Path, root: &[Lint], member: &[Lint], file: &str) -> (String, Vec<Setting>) {
+    let settings = ordered_lints(root, member, false, true)
+        .into_iter()
+        .filter_map(|lint| {
+            let name = match lint.tool {
+                Some("clippy") => format!("clippy::{}", lint.name.replace('-', "_")),
+                None if lint.native() || lint.name == "warnings" => lint.name.clone(),
+                _ => return None,
+            };
+            let origin = if root.is_empty() || member.contains(lint) {
+                file
+            } else {
+                crate::MANIFEST
+            };
+            Some((name, lint.level.to_owned(), origin.to_owned()))
+        })
+        .collect();
+    (
+        if dir.as_os_str().is_empty() {
+            ".".to_owned()
+        } else {
+            slashed(dir)
+        },
+        settings,
+    )
+}
+
+pub(crate) struct Catalog<'a> {
+    entries: Vec<Entry<'a>>,
+    pub(crate) scopes: Vec<Scope<'a>>,
+}
+
+pub(crate) struct Scope<'a> {
+    pub(crate) name: &'a str,
+    settings: BTreeMap<&'a str, (usize, &'a Setting)>,
+}
+
+pub(crate) struct Row<'a> {
+    pub(crate) entry: Entry<'a>,
+    pub(crate) provider: &'static str,
+    pub(crate) default: &'static str,
+    pub(crate) level: &'a str,
+    pub(crate) setting: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> Catalog<'a> {
+    pub(crate) fn read(bytes: &'a [u8], packages: &'a Packages) -> Result<Self, Failure> {
+        let rules = Policy::rules(bytes, BTreeMap::new())?;
+        let entries: Vec<_> = rules.catalog().collect();
+        let known: std::collections::BTreeSet<_> = entries.iter().flat_map(|entry| entry.selectors()).collect();
+        let mut scopes = Vec::new();
+        for (name, settings) in packages {
+            let mut scope = Scope {
+                name,
+                settings: BTreeMap::new(),
+            };
+            for (order, setting) in settings.iter().enumerate() {
+                let selector = setting.0.as_str();
+                if selector != "warnings" && !known.contains(selector) {
+                    return Err(vec![Diagnostic::error(
+                        "SR8101",
+                        format!("unknown lint or group `{selector}` in `{}`", setting.2),
+                    )]);
+                }
+                // A hyphen and an underscore can name the same flag.
+                if !scope
+                    .settings
+                    .get(selector)
+                    .is_some_and(|(_, previous)| previous.1 == "forbid")
+                {
+                    scope.settings.insert(selector, (order, setting));
+                }
+            }
+            scopes.push(scope);
+        }
+        Ok(Self { entries, scopes })
+    }
+
+    /// A forbidden rule keeps its level. Otherwise the last applicable flag wins.
+    /// Only Clippy warnings take the separate rustc warnings level.
+    pub(crate) fn rows(&self, scope: &Scope<'a>) -> impl Iterator<Item = Row<'a>> {
+        self.entries.iter().map(move |&entry| {
+            let default = level_name(entry.default);
+            let mut selected = entry
+                .selectors()
+                .filter_map(|name| scope.settings.get(name))
+                .max_by_key(|(order, setting)| (setting.1 == "forbid", *order))
+                .map(|(_, setting)| *setting);
+            if entry.provider == Provider::Clippy
+                && selected.map_or(default, |s| s.1.as_str()) == "warn"
+                && let Some((_, warnings)) = scope.settings.get("warnings")
+                && warnings.1 != "warn"
+            {
+                selected = Some(*warnings);
+            }
+            Row {
+                entry,
+                provider: match entry.provider {
+                    Provider::Clippy => "clippy",
+                    Provider::Native => "native",
+                },
+                default,
+                level: selected.map_or(default, |s| s.1.as_str()),
+                setting: selected.map(|s| (s.0.as_str(), s.2.as_str())),
+            }
+        })
+    }
+}

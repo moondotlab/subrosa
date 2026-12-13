@@ -1718,6 +1718,61 @@ fn values_member(w: &mut Writer, values: &[&str]) {
     w.array_end();
 }
 
+/// Project policy before source directives. A catalog carries no check result or revision.
+#[cfg(feature = "toolchain")]
+pub(super) fn lint_catalog<'a>(
+    scope: &str,
+    rows: impl Iterator<Item = crate::project::lint::catalog::Row<'a>>,
+) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("lint-catalog");
+        w.key("scope");
+        w.string(scope);
+        w.key("toolchain");
+        w.string(rsc_lint::catalog::CHANNEL);
+        w.key("rules");
+        w.array_start();
+        for row in rows {
+            w.object_start();
+            w.key("name");
+            w.string(row.entry.name);
+            w.key("provider");
+            w.string(row.provider);
+            w.key("description");
+            w.string(row.entry.description);
+            w.key("groups");
+            w.array_start();
+            for group in row.entry.groups {
+                w.string(group);
+            }
+            w.array_end();
+            w.key("aliases");
+            w.array_start();
+            for alias in row.entry.aliases() {
+                w.string(alias);
+            }
+            w.array_end();
+            w.key("default");
+            w.string(row.default);
+            w.key("level");
+            w.string(row.level);
+            w.key("setting");
+            match row.setting {
+                Some((name, _)) => w.string(name),
+                None => w.null(),
+            }
+            w.key("origin");
+            match row.setting {
+                Some((_, file)) => w.string(file),
+                None => w.null(),
+            }
+            w.object_end();
+        }
+        w.array_end();
+    })
+}
+
 /// One private result per package. An incomplete selection gives no usable revision or partial findings.
 #[cfg(feature = "toolchain")]
 pub(super) fn lint(scope: &str, report: Option<&crate::project::lint::Report>) -> String {

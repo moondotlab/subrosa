@@ -1646,6 +1646,8 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<CanRecordUnused>(),
     Kind::of::<RustSources>(),
     #[cfg(feature = "toolchain")]
+    Kind::of::<lint::catalog::Settings>(),
+    #[cfg(feature = "toolchain")]
     Kind::of::<lint::Check>(),
     #[cfg(feature = "toolchain")]
     Kind::of::<lint::CheckedSource>(),

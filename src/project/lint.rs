@@ -1,6 +1,7 @@
 //! Native rules read the same manifest, source listing and captured bytes as the build.
 //! The outer query owns the policy. A source check depends only on its edition and the rules that can change a match.
 
+pub(crate) mod catalog;
 mod modules;
 
 pub(super) use modules::ModuleScopes;
@@ -24,7 +25,7 @@ use crate::{
     sys::fs::{normal, slashed},
 };
 
-const DEFINITIONS: &str = "subrosa.rules";
+pub(crate) const DEFINITIONS: &str = "subrosa.rules";
 
 pub(crate) type Example = (String, Vec<(usize, usize)>);
 pub(crate) type Rule = (String, String, String);

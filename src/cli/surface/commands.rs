@@ -2479,6 +2479,14 @@ pub(in crate::cli) const LINT: Command = Command {
     hidden: true,
     options: &[
         Opt {
+            long: "list",
+            short: None,
+            value: None,
+            values: &[],
+            repeatable: false,
+            summary: "List rules, groups, providers and project levels before source attributes",
+        },
+        Opt {
             long: "example",
             short: None,
             value: Some("rule"),

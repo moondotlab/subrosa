@@ -300,3 +300,109 @@ fn native_lint_uses_the_expression_at_an_include_site() {
         "src/value.rs at 0..4 — expected item"
     );
 }
+
+/// Discovery must keep a disabled definition and one owner for a rule that also belongs to a group.
+/// An individual setting can override the group. A policy edit must change the answer without reading source.
+#[test]
+fn native_lint_catalog_tracks_policy() {
+    let scratch = Scratch::new("lint-catalog");
+    let project = "[package]\nname='fixture'\n[lints]\n'workspace::a'='allow'\n[lints.clippy]\ncargo={level='deny',priority=-1}\n";
+    scratch.write("subrosa.toml", &format!("{project}negative_feature_names='warn'\n"));
+    scratch.write("subrosa.rules", "v1 workspace::a attribute allow => Give a reason.\n");
+    scratch.write("src/lib.rs", "fn incomplete(");
+    let args = ["lint", "--list", "--offline", "--format", "json"];
+    let catalog = || {
+        let (code, out) = scratch.sr_in("native", &args);
+        assert_eq!(code, Some(0), "{code:?} {}", out.lines().next().unwrap_or_default());
+        let lines = records(&out, "lint-catalog");
+        let [line] = lines.as_slice() else {
+            panic!("expected a single catalog")
+        };
+        Json::parse(line)
+    };
+    let result = catalog();
+    assert_eq!(result.get("scope").text(), ".");
+    let rows = result.get("rules").items();
+    let find = |name: &str| {
+        let matches = rows
+            .iter()
+            .filter(|row| row.get("name").text() == name)
+            .collect::<Vec<_>>();
+        let [row] = matches.as_slice() else {
+            panic!("expected one {name}")
+        };
+        *row
+    };
+    assert_eq!(
+        find("workspace::a"),
+        &Json::parse(
+            r#"{"name":"workspace::a","provider":"native","description":"Give a reason.","groups":[],"aliases":[],"default":"warn","level":"allow","setting":"workspace::a","origin":"subrosa.toml"}"#
+        )
+    );
+    let name = "clippy::negative_feature_names";
+    assert_eq!(
+        find(name),
+        &Json::parse(
+            r#"{"name":"clippy::negative_feature_names","provider":"clippy","description":"usage of a negative feature name","groups":["clippy::cargo"],"aliases":[],"default":"allow","level":"warn","setting":"clippy::negative_feature_names","origin":"subrosa.toml"}"#
+        )
+    );
+    scratch.write("subrosa.toml", project);
+    let edited = catalog();
+    let row = edited
+        .get("rules")
+        .items()
+        .iter()
+        .find(|row| row.get("name").text() == name)
+        .unwrap();
+    assert_eq!(
+        (row.get("level").text(), row.get("setting").text()),
+        ("deny", "clippy::cargo")
+    );
+}
+
+/// Cargo members opt into workspace levels. A later allow cannot lower a forbidden group in an inheriting member.
+#[test]
+fn native_lint_catalog_keeps_forbidden_groups() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-group").unwrap());
+    scratch.write("Cargo.toml", "[workspace]\nmembers=['a','b']\nresolver='3'\n[workspace.lints.clippy]\ncargo={level='forbid',priority=-1}\nnegative_feature_names='allow'\n");
+    for (dir, policy) in [
+        ("a", "[lints]\nworkspace=true\n"),
+        ("b", "[lints.clippy]\nnegative_feature_names='warn'\n"),
+    ] {
+        scratch.write(
+            &format!("{dir}/Cargo.toml"),
+            &format!("[package]\nname='{dir}'\nversion='1.0.0'\nedition='2024'\n{policy}"),
+        );
+        scratch.write(&format!("{dir}/src/lib.rs"), "");
+    }
+    let (code, out) = scratch.sr_in("native", &["lint", "--list", "--offline", "--format", "json"]);
+    assert_eq!(code, Some(0), "{}", out.lines().next().unwrap_or_default());
+    let answers = records(&out, "lint-catalog")
+        .into_iter()
+        .map(Json::parse)
+        .collect::<Vec<_>>();
+    let levels = answers
+        .iter()
+        .map(|answer| {
+            let row = answer
+                .get("rules")
+                .items()
+                .iter()
+                .find(|rule| rule.get("name").text() == "clippy::negative_feature_names")
+                .unwrap();
+            (
+                answer.get("scope").text(),
+                row.get("level").text(),
+                row.get("setting").text(),
+                row.get("origin").text(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        levels,
+        [
+            ("a", "forbid", "clippy::cargo", "Cargo.toml"),
+            ("b", "warn", "clippy::negative_feature_names", "b/Cargo.toml")
+        ]
+    );
+}
