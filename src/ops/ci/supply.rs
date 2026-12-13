@@ -25,6 +25,7 @@ use crate::{
 };
 
 pub(crate) struct Report {
+    pub(crate) scope: &'static str,
     pub(crate) snapshot: Sha256,
     pub(crate) team: Option<String>,
     pub(crate) reviews: Vec<[Sha256; 3]>,
@@ -334,7 +335,7 @@ pub(crate) async fn audit_packages(
             }
             .advisories(&snapshot, (None, None), index, None, false);
         }
-        report(None, &snapshot, count, findings, started.elapsed())
+        report(None, context, &snapshot, count, findings, started.elapsed())
     });
     session.answer(runtime, None, false, (result, Vec::new())).await.result
 }
@@ -910,8 +911,19 @@ async fn assess(
             .or_default();
     }
     used.unused(policy, &packages, &mut findings);
+    let scope = if root.trial.is_some() {
+        "Cargo full lock · audit only"
+    } else {
+        match (policy.full_lock, project.settings.required.contains(&"supply-chain")) {
+            (true, true) => "full lock · required before builds",
+            (false, true) => "selected plans · required before builds",
+            (true, false) => "full lock · audit only",
+            (false, false) => "selected plans · audit only",
+        }
+    };
     let mut result = report(
         Some(policy),
+        scope,
         &snapshot,
         packages.len(),
         findings,
@@ -924,6 +936,7 @@ async fn assess(
 /// Detached Cargo locks follow cargo-audit's default severity. The workspace sets its own levels.
 fn report(
     policy: Option<&Supply>,
+    scope: &'static str,
     snapshot: &advisory::Snapshot,
     packages: usize,
     findings: Findings,
@@ -1069,6 +1082,7 @@ fn report(
         out.push(error);
     }
     Report {
+        scope,
         snapshot: hash,
         team: snapshot.team.clone(),
         reviews: Vec::new(),

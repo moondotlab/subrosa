@@ -241,7 +241,14 @@ pub(crate) async fn audit(
                 errors.extend(issues)
             }
         }
-        let mut result = report(Some(policy), &snapshot, packages.len(), findings, start.elapsed());
+        let mut result = report(
+            Some(policy),
+            "link receipt",
+            &snapshot,
+            packages.len(),
+            findings,
+            start.elapsed(),
+        );
         if !errors.is_empty() {
             result.findings.extend(errors);
             result.deny_exit |= 2;

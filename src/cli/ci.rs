@@ -772,8 +772,9 @@ pub(super) async fn audit(
         };
         let status = if report.findings.is_empty() { "passed" } else { "failed" };
         let detail = format!(
-            "{} · RustSec {}",
+            "{} · {} · RustSec {}",
             super::term::count(report.packages, label),
+            report.scope,
             report.snapshot
         );
         super::term::outcome(stderr, "audit", status, started.elapsed(), &detail);

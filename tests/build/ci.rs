@@ -2264,6 +2264,7 @@ fn required_snapshot_freshness_precedes_reuse() {
 
 /// A change to the verified snapshot or exception must change the verdict of the same locked package.
 /// The two archives place the fixed release on opposite sides of the linked version 0.9.0.
+/// The audit must identify which scope protects later builds.
 #[test]
 fn supply_chain_rechecks_the_archive_and_the_expiry() {
     const A: &str = "e9f1a49561884c9027bf77ac9ca7268b844d91dc5e4ed6df36cf07cd795d71ad";
@@ -2311,6 +2312,13 @@ fn supply_chain_rechecks_the_archive_and_the_expiry() {
     };
     let pass = (Some(0), vec!["supply-chain passed".to_owned()], Vec::new());
     assert_eq!(check("a.gz", A, &waiver("2999-01-01")), pass);
+    let audit = scratch.sr(&["audit", "--offline"]);
+    assert_eq!(audit.status.code(), Some(0));
+    assert!(
+        String::from_utf8(audit.stderr)
+            .unwrap()
+            .contains("selected plans · required before builds")
+    );
     let (code, _, reasons) = check("a.gz", A, &waiver("2000-01-01"));
     assert_eq!(code, Some(1));
     assert_eq!(reasons[0].0, "SR6020");
@@ -2552,6 +2560,7 @@ cargo-policy={{ 'deny.toml'="[bans.build]\ninclude-workspace=true\nbypass=[{{cra
     assert_eq!(findings, ["warning", "error"]);
 }
 
+/// Manual checks must identify the full lock without implying build enforcement.
 /// Cargo-deny combines all failed checks. Existing automation must see 2 | 4 | 8 and the default exit must stay 1.
 #[test]
 fn audit_preserves_cargo_deny_exit_bits_on_request() {
@@ -2580,6 +2589,7 @@ fn audit_preserves_cargo_deny_exit_bits_on_request() {
         let output = scratch.sr(args);
         assert_eq!(output.status.code(), Some(expected));
         let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("full lock · audit only"), "{stderr}");
         for rule in ["license", "expired-exception", "not-allowed", "unused-allowed-source"] {
             assert!(stderr.contains(&format!("violates `{rule}`")), "{stderr}");
         }
