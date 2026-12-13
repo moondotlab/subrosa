@@ -640,17 +640,7 @@ async fn assess(
                 used: &used,
             };
             if let Some(reason) = reviews.rejected.remove(&id) {
-                check
-                    .findings
-                    .entry((
-                        name.to_owned(),
-                        entry.version.to_string(),
-                        "signed-review".into(),
-                        reason,
-                    ))
-                    .or_default()
-                    .contexts
-                    .insert((check.context)());
+                check.require("signed-review", reason);
             }
             if let project::Source::Git { reference, .. } = &entry.source {
                 let kind = match crate::view::git_ref(reference) {
@@ -1091,17 +1081,21 @@ impl Check<'_> {
 
     fn record(&mut self, rule: &str, fix: String) {
         if !self.except(rule) {
-            self.findings
-                .entry((
-                    self.name.to_owned(),
-                    self.version.map(ToString::to_string).unwrap_or_default(),
-                    rule.to_owned(),
-                    fix,
-                ))
-                .or_default()
-                .contexts
-                .insert((self.context)());
+            self.require(rule, fix);
         }
+    }
+
+    fn require(&mut self, rule: &str, fix: String) {
+        self.findings
+            .entry((
+                self.name.to_owned(),
+                self.version.map(ToString::to_string).unwrap_or_default(),
+                rule.to_owned(),
+                fix,
+            ))
+            .or_default()
+            .contexts
+            .insert((self.context)());
     }
 
     fn advisories(&mut self, advisories: &advisory::Snapshot, (os, arch): (Option<&str>, Option<&str>), source: &str) {
