@@ -2291,6 +2291,7 @@ fn supply_chain_rechecks_the_archive_and_the_expiry() {
 }
 
 /// Full-lock CI reports a banned, yanked registry version that no build selects. A plan-only check stays clean.
+/// A local edit or a refresh replaces the yank decision. A warm audit sends no request even without an ETag.
 #[test]
 fn full_lock_checks_an_unlinked_registry_version() {
     let scratch = Scratch::new("supply-full-lock");
@@ -2349,6 +2350,37 @@ fn full_lock_checks_an_unlinked_registry_version() {
         check("full-lock"),
         (Some(1), vec!["package `cfg-if 1.0.4` violates `denied-package`".into()])
     );
+    let registry = scratch.0.join("registry");
+    let (url, log) = super::origin::origin(move |asked| match fs::read(registry.join(asked.path.trim_start_matches('/'))) {
+        Ok(bytes) => (200, Vec::new(), bytes),
+        Err(_) => (404, Vec::new(), Vec::new()),
+    });
+    let audit = |refresh| {
+        let setting = format!("index={url}");
+        let mut args = vec!["audit", "--set", &setting, "--format", "json"];
+        if refresh {
+            args.push("--refresh");
+        }
+        let output = scratch.sr(&args);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{stdout}");
+        assert!(stdout.contains("violates `denied-package`"), "{stdout}");
+        stdout
+    };
+    let requests = || {
+        let mut paths = super::origin::taken(&log);
+        paths.sort();
+        paths
+    };
+    assert!(!audit(false).contains("violates `yanked`"));
+    assert_eq!(requests(), ["/cf/g-/cfg-if 200", "/config.json 200"]);
+    scratch.write("registry/cf/g-/cfg-if", &index);
+    assert!(!audit(false).contains("violates `yanked`"));
+    assert_eq!(requests(), Vec::<String>::new());
+    assert!(audit(true).contains("violates `yanked`"));
+    assert_eq!(requests(), ["/cf/g-/cfg-if 200", "/config.json 200"]);
+    assert!(audit(false).contains("violates `yanked`"));
+    assert_eq!(requests(), Vec::<String>::new());
 }
 
 /// A target-specific subtree cannot exempt another source of the same version on a target that never links it.

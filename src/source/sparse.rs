@@ -70,11 +70,16 @@ pub(super) async fn file(
     let mut fields = vec![("accept-encoding".to_owned(), "gzip".to_owned())];
     fields.extend(token.map(|token| ("authorization".to_owned(), token.to_owned())));
     // The first byte of a validator names its field: `t` for an ETag, `m` for a time of change.
-    match held.and_then(|(_, validator)| Some((*validator.first()?, std::str::from_utf8(&validator[1..]).ok()?))) {
-        Some((b't', tag)) => fields.push(("if-none-match".to_owned(), tag.to_owned())),
-        Some((b'm', time)) => fields.push(("if-modified-since".to_owned(), time.to_owned())),
-        _ => {}
-    }
+    let condition = held.and_then(|(digest, validator)| {
+        let field = match validator.first()? {
+            b't' => "if-none-match",
+            b'm' => "if-modified-since",
+            _ => return None,
+        };
+        let value = std::str::from_utf8(&validator[1..]).ok()?;
+        fields.push((field.to_owned(), value.to_owned()));
+        Some(digest)
+    });
     let (status, head, body) = send(net, (Method::Get, url, None), class, fields).await?;
     match status {
         200 => {
@@ -87,8 +92,8 @@ pub(super) async fn file(
             });
             Ok(Fetched::File(body, note))
         }
-        304 => match held {
-            Some((digest, _)) => Ok(Fetched::Same(digest)),
+        304 => match condition {
+            Some(digest) => Ok(Fetched::Same(digest)),
             None => Err(failed(
                 url,
                 &format!("{} answered 304 to a request with no condition", origin(url)),

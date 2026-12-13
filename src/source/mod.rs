@@ -1222,7 +1222,13 @@ async fn fetch(
             trace.span_alone("metadata fetch", &url, start, |_| {});
         }
         match file {
-            Fetched::Absent => return Ok(Read::of(Versions::new(Vec::new()), None)),
+            Fetched::Absent => {
+                // An earlier response must not supply versions after a refresh removes the package.
+                return Ok(Read {
+                    note: Some((url, Vec::new())),
+                    ..Read::of(Versions::new(Vec::new()), None)
+                });
+            }
             Fetched::Same(digest) => {
                 let (registry, names, store, budget) =
                     (Arc::clone(&registry), Arc::clone(&names), store.clone(), budget.clone());
@@ -1247,7 +1253,7 @@ async fn fetch(
                 let observed = runtime
                     .trace()
                     .map(|trace| (Arc::clone(trace), url.clone(), trace.now()));
-                let (versions, record) = runtime
+                let ((versions, record), hash) = runtime
                     .tokens()
                     .run(move || {
                         let start = observed.as_ref().map(|(trace, _, _)| trace.now());
@@ -1261,7 +1267,7 @@ async fn fetch(
                                 w.u64(start.saturating_sub(queued));
                             });
                         }
-                        parsed
+                        parsed.map(|data| (data, digest))
                     })
                     .await
                     .map_err(unadmitted)?
@@ -1270,7 +1276,8 @@ async fn fetch(
                     versions,
                     record,
                     index: digest.map(|digest| (url.clone(), digest)),
-                    note: note.map(|note| (url, note.bytes)),
+                    // A registry without a validator still has a digest for offline and locked checks.
+                    note: Some((url, note.map_or_else(|| hash.as_bytes().to_vec(), |note| note.bytes))),
                     tree: None,
                 });
             }
