@@ -312,22 +312,27 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             report.push(unconverted(file, &path));
                             continue;
                         };
-                        // A build table enables cargo-deny's executable scan unless it explicitly allows executables.
-                        if doc.get(t, "executables").is_none() {
-                            report.push(unconverted(file, "bans.build.executables"));
+                        if let Err(key) = scan(&doc) {
+                            report.push(unconverted(file, &format!("{path}.{key}")));
                         }
-                        for (field, entry) in doc.entries(t) {
-                            let key = field.name.as_ref();
-                            match (key, &entry.value) {
-                                ("allow-build-scripts" | "include-workspace", _) => {}
-                                ("executables" | "interpreted", Value::String(s)) if s == "allow" => {}
-                                (
-                                    "enable-builtin-globs" | "include-dependencies" | "include-archives",
-                                    Value::Boolean(false),
-                                ) => {}
-                                _ => unconverted_keys(&doc, entry, file, &format!("{path}.{key}"), &mut report),
-                            }
-                        }
+                        more(
+                            &doc,
+                            t,
+                            &[
+                                "allow-build-scripts",
+                                "include-workspace",
+                                "executables",
+                                "interpreted",
+                                "script-extensions",
+                                "enable-builtin-globs",
+                                "include-dependencies",
+                                "include-archives",
+                                "bypass",
+                            ],
+                            file,
+                            &path,
+                            &mut report,
+                        );
                         let workspace = match doc.get(t, "include-workspace").map(|n| &n.value) {
                             Some(Value::Boolean(b)) => *b,
                             None => false,
@@ -666,6 +671,124 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
         writeln!(text, "cargo-policy = {{ {} }}", files.join(", ")).unwrap_or_default();
     }
     (text, report)
+}
+
+/// Read the same build rules on import and when loading the preserved Cargo policy.
+pub(in crate::project) fn scan(doc: &Document<'_>) -> Result<Option<Box<crate::project::supply::Scan>>, String> {
+    use crate::project::supply::{Bypass, Scan};
+    let Some(bans) = doc.table(doc.root(), "bans").map_err(|_| "bans")? else {
+        return Ok(None);
+    };
+    let Some(t) = doc.table(bans, "build").map_err(|_| "build")? else {
+        return Ok(None);
+    };
+    let level = |key, default| match doc.string(t, key) {
+        Ok(None) => Ok(default),
+        Ok(Some(v @ ("deny" | "warn" | "allow"))) => Ok(v),
+        _ => Err(key.to_owned()),
+    };
+    let flag = |key: &str| match doc.get(t, key).map(|v| &v.value) {
+        None => Ok(false),
+        Some(Value::Boolean(b)) => Ok(*b),
+        _ => Err(key.to_owned()),
+    };
+    let list = |table: &Table<'_>, key: &str| {
+        let Some(node) = doc.get(table, key) else {
+            return Ok(Vec::new());
+        };
+        strings(doc, node)
+            .map(|v| v.into_iter().map(str::to_owned).collect::<Vec<_>>())
+            .ok_or_else(|| key.to_owned())
+    };
+    let checksum = |table: &Table<'_>, key: &str| {
+        doc.string(table, key)
+            .map_err(|_| key.to_owned())?
+            .map(|s| crate::format::log::sha256(&s.to_ascii_lowercase()).ok_or_else(|| key.to_owned()))
+            .transpose()
+    };
+    let mut extensions = list(t, "script-extensions")?;
+    if extensions
+        .iter()
+        .any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        return Err("script-extensions".into());
+    }
+    if flag("enable-builtin-globs")? {
+        extensions.extend(
+            "bat cmd go java js _js es es6 pl perl pm 6pl 6pm p6 p6l p6m pl6 pm6 t ps1 psd1 psm1 py rb sh bash zsh"
+                .split_ascii_whitespace()
+                .map(str::to_owned),
+        );
+    }
+    extensions.sort_unstable();
+    extensions.dedup();
+    let mut scan = Scan {
+        dependencies: flag("include-dependencies")?,
+        archives: flag("include-archives")?,
+        interpreted: level("interpreted", "allow")?.to_owned(),
+        extensions,
+        bypass: Vec::new(),
+    };
+    if let Some(items) = doc.array(t, "bypass").map_err(|_| "bypass")? {
+        for (i, item) in doc.items(items).enumerate() {
+            let at = format!("bypass[{i}]");
+            let Value::Table(row) = &item.value else { return Err(at) };
+            let Some((name, version)) = spec(doc, item) else {
+                return Err(at);
+            };
+            for (k, _) in doc.entries(row) {
+                if !matches!(
+                    k.name.as_ref(),
+                    "crate" | "name" | "version" | "allow" | "allow-globs" | "required-features" | "build-script"
+                ) {
+                    return Err(format!("{at}.{}", k.name));
+                }
+            }
+            let mut rule = Bypass {
+                package: name.to_owned(),
+                version: version
+                    .map(|v| crate::format::semver::VersionReq::parse(&v))
+                    .transpose()
+                    .map_err(|_| at.clone())?,
+                script: checksum(row, "build-script").map_err(|key| format!("{at}.{key}"))?,
+                features: list(row, "required-features").map_err(|key| format!("{at}.{key}"))?,
+                globs: list(row, "allow-globs").map_err(|key| format!("{at}.{key}"))?,
+                paths: Vec::new(),
+            };
+            for (n, glob) in rule.globs.iter().enumerate() {
+                if glob.is_empty() || glob.contains(['?', '[', ']', '{', '}', '\\']) {
+                    return Err(format!("{at}.allow-globs[{n}]"));
+                }
+            }
+            if let Some(paths) = doc.array(row, "allow").map_err(|_| format!("{at}.allow"))? {
+                for (n, path) in doc.items(paths).enumerate() {
+                    let key = format!("{at}.allow[{n}]");
+                    let Value::Table(p) = &path.value else { return Err(key) };
+                    if let Some((k, _)) = doc
+                        .entries(p)
+                        .find(|(k, _)| !matches!(k.name.as_ref(), "path" | "checksum"))
+                    {
+                        return Err(format!("{key}.{}", k.name));
+                    }
+                    let path = doc
+                        .string(p, "path")
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| format!("{key}.path"))?;
+                    if rule.paths.iter().any(|(prev, _)| prev == path) {
+                        return Err(format!("{key}.path"));
+                    }
+                    rule.paths.push((
+                        path.to_owned(),
+                        checksum(p, "checksum").map_err(|k| format!("{key}.{k}"))?,
+                    ));
+                }
+            }
+            scan.bypass.push(rule);
+        }
+    }
+    Ok((level("executables", "deny")? != "allow").then(|| Box::new(scan)))
 }
 
 /// Only the export needs the original text. Keep it out of the cached build settings and lock identity.

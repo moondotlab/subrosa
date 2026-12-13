@@ -1,4 +1,5 @@
 //! All package identities in the Cargo locks and each native solution.
+mod scan;
 use crate::{
     diagnostic::Diagnostic,
     digest::Sha256,
@@ -23,6 +24,7 @@ pub(super) struct Entry {
     pub(super) wildcards: Vec<String>,
     pub(super) constraints: Vec<crate::format::semver::VersionReq>,
     pub(super) member: bool,
+    pub(super) scan: Option<Box<scan::ResultSet>>,
     pub(super) vet: Option<(bool, String)>,
     pub(super) excluded: bool,
     pub(super) skip_license: bool,
@@ -39,6 +41,7 @@ persist!(Entry {
     wildcards,
     constraints,
     member,
+    scan,
     vet,
     excluded,
     skip_license,
@@ -104,6 +107,7 @@ impl Graph {
                         wildcards: Vec::new(),
                         constraints: Vec::new(),
                         member: false,
+                        scan: None,
                         vet: None,
                         excluded: false,
                         skip_license: false,
@@ -419,7 +423,8 @@ impl Graph {
             .iter()
             .any(|rule| rule.depth.is_some_and(|d| d > 1));
         let wildcards = policy.wildcards.as_deref().is_some_and(|level| level != "allow");
-        let filter = policy.graph_filter()
+        let filter = policy.scan.is_some()
+            || policy.graph_filter()
             || policy.cargo_vet
             || policy.license_exclude_dev
             || policy.duplicates_exclude_dev
@@ -452,6 +457,7 @@ impl Graph {
                     targets.push(facts);
                 }
             }
+            let mut scripts = BTreeMap::new();
             for i in 0..self.items.len() {
                 let item = &mut self.items[i];
                 let e = &item.entry;
@@ -476,7 +482,10 @@ impl Graph {
                             .is_some_and(|path| root.dir.join(dir) == std::path::Path::new(path)),
                     }
                 });
-                if item.children.is_empty() && !(policy.exclude_unpublished && item.entry.member) {
+                if policy.scan.is_none()
+                    && item.children.is_empty()
+                    && !(policy.exclude_unpublished && item.entry.member)
+                {
                     continue;
                 }
                 let e = &item.entry;
@@ -491,6 +500,15 @@ impl Graph {
                     }
                     _ => cx.get::<source::Acquired>(&e.dir).await?,
                 };
+                if policy.scan.is_some() {
+                    for unit in &package.crates {
+                        if unit.kind == project::CrateKind::Build {
+                            scripts.insert(i, Some(cx.names().read().text(unit.path).to_owned()));
+                        } else if unit.kind == project::CrateKind::ProcMacro {
+                            scripts.entry(i).or_insert(None);
+                        }
+                    }
+                }
                 if e.member && policy.exclude_unpublished && package.publish.as_ref().is_some_and(Vec::is_empty) {
                     unpublished.insert(i);
                 }
@@ -558,6 +576,31 @@ impl Graph {
                 || policy.license_exclude_build
             {
                 self.filter(&edges, policy, &unpublished);
+            }
+            if let Some(scan) = &policy.scan {
+                let mut pending: Vec<_> = scripts.keys().copied().collect();
+                let mut seen = vec![false; self.items.len()];
+                // Each selected package extends the scan at most once.
+                while let Some(id) = pending.pop() {
+                    let e = &mut self.items[id].entry;
+                    if e.excluded || std::mem::replace(&mut seen[id], true) {
+                        continue;
+                    }
+                    if scan.dependencies {
+                        pending.extend(
+                            edges[id]
+                                .iter()
+                                .filter(|edge| {
+                                    edge.selected && (edge.role != DepClass::Test || e.member && !policy.exclude_dev)
+                                })
+                                .map(|edge| edge.child),
+                        );
+                    }
+                    if !e.member || policy.build_scripts_workspace {
+                        e.scan =
+                            Some(scan::files(cx, root, e, scan, scripts.get(&id).and_then(Option::as_deref)).await?);
+                    }
+                }
             }
         }
         let skipped = super::exempt(

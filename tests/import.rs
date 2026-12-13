@@ -6554,7 +6554,7 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
             ),
             (
                 "deny.toml",
-                "[graph]\nexclude-dev=true\n[advisories]\ndb-urls=['https://example.org/team','https://secret@example.org/untrusted']\n[bans.build]\ninterpreted='deny'\ninclude-dependencies=true\n",
+                "[graph]\nexclude-dev=true\n[advisories]\ndb-urls=['https://example.org/team','https://secret@example.org/untrusted']\n[bans.build]\ninterpreted='deny'\ninclude-dependencies=true\nbypass=[{crate='review',build-script-hash='invalid'}]\n",
             ),
             (
                 ".cargo/audit.toml",
@@ -6595,9 +6595,7 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
             ".cargo/audit.toml: database.url is not imported as written",
             "deny.toml: advisories.db-urls[0] is not imported as written",
             "deny.toml: advisories.db-urls[1] is not imported as written",
-            "deny.toml: bans.build.executables is not imported as written",
-            "deny.toml: bans.build.include-dependencies is not imported as written",
-            "deny.toml: bans.build.interpreted is not imported as written",
+            "deny.toml: bans.build.bypass[0].build-script-hash is not imported as written",
         ]
     );
     assert_eq!(tree(&ws), before);

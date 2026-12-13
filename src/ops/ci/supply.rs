@@ -497,6 +497,10 @@ async fn assess(
         _ => review::Results::default(),
     };
     let needs_plan = !policy.full_lock
+        || policy
+            .scan
+            .as_ref()
+            .is_some_and(|s| s.bypass.iter().any(|b| !b.features.is_empty()))
         || !policy.features.is_empty()
         || !policy.graph_features.is_empty()
         || [
@@ -617,6 +621,7 @@ async fn assess(
         }
         let mut versions = Versions::new();
         let members: BTreeSet<_> = closure.iter().filter(|e| e.member).map(|e| e.name.as_str()).collect();
+        let mut encountered = BTreeSet::new();
         for (id, entry) in closure.iter().enumerate() {
             if entry.excluded && !policy.audit_full_lock && entry.vet.is_none() && !reviews.rejected.contains_key(&id) {
                 continue;
@@ -703,6 +708,25 @@ async fn assess(
                 project::Source::Path(_) => root.dir.join(&entry.dir),
                 _ => store.path(&entry.dir),
             };
+            if let Some(scan) = &entry.scan {
+                let mut exempt = false;
+                if let Some(i) = scan.bypass
+                    && let Some(policy) = &policy.scan
+                {
+                    encountered.insert(i);
+                    let rule = &policy.bypass[i];
+                    exempt = scan.matched
+                        && (rule.features.is_empty() || used.disabled.borrow().get(&entry.dir) == Some(&true));
+                }
+                if !exempt {
+                    for (rule, fix) in &scan.issues {
+                        check.require(rule, fix.clone());
+                    }
+                    check.script(&manifest);
+                } else if manifest.crates.iter().any(|c| c.kind == project::CrateKind::Build) {
+                    used.scripts.borrow_mut().insert(name.to_owned());
+                }
+            }
             if !entry.skip_license {
                 let license =
                     reviewed_license(runtime, name, &manifest, (&dir, &root.dir), policy, &mut licenses).await;
@@ -721,6 +745,20 @@ async fn assess(
                     .entry(name)
                     .or_default()
                     .insert((entry.version.to_string(), source, &entry.dir));
+            }
+        }
+        if let Some(scan) = &policy.scan {
+            for (i, rule) in scan.bypass.iter().enumerate() {
+                if !encountered.contains(&i) {
+                    findings
+                        .entry((
+                            rule.package.clone(),
+                            String::new(),
+                            "unmatched-bypass".into(),
+                            "remove the unused build bypass".into(),
+                        ))
+                        .or_default();
+                }
             }
         }
         duplicates(versions, policy, "full lock", &mut findings);
@@ -899,7 +937,12 @@ fn report(
     ) in findings
     {
         let level = match rule.as_str() {
-            "cargo-vet-exemption" => "warn",
+            "detected-executable-script" => policy.scan.as_ref().map_or("deny", |s| s.interpreted.as_str()),
+            "unmatched-bypass"
+            | "unmatched-path-bypass"
+            | "unmatched-glob"
+            | "build-checksum-mismatch"
+            | "cargo-vet-exemption" => "warn",
             "unused-allowed-source" => policy.unused_allowed_source.as_deref().unwrap_or("allow"),
             "unused-allowed-org" => policy.unused_allowed_org.as_deref().unwrap_or("allow"),
             "workspace-default-features" => policy.workspace_defaults.as_deref().unwrap_or("allow"),
@@ -1031,6 +1074,7 @@ struct Usage {
     sources: std::cell::RefCell<BTreeSet<String>>,
     exceptions: std::cell::RefCell<BTreeSet<usize>>,
     licenses: std::cell::RefCell<BTreeSet<usize>>,
+    disabled: std::cell::RefCell<BTreeMap<String, bool>>,
     scripts: std::cell::RefCell<BTreeSet<String>>,
     waived: std::cell::RefCell<BTreeMap<Package, BTreeSet<String>>>,
 }
@@ -1381,7 +1425,9 @@ impl Check<'_> {
     ) {
         let (name, version, policy) = (self.name, self.version, self.policy);
         self.advisories(advisories, (os, arch), source, None);
-        self.script(manifest);
+        if policy.scan.is_none() {
+            self.script(manifest);
+        }
         if !allowed_source {
             let rule = if self.source_git && self.policy.unknown_git.is_some() {
                 "unknown-git"
@@ -1580,6 +1626,33 @@ fn inspect(
         } else {
             ("external-default-features", policy.external_defaults.as_deref())
         };
+        if let Some(scan) = &policy.scan
+            && let Some(rule) = scan.bypass.iter().find(|r| {
+                r.package == name
+                    && r.version
+                        .as_ref()
+                        .is_none_or(|req| version.is_some_and(|v| req.matches(v)))
+            })
+            && !rule.features.is_empty()
+        {
+            let unknown = rule
+                .features
+                .iter()
+                .any(|feature| !manifests[&at].features.iter().any(|f| names.text(f.name) == feature));
+            if unknown {
+                check.require("unknown-feature", "correct the feature name in the build bypass".into());
+            }
+            let disabled = !unknown
+                && !u
+                    .features
+                    .iter()
+                    .any(|(id, _)| rule.features.iter().any(|f| f == names.text(*id)));
+            *used
+                .disabled
+                .borrow_mut()
+                .entry(names.text(u.dir).to_owned())
+                .or_insert(true) &= disabled;
+        }
         let mut default_allowed = false;
         for rule in policy.features.iter().filter(|r| {
             r.package == name

@@ -2444,6 +2444,75 @@ fn full_lock_checks_an_unlinked_registry_version() {
     assert_eq!(requests(), Vec::<String>::new());
 }
 
+/// A build dependency can add an executable after the first audit. Recheck the files before a warm approval.
+#[test]
+fn a_build_scan_follows_dependencies_and_rechecks_changed_files() {
+    let scratch = Scratch::new("build-scan");
+    scratch.write(
+        "tool/subrosa.toml",
+        "[package]\nname='tool'\nversion='1.0.0'\nlicense='MIT'\n[build-deps]\nhelper=true\n",
+    );
+    scratch.write(
+        "tool/build.rs",
+        "compile_error!(\"the audit executed a build script\");\n",
+    );
+    scratch.write("tool/src/lib.rs", "");
+    scratch.write(
+        "helper/subrosa.toml",
+        "[package]\nname='helper'\nversion='1.0.0'\nlicense='MIT'\n",
+    );
+    scratch.write("helper/src/lib.rs", "#![no_std]\n// Rust inner attribute\n");
+    scratch.write("helper/sample.py", "print(1)\n");
+    scratch.write("Cargo.lock", "version=4\n[[package]]\nname='tool'\nversion='1.0.0'\ndependencies=['helper']\n[[package]]\nname='helper'\nversion='1.0.0'\n");
+    fs::write(
+        scratch.0.join("fixed.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    scratch.root(
+        &["tool", "helper"],
+        concat!(
+            "[policy.supply-chain]\nscope='full-lock'\n",
+            "snapshot={source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
+            "cargo-policy={ 'deny.toml'=\"[bans.build]\\ninclude-workspace=true\\ninclude-dependencies=true\\n",
+            "include-archives=true\\ninterpreted='warn'\\nenable-builtin-globs=true\\n",
+            "bypass=[{crate='helper',allow-globs=['sample.*']}]\\n\" }\n",
+        ),
+    );
+    let audit = || scratch.sr_in("audit", &["audit", "--offline", "--deny-exit-code", "--format", "json"]);
+    let (code, out) = audit();
+    assert_eq!(code, Some(0), "{out}");
+    assert!(records(&out, "diagnostic").is_empty(), "{out}");
+    scratch.write("helper/archive", "!<arch>\n12345678");
+    scratch.write("helper/run", "#!/usr/bin/env sh\nexit 1\n");
+    let (code, out) = audit();
+    assert_eq!(code, Some(2), "{out}");
+    let found: Vec<_> = records(&out, "diagnostic")
+        .into_iter()
+        .map(|line| {
+            let row = Json::parse(line);
+            (
+                row.get("severity").text().to_owned(),
+                row.get("message").text().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "warning".to_owned(),
+                "package `helper 1.0.0` violates `detected-executable-script`".to_owned()
+            ),
+            (
+                "error".to_owned(),
+                "package `helper 1.0.0` violates `detected-executable`".to_owned()
+            ),
+        ],
+        "{out}"
+    );
+}
+
 /// Cargo-deny combines all failed checks. Existing automation must see 2 | 4 | 8 and the default exit must stay 1.
 #[test]
 fn audit_preserves_cargo_deny_exit_bits_on_request() {

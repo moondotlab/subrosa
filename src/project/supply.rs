@@ -45,6 +45,7 @@ pub struct Supply {
     pub(crate) all_features: bool,
     pub(crate) no_default_features: bool,
     pub(crate) private_licenses: Option<Vec<String>>,
+    pub(crate) scan: Option<Box<Scan>>,
     pub(crate) build_scripts_workspace: bool,
     pub(crate) build_scripts: Option<Vec<String>>,
     pub(crate) skip_duplicates: Vec<Skip>,
@@ -77,6 +78,41 @@ pub struct Supply {
     pub(crate) features: Vec<Features>,
     pub(crate) exceptions: Vec<Exception>,
 }
+
+/// The executable policy in the preserved cargo-deny file. Only the full lock supplies its graph.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Scan {
+    pub(crate) dependencies: bool,
+    pub(crate) archives: bool,
+    pub(crate) interpreted: String,
+    pub(crate) extensions: Vec<String>,
+    pub(crate) bypass: Vec<Bypass>,
+}
+persist!(Scan {
+    dependencies,
+    archives,
+    interpreted,
+    extensions,
+    bypass
+});
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Bypass {
+    pub(crate) package: String,
+    pub(crate) version: Option<VersionReq>,
+    pub(crate) script: Option<Sha256>,
+    pub(crate) features: Vec<String>,
+    pub(crate) paths: Vec<(String, Option<Sha256>)>,
+    pub(crate) globs: Vec<String>,
+}
+persist!(Bypass {
+    package,
+    version,
+    script,
+    features,
+    paths,
+    globs
+});
 
 /// A duplicate exemption covers one package, or its dependencies through the selected depth.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,6 +227,7 @@ persist!(Supply {
     all_features,
     no_default_features,
     private_licenses,
+    scan,
     build_scripts_workspace,
     build_scripts,
     skip_duplicates,
@@ -253,7 +290,7 @@ pub(crate) const GIT_SPECS: [&str; 4] = ["any", "branch", "tag", "rev"];
 pub(super) const KEYS: &[ManifestKey] = &[
     key(
         "cargo-policy",
-        "Keep the original Cargo policy files for export. Export checks the rules and refuses independent edits.",
+        "Keep Cargo policy files for executable scans and export. Export checks the rules and refuses independent edits.",
     ),
     key(
         "snapshot",
@@ -696,7 +733,13 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             .transpose()
     };
     keys(table, KEYS)?;
-    super::import::supply::originals(doc, table)?;
+    let [deny, _] = super::import::supply::originals(doc, table)?;
+    let scan = if let Some((file, text)) = deny {
+        let original = toml::parse(text.as_bytes()).map_err(|_| format!("invalid Cargo policy in `{file}`"))?;
+        super::import::supply::scan(&original).map_err(|key| format!("invalid `bans.build.{key}` in `{file}`"))?
+    } else {
+        None
+    };
     let level = |name| -> Result<Option<String>, String> {
         match doc.string(table, name) {
             Ok(None) => Ok(None),
@@ -737,6 +780,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         );
     }
     let mut policy = Supply {
+        scan,
         cargo_vet: flag(table, "cargo-vet")?,
         require_reviews: list(table, "require-reviews")?.unwrap_or_default(),
         advisory_sources,
@@ -833,6 +877,9 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
     }
     if (policy.graph_filter() || policy.audit_full_lock) && !policy.full_lock {
         return Err("Cargo graph filters require full-lock scope".into());
+    }
+    if policy.scan.is_some() && !policy.full_lock {
+        return Err("executable checks require full-lock scope".into());
     }
     if policy.cargo_vet && !policy.full_lock {
         return Err("`cargo-vet` requires full-lock scope".into());
