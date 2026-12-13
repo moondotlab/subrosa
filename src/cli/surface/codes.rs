@@ -1999,3 +1999,27 @@ pub(super) const CODES: &[Code] = &[
                       command writes nothing. Run `sr report SR9003` and open its link to report it.",
     },
 ];
+
+/// The private toolchain commands explain their own codes. The release reference lists only shipped codes.
+pub(in crate::cli) const LINT_CODES: &[Code] = &[
+    Code {
+        code: "SR8101",
+        summary: "invalid native lint policy",
+        explanation: "Use a supported definition in subrosa.rules. Set levels only for known rules.",
+    },
+    Code {
+        code: "SR8102",
+        summary: "incomplete native lint check",
+        explanation: "Check the source path, syntax and expectations. Resolve the reported error before using this result.",
+    },
+    Code {
+        code: "SR8103",
+        summary: "native lint finding",
+        explanation: "The source matches a native rule. Read its message and level in the report.",
+    },
+    Code {
+        code: "SR8104",
+        summary: "native lint example mismatch",
+        explanation: "Name an enabled rule. Give its exact byte ranges in source order. Omit all ranges for a negative example.",
+    },
+];

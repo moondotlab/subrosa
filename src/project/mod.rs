@@ -13,6 +13,8 @@ pub(crate) use cargo::{CargoId, Dependency, DependencyWorkspace, Unread, check_c
 pub mod config;
 mod discover;
 pub(crate) mod import;
+#[cfg(feature = "toolchain")]
+pub(crate) mod lint;
 mod manifest;
 mod persist;
 mod read;
@@ -773,6 +775,15 @@ pub struct Lint {
     pub level: &'static str,
     /// Lower priorities apply first.
     pub priority: i64,
+}
+
+impl Lint {
+    /// Native policy stays in the manifest. Compiler arguments and Cargo exports take only their own levels.
+    fn native(&self) -> bool {
+        cfg!(feature = "toolchain")
+            && self.tool.is_none()
+            && (self.name.starts_with("workspace::") || self.name.starts_with("sr::"))
+    }
 }
 
 /// Which feature contexts CI verifies for a package.
@@ -1634,6 +1645,10 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<CratePrelude>(),
     Kind::of::<CanRecordUnused>(),
     Kind::of::<RustSources>(),
+    #[cfg(feature = "toolchain")]
+    Kind::of::<lint::Check>(),
+    #[cfg(feature = "toolchain")]
+    Kind::of::<lint::CheckedSource>(),
     Kind::of::<Named>(),
     Kind::of::<CommandDefaults>(),
     Kind::of::<TestTable>(),
@@ -2361,6 +2376,8 @@ impl Query for Load {
             });
         }
         let mut settings = draft.settings.clone();
+        #[cfg(feature = "toolchain")]
+        settings.lints.retain(|lint| !lint.native());
         for patch in &mut settings.patches {
             patch.source.normalize_path(&root.dir);
         }
@@ -3094,7 +3111,7 @@ impl Resolver<'_, '_> {
             features: package.features.clone(),
             feature_groups: package.feature_groups.clone(),
             cfgs: package.cfgs.clone(),
-            lints: package.lints.clone(),
+            lints: package.lints.iter().filter(|lint| !lint.native()).cloned().collect(),
             apart: package.apart,
             feature_policy: package.feature_policy.clone(),
             replaced,

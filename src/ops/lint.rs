@@ -1,0 +1,38 @@
+//! Native structural checks use project discovery and the workspace state without a build plan.
+
+use std::path::Path;
+
+use super::query::{Answer, Request, Session};
+use crate::{
+    diagnostic::Diagnostic,
+    engine::Value,
+    project::lint::{Check, Example, Report},
+    sys::{fs::normal, rt},
+};
+
+pub(crate) async fn check(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    file: Option<&str>,
+    example: Option<Example>,
+) -> Answer<Value<Vec<Report>>> {
+    Session::found(runtime, request, async move |session, root| {
+        let start = session.start_dir().to_path_buf();
+        let selected = file
+            .map(|file| {
+                let path = normal(&start.join(file));
+                path.strip_prefix(&root.dir).map(Path::to_owned).map_err(|_| {
+                    vec![Diagnostic::error(
+                        "SR8102",
+                        format!("`{file}` is outside this workspace"),
+                    )]
+                })
+            })
+            .transpose()?;
+        session
+            .engine
+            .get::<Check>(runtime, &((**root).clone(), selected, example))
+            .await
+    })
+    .await
+}

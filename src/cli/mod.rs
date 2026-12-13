@@ -18,6 +18,8 @@ mod github;
 mod help;
 mod import;
 mod junit;
+#[cfg(feature = "toolchain")]
+mod lint;
 mod live;
 mod lock;
 mod package;
@@ -568,6 +570,8 @@ async fn respond(
             *program = Some(Program { command, guard: None });
             Ok(())
         }),
+        #[cfg(feature = "toolchain")]
+        ["lint"] => boxed!(lint::run, parsed),
         ["editor", "project"] => boxed!(editor::project, parsed),
         ["editor", "check"] => boxed!(editor::check, parsed),
         ["why", "feature"] => boxed!(plan::why, parsed),
@@ -651,6 +655,8 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
         | ["why", "rebuild"]
         | ["ci", "verify"]
         | ["editor", _] => Ok(()),
+        #[cfg(feature = "toolchain")]
+        ["lint"] => Ok(()),
         ["ci"] if !ci::sharded(parsed) => Ok(()),
         ["fmt"] if parsed.flag("stdin") => Ok(()),
         ["query"] if parsed.value("view") == Some("skeleton") => Ok(()),

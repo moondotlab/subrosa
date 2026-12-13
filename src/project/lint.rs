@@ -1,0 +1,386 @@
+//! Native rules read the same manifest, source listing and captured bytes as the build.
+//! The outer query owns the policy. A source check depends only on its edition and the rules that can change a match.
+
+mod modules;
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use rsc_lint::{CheckError, DefinitionProblem, ExampleError, Level, Limits, Origin, RuleFile, Rules};
+
+use super::{
+    Edition, Load, Manifest, Resolve, Root, RustSources,
+    import::{CargoMember, CargoMembers},
+    role,
+};
+use crate::{
+    diagnostic::Diagnostic,
+    digest::{B3, Domain, Encoder},
+    engine::{Cx, Failure, Query},
+    sys::fs::slashed,
+};
+
+const DEFINITIONS: &str = "subrosa.rules";
+
+pub(crate) type Example = (String, Vec<(usize, usize)>);
+pub(crate) type Rule = (String, String, String);
+pub(crate) type Hit = (usize, (usize, usize), Option<String>);
+pub(crate) type File = (PathBuf, B3, Vec<Hit>);
+pub(crate) type Report = (PathBuf, (B3, Vec<Rule>), Vec<File>);
+
+pub(crate) struct Check;
+pub(crate) struct CheckedSource;
+
+impl Query for CheckedSource {
+    const NAME: &'static str = "LintSource";
+    type Key = (PathBuf, (Edition, bool), B3);
+    type Value = Vec<File>;
+
+    // Only Check holds the compiled rules. It replaces this record after an input changes.
+    async fn compute(_: &mut Cx<'_>, _: &Self::Key) -> Result<Self::Value, Failure> {
+        Err(Vec::new())
+    }
+}
+
+impl Query for Check {
+    const NAME: &'static str = "NativeLint";
+    type Key = (Root, Option<PathBuf>, Option<Example>);
+    type Value = Vec<Report>;
+
+    async fn compute(cx: &mut Cx<'_>, (root, selected, example): &Self::Key) -> Result<Self::Value, Failure> {
+        // TrialLowering selects a build toolchain. Structural policy only needs each member's sources and edition.
+        let trial = root.trial.is_some();
+        let native;
+        let cargo;
+        let dirs: Vec<&Path> = if trial {
+            cargo = cx.get::<CargoMembers>(&root.dir.to_path_buf()).await?;
+            cargo.0.iter().map(|member| Path::new(&member.dir)).collect()
+        } else {
+            native = cx.get::<Load>(root).await?;
+            native.packages.iter().collect()
+        };
+        let definitions = cx.take_hashed(&root.dir.join(DEFINITIONS)).await?;
+        let bytes: &[u8] = definitions.as_ref().map_or(&[], |(_, raw)| raw);
+        let owner = selected.as_ref().and_then(|path| {
+            dirs.iter()
+                .copied()
+                .filter(|dir| path.starts_with(dir))
+                .max_by_key(|dir| dir.components().count())
+        });
+        let mut reports = Vec::new();
+        let mut remaining = Limits::default().findings;
+        for dir in dirs {
+            if selected.is_some() && owner != Some(dir) {
+                continue;
+            }
+            let package = if trial {
+                cx.get::<CargoMember>(&(root.dir.to_path_buf(), slashed(dir), None))
+                    .await?
+            } else {
+                cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?
+            };
+            let levels = if trial || example.is_some() {
+                BTreeMap::new()
+            } else {
+                levels(cx, root, dir, package.apart).await?
+            };
+            let policy = Policy::compile(bytes, definitions.as_ref().map(|pair| &pair.0), levels)?;
+            let mut revision = Encoder::new(Domain::Fingerprint);
+            revision.digest(&policy.revision);
+            revision.option(example.as_ref(), |out, (name, ranges)| {
+                out.str(name);
+                out.seq(ranges, |out, &(start, end)| {
+                    out.u64(start as u64);
+                    out.u64(end as u64);
+                });
+            });
+            let sources = sources(cx, root, &package, selected.as_ref()).await?;
+            let mut checked = BTreeMap::new();
+            // Visit crate roots first. An inherited expectation replaces the standalone result for its child.
+            for (file, &context) in sources
+                .iter()
+                .filter(|(_, context)| context.1)
+                .chain(sources.iter().filter(|(_, context)| !context.1))
+            {
+                if checked.contains_key(file) {
+                    continue;
+                }
+                cx.cooperate().await;
+                let key = (root.dir.join(file), context, policy.matching);
+                for (path, digest, hits) in policy.check(cx, &key, &root.dir, file, example.as_ref()).await? {
+                    revision.str(&slashed(&path));
+                    revision.str(context.0.as_str());
+                    revision.digest(&digest);
+                    if selected.as_ref().is_none_or(|wanted| *wanted == path) {
+                        checked.insert(path, (digest, hits));
+                    }
+                }
+            }
+            let mut files = Vec::new();
+            for (path, (digest, hits)) in checked {
+                remaining = remaining
+                    .checked_sub(hits.len())
+                    .ok_or_else(|| vec![Diagnostic::error("SR8102", "the workspace exceeds the finding limit")])?;
+                files.push((path, digest, hits));
+            }
+            reports.push((dir.to_path_buf(), (revision.finish(), policy.registry), files));
+        }
+        if reports.is_empty() {
+            return Err(vec![Diagnostic::error(
+                "SR8102",
+                "no workspace package covers this selection",
+            )]);
+        }
+        Ok(reports)
+    }
+}
+
+async fn levels(cx: &mut Cx<'_>, root: &Root, dir: &Path, apart: bool) -> Result<BTreeMap<String, Level>, Failure> {
+    let mut levels = BTreeMap::new();
+    let inherited = std::iter::once(Path::new("")).filter(|_| !apart);
+    for at in inherited.chain(Some(dir).filter(|dir| !dir.as_os_str().is_empty())) {
+        let draft = cx
+            .get::<Manifest>(&(root.native(), at.to_path_buf(), role(root, at)))
+            .await?;
+        let Some(draft) = draft.as_ref() else { continue };
+        let lints = if at.as_os_str().is_empty() {
+            &draft.settings.lints
+        } else {
+            &draft.package.as_ref().expect("resolved member").lints
+        };
+        for lint in lints.iter().filter(|lint| lint.native()) {
+            let level = match lint.level {
+                "allow" => Level::Allow,
+                "warn" => Level::Warn,
+                "deny" => Level::Deny,
+                "forbid" => Level::Forbid,
+                other => return Err(vec![Diagnostic::error("SR8101", format!("invalid level `{other}`"))]),
+            };
+            if levels.insert(lint.name.clone(), level) == Some(Level::Forbid) && level != Level::Forbid {
+                return Err(vec![Diagnostic::error(
+                    "SR8101",
+                    format!("cannot lower forbidden rule `{}`", lint.name),
+                )]);
+            }
+        }
+    }
+    Ok(levels)
+}
+
+async fn sources(
+    cx: &mut Cx<'_>,
+    root: &Root,
+    package: &super::Package,
+    selected: Option<&PathBuf>,
+) -> Result<BTreeMap<PathBuf, (Edition, bool)>, Failure> {
+    let dir = &package.dir;
+    let mut sources = BTreeMap::new();
+    if let Some(path) = selected {
+        sources.insert(path.clone(), (package.edition, false));
+    } else {
+        for (_, path) in cx.get::<RustSources>(&root.dir.join(dir)).await?.iter() {
+            let path = path.strip_prefix(&root.dir).expect("package source");
+            if path.to_str().is_none() {
+                return Err(vec![super::not_utf8(path, "native lint source")]);
+            }
+            sources.insert(path.to_owned(), (package.edition, false));
+        }
+    }
+    for krate in &package.crates {
+        let path = dir.join(cx.names().read().text(krate.path));
+        if selected.is_none_or(|file| file == &path) {
+            sources.insert(path, (krate.edition, true));
+        }
+    }
+
+    Ok(sources)
+}
+
+struct Policy<'a> {
+    rules: Rules<'a>,
+    indices: BTreeMap<&'a str, usize>,
+    registry: Vec<Rule>,
+    revision: B3,
+    matching: B3,
+}
+
+impl<'a> Policy<'a> {
+    fn compile(bytes: &'a [u8], definition: Option<&B3>, mut levels: BTreeMap<String, Level>) -> Result<Self, Failure> {
+        let rules = Rules::compile(
+            &[RuleFile {
+                name: DEFINITIONS,
+                bytes,
+            }],
+            |name, default| levels.remove(name).unwrap_or(default),
+        )
+        .map_err(|error| {
+            let cause = match error.problem {
+                DefinitionProblem::Limit => "the definitions exceed the size or rule limit",
+                DefinitionProblem::Encoding => "the definition is not UTF-8",
+                DefinitionProblem::Version => "start the definition with `v1`",
+                DefinitionProblem::Name => "use a name such as `workspace::my_rule`",
+                DefinitionProblem::Duplicate(_) => "this rule already has a definition",
+                DefinitionProblem::Input => "use an attribute pattern",
+                DefinitionProblem::Attribute => "give a valid attribute name",
+                DefinitionProblem::Predicate => "use a supported attribute predicate",
+                DefinitionProblem::Message => "give one message after `=>`",
+            };
+            vec![
+                Diagnostic::error("SR8101", format!("{DEFINITIONS} at {:?} — {cause}", error.range))
+                    .label(error.range, cause),
+            ]
+        })?;
+        if let Some(name) = levels.keys().next() {
+            return Err(vec![Diagnostic::error(
+                "SR8101",
+                format!("unknown native lint `{name}`"),
+            )]);
+        }
+        let mut revision = Encoder::new(Domain::Fingerprint);
+        revision.str("sr lint");
+        revision.option(definition, |out, hash| out.digest(hash));
+        let mut matching = Encoder::new(Domain::Fingerprint);
+        matching.str("sr lint patterns");
+        let mut registry = Vec::new();
+        let mut indices = BTreeMap::new();
+        for (index, rule) in rules.iter().enumerate() {
+            let level = match rule.level {
+                Level::Allow => "allow",
+                Level::Warn => "warn",
+                Level::Deny => "deny",
+                Level::Forbid => "forbid",
+            };
+            indices.insert(rule.name, index);
+            revision.str(rule.name);
+            revision.str(level);
+            matching.str(rule.name);
+            matching.bool(rule.level == Level::Allow);
+            matching.bool(rule.level == Level::Forbid);
+            if let Origin::Workspace { range, .. } = &rule.origin {
+                // Match identity excludes the diagnostic text of a validated single-line definition.
+                let tail = &bytes[range.end..];
+                let line = tail.split(|b| *b == b'\n').next().unwrap_or_default();
+                matching.bytes(
+                    line.trim_ascii_end()
+                        .strip_suffix(rule.message.as_bytes())
+                        .unwrap_or(line),
+                );
+            }
+            registry.push((rule.name.to_owned(), level.to_owned(), rule.message.to_owned()));
+        }
+        let matching = matching.finish();
+
+        Ok(Self {
+            rules,
+            indices,
+            registry,
+            matching,
+            revision: revision.finish(),
+        })
+    }
+
+    fn hit(&self, hit: &rsc_lint::Finding<'_>) -> Hit {
+        (
+            self.indices[hit.rule],
+            (hit.range.start, hit.range.end),
+            hit.expected_rule.map(str::to_owned),
+        )
+    }
+
+    async fn check(
+        &self,
+        cx: &mut Cx<'_>,
+        key: &<CheckedSource as Query>::Key,
+        root: &Path,
+        file: &Path,
+        example: Option<&Example>,
+    ) -> Result<Vec<File>, Failure> {
+        if example.is_none()
+            && let Some(saved) = cx.recall::<CheckedSource>(key, |_| true).await?
+        {
+            return Ok((*saved).clone());
+        }
+        let since = cx.mark();
+        let Some((digest, source)) = cx.take_hashed(&key.0).await? else {
+            return Err(vec![Diagnostic::error(
+                "SR8102",
+                format!("missing source `{}`", file.display()),
+            )]);
+        };
+        let empty = || vec![(file.to_owned(), digest, Vec::new())];
+        if !self.rules.needs_syntax() {
+            return Ok(empty());
+        }
+        let (edition, crate_root) = key.1;
+        let tree = rsc_syntax::parse(&source, syntax(edition));
+        let failure = |error| incomplete(file, error);
+        if let Some((name, expected)) = example {
+            let checked = self.rules.check_file(&tree, Limits::default()).map_err(failure)?;
+            let ranges: Vec<_> = expected.iter().map(|&(a, b)| a..b).collect();
+            checked.verify_example(name, &ranges).map_err(|error| {
+                let reason = match error {
+                    ExampleError::UnknownRule(_) => "unknown rule".to_owned(),
+                    ExampleError::Disabled(_) => "disabled rule".to_owned(),
+                    ExampleError::Mismatch { expected, actual, .. } => {
+                        let expected = expected.map_or_else(|| "no finding".to_owned(), |range| format!("{range:?}"));
+                        let actual = actual.map_or_else(
+                            || "no finding".to_owned(),
+                            |hit| format!("{} at {:?}", hit.rule, hit.range),
+                        );
+                        format!("expected {expected}, found {actual}")
+                    }
+                };
+                vec![Diagnostic::error(
+                    "SR8104",
+                    format!("example for `{name}` failed — {reason}"),
+                )]
+            })?;
+            return Ok(empty());
+        }
+        let files = match self.rules.check(&tree, Limits::default()) {
+            Ok(hits) => vec![(file.to_owned(), digest, hits.iter().map(|hit| self.hit(hit)).collect())],
+            Err(CheckError::ExternalModule(_)) => self.linked(cx, root, file, digest, &tree, crate_root).await?,
+            Err(error) => return Err(failure(error)),
+        };
+        cx.remember::<CheckedSource>(key, files.clone(), since).await?;
+        Ok(files)
+    }
+}
+
+fn syntax(edition: Edition) -> rsc_syntax::Edition {
+    match edition {
+        Edition::E2015 => rsc_syntax::Edition::E2015,
+        Edition::E2018 => rsc_syntax::Edition::E2018,
+        Edition::E2021 => rsc_syntax::Edition::E2021,
+        Edition::E2024 => rsc_syntax::Edition::E2024,
+    }
+}
+
+/// Each failure names the physical range selected by rsc. An invalid encoding can still give a byte range.
+fn incomplete(path: &Path, error: CheckError<'_>) -> Failure {
+    use rsc_syntax::ParseError;
+    let (range, reason) = match error {
+        CheckError::Syntax(diagnostic) => {
+            let message = match diagnostic.reason {
+                ParseError::Lexical(rsc_syntax::Error::InvalidUtf8) => "the source is not UTF-8".to_owned(),
+                ParseError::Lexical(_) => "invalid Rust token".to_owned(),
+                ParseError::Expected(item) => format!("expected {item}"),
+                ParseError::Delimiter => "unmatched delimiter".to_owned(),
+                ParseError::DepthLimit | ParseError::SizeLimit => "the source exceeds a parser limit".to_owned(),
+                ParseError::RequiresFeature(name) => format!("this syntax requires `{name}`"),
+            };
+            (diagnostic.range, message)
+        }
+        CheckError::Work(range) => (range, "the check exceeds the work limit".to_owned()),
+        CheckError::RuleLimit { rule, range, .. } => (range, format!("`{rule}` exceeds the work or finding limit")),
+        CheckError::InvalidExpectation(range) => (range, "invalid expectation arguments".to_owned()),
+        CheckError::ExpectationScope(range) => (range, "cannot determine the scope of this expectation".to_owned()),
+        CheckError::ExternalModule(range) => (range, "this expectation requires the child module".to_owned()),
+        CheckError::UnknownExpectation(range) => (range, "this expectation names an unknown rule".to_owned()),
+        CheckError::ForbiddenExpectation(range) => (range, "a forbidden rule cannot take an expectation".to_owned()),
+        CheckError::DuplicateExpectation(range) => (range, "this scope already expects the rule".to_owned()),
+    };
+    vec![Diagnostic::error("SR8102", format!("{} at {range:?} — {reason}", slashed(path))).label(range, reason)]
+}

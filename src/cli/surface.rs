@@ -14,6 +14,9 @@ mod commands;
 mod env;
 mod keys;
 
+pub(super) use codes::LINT_CODES;
+#[cfg(feature = "toolchain")]
+pub(super) use commands::LINT;
 pub(super) use commands::LOCKED;
 pub(crate) use commands::{COLOR, FORMAT, HELP, JOBS, OFFLINE, SET, TRACE, UNSTABLE, VERSION};
 
@@ -200,7 +203,10 @@ impl Code {
 impl Surface {
     /// The code entry for `code`, matched case-insensitively.
     pub(crate) fn code(&self, code: &str) -> Option<&'static Code> {
-        self.codes.iter().find(|entry| entry.code.eq_ignore_ascii_case(code))
+        self.codes
+            .iter()
+            .chain(LINT_CODES.iter().filter(|_| cfg!(feature = "toolchain")))
+            .find(|entry| entry.code.eq_ignore_ascii_case(code))
     }
 }
 

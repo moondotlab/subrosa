@@ -44,7 +44,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     manifest::inherited_lints()?;
     let locks = lockfiles()?;
 
-    lint(fix, &["--workspace"])?;
+    lint(fix, &["--workspace", "--features", "subrosa/toolchain"])?;
     // The fuzz targets require the Unix sanitizer toolchain.
     let fuzz_host = cfg!(unix);
     let fuzz_here = fuzz_host && fuzz_runs > 0;
@@ -61,7 +61,14 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let sr = fuzz::sr()?;
     export(&sr, fix)?;
     // Both test runs share compiled units. Line tables keep file and line information for failures.
-    let tests = ["test", "--locked", "--profile", "replay"];
+    let tests = [
+        "test",
+        "--locked",
+        "--profile",
+        "replay",
+        "--features",
+        "subrosa/toolchain",
+    ];
     reported_step("corpus replay", sr.command(&tests).arg("kind:fuzz"))?;
     // The imported Nextest settings supply test deadlines and the machine lease.
     // CI collects the JUnit report at the Nextest path after a failure.

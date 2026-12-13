@@ -12,6 +12,7 @@ publish = []
 members = ["fuzz"]
 
 [policy.supply-chain]
+external-paths = ["../../rsc/native-linter/crates/rsc-lint", "../../rsc/native-linter/crates/rsc-syntax"]
 scope = "full-lock"
 registry-advisories-only = true
 git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync"]
@@ -172,8 +173,13 @@ components = ["clippy", "llvm-tools", "rustfmt", "rust-analyzer", "rust-src"]
 name = "subrosa"
 version = "0.2.0"
 
+[features]
+toolchain = ["dep:rsc-lint", "dep:rsc-syntax"]
+
 # Approved in the dependency ledger (overview §13.5). Runtime dependencies stay in `sys/`.
 [deps]
+rsc-lint = { path = "../../rsc/native-linter/crates/rsc-lint", optional = true }
+rsc-syntax = { path = "../../rsc/native-linter/crates/rsc-syntax", optional = true }
 rsasync = { git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false }
 # rscrypto and rscrypto-rustls come from one revision of the rscrypto repository, so one rscrypto links (owner,
 # 2026-10-22). rustls is the revision that rscrypto-rustls pins. Each returns to crates.io at 11.12.

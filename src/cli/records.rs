@@ -1718,6 +1718,69 @@ fn values_member(w: &mut Writer, values: &[&str]) {
     w.array_end();
 }
 
+/// One private result per package. An incomplete selection gives no usable revision or partial findings.
+#[cfg(feature = "toolchain")]
+pub(super) fn lint(scope: &str, report: Option<&crate::project::lint::Report>) -> String {
+    record(|w| {
+        w.key("type");
+        w.string("lint");
+        w.key("scope");
+        w.string(scope);
+        w.key("complete");
+        w.bool(report.is_some());
+        w.key("revision");
+        let Some((_, (revision, rules), files)) = report else {
+            w.null();
+            return;
+        };
+        w.string(&revision.to_string());
+        w.key("rules");
+        w.array_start();
+        for (name, level, message) in rules {
+            w.object_start();
+            w.key("name");
+            w.string(name);
+            w.key("level");
+            w.string(level);
+            w.key("message");
+            w.string(message);
+            w.object_end();
+        }
+        w.array_end();
+        w.key("files");
+        w.array_start();
+        for (path, digest, hits) in files {
+            w.object_start();
+            w.key("path");
+            w.string(&slashed(path));
+            w.key("revision");
+            w.string(&digest.to_string());
+            w.key("findings");
+            w.array_start();
+            for (index, (start, end), expected) in hits {
+                let (rule, level, _) = &rules[*index];
+                w.object_start();
+                w.key("rule");
+                w.string(rule);
+                w.key("level");
+                w.string(level);
+                w.key("start");
+                w.u64(*start as u64);
+                w.key("end");
+                w.u64(*end as u64);
+                if let Some(name) = expected {
+                    w.key("expected");
+                    w.string(name);
+                }
+                w.object_end();
+            }
+            w.array_end();
+            w.object_end();
+        }
+        w.array_end();
+    })
+}
+
 /// One JSON object line built by `fill`.
 fn record(fill: impl FnOnce(&mut Writer)) -> String {
     let mut w = Writer::new();

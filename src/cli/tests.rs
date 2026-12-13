@@ -507,13 +507,17 @@ fn diagnostic_codes_are_documented_and_used() {
             }
         }
     }
-    let documented: std::collections::BTreeSet<String> =
-        SURFACE.codes.iter().map(|code| code.code.to_owned()).collect();
+    let codes = SURFACE.codes.iter().chain(super::surface::LINT_CODES);
+    let documented: std::collections::BTreeSet<String> = codes.clone().map(|code| code.code.to_owned()).collect();
     assert_eq!(used, documented);
-    let mut sorted: Vec<&str> = SURFACE.codes.iter().map(|code| code.code).collect();
+    let mut sorted: Vec<&str> = codes.map(|code| code.code).collect();
     sorted.sort_unstable();
     sorted.dedup();
-    assert_eq!(sorted.len(), SURFACE.codes.len(), "codes are unique");
+    assert_eq!(
+        sorted.len(),
+        SURFACE.codes.len() + super::surface::LINT_CODES.len(),
+        "codes are unique"
+    );
 }
 
 /// Contract: each shell that the surface accepts gets a script that offers

@@ -167,6 +167,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsc-lint"
+version = "0.1.0"
+dependencies = [
+ "rsc-syntax",
+]
+
+[[package]]
+name = "rsc-syntax"
+version = "0.1.0"
+
+[[package]]
 name = "rscrypto"
 version = "0.12.0"
 source = "git+https://github.com/loadingalias/rscrypto?branch=main#4b1899d17821da07a2866510036fe57e3a820e89"
@@ -257,6 +268,8 @@ dependencies = [
  "libc",
  "loom",
  "rsasync",
+ "rsc-lint",
+ "rsc-syntax",
  "rscrypto",
  "rscrypto-rustls",
  "rustls",

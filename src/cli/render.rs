@@ -220,7 +220,7 @@ fn render_line(out: &mut String, line: &SnippetLine<'_>, gutter: usize, primary:
 /// rejects becomes U+FFFD, except the `\n` that notes and help continue on.
 /// Tabs become four spaces. Each text field of a human diagnostic goes through
 /// this function or [`display`]. The styling of `sr` comes after.
-fn sanitize(text: &str) -> String {
+pub(super) fn sanitize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

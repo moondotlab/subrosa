@@ -6,6 +6,8 @@ pub mod edit;
 pub mod editor;
 pub mod export;
 pub mod import;
+#[cfg(feature = "toolchain")]
+pub(crate) mod lint;
 pub mod package;
 pub mod publish;
 pub mod query;

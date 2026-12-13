@@ -83,6 +83,10 @@ pub(crate) fn find_command(
     parents: &[&'static Command],
     word: &str,
 ) -> Result<&'static Command, Diagnostic> {
+    #[cfg(feature = "toolchain")]
+    if parents.is_empty() && word == super::surface::LINT.name {
+        return Ok(&super::surface::LINT);
+    }
     let choices = parents.last().map_or(surface.commands, |command| command.subcommands);
     if let Some(command) = choices.iter().find(|command| command.name == word) {
         return Ok(command);
@@ -110,6 +114,10 @@ pub(crate) fn find_command(
 /// of `surface`. When `sr-<name>` is on `PATH`, subrosa reads no word after the name.
 pub(crate) fn extension<'a>(surface: &Surface, args: &'a [OsString]) -> Option<&'a str> {
     let name = args.first()?.to_str()?;
+    #[cfg(feature = "toolchain")]
+    if name == super::surface::LINT.name {
+        return None;
+    }
     (can_name(name) && !surface.commands.iter().any(|command| command.name == name)).then_some(name)
 }
 

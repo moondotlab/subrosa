@@ -2468,3 +2468,40 @@ pub(super) const COMMANDS: &[Command] = &[
     // Last, so that an option name that an earlier command has keeps its values in a completion script.
     CARGO,
 ];
+
+/// The private command stays outside the release reference and the extension search.
+#[cfg(feature = "toolchain")]
+pub(in crate::cli) const LINT: Command = Command {
+    name: "lint",
+    summary: "Check authored Rust source without a build",
+    detail: "Read subrosa.rules from the project root. Check one file or each workspace package.",
+    group: Group::Build,
+    hidden: true,
+    options: &[
+        Opt {
+            long: "example",
+            short: None,
+            value: Some("rule"),
+            values: &[],
+            repeatable: false,
+            summary: "Verify this rule on the file at its default level",
+        },
+        Opt {
+            long: "expect",
+            short: None,
+            value: Some("start..end"),
+            values: &[],
+            repeatable: true,
+            summary: "Expect this byte range for the example rule",
+        },
+    ],
+    args: &[Arg {
+        name: "file",
+        summary: "One Rust source file in the project",
+        required: false,
+        values: &[],
+        rest: false,
+        many: false,
+    }],
+    subcommands: &[],
+};

@@ -1,0 +1,100 @@
+//! The private structural check. Both output modes read the same ordered results.
+
+use std::{fmt::Write as _, io::Write};
+
+use super::{EXIT_FAILED, EXIT_USAGE, Environment, Failed, Format, args::Parsed, fail, query, records};
+use crate::{
+    diagnostic::Diagnostic,
+    ops::lint,
+    project::lint::Example,
+    sys::{fs::slashed, rt},
+};
+
+fn example(parsed: &Parsed) -> Result<Option<Example>, Failed> {
+    let invalid = |message| fail(Diagnostic::error("SR0004", message), EXIT_USAGE);
+    let Some(rule) = parsed.value("example") else {
+        if parsed.value("expect").is_some() {
+            return Err(invalid("`--expect` requires `--example`"));
+        }
+        return Ok(None);
+    };
+    if parsed.args.is_empty() {
+        return Err(invalid("`--example` requires a source file"));
+    }
+    let mut ranges = Vec::new();
+    for text in parsed.values("expect") {
+        let Some((start, end)) = text
+            .split_once("..")
+            .and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)))
+            .filter(|(a, b)| a <= b)
+        else {
+            return Err(invalid("give a byte range such as `--expect 0..19`"));
+        };
+        ranges.push((start, end));
+    }
+    Ok(Some((rule.to_owned(), ranges)))
+}
+
+pub(super) async fn run(
+    runtime: &rt::Context,
+    parsed: &Parsed,
+    format: Format,
+    environment: Environment,
+    (stdout, stderr): (&mut impl Write, &mut String),
+) -> Result<(), Failed> {
+    let inputs = query::inputs(parsed)?;
+    let file = parsed.args.first().map(String::as_str);
+    let example = example(parsed)?;
+    let operation = query::Operation::start("Linting", format, environment, &inputs.counts);
+    let answer = lint::check(runtime, &inputs.request(), file, example).await;
+    let result = operation.answer(answer, (stdout, stderr));
+    if format == Format::Json && result.is_err() {
+        super::emit(stdout, records::lint(file.unwrap_or("."), None).as_bytes());
+    }
+    let (reports, _) = result?;
+    let mut failed = false;
+    for report @ (dir, (revision, rules), files) in reports.iter() {
+        let scope = file.unwrap_or_else(|| dir.to_str().filter(|s| !s.is_empty()).unwrap_or("."));
+        if format == Format::Human {
+            writeln!(
+                stderr,
+                "Checked `{}` · {} · {revision}",
+                super::render::sanitize(scope),
+                super::term::count(files.len(), "file")
+            )
+            .unwrap_or_default();
+            for (name, level, _) in rules {
+                writeln!(stderr, "  {level} {name}").unwrap_or_default();
+            }
+        }
+        for (path, _, hits) in files {
+            for (index, (start, end), expected) in hits {
+                let Some((name, level, message)) = rules.get(*index) else {
+                    return Err(fail(
+                        Diagnostic::error("SR8102", "the result names an unknown rule"),
+                        EXIT_FAILED,
+                    ));
+                };
+                let denied = matches!(level.as_str(), "deny" | "forbid");
+                failed |= denied;
+                if format == Format::Json {
+                    continue;
+                }
+                let message = format!("{name} at {}:{start}..{end} ({level}) {message}", slashed(path));
+                let mut diagnostic = if denied {
+                    Diagnostic::error("SR8103", message)
+                } else {
+                    Diagnostic::warning("SR8103", message)
+                };
+                if let Some(target) = expected {
+                    diagnostic = diagnostic.note(format!("expected `{target}`"));
+                }
+                super::report(stderr, stdout, &diagnostic, format, environment);
+            }
+        }
+        if format == Format::Json {
+            super::emit(stdout, records::lint(scope, Some(report)).as_bytes());
+        }
+    }
+    if failed { Err((Vec::new(), EXIT_FAILED)) } else { Ok(()) }
+}
