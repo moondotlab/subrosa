@@ -1079,17 +1079,8 @@ impl Check<'_> {
         }
     }
 
-    fn package(
-        &mut self,
-        advisories: &advisory::Snapshot,
-        (os, arch): (Option<&str>, Option<&str>),
-        review: &License,
-        source: &str,
-        allowed_source: bool,
-        manifest: &project::Package,
-    ) {
-        let (name, version, policy) = (self.name, self.version, self.policy);
-        self.advisories(advisories, (os, arch), source);
+    fn license(&mut self, source: &str, manifest: &project::Package, review: &License) {
+        let (name, policy) = (self.name, self.policy);
         let private = policy.private_licenses.as_ref().is_some_and(|registries| {
             ((self.registry || self.source_git)
                 && policy.license_sources.iter().any(|url| {
@@ -1107,24 +1098,25 @@ impl Check<'_> {
                     .as_ref()
                     .is_some_and(|publish| publish.iter().all(|r| registries.contains(r)))
         });
+        if private {
+            return;
+        }
         let license = review.as_ref().ok().and_then(Option::as_deref);
-        if !private {
-            if let Err(reason) = review {
-                self.record("license-file", reason.clone());
-            }
-            if let Some(id) = license.and_then(project::supply::deprecated) {
-                self.record(
-                    "license-parse",
-                    format!("replace the deprecated SPDX identifier `{id}` in the package manifest"),
-                );
-            }
+        if let Err(reason) = review {
+            self.record("license-file", reason.clone());
+        }
+        if let Some(id) = license.and_then(project::supply::deprecated) {
+            self.record(
+                "license-parse",
+                format!("replace the deprecated SPDX identifier `{id}` in the package manifest"),
+            );
         }
         let declared = manifest.license.is_some()
             || (license.is_some() && policy.clarifications.iter().any(|c| c.applies(name, manifest)));
-        if !private && !declared {
+        if !declared {
             self.record("no-license-field", "declare the package license in its manifest".into());
         }
-        if !private && license.is_none() {
+        if license.is_none() {
             self.record(
                 "unlicensed",
                 "supply a verified license expression or a recognizable license file".into(),
@@ -1142,7 +1134,7 @@ impl Check<'_> {
                     },
                 )
         };
-        if !private && !license.is_some_and(|s| licensed(s, allowed)) {
+        if !license.is_some_and(|s| licensed(s, allowed)) {
             self.record(
                 "license",
                 format!(
@@ -1151,6 +1143,20 @@ impl Check<'_> {
                 ),
             );
         }
+    }
+
+    fn package(
+        &mut self,
+        advisories: &advisory::Snapshot,
+        (os, arch): (Option<&str>, Option<&str>),
+        review: &License,
+        source: &str,
+        allowed_source: bool,
+        manifest: &project::Package,
+    ) {
+        let (name, version, policy) = (self.name, self.version, self.policy);
+        self.advisories(advisories, (os, arch), source);
+        self.license(source, manifest, review);
         if let Some(list) = &policy.build_scripts
             && manifest.crates.iter().any(|c| c.kind == project::CrateKind::Build)
         {
