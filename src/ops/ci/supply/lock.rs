@@ -284,7 +284,7 @@ impl Graph {
     }
 
     fn vet(&mut self, edges: &[Vec<(usize, DepClass)>], audits: &crate::format::vet::Audits) -> Result<(), Failure> {
-        use crate::format::vet::{DEPLOY, RUN};
+        use crate::format::vet::{DEPLOY, RUN, Origin};
         let mut roots = vec![true; self.items.len()];
         let mut required = vec![None; self.items.len()];
         let mut pending = BTreeSet::new();
@@ -334,23 +334,27 @@ impl Graph {
         }
         for (i, item) in self.items.iter_mut().enumerate() {
             let entry = &mut item.entry;
-            let local = match &entry.source {
+            let origin = match &entry.source {
                 Source::Path(_) if !policies[i].is_some_and(|p| p.registry) => continue,
-                Source::Path(_) => true,
-                Source::Registry(name) if name.as_ref() == source::CRATES_IO => false,
+                Source::Path(_) => Origin::Local,
+                Source::Registry(name) if name.as_ref() == source::CRATES_IO => Origin::Published,
+                Source::Git{..} if policies[i].is_some_and(|p|p.registry) => {
+                    let revision=entry.revision.as_deref().and_then(Revision::parse).ok_or_else(||invalid(format!("missing Git revision for {}",entry.name)))?;
+                    Origin::Git(revision)
+                }
                 _ => {
                     entry.vet = Some((false, "Cargo Vet has no verified review for this origin".into()));
                     continue;
                 }
             };
-            if !local && policies[i].is_some_and(|p| p.criteria.is_some() || p.dev.is_some()) {
+            if !matches!(origin, Origin::Local) && policies[i].is_some_and(|p| p.criteria.is_some() || p.dev.is_some()) {
                 return Err(vec![Diagnostic::error(
                     "SR6023",
                     format!("set criteria for `{}` on its parent", entry.name),
                 )]);
             }
             let mask = required[i].unwrap_or(DEPLOY);
-            entry.vet = match audits.check(&entry.name, &entry.version, local, mask) {
+            entry.vet = match audits.check(&entry.name, &entry.version, origin, mask) {
                 Ok(false) => None,
                 Ok(true) => Some((true, "a Cargo Vet exemption supplies missing audit coverage".into())),
                 Err(why) => Some((false, why)),

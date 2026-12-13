@@ -5,6 +5,7 @@ use super::{
     toml::{self, Document, Node, Table, Value},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use crate::vcs::Revision;
 
 pub(crate) const FILES: [&str; 3] = [
     "supply-chain/config.toml",
@@ -30,11 +31,19 @@ pub(crate) struct Policy {
     pub(crate) overrides: BTreeMap<String, u64>,
 }
 
+type Release = (Version, Option<Revision>);
+
+pub(crate) enum Origin {
+    Published,
+    Local,
+    Git(Revision),
+}
+
 #[derive(Debug, Default)]
 struct Package {
-    reviews: BTreeMap<Version, u64>,
-    exemptions: BTreeMap<Version, u64>,
-    deltas: BTreeMap<Version, Vec<(Version, u64)>>,
+    reviews: BTreeMap<Release, u64>,
+    exemptions: BTreeMap<Release, u64>,
+    deltas: BTreeMap<Release, Vec<(Release, u64)>>,
     violations: Vec<(VersionReq, u64)>,
     publishers: Vec<(Version, i64, String)>,
     unpublished: BTreeMap<Version, Version>,
@@ -50,6 +59,13 @@ fn text<'d>(doc: &'d Document<'d>, row: &Table<'d>, key: &str) -> Result<&'d str
 
 fn version(s: &str) -> Result<Version, String> {
     Version::parse(s).map_err(|_| format!("invalid Cargo Vet version `{s}`"))
+}
+
+// Only a delta can name a Git revision. A full registry review never proves the contents of a Git tree.
+fn endpoint(s: &str) -> Result<Release,String> {
+    if let Some((v,id)) = s.split_once("@git:") {
+        Ok((version(v)?,Some(Revision::of_hex(id).ok_or("expected a full Git revision in the Cargo Vet delta")?)))
+    } else { Ok((version(s)?,None)) }
 }
 
 fn date(doc: &Document<'_>, row: &Table<'_>, key: &str) -> Result<i64, String> {
@@ -222,7 +238,7 @@ impl Audits {
                 .entry(name.into())
                 .or_default()
                 .exemptions
-                .entry(v)
+                .entry((v,None))
                 .or_default() |= mask;
             Ok(())
         })
@@ -296,14 +312,14 @@ impl Audits {
             let package = self.packages.entry(name.to_owned()).or_default();
             let field = |k| doc.string(row, k).map_err(|e| e.to_string());
             match (field("version")?, field("delta")?, field("violation")?) {
-                (Some(s), None, None) => *package.reviews.entry(version(s)?).or_default() |= mask,
+                (Some(s), None, None) => *package.reviews.entry((version(s)?,None)).or_default() |= mask,
                 (None, Some(s), None) => {
                     let (from, to) = s.split_once(" -> ").ok_or("expected a directed version delta")?;
                     package
                         .deltas
-                        .entry(version(from)?)
+                        .entry(endpoint(from)?)
                         .or_default()
-                        .push((version(to)?, mask));
+                        .push((endpoint(to)?, mask));
                 }
                 (None, None, Some(s)) => {
                     let req = VersionReq::parse(s).map_err(|_| "invalid violation range")?;
@@ -339,7 +355,7 @@ impl Audits {
                 let package = self.packages.entry(name.into()).or_default();
                 for (v, when, owner) in &package.publishers {
                     if owner == &id && span.contains(when) {
-                        *package.reviews.entry(v.clone()).or_default() |= mask;
+                        *package.reviews.entry((v.clone(),None)).or_default() |= mask;
                     }
                 }
                 Ok(())
@@ -351,7 +367,7 @@ impl Audits {
 
 impl Package {
     // Each edge can transfer each criterion once. An uncovered delta cycle cannot create an audit.
-    fn extend(&self, covered: &mut BTreeMap<Version, u64>) {
+    fn extend(&self, covered: &mut BTreeMap<Release, u64>) {
         let mut queue: BTreeSet<_> = covered.keys().cloned().collect();
         while let Some(from) = queue.pop_first() {
             let available = covered.get(&from).copied().unwrap_or_default();
@@ -372,7 +388,7 @@ impl Package {
             return Err(format!("too many Cargo Vet violation checks for `{name}`"));
         }
         for (req, denied) in &self.violations {
-            let conflicts = |v: &Version, mask: &u64| mask & denied != 0 && req.matches(v);
+            let conflicts = |v: &Release, mask: &u64| mask & denied != 0 && req.matches(&v.0);
             if self
                 .reviews
                 .iter()
@@ -459,23 +475,23 @@ impl Audits {
     }
 
     // Keep local unpublished aliases out of the registry graph. Never give them authority over registry packages.
-    pub(crate) fn check(&self, name: &str, v: &Version, local: bool, required: u64) -> Result<bool, String> {
+    pub(crate) fn check(&self, name: &str, v: &Version, origin: Origin, required: u64) -> Result<bool, String> {
         let package = self.packages.get(name);
-        let mut version = v;
+        let mut release = (v.clone(),match origin {Origin::Git(id)=>Some(id),_=>None});
         let mut reviewed = 0;
         let mut exempt = 0;
         if let Some(p) = package {
             for depth in 0..=p.unpublished.len() {
-                reviewed |= p.reviews.get(version).copied().unwrap_or_default();
-                exempt |= p.exemptions.get(version).copied().unwrap_or_default();
-                if !local {
+                reviewed |= p.reviews.get(&release).copied().unwrap_or_default();
+                exempt |= p.exemptions.get(&release).copied().unwrap_or_default();
+                if !matches!(origin, Origin::Local) {
                     break;
                 }
-                let Some(next) = p.unpublished.get(version) else { break };
+                let Some(next) = p.unpublished.get(&release.0) else { break };
                 if depth == p.unpublished.len() {
                     return Err("cyclic unpublished version mapping".into());
                 }
-                version = next;
+                release.0.clone_from(next);
             }
         }
         let missing = required & !(reviewed | exempt);
@@ -497,7 +513,7 @@ impl Audits {
 
 #[cfg(test)]
 mod tests {
-    use super::{Audits, DEPLOY, RUN, Version};
+    use super::{Audits, DEPLOY, RUN, Version, Origin};
 
     /// A publisher grant stops before its end date. A local version alias cannot cover a registry archive.
     #[test]
@@ -510,7 +526,7 @@ mod tests {
                        [[publisher.util]]\nversion='1.0.2'\nwhen='2026-01-01'\nuser-id=9\n\
                        [[unpublished.util]]\nversion='1.0.3'\naudited_as='1.0.0'\n";
         let set = Audits::parse([policy, history, locked]).unwrap();
-        let result = |patch, local, mask| set.check("util", &Version::new(1, 0, patch), local, mask);
+        let result = |patch, local, mask| set.check("util", &Version::new(1, 0, patch), if local {Origin::Local} else {Origin::Published}, mask);
         assert_eq!(result(0, false, DEPLOY), Ok(false));
         for patch in [1, 2, 3] {
             assert_eq!(
@@ -522,4 +538,16 @@ mod tests {
         }
         assert_eq!(result(3, true, RUN), Ok(false));
     }
+
+    /// Only a delta to the locked Git revision can extend a registry review to a changed tree.
+    #[test]
+    fn a_git_delta_covers_only_the_named_commit() {
+        let commit = "a".repeat(40);
+        let audits = format!("[[audits.dep]]\nversion='1.0.0'\ncriteria='safe-to-run'\n[[audits.dep]]\ndelta='1.0.0 -> 1.0.0@git:{commit}'\ncriteria='safe-to-run'\n");
+        let set=Audits::parse([b"",audits.as_bytes(),b""]).unwrap();
+        let check=|id:&str|set.check("dep",&Version::new(1,0,0),Origin::Git(crate::vcs::Revision::of_hex(id).unwrap()),RUN);
+        assert_eq!(check(&commit),Ok(false));
+        assert_eq!(check(&"b".repeat(40)),Err("missing Cargo Vet coverage for `dep 1.0.0` under safe-to-run".into()));
+    }
+
 }

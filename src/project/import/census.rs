@@ -50,7 +50,7 @@ const WASM: &str = "subrosa does not run `wasm-bindgen` after a build";
 /// What subrosa does for a tool that makes bindings.
 const BINDINGS: &str = "subrosa answers `cargo metadata` for build scripts and external tools that use `$CARGO`";
 /// What subrosa does for a supply-chain gate.
-const POLICY: &str = "it reads Cargo files for the third-party audits that its own policy requires";
+const POLICY: &str = "`sr audit` reads the original Cargo Vet history and locked imports. Keep Cargo Vet to update them";
 const DEPENDABOT: &[&str] = &["Dependabot alerts can use the submitted native locks"];
 const REPLACE_CARGO: &str = "use `sr import --apply-fixes` with a release for a plain root Cargo schedule. For other Cargo entries, follow the CI guide";
 /// A scheduled update writes the native locks.
