@@ -2147,10 +2147,15 @@ mod tests;
 
 /// Read a bounded UTF-8 note from a regular file. The signed format owns its limit and error.
 pub(crate) fn read_note(path: &Path, bound: usize, invalid: fn() -> io::Error) -> io::Result<String> {
+    String::from_utf8(read_document(path, bound, invalid)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Read a bounded regular file. The caller owns the encoding.
+pub(crate) fn read_document(path: &Path, bound: usize, invalid: fn() -> io::Error) -> io::Result<Vec<u8>> {
     use std::io::Read as _;
     let (file, _) = crate::sys::fs::open_regular(path)?.ok_or_else(invalid)?;
-    let mut text = String::new();
-    file.take(bound as u64 + 1).read_to_string(&mut text)?;
+    let mut text = Vec::new();
+    file.take(bound as u64 + 1).read_to_end(&mut text)?;
     if text.len() > bound {
         return Err(invalid());
     }
