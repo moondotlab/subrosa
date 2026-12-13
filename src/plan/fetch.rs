@@ -61,13 +61,20 @@ pub(crate) async fn acquire(
     }
     let mut lacked = Vec::new();
     for (dir, url, revision) in revisions {
-        match cx.get::<Acquired>(&dir).await {
-            Ok(_) => {}
-            Err(failed) if failed.iter().all(|error| error.code == "SR4001") => {
-                lacked.push((dir, url, revision, failed));
+        // A Cargo lock names the revision but omits the package directory. Only the receipt can locate it.
+        let failed = if let Some(path) = &dir {
+            match cx.get::<Acquired>(path).await {
+                Ok(_) => continue,
+                Err(failed) if failed.iter().all(|error| error.code == "SR4001") => failed,
+                Err(mut failed) => {
+                    errors.append(&mut failed);
+                    continue;
+                }
             }
-            Err(mut failed) => errors.append(&mut failed),
-        }
+        } else {
+            Vec::new()
+        };
+        lacked.push((dir, url, revision, failed));
     }
     if missing.is_empty() && lacked.is_empty() {
         return Ok(sources);
@@ -89,10 +96,16 @@ pub(crate) async fn acquire(
     for (dir, url, revision, mut failed) in lacked {
         match &mut trees {
             Some(trees) => {
-                let tree = crate::store::git_tree_of(&dir).unwrap_or(&dir).to_owned();
-                manifests.entry(tree.clone()).or_default().push(dir);
+                let tree = crate::store::git_dir(&revision.hex());
+                if let Some(dir) = dir {
+                    manifests.entry(tree.clone()).or_default().push(dir);
+                }
                 trees.want_git(tree, &url, revision);
             }
+            None if failed.is_empty() => errors.push(Diagnostic::error(
+                "SR4001",
+                format!("cannot acquire the Git tree of `{url}` at {revision}"),
+            )),
             None => errors.append(&mut failed),
         }
     }
@@ -120,8 +133,8 @@ pub(crate) struct Locked {
     /// The tree of each registry package, once for each registry that serves it. Two registries that serve one archive
     /// share its tree, and each vendors it.
     pub(crate) trees: Vec<Tree>,
-    /// Each git revision once, by the package directory in the store, the URL, and the revision.
-    pub(crate) revisions: Vec<(String, String, Revision)>,
+    /// Each Git revision once, with the package directory when the lock specifies it.
+    pub(crate) revisions: Vec<(Option<String>, String, Revision)>,
 }
 
 pub(crate) async fn locked(cx: &mut Cx<'_>, root: &Root, outline: &project::Outline) -> Result<Locked, Failure> {
@@ -164,15 +177,15 @@ impl Locked {
                 (Some((_, _, Source::Git { url, .. })), _) => {
                     let revision = package.revision.as_deref().ok_or_else(|| invalid("`revision`"))?;
                     let parsed = Revision::parse(revision).ok_or_else(|| invalid("`revision`"))?;
-                    let tree = crate::store::git_dir(revision);
-                    if self.revisions.iter().any(|(other, ..)| other.starts_with(&tree)) {
+                    if self.revisions.iter().any(|(.., other)| *other == parsed) {
                         continue;
                     }
+                    let tree = crate::store::git_dir(revision);
                     let dir = match &package.dir {
                         Some(dir) => format!("{tree}/{dir}"),
                         None => tree,
                     };
-                    self.revisions.push((dir, url, parsed));
+                    self.revisions.push((Some(dir), url, parsed));
                 }
                 (Some((_, _, Source::Registry(_))), None) => return Err(invalid("`sha256`")),
                 (None, _) => return Err(invalid("source identity")),

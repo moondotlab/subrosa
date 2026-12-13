@@ -2513,6 +2513,45 @@ fn a_build_scan_follows_dependencies_and_rechecks_changed_files() {
     );
 }
 
+/// Cargo Deny reports both checksum failures under one rule. Only the file mismatch fails the audit.
+#[test]
+fn a_changed_script_cancels_the_bypass_and_checks_the_file() {
+    let scratch = Scratch::new("build-checksums");
+    scratch.write(
+        "tool/subrosa.toml",
+        "[package]\nname='tool'\nversion='1.0.0'\nlicense='MIT'\n",
+    );
+    scratch.write("tool/src/lib.rs", "");
+    scratch.write("tool/build.rs", "fn main() {}\n");
+    scratch.write("tool/generator", "changed");
+    scratch.write("Cargo.lock", "version=4\n[[package]]\nname='tool'\nversion='1.0.0'\n");
+    fs::write(
+        scratch.0.join("fixed.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    let original = "0".repeat(64);
+    scratch.root(&["tool"], &format!(r#"[policy.supply-chain]
+scope='full-lock'
+snapshot={{source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}
+cargo-policy={{ 'deny.toml'="[bans.build]\ninclude-workspace=true\nbypass=[{{crate='tool',build-script='{original}',allow=[{{path='generator',checksum='{original}'}}]}}]\n" }}
+"#));
+    let (code, out) = scratch.sr_in("audit", &["audit", "--offline", "--deny-exit-code", "--format", "json"]);
+    assert_eq!(code, Some(2), "{out}");
+    let findings: Vec<_> = records(&out, "diagnostic")
+        .into_iter()
+        .map(|line| {
+            let row = Json::parse(line);
+            assert_eq!(
+                row.get("message").text(),
+                "package `tool 1.0.0` violates `checksum-mismatch`"
+            );
+            row.get("severity").text().to_owned()
+        })
+        .collect();
+    assert_eq!(findings, ["warning", "error"]);
+}
+
 /// Cargo-deny combines all failed checks. Existing automation must see 2 | 4 | 8 and the default exit must stay 1.
 #[test]
 fn audit_preserves_cargo_deny_exit_bits_on_request() {
@@ -2602,6 +2641,51 @@ fn full_lock_scopes_duplicate_exemptions_to_the_configured_targets() {
         &lock.replace("dependencies=['cfg-if 1.0.4 (registry+", local_edge),
     );
     assert_eq!(check("x86_64-unknown-linux-gnu", true), linux);
+}
+
+/// Cargo.lock omits Git member directories. A warm audit must check the member even when the Git root is virtual.
+#[test]
+fn a_locked_git_member_keeps_its_license_check_offline() {
+    let scratch = Scratch::new("audit-git-member");
+    scratch.write("up/Cargo.toml", "[workspace]\nmembers=['nested']\n");
+    scratch.write(
+        "up/nested/Cargo.toml",
+        "[package]\nname='nested'\nversion='1.0.0'\nlicense='ISC'\n",
+    );
+    scratch.write("up/nested/src/lib.rs", "");
+    let up = scratch.0.join("up");
+    git::run(&up, &["init", "-q"]);
+    git::run(&up, &["add", "-A"]);
+    git::run(&up, &["commit", "-qm", "fixture"]);
+    let revision = git::run(&up, &["rev-parse", "HEAD"]);
+    let url = git::file_url(&up);
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n",
+    );
+    scratch.write("Cargo.lock", &format!("version=4\n[[package]]\nname='util'\nversion='1.0.0'\ndependencies=['nested']\n[[package]]\nname='nested'\nversion='1.0.0'\nsource='git+{url}#{revision}'\n"));
+    fs::write(
+        scratch.0.join("fixed.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    let audit = |licenses: &str, args: &[&str]| {
+        scratch.root(&["util"], &format!("[policy.supply-chain]\nscope='full-lock'\ngit=['{url}']\nlicenses={licenses}\nsnapshot={{source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"));
+        scratch.sr_in("audit", args)
+    };
+    let (code, out) = audit("['MIT','ISC']", &["audit", "--format", "json"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(records(&out, "diagnostic").is_empty(), "{out}");
+    let (code, out) = audit(
+        "['MIT']",
+        &["audit", "--offline", "--deny-exit-code", "--format", "json"],
+    );
+    assert_eq!(code, Some(4), "{out}");
+    let messages: Vec<_> = records(&out, "diagnostic")
+        .into_iter()
+        .map(|line| Json::parse(line).get("message").text().to_owned())
+        .collect();
+    assert_eq!(messages, ["package `nested 1.0.0` violates `license`"]);
 }
 
 /// Identical Git trees keep both origins in the linked policy check. An allowed mirror cannot approve the other origin.
@@ -3197,7 +3281,9 @@ fn a_build_for_ci_takes_no_incremental_slot() {
 }
 
 /// Cargo omits the directories of path dependencies from its lock. An audit must inspect a package outside
-/// the workspace through its declared path, even when the dependency uses an alias.
+/// the workspace through its declared path or patch, even when the dependency uses an alias.
+/// An impossible condition cannot override a development-only license exclusion.
+/// A negated custom flag must still select the Windows support package.
 #[test]
 fn full_lock_follows_external_cargo_paths() {
     let scratch = Scratch::new("audit-path");
@@ -3245,8 +3331,8 @@ fn full_lock_follows_external_cargo_paths() {
         "../external/Cargo.toml",
         "[package]\nname='external'\nversion='1.2.3'\nlicense='ISC'\n",
     );
-    let check = |path: &str, version: &str, expected: &[&str]| {
-        scratch.write("subrosa.toml", &format!("{policy}external-paths=['{path}']\nallow-workspace=true\nallow=[{{package='external',version='{version}'}}]\nexceptions=[{{package='external',version='{version}',rule='license:ISC',reason='reviewed',expires=2999-01-01}}]\n"));
+    let check = |path: &str, version: &str, patch: &str, expected: &[&str]| {
+        scratch.write("subrosa.toml", &format!("{policy}external-paths=['{path}']\nallow-workspace=true\nallow=[{{package='external',version='{version}'}}]\nexceptions=[{{package='external',version='{version}',rule='license:ISC',reason='reviewed',expires=2999-01-01}}]\n{patch}"));
         let (code, stdout) = scratch.sr_in("audit", &["audit", "--offline", "--format", "json"]);
         assert_eq!(code, Some(i32::from(!expected.is_empty())), "{stdout}");
         let messages: Vec<_> = records(&stdout, "diagnostic")
@@ -3255,26 +3341,28 @@ fn full_lock_follows_external_cargo_paths() {
             .collect();
         assert_eq!(messages, expected, "{stdout}");
     };
-    check("..", "=1.2.3", &["package `external 1.2.3` violates `source`"]);
-    check(
-        "../external",
-        "=1.2.2",
-        &[
-            "package `external 1.2.3` violates `license`",
-            "package `external 1.2.3` violates `not-allowed`",
-        ],
-    );
-    check("../external", "=1.2.3", &[]);
+    check("..", "=1.2.3", "", &["package `external 1.2.3` violates `source`"]);
+    let denied_version = [
+        "package `external 1.2.3` violates `license`",
+        "package `external 1.2.3` violates `not-allowed`",
+    ];
+    check("../external", "=1.2.2", "", &denied_version);
+    check("../external", "=1.2.3", "", &[]);
 
     // A license exclusion applies only to paths of its class. The source check still reaches the dependency.
     let member = fs::read_to_string(scratch.0.join("util/subrosa.toml")).unwrap();
     for (table, filter, denied) in [
-        ("test-deps", "dev", false),
-        ("build-deps", "build", false),
-        ("deps", "dev", true),
-        ("build-deps", "dev", true),
+        ("[test-deps]", "dev", false),
+        (
+            "[deps]\nnever={package='external',path='../../external',when='cfg(any())'}\n[test-deps]",
+            "dev",
+            false,
+        ),
+        ("[build-deps]", "build", false),
+        ("[deps]", "dev", true),
+        ("[build-deps]", "dev", true),
     ] {
-        scratch.write("util/subrosa.toml", &member.replace("[deps]", &format!("[{table}]")));
+        scratch.write("util/subrosa.toml", &member.replace("[deps]", table));
         scratch.write("subrosa.toml", &format!("{policy}license-exclude-{filter}=true\n"));
         let (code, out) = scratch.sr_in("audit", &["audit", "--offline", "--deny-exit-code", "--format", "json"]);
         assert_eq!(code, Some(if denied { 12 } else { 8 }), "{table} {filter}: {out}");
@@ -3285,6 +3373,28 @@ fn full_lock_follows_external_cargo_paths() {
             "{out}"
         );
     }
+    // The windows-targets package uses a negated custom flag to select the import libraries.
+    let target = "x86_64-pc-windows-msvc";
+    scratch.write(
+        "subrosa.toml",
+        &format!("{policy}targets=['{target}']\ntarget-features={{'{target}'=[]}}\n"),
+    );
+    for (flag, exit) in [("windows_raw_dylib", 0), ("not(windows_raw_dylib)", 12)] {
+        let condition = format!(",when='cfg(all(windows,{flag}))'}}\n[cfg]\nwindows_raw_dylib=[]");
+        scratch.write("util/subrosa.toml", &member.replace('}', &condition));
+        let (code, out) = scratch.sr_in("audit", &["audit", "--offline", "--deny-exit-code", "--format", "json"]);
+        assert_eq!(code, Some(exit), "{flag}: {out}");
+    }
+    scratch.write(
+        "util/subrosa.toml",
+        &member.replace("path='../../external'", "version='1'"),
+    );
+    check(
+        "../external",
+        "=1.2.2",
+        "[patch]\nexternal={path='../external'}\n",
+        &denied_version,
+    );
 }
 
 /// An explicitly selected feature can enable code that the default plan omits. A denied feature must stop

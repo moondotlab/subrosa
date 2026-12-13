@@ -992,7 +992,11 @@ fn report(
             format!("{name} {version}")
         };
         let expired = rule.strip_prefix("expired-exception:");
-        let label = if expired.is_some() { "expired-exception" } else { &rule };
+        let label = match rule.as_str() {
+            "build-checksum-mismatch" => "checksum-mismatch",
+            _ if expired.is_some() => "expired-exception",
+            other => other,
+        };
         let message = if label == "cargo-vet-exemption" {
             format!("package `{subject}` uses a Cargo Vet exemption")
         } else {

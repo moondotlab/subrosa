@@ -228,11 +228,9 @@ impl Graph {
                         .as_deref()
                         .and_then(Revision::parse)
                         .ok_or_else(|| invalid(format!("missing Git revision for {}", e.name)))?;
-                    let tree = store::git_dir(&rev.to_string());
-                    if git.insert(tree.clone()) {
-                        wanted
-                            .revisions
-                            .push((if e.dir.is_empty() { tree } else { e.dir.clone() }, url.clone(), rev));
+                    if git.insert(rev) {
+                        let dir = (!e.dir.is_empty()).then(|| e.dir.clone());
+                        wanted.revisions.push((dir, url.clone(), rev));
                     }
                 }
                 Source::Path(dir) => e.dir.clone_from(dir),
@@ -252,6 +250,7 @@ impl Graph {
                 let receipt = cx
                     .store()
                     .and_then(|p| store::Store::new(p.to_path_buf()).read_git_receipt(&tree))
+                    .filter(|r| &r.revision == rev)
                     .ok_or_else(|| invalid(format!("missing Git tree for {}", e.name)))?;
                 let (_, dir, _) = receipt
                     .packages
@@ -446,7 +445,8 @@ impl Graph {
                         .get::<toolchain::Target>(&(selection.clone(), target.clone(), None))
                         .await?)
                         .clone();
-                    if let Some((_, features)) = policy.target_features.iter().find(|(name, _)| name == target) {
+                    let configured = policy.target_features.iter().find(|(name, _)| name == target);
+                    if let Some((_, features)) = configured {
                         facts.cfg.retain(|(name, _)| name != "target_feature");
                         facts.cfg.extend(
                             features
@@ -454,7 +454,7 @@ impl Graph {
                                 .map(|feature| ("target_feature".to_owned(), Some(feature.clone()))),
                         );
                     }
-                    targets.push(facts);
+                    targets.push((facts, configured.is_some()));
                 }
             }
             let mut scripts = BTreeMap::new();
@@ -517,12 +517,18 @@ impl Graph {
                 let names = cx.names().read();
                 let mut admitted = BTreeSet::new();
                 for dep in &package.deps {
-                    let selected = targets.is_empty()
-                        || dep
-                            .spec()
-                            .when
-                            .as_ref()
-                            .is_none_or(|when| targets.iter().any(|t| t.admits(when) == Some(true)));
+                    let selected = match &dep.spec().when {
+                        Some(when) if when.never() => continue,
+                        Some(when) if !targets.is_empty() => targets.iter().any(|(facts, configured)| {
+                            // Cargo Deny sets only the platform and the listed CPU features.
+                            if *configured {
+                                facts.holds(when, &|_, _| false)
+                            } else {
+                                facts.admits(when) == Some(true)
+                            }
+                        }),
+                        _ => true,
+                    };
                     if !selected && !filter {
                         continue;
                     }
@@ -631,7 +637,7 @@ async fn cargo_paths(
     root: &Root,
     cargo: &[lock::cargo::Locked],
     locals: &mut BTreeMap<(String, Version), String>,
-    members: &crate::sys::fs::Paths,
+    outline: &project::Outline,
 ) -> Result<(), Failure> {
     let missing: BTreeSet<_> = cargo
         .iter()
@@ -654,7 +660,14 @@ async fn cargo_paths(
             }
         }
     };
-    for dir in members.iter() {
+    for patch in &outline.settings.patches {
+        if let Source::Path(path) = &patch.source
+            && names.contains(patch.name.as_str())
+        {
+            pending.insert(path.clone());
+        }
+    }
+    for dir in outline.packages.iter() {
         let package = cx.get::<project::Resolve>(&(root.clone(), dir.to_path_buf())).await?;
         paths(cx, &package, &mut pending);
     }
@@ -744,7 +757,7 @@ impl Query for Coverage {
             locked = true;
             let cargo = lock::cargo::read(&bytes)
                 .map_err(|e| invalid(format!("cannot check {}: {}", file.display(), e.message)))?;
-            cargo_paths(cx, root, &cargo, &mut locals, &outline.packages).await?;
+            cargo_paths(cx, root, &cargo, &mut locals, &outline).await?;
             graph.cargo(&cargo, &locals, &outline.settings.registries)?;
         }
         graph.acquire(cx, root).await?;
