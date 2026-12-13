@@ -1,5 +1,5 @@
 //! A native expectation on a module declaration can cover a child file.
-//! Only an active expectation requires this traversal. Select each child from the captured package sources.
+//! Select each child from the captured package sources. Only rsc can decide which expectations apply.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,11 +9,11 @@ use std::{
 use rsc_lint::{Limits, ModuleError};
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
-use super::{File, Policy, RustSources};
+use super::{Edition, File, Policy, RustSources, syntax};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    engine::{Cx, Failure},
+    engine::{Cx, Failure, Query},
     sys::fs::{normal, slashed},
 };
 
@@ -85,6 +85,14 @@ fn contains(sources: &[(String, PathBuf)], path: &Path) -> bool {
     sources.binary_search_by(|(source, _)| source.cmp(&name)).is_ok()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolution {
+    /// Keep each possible child. An unrelated broken tree cannot block a file selection.
+    Discover,
+    /// Require a unique captured source for every declaration in an active scope.
+    Check,
+}
+
 /// In a flat module file, ordinary children use the module directory. A path attribute uses the file directory.
 /// Inside an inline module both use the directory selected by that module.
 fn children(
@@ -92,6 +100,7 @@ fn children(
     file: &Path,
     base: PathBuf,
     contains: &impl Fn(&Path) -> bool,
+    resolution: Resolution,
 ) -> Result<Vec<(usize, PathBuf, PathBuf)>, Failure> {
     let mut children = Vec::new();
     let mut bodies = vec![(tree.root(), base)];
@@ -113,7 +122,12 @@ fn children(
             let Some(name) = words.next().and_then(|bytes| str::from_utf8(bytes).ok()) else {
                 continue;
             };
-            let explicit = location(item, tree.source(), file)?;
+            let explicit = match location(item, tree.source(), file) {
+                Ok(path) => path,
+                // An unresolved path identifies no child. Report its error only when checking the declaring tree.
+                Err(_) if resolution == Resolution::Discover => continue,
+                Err(error) => return Err(error),
+            };
             let child = match explicit {
                 Some(path) => normal(&relative.join(path)),
                 None => dir.join(name.strip_prefix("r#").unwrap_or(name)),
@@ -124,6 +138,9 @@ fn children(
             }
             let (path, base) = if explicit.is_some() {
                 if !contains(&child) {
+                    if resolution == Resolution::Discover {
+                        continue;
+                    }
                     return Err(failure(file, format!("`{}` is not a package source", slashed(&child))));
                 }
                 let base = child.parent().unwrap_or_else(|| Path::new("")).to_owned();
@@ -134,6 +151,11 @@ fn children(
                 match (contains(&flat), contains(&nested)) {
                     (true, false) => (flat, child),
                     (false, true) => (nested, child),
+                    (false, false) if resolution == Resolution::Discover => continue,
+                    (true, true) if resolution == Resolution::Discover => {
+                        children.push((item.range().start, flat, child.clone()));
+                        (nested, child)
+                    }
                     _ => {
                         return Err(failure(
                             file,
@@ -150,6 +172,56 @@ fn children(
         }
     }
     Ok(children)
+}
+
+/// A path attribute can name a child anywhere in the package. Index possible owners once for all file selections.
+/// The text filter only rules out impossible owners. The ordinary linked check validates every selected scope.
+pub(crate) struct ModuleScopes;
+
+impl Query for ModuleScopes {
+    const NAME: &'static str = "LintModuleScopes";
+    type Key = (PathBuf, Edition, Vec<(PathBuf, Edition)>);
+    type Value = Vec<(PathBuf, Vec<PathBuf>)>;
+
+    async fn compute(cx: &mut Cx<'_>, (dir, edition, roots): &Self::Key) -> Result<Self::Value, Failure> {
+        let sources = cx.get::<RustSources>(dir).await?;
+        let captured = |path: &Path| contains(&sources, path);
+        let mut scopes = Vec::new();
+        let mut remaining = Limits::default().findings;
+        for (_, path) in sources.iter() {
+            let Some(bytes) = cx.take(path).await? else { continue };
+            if !str::from_utf8(&bytes)
+                .is_ok_and(|text| text.contains("cfg_attr") && text.contains("expect") && text.contains("mod"))
+            {
+                continue;
+            }
+            let file = path.strip_prefix(dir).expect("package source");
+            let root = roots.iter().find(|(path, _)| path == file);
+            let edition = syntax(root.map_or(*edition, |(_, edition)| *edition));
+            let base = module_dir(file, root.is_some());
+            let tree = rsc_syntax::parse(&bytes, edition);
+            let mut pending = children(&tree, file, base, &captured, Resolution::Discover)?;
+            let mut reachable = BTreeSet::new();
+            // Each new link spends one slot. A repeated path already requires an error in the linked check.
+            while let Some((_, child, base)) = pending.pop() {
+                if child == file || !reachable.insert(child.clone()) {
+                    continue;
+                }
+                remaining = remaining
+                    .checked_sub(1)
+                    .ok_or_else(|| failure(&child, "module limit"))?;
+                let Some(bytes) = cx.take(&dir.join(&child)).await? else {
+                    continue;
+                };
+                let tree = rsc_syntax::parse(&bytes, edition);
+                pending.extend(children(&tree, &child, base, &captured, Resolution::Discover)?);
+            }
+            if !reachable.is_empty() {
+                scopes.push((file.to_owned(), reachable.into_iter().collect()));
+            }
+        }
+        Ok(scopes)
+    }
 }
 
 impl Policy<'_> {
@@ -174,7 +246,7 @@ impl Policy<'_> {
         let mut seen = BTreeSet::from([file.to_path_buf()]);
         let mut links = BTreeMap::new();
         let base = module_dir(file, crate_root);
-        let mut pending = vec![(0, children(tree, file, base, &captured)?)];
+        let mut pending = vec![(0, children(tree, file, base, &captured, Resolution::Check)?)];
         // Each new file consumes a slot in the bounded module set. The evaluator also bounds traversal work.
         while let Some((parent, declarations)) = pending.pop() {
             for (start, path, base) in declarations {
@@ -187,7 +259,7 @@ impl Policy<'_> {
                 let child_tree = rsc_syntax::parse(&source, tree.edition());
                 let id = modules.len();
                 modules.push(prepare(&path, &child_tree)?);
-                pending.push((id, children(&child_tree, &path, base, &captured)?));
+                pending.push((id, children(&child_tree, &path, base, &captured, Resolution::Check)?));
                 files.push((path, digest, Vec::new()));
                 links.insert((parent, start), id);
             }

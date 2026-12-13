@@ -3,6 +3,8 @@
 
 mod modules;
 
+pub(super) use modules::ModuleScopes;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -96,7 +98,8 @@ impl Query for Check {
                     out.u64(end as u64);
                 });
             });
-            let sources = sources(cx, root, &package, selected.as_ref()).await?;
+            let inherit = example.is_none() && policy.rules.needs_syntax();
+            let sources = sources(cx, root, &package, selected.as_ref(), inherit).await?;
             let mut checked = BTreeMap::new();
             // Visit crate roots first. An inherited expectation replaces the standalone result for its child.
             for (file, &context) in sources
@@ -109,17 +112,25 @@ impl Query for Check {
                 }
                 cx.cooperate().await;
                 let key = (root.dir.join(file), context, policy.matching);
-                for (path, digest, hits) in policy.check(cx, &key, &root.dir, (dir, file), example.as_ref()).await? {
+                let files = policy.check(cx, &key, &root.dir, (dir, file), example.as_ref()).await?;
+                if selected
+                    .as_ref()
+                    .is_some_and(|wanted| !files.iter().any(|(path, ..)| path == wanted))
+                {
+                    continue;
+                }
+                for (path, digest, hits) in files {
                     revision.str(&slashed(&path));
                     revision.str(context.0.as_str());
                     revision.digest(&digest);
-                    if selected.as_ref().is_none_or(|wanted| *wanted == path) {
-                        checked.insert(path, (digest, hits));
-                    }
+                    checked.insert(path, (digest, hits));
                 }
             }
             let mut files = Vec::new();
             for (path, (digest, hits)) in checked {
+                if selected.as_ref().is_some_and(|wanted| *wanted != path) {
+                    continue;
+                }
                 remaining = remaining
                     .checked_sub(hits.len())
                     .ok_or_else(|| vec![Diagnostic::error("SR8102", "the workspace exceeds the finding limit")])?;
@@ -174,11 +185,27 @@ async fn sources(
     root: &Root,
     package: &super::Package,
     selected: Option<&PathBuf>,
+    inherit: bool,
 ) -> Result<BTreeMap<PathBuf, (Edition, bool)>, Failure> {
     let dir = &package.dir;
     let mut sources = BTreeMap::new();
     if let Some(path) = selected {
         sources.insert(path.clone(), (package.edition, false));
+        if inherit && let Ok(child) = path.strip_prefix(dir) {
+            let roots = package
+                .crates
+                .iter()
+                .map(|krate| (PathBuf::from(cx.names().read().text(krate.path)), krate.edition))
+                .collect();
+            let scopes = cx
+                .get::<ModuleScopes>(&(root.dir.join(dir), package.edition, roots))
+                .await?;
+            for (parent, children) in scopes.iter() {
+                if children.binary_search_by(|path| path.as_path().cmp(child)).is_ok() {
+                    sources.insert(dir.join(parent), (package.edition, false));
+                }
+            }
+        }
     } else {
         for (_, path) in cx.get::<RustSources>(&root.dir.join(dir)).await?.iter() {
             let path = path.strip_prefix(&root.dir).expect("package source");
@@ -190,7 +217,7 @@ async fn sources(
     }
     for krate in &package.crates {
         let path = dir.join(cx.names().read().text(krate.path));
-        if selected.is_none_or(|file| file == &path) {
+        if selected.is_none() || sources.contains_key(&path) {
             sources.insert(path, (krate.edition, true));
         }
     }

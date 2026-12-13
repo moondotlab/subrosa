@@ -98,6 +98,44 @@ fn native_lint_links_module_expectations() {
     );
 }
 
+/// A file check must follow parent edits. Missing the inherited expectation makes a valid child fail a denial.
+#[test]
+fn native_lint_inherits_parent_scope_on_selection() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-selection").unwrap());
+    scratch.write(
+        "subrosa.toml",
+        "[package]\nname='fixture'\n[lints]\n'workspace::a'='deny'\n",
+    );
+    scratch.write(
+        "subrosa.rules",
+        "v1 workspace::a attribute allow => Use an expectation.\n",
+    );
+    let marker = "#[cfg_attr(any(), expect(workspace::a, reason = \"case\"))]";
+    scratch.write("src/other.rs", &format!("{marker} mod missing;"));
+    scratch.write("src/lib.rs", "mod parent;");
+    scratch.write("src/parent.rs", "#[path = \"chosen.rs\"] mod child;");
+    scratch.write("src/chosen.rs", "#[allow(dead_code)] fn f() {}");
+    let args = ["lint", "src/chosen.rs", "--offline", "--format", "json"];
+    let denied = scratch.sr_in("native", &args);
+    assert_eq!(denied.0, Some(1), "{}", denied.1);
+    assert_eq!(
+        Json::parse(&denied.1).get("files").items()[0].get("findings"),
+        &Json::parse(r#"[{"rule":"workspace::a","level":"deny","start":0,"end":19}]"#)
+    );
+    scratch.write("src/lib.rs", &format!("{marker} mod parent;"));
+    let (code, out) = scratch.sr_in("native", &args);
+    assert_eq!(code, Some(0), "{out}");
+    let result = Json::parse(&out);
+    let [child] = result.get("files").items() else {
+        panic!("{out}")
+    };
+    assert_eq!(child.get("path").text(), "src/chosen.rs");
+    assert!(child.get("findings").items().is_empty(), "{out}");
+    assert_eq!(scratch.sr_in("clean", &args), (code, out));
+    scratch.write("src/lib.rs", "mod parent;");
+    assert_eq!(scratch.sr_in("native", &args), denied);
+}
+
 /// A path edit moves the expectation to the selected file. The old file must regain its finding on a warm check.
 #[test]
 fn native_lint_follows_module_path_edits() {
