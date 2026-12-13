@@ -215,7 +215,8 @@ A private source permission still requires a license check. Set `private-license
 Keep a separate check for any rule you still need outside the imported policy.
 Import sets `scope = "full-lock"` in `[policy.supply-chain]` when it finds a Cargo policy file.
 A hand-written policy defaults to `plans`. Use `full-lock` to include packages outside the selected build plans.
-The check reads each domain lock and the original `Cargo.lock`. It includes optional packages and packages for other targets.
+The check reads each native lock and the root `Cargo.lock`. It also reads the separate `Cargo.lock` of an independent cargo-fuzz workspace.
+It includes optional packages and packages for other targets.
 The default `scope = "plans"` checks the packages in the selected build plans. Feature rules use the features of each selected plan.
 Set `graph-features` to include an additional workspace plan for each target.
 Use `workspace-default-features` for members and `external-default-features` for dependencies outside the workspace.

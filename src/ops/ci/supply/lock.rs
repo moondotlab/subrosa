@@ -1,4 +1,4 @@
-//! All package identities in the Cargo lock and each native solution.
+//! All package identities in the Cargo locks and each native solution.
 use crate::{
     diagnostic::Diagnostic,
     digest::Sha256,
@@ -418,8 +418,13 @@ impl Query for Coverage {
         let mut graph = Graph::default();
         let mut locals = BTreeMap::new();
         let mut members = BTreeMap::new();
-        for dir in outline.packages.iter() {
+        let mut cargo_locks = vec![std::path::PathBuf::from("Cargo.lock")];
+        for (dir, &domain) in outline.packages.iter().zip(&outline.package_domains) {
             let p = cx.get::<project::Resolve>(&(root.clone(), dir.to_path_buf())).await?;
+            // Export leaves this independent Cargo workspace and its lock in place.
+            if domain != 0 && crate::view::read::cargo_fuzz(p.metadata.as_deref()) {
+                cargo_locks.push(dir.join("Cargo.lock"));
+            }
             let name = cx.names().read().text(p.name).to_owned();
             let version = p.version.as_deref().cloned().unwrap_or_else(|| Version::new(0, 0, 0));
             let dir = dir.to_string_lossy().into_owned();
@@ -446,15 +451,20 @@ impl Query for Coverage {
                 graph.native(records, &lock.members, &mut locals, &members)?;
             }
         }
-        if let Some(bytes) = cx.read(&root.dir.join("Cargo.lock")).await? {
-            let cargo =
-                lock::cargo::read(&bytes).map_err(|e| invalid(format!("cannot check Cargo.lock: {}", e.message)))?;
+        for file in cargo_locks {
+            let Some(bytes) = cx.read(&root.dir.join(&file)).await? else {
+                if !locked {
+                    return Err(invalid(
+                        "the full-lock check needs a Cargo.lock or subrosa.lock file".into(),
+                    ));
+                }
+                continue;
+            };
+            locked = true;
+            let cargo = lock::cargo::read(&bytes)
+                .map_err(|e| invalid(format!("cannot check {}: {}", file.display(), e.message)))?;
             cargo_paths(cx, root, &cargo, &mut locals, &outline.packages).await?;
             graph.cargo(&cargo, &locals, &outline.settings.registries)?;
-        } else if !locked {
-            return Err(invalid(
-                "the full-lock check needs a Cargo.lock or subrosa.lock file".into(),
-            ));
         }
         graph.acquire(cx, root).await?;
         let default = project::supply::Supply::default();

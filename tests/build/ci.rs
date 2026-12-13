@@ -2323,6 +2323,7 @@ fn supply_chain_rechecks_the_archive_and_the_expiry() {
 
 /// Full-lock CI reports a banned, yanked registry version that no build selects. A plan-only check stays clean.
 /// A local edit or a refresh replaces the yank decision. A warm audit sends no request even without an ETag.
+/// Moving the only affected record into the separate cargo-fuzz workspace must keep the refusal.
 #[test]
 fn full_lock_checks_an_unlinked_registry_version() {
     let scratch = Scratch::new("supply-full-lock");
@@ -2351,8 +2352,13 @@ fn full_lock_checks_an_unlinked_registry_version() {
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),
     )
     .unwrap();
+    scratch.write(
+        "harness/subrosa.toml",
+        "[package]\nname='fuzz-harness'\nversion='0.1.0'\nlicense='MIT'\n[package.metadata]\ncargo-fuzz=true\n",
+    );
+    scratch.write("harness/src/lib.rs", "");
     let check = |scope| {
-        scratch.root(&["util"],&format!("[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='{scope}'\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\ndeny=[{{package='cfg-if',reason='disallowed by the team'}}]\n"));
+        scratch.root(&["util","harness"],&format!("[domains.fuzz]\nmembers=['harness']\n[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='{scope}'\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\ndeny=[{{package='cfg-if',reason='disallowed by the team'}}]\n"));
         let index = format!("index={}", scratch.0.join("registry").display());
         let out = scratch.sr(&["ci", "--set", &index, "--format", "json"]);
         let text = String::from_utf8(out.stdout).unwrap();
@@ -2377,6 +2383,12 @@ fn full_lock_checks_an_unlinked_registry_version() {
     );
     // Only the registry bytes change. A cached decision must follow the new evidence.
     scratch.write("registry/cf/g-/cfg-if", super::sources::CFG_IF);
+    assert_eq!(
+        check("full-lock"),
+        (Some(1), vec!["package `cfg-if 1.0.4` violates `denied-package`".into()])
+    );
+    fs::rename(scratch.0.join("Cargo.lock"), scratch.0.join("harness/Cargo.lock")).unwrap();
+    scratch.write("Cargo.lock", "version=4\n[[package]]\nname='util'\nversion='1.0.0'\n");
     assert_eq!(
         check("full-lock"),
         (Some(1), vec!["package `cfg-if 1.0.4` violates `denied-package`".into()])
