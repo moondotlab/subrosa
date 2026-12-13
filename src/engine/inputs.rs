@@ -1044,8 +1044,8 @@ impl Query for NativeMetadata {
         Some(path)
     }
 
-    fn native(key: &Self::Key) -> Option<(PathBuf, crate::format::trace::Call)> {
-        Some(key.clone())
+    fn native(key: Self::Key) -> Option<(PathBuf, crate::format::trace::Call)> {
+        Some(key)
     }
 }
 

@@ -1385,6 +1385,33 @@ fn a_compile_keys_its_primary_package_only_when_it_reads_it() {
     }
 }
 
+/// A package description affects a library only when rustc reads it.
+/// This catches a needless compile after a manifest edit and a stale value in the linked program.
+#[test]
+fn a_library_tracks_the_package_description_it_reads() {
+    let scratch = Scratch::new("description");
+    let reads = "pub fn greet() -> &'static str { env!(\"CARGO_PKG_DESCRIPTION\") }\n";
+    for (description, source, counts, printed) in [
+        ("first", None, "2 compiled, 0 reused", "hi\n"),
+        ("second", None, "0 compiled, 2 reused", "hi\n"),
+        ("second", Some(reads), "2 compiled, 0 reused", "second\n"),
+        ("third", None, "2 compiled, 0 reused", "third\n"),
+        ("second", None, "0 compiled, 2 reused", "second\n"),
+    ] {
+        if let Some(source) = source {
+            scratch.write("util/src/lib.rs", source);
+        }
+        scratch.write(
+            "util/subrosa.toml",
+            &format!("[package]\nname = \"util\"\ndescription = \"{description}\"\n"),
+        );
+        let output = scratch.sr(&["run", "-p", "app"]);
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(summary(&output), format!("profile=dev · {counts}\n"));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), printed);
+    }
+}
+
 /// Contract: a proc macro that reads `CARGO_PRIMARY_PACKAGE` through `std::env::var` keys its value, though no
 /// dep-info names the variable: the trace of the compile shows the read. So `sr build` and `sr run -p app` each print
 /// the value of their request, `1` where `util` is a root package and `none` where it is a dependency, and then each

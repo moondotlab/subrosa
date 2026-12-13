@@ -172,7 +172,7 @@ pub trait Sink {
     fn var(&mut self, name: &str, value: Arg<'_>);
     /// Binds the selected compiler backend to a key. Process arguments already select the library.
     fn backend(&mut self, _identity: &B3, _file: &B3) {}
-    /// The request-selected variable `name`, or `None` when unset. No invocation holds it.
+    /// The variable `name` that the invocation key omits, or `None` when unset.
     /// Compiler dep-info identifies named reads. The run of a build script keys each variable that it gets.
     fn unkeyed(&mut self, name: &str, value: Option<&str>) {
         if let Some(value) = value {
@@ -320,6 +320,14 @@ pub enum Mode {
     Check,
     /// Each output: `sr build`.
     Build,
+}
+
+/// Which reader gets the package variables. Only a plain compile can rely on dep-info alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PackageEnv {
+    Compile,
+    Script,
+    Other,
 }
 
 /// The virtual directory of generated sources in local compiler and debugger output.
@@ -878,7 +886,7 @@ impl Lowering {
             out.arg_at(&["--remap-path-prefix="], Symbol::Split, &[]);
         }
         self.discovered(units, names, ((unit, inputs), true), out);
-        self.crate_env(units, names, (unit, &krate, copy), out);
+        self.crate_env(units, names, (unit, &krate, copy), PackageEnv::Compile, out);
         // Cargo gives the variable to the compile of each root package, and to no rustdoc.
         let primary = self.abi[self.package[unit] as usize].primary;
         out.sink.unkeyed("CARGO_PRIMARY_PACKAGE", primary.then_some("1"));
@@ -910,6 +918,7 @@ impl Lowering {
         units: &Units,
         names: &Interner,
         (unit, krate, copy): (usize, &str, Option<Symbol>),
+        reader: PackageEnv,
         out: &mut Parts<'_, impl Sink>,
     ) {
         let u = &units.units[unit];
@@ -922,7 +931,7 @@ impl Lowering {
             out.var("CARGO_BIN_NAME", &[krate]);
         }
         out.var("CARGO_CRATE_NAME", &[krate]);
-        self.package_env(units, names, (unit, copy), false, out);
+        self.package_env(units, names, (unit, copy), reader, out);
         // No dep-info shows the read of a deployment target, so the invocation holds it.
         let facts = self.facts(u);
         for (_, variable) in DEPLOYMENT.iter().filter(|(os, _)| facts.has("target_os", Some(os))) {
@@ -993,7 +1002,7 @@ impl Lowering {
         let copy = self.copy(unit, |run| out.sink.found(run));
         // `cargo run` and `cargo test` give the program the path of their cargo.
         out.var_at("CARGO", Symbol::ToolchainCargo, &[]);
-        self.package_env(units, names, (unit, copy), false, &mut out);
+        self.package_env(units, names, (unit, copy), PackageEnv::Other, &mut out);
         exes(units, names, unit, &mut out);
         self.found_env(unit, &mut out);
         if let Some(run) = self.run_of[unit] {
@@ -1123,7 +1132,13 @@ impl Lowering {
                 out.option("-A", &["rustdoc::private-intra-doc-links"]);
             }
         }
-        self.crate_env(units, names, (unit, &crate_name(names.text(u.krate)), copy), &mut out);
+        self.crate_env(
+            units,
+            names,
+            (unit, &crate_name(names.text(u.krate)), copy),
+            PackageEnv::Other,
+            &mut out,
+        );
         self.found_env(unit, &mut out);
     }
 
@@ -1540,7 +1555,7 @@ impl Lowering {
             variable(&mut name, "CARGO_FEATURE_", feature);
             out.var(&name, &["1"]);
         }
-        self.package_env(units, names, (build.index(), copy), true, out);
+        self.package_env(units, names, (build.index(), copy), PackageEnv::Script, out);
         self.artifact_env(units, names, build.index(), out);
         // The `cc` crate (1.4.3 and later) gives each C and C++ compile the remaps of Cargo `trim-paths` from these
         // variables. So a native library of a build script names each file of the store from the store, as rustc does.
@@ -1893,13 +1908,13 @@ impl Lowering {
     /// The variables of the package of the unit at `unit`, by name. A run also takes the
     /// `links` of its package. `copy` names the output directory that holds the private copy of the package
     /// ([`package_dir`]).
-    fn package_env(
+    fn package_env<S: Sink>(
         &self,
         units: &Units,
         names: &Interner,
         (unit, copy): (usize, Option<Symbol>),
-        run: bool,
-        out: &mut Parts<'_, impl Sink>,
+        reader: PackageEnv,
+        out: &mut Parts<'_, S>,
     ) {
         let u = &units.units[unit];
         let abi = &self.abi[self.package[unit] as usize];
@@ -1918,18 +1933,31 @@ impl Lowering {
             false => (place, vec![slash, dir], vec![slash, dir, "/", manifest]),
         };
         out.var_at("CARGO_MANIFEST_DIR", at, &manifest_dir);
-        if run && let Some(links) = abi.links {
+        if reader == PackageEnv::Script
+            && let Some(links) = abi.links
+        {
             out.var("CARGO_MANIFEST_LINKS", &[names.text(links)]);
         }
         out.var_at("CARGO_MANIFEST_PATH", at, &manifest_path);
         out.var("CARGO_PKG_AUTHORS", &[]);
-        out.var("CARGO_PKG_DESCRIPTION", &[optional(abi.description)]);
-        out.var("CARGO_PKG_HOMEPAGE", &[optional(abi.homepage)]);
-        out.var("CARGO_PKG_LICENSE", &[optional(abi.license)]);
-        out.var("CARGO_PKG_LICENSE_FILE", &[optional(abi.license_file)]);
+        // rustc records reads of these variables by `env!` and `option_env!` in dep-info.
+        // Other readers can use them without leaving that evidence.
+        let tracked = reader == PackageEnv::Compile && !self.runs_clippy(unit) && !self.processes(units, names, unit);
+        let metadata = |out: &mut Parts<'_, S>, name: &str, field| {
+            let value = optional(field);
+            if tracked {
+                out.sink.unkeyed(name, Some(value));
+            } else {
+                out.var(name, &[value]);
+            }
+        };
+        metadata(out, "CARGO_PKG_DESCRIPTION", abi.description);
+        metadata(out, "CARGO_PKG_HOMEPAGE", abi.homepage);
+        metadata(out, "CARGO_PKG_LICENSE", abi.license);
+        metadata(out, "CARGO_PKG_LICENSE_FILE", abi.license_file);
         out.var("CARGO_PKG_NAME", &[package, if case { "-tests" } else { "" }]);
-        out.var("CARGO_PKG_README", &[optional(abi.readme)]);
-        out.var("CARGO_PKG_REPOSITORY", &[optional(abi.repository)]);
+        metadata(out, "CARGO_PKG_README", abi.readme);
+        metadata(out, "CARGO_PKG_REPOSITORY", abi.repository);
         out.var("CARGO_PKG_RUST_VERSION", &[optional(abi.rust_version)]);
         match abi.version.as_deref().filter(|_| !case) {
             Some(version) => {

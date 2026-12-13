@@ -2911,10 +2911,11 @@ impl<'p> Exec<'p> {
                 if let Err(failure) = self.rewritten(cx, &winner, true).await {
                     return Stepped::Failed(index, failure);
                 }
-                if let Err(failure) = self.kept(cx, &store::key(&invocation, &observed), &winner, true).await {
+                let (key, tree) = (winner.publication_key(&invocation, &self.workspace), winner.tree);
+                let record = key.unwrap_or_else(|| store::key(&invocation, &observed));
+                if let Err(failure) = self.kept(cx, &record, &winner, true).await {
                     return Stepped::Failed(index, failure);
                 }
-                let (key, tree) = (winner.publication_key(&invocation, &self.workspace), winner.tree);
                 // `Exec::done` keeps no observed path, so the set takes the names of the winner.
                 let set = std::mem::take(&mut winner.observed).into_path_set();
                 let done = self.done(index, (invocation, observed), winner);

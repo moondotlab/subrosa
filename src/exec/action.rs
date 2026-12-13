@@ -576,9 +576,8 @@ fn names(found: &Found, diagnostics: &[Reported], dir: &str) -> bool {
 
 /// The last result of one action that a lookup took from the store ([`Exec::lookup`]) or that a tracked run gave. The
 /// build remembers it with the reads that keyed it. The key holds the root, the store, and the mode. It also holds the
-/// unit of the action, and for a run of a build script the unit whose context the run is in. A later build takes the
-/// result with no read of the store while none of those reads changes. The invocation must also be the same, and each
-/// variable of the set must have the same value.
+/// unit of the action, and for a run of a build script the unit whose context the run is in.
+/// A later build checks those reads, the invocation and each variable of the set. Only diagnostics need the record again.
 #[derive(Debug)]
 pub(crate) struct Recall;
 
@@ -681,7 +680,7 @@ impl Exec<'_> {
         }
         let recall = self.recall(index).filter(|_| access != Access::Read);
         if let Some(key) = &recall
-            && let Some(reused) = self.recalled(cx, (index, invocation), key).await?
+            && let Some(reused) = self.recalled(cx, (index, invocation), key, access).await?
         {
             return Ok(Ok(reused));
         }
@@ -701,9 +700,7 @@ impl Exec<'_> {
         looked
     }
 
-    /// The lookup of [`Exec::lookup`] in the store. A result with no diagnostics that it takes, with `recall` as its
-    /// key, is remembered with each read of the lookup. A build that reuses a result with diagnostics renders them from
-    /// its record.
+    /// Looks up the result in the store. Saves each read of a successful lookup under `recall`.
     async fn looked(
         &mut self,
         cx: &mut Cx<'_>,
@@ -808,14 +805,13 @@ impl Exec<'_> {
         Some((self.project.clone(), place, (self.units.units[unit].id, context)))
     }
 
-    /// The result that the last lookup of action `index` took, with no read of the store ([`Recall`]). `None` when a
-    /// read of that lookup changed, when the invocation is not `invocation`, or when a variable of its set has another
-    /// value now.
+    /// Reuses the last lookup of action `index` if its reads, invocation and variables still match.
     async fn recalled(
-        &self,
+        &mut self,
         cx: &mut Cx<'_>,
         (index, invocation): (usize, B3),
         key: &<Recall as Query>::Key,
+        access: Access,
     ) -> Result<Option<Reused>, Failed> {
         let same = |recalled: &Recalled| recalled.done.invocation == invocation;
         let Some(recalled) = cx.recall::<Recall>(key, same).await? else {
@@ -825,6 +821,11 @@ impl Exec<'_> {
         if values(self.env_now(cx, index, &recalled.env).await?) != recalled.values {
             return Ok(None);
         }
+        if recalled.done.diagnostics {
+            return self
+                .reuse(cx, index, (invocation, recalled.done.observed), recalled.key, access)
+                .await;
+        }
         Ok(Some(Reused {
             done: recalled.done.clone(),
             key: recalled.key,
@@ -833,8 +834,8 @@ impl Exec<'_> {
     }
 
     /// Remembers `done`, a result whose record has the key `key` and whose output directory has the tree `tree`, at
-    /// `recall` for the next build ([`Recall`]). Its reads are those after `since`. A result with diagnostics stays
-    /// out: a build that reuses it renders them from its record.
+    /// `recall` for the next build ([`Recall`]). Its reads are those after `since`.
+    /// A missing lookup also drops the history of each request that read it.
     async fn remember(
         &self,
         cx: &mut Cx<'_>,
@@ -843,9 +844,6 @@ impl Exec<'_> {
         (names, env): (&[String], Vec<(String, Value)>),
         since: Mark,
     ) -> Result<(), Failure> {
-        if done.diagnostics {
-            return Ok(());
-        }
         let recalled = Recalled {
             done: done.clone(),
             key,
@@ -1531,7 +1529,8 @@ impl Exec<'_> {
             return Ok(Some((*cx.get::<EnvOs>(name).await?).clone()));
         }
         let unkeyed = unkeyed.get_or_insert_with(|| self.unkeyed_env(index));
-        let now = (unkeyed.paths.iter().chain(&unkeyed.selected)).find(|(known, _)| known == name);
+        let now =
+            (unkeyed.paths.iter().chain(&unkeyed.selected)).find(|(known, _)| process::same_variable(known, name));
         Ok(now.map(|(_, now)| now.clone()))
     }
 

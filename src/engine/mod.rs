@@ -98,7 +98,7 @@ pub trait Query: 'static {
     /// For an input that verifies by value with one native lookup: the path and the call of the lookup that `compute`
     /// makes. Verification makes the lookup of each such input ahead, in batches on worker threads
     /// (`Engine::stat_ahead`), and `compute` takes its reply (`Cx::native_ahead`).
-    fn native(_key: &Self::Key) -> Option<(PathBuf, crate::format::trace::Call)> {
+    fn native(_key: Self::Key) -> Option<(PathBuf, crate::format::trace::Call)> {
         None
     }
 }
@@ -658,7 +658,12 @@ impl Cx<'_> {
         if Q::INPUT && self.engine.records[id].verified_at == self.engine.revision {
             // A reply taken ahead of the change is stale.
             self.engine.natives.remove(&id);
-            let read = self.engine.records[id].fingerprint;
+            // A first read defers its fingerprint. Compare it before a second writer renews the same output.
+            let read = if self.engine.records[id].valued() {
+                Some(self.engine.fingerprint_of(self.runtime, id).await)
+            } else {
+                None
+            };
             execute::<Q>(self.engine, self.runtime, id, Some(key)).await?;
             if read.is_none() || self.engine.records[id].fingerprint != read {
                 self.engine.unverify_readers(id);
@@ -2306,6 +2311,16 @@ fn execute<'e, Q: Query>(
             node: id,
         };
         let result = Q::compute(&mut cx, key).await;
+        // A miss can read the same inputs before and after the publication lock.
+        // Keep the first read in verification order when a bit per node fits within the cost of the list.
+        let nodes = cx.engine.records.len();
+        let bytes = nodes.div_ceil(64) * size_of::<u64>();
+        if bytes <= size_of_val(cx.deps.as_slice())
+            && let Ok(_held) = runtime.graph().reserve(bytes)
+        {
+            let mut seen = model::BitSet::new(nodes);
+            cx.deps.retain(|&node| seen.insert(node));
+        }
         // The list's charge lasts until the arena holds it.
         let (deps, lowered) = (cx.deps, cx.lowered);
         let stamp = cx.stamp.map(|stamp| stamp.at(engine.started));
@@ -2470,7 +2485,7 @@ fn watched<Q: Query>(key: &[u8]) -> Option<PathBuf> {
 }
 
 fn native<Q: Query>(key: &[u8]) -> Option<(PathBuf, crate::format::trace::Call)> {
-    Q::native(&decode_key::<Q>(key)?)
+    Q::native(decode_key::<Q>(key)?)
 }
 
 /// File reads and directory listings that run ahead of their readers ([`Cx::start_ahead`]).

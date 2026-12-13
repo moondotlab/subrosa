@@ -3806,6 +3806,29 @@ fn each_run_states_why_it_runs() {
     assert_eq!(reasons(&edition)[0], ("util", Why::Flag("--edition=2021".to_owned())));
 }
 
+/// A package build that introduces a warning must preserve the rebuild reasons of other requests.
+/// Dropping the library's lookup also dropped the earlier workspace result. Both callers then reported `new`.
+/// The new line moves the spans in the metadata of `util`. Both callers read it, one through `mid`.
+#[test]
+fn a_new_warning_keeps_the_rebuild_history_of_callers() {
+    let mut scratch = Scratch::new();
+    let root = scratch.dir.join("one");
+    let lib = root.join("util/src/lib.rs");
+    fs::write(&lib, UTIL.split_once("fn unused").unwrap().0).unwrap();
+    scratch.build(&root);
+    scratch.request.packages.push("util".to_owned());
+    fs::write(&lib, format!("\n{UTIL}")).unwrap();
+    scratch.build(&root);
+    scratch.request.packages.clear();
+    let (workspace, _) = scratch.run(&root, Mode::Build);
+    let codes: Vec<_> = workspace.report.rendered.iter().map(|d| d.reported.code()).collect();
+    assert_eq!(codes, [Some("dead_code")]);
+    assert_eq!(
+        reasons(&workspace),
+        ["mid", "app"].map(|name| (name, events::Why::Output("util".to_owned())))
+    );
+}
+
 /// Contract: the reader gets each diagnostic at once. Its wait ends when a diagnostic comes or
 /// the feed ends, and else at its limit.
 /// Catches a wait that lasts to its limit with a diagnostic ready, and a wait that ends at once with nothing to give.
@@ -7412,7 +7435,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (410, "4ebac9d75bde5bb479b6a1f0b1a0cefb04e5e1a544dd9a0b53281eaba18203f8");
+    const PINNED: (u32, &str) = (411, "2eefcb2f18b6aea04e8b3b711901b01010f50325e376f719feee3c0942150b1f");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
