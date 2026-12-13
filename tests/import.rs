@@ -6424,6 +6424,8 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     assert!(native.contains("license = \"MIT\""));
     for expected in [
         "required = [\"check\", \"test\", \"supply-chain\"]",
+        "license-exclude-dev = true",
+        "duplicates-exclude-dev = true",
         "scope = \"full-lock\"",
         "version = \"=1.2.3\"",
         "version = \">=1.1, <2\"",

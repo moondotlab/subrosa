@@ -279,6 +279,9 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `snapshot` | Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data. |
 | `advisory-sources` | Require these HTTPS origins in a signed team snapshot. Machine settings approve the sources and publisher. |
 | `max-snapshot-age` | Require a RustSec refresh within this many seconds. For a pin, use `snapshot.expires` instead. |
+| `license-exclude-dev` | Skip licenses of development-only packages in the full lock. |
+| `license-exclude-build` | Skip licenses of build-only packages in the full lock. |
+| `duplicates-exclude-dev` | Skip development-only packages when checking duplicate versions in the full lock. |
 | `scope` | Use `plans` (the default) for packages in the selected builds. Use `full-lock` to include every locked package. |
 | `registry-advisories-only` | Set to true to check advisories only for packages from their registry. |
 | `unknown-registries` | The level for an unlisted registry. Use `allow`, `warn`, or `deny` (the default). |

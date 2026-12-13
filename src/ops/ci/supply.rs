@@ -512,15 +512,19 @@ async fn assess(
             );
         }
         let manifests = manifests(session, runtime, root, &planned).await?;
-        let reviewed = license_files(
-            runtime,
-            (&planned, &manifests),
-            policy,
-            &root.dir,
-            &store,
-            &mut licenses,
-        )
-        .await;
+        let reviewed = if policy.full_lock {
+            BTreeMap::new()
+        } else {
+            license_files(
+                runtime,
+                (&planned, &manifests),
+                policy,
+                &root.dir,
+                &store,
+                &mut licenses,
+            )
+            .await
+        };
         inspect(
             (&planned, &manifests),
             policy,
@@ -615,8 +619,12 @@ async fn assess(
                 project::Source::Path(_) => root.dir.join(&entry.dir),
                 _ => store.path(&entry.dir),
             };
-            let license = reviewed_license(runtime, name, &manifest, (&dir, &root.dir), policy, &mut licenses).await;
-            check.package(&snapshot, (None, None), &license, source, allowed_source, &manifest);
+            if !entry.skip_license {
+                let license =
+                    reviewed_license(runtime, name, &manifest, (&dir, &root.dir), policy, &mut licenses).await;
+                check.license(source, &manifest, &license);
+            }
+            check.package(&snapshot, (None, None), source, allowed_source, &manifest);
             for dep in &entry.wildcards {
                 check.record(
                     "wildcards",
@@ -1149,14 +1157,12 @@ impl Check<'_> {
         &mut self,
         advisories: &advisory::Snapshot,
         (os, arch): (Option<&str>, Option<&str>),
-        review: &License,
         source: &str,
         allowed_source: bool,
         manifest: &project::Package,
     ) {
         let (name, version, policy) = (self.name, self.version, self.policy);
         self.advisories(advisories, (os, arch), source);
-        self.license(source, manifest, review);
         if let Some(list) = &policy.build_scripts
             && manifest.crates.iter().any(|c| c.kind == project::CrateKind::Build)
         {
@@ -1346,10 +1352,12 @@ fn inspect(
                 .and_then(|s| s.split(['?', '#']).next())
                 .is_some_and(|url| used.allowed(policy, url, true)),
         };
+        if !policy.full_lock {
+            check.license(source, &manifests[&at], &reviewed[&at]);
+        }
         check.package(
             advisories,
             (cfg("target_os"), cfg("target_arch")),
-            &reviewed[&at],
             source,
             allowed_source,
             &manifests[&at],

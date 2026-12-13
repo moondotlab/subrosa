@@ -5,7 +5,7 @@ use crate::{
     engine::{Cx, Failure, Query},
     format::{lock, semver::Version, state::persist},
     plan,
-    project::{self, Root, Source},
+    project::{self, DepClass, Root, Source},
     resolve, source, store, toolchain,
     vcs::Revision,
 };
@@ -20,6 +20,7 @@ pub(super) struct Entry {
     pub(super) parents: Vec<String>,
     pub(super) wildcards: Vec<String>,
     pub(super) member: bool,
+    pub(super) skip_license: bool,
     pub(super) skip_duplicates: bool,
 }
 persist!(Entry {
@@ -30,6 +31,7 @@ persist!(Entry {
     parents,
     wildcards,
     member,
+    skip_license,
     skip_duplicates
 });
 
@@ -84,6 +86,7 @@ impl Graph {
                         parents: Vec::new(),
                         wildcards: Vec::new(),
                         member: false,
+                        skip_license: false,
                         skip_duplicates: false,
                     },
                     checksum,
@@ -239,6 +242,42 @@ impl Graph {
         Ok(())
     }
 
+    fn filter(&mut self, edges: &[Vec<(usize, DepClass)>], policy: &project::supply::Supply) {
+        // Do not turn a missing or unmatched edge into an exemption. Keep every unclassified package.
+        let reachable = |omit: Option<DepClass>| {
+            let mut seen = vec![false; self.items.len()];
+            let mut stack = Vec::new();
+            for (id, item) in self.items.iter().enumerate() {
+                if item.entry.member {
+                    seen[id] = true;
+                    stack.push(id);
+                }
+            }
+            // Each package enters the stack once, even in a development cycle.
+            while let Some(parent) = stack.pop() {
+                for &(child, class) in &edges[parent] {
+                    if Some(class) != omit && !seen[child] {
+                        seen[child] = true;
+                        stack.push(child);
+                    }
+                }
+            }
+            seen
+        };
+        let all = reachable(None);
+        let normal =
+            (policy.license_exclude_dev || policy.duplicates_exclude_dev).then(|| reachable(Some(DepClass::Test)));
+        let runtime = policy.license_exclude_build.then(|| reachable(Some(DepClass::Build)));
+        for (i, item) in self.items.iter_mut().enumerate() {
+            if all[i] {
+                let dev_only = normal.as_ref().is_some_and(|reach| !reach[i]);
+                item.entry.skip_duplicates = policy.duplicates_exclude_dev && dev_only;
+                item.entry.skip_license =
+                    (policy.license_exclude_dev && dev_only) || runtime.as_ref().is_some_and(|reach| !reach[i]);
+            }
+        }
+    }
+
     async fn finish(
         mut self,
         cx: &mut Cx<'_>,
@@ -259,7 +298,13 @@ impl Graph {
             .iter()
             .any(|rule| rule.depth.is_some_and(|d| d > 1));
         let wildcards = policy.wildcards.as_deref().is_some_and(|level| level != "allow");
-        if wildcards || (trees && !policy.targets.is_empty()) {
+        let filter = policy.license_exclude_dev || policy.duplicates_exclude_dev || policy.license_exclude_build;
+        if filter || wildcards || (trees && !policy.targets.is_empty()) {
+            let mut edges = if filter {
+                vec![Vec::new(); self.items.len()]
+            } else {
+                Vec::new()
+            };
             let mut targets = Vec::new();
             if !policy.targets.is_empty() {
                 let selection = cx.get::<project::Selected>(root).await?;
@@ -312,6 +357,9 @@ impl Graph {
                         let e = &self.items[child].entry;
                         if e.name == name && req.is_none_or(|r| r.matches(&e.version)) {
                             admitted.insert(child);
+                            if filter {
+                                edges[i].push((child, dep.class));
+                            }
                             linked = true;
                         }
                     }
@@ -320,6 +368,9 @@ impl Graph {
                     }
                 }
                 self.items[i].children = admitted.into_iter().collect();
+            }
+            if filter {
+                self.filter(&edges, policy);
             }
         }
         let skipped = super::exempt(
@@ -336,7 +387,7 @@ impl Graph {
             .enumerate()
             .map(|(i, (item, parents))| Entry {
                 parents: parents.into_iter().collect(),
-                skip_duplicates: skipped.contains(&i),
+                skip_duplicates: item.entry.skip_duplicates || skipped.contains(&i),
                 ..item.entry
             })
             .collect())

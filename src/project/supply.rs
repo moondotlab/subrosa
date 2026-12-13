@@ -17,6 +17,9 @@ pub struct Supply {
     pub(crate) advisory_sources: Vec<String>,
     pub(crate) max_snapshot_age: Option<i64>,
     pub(crate) snapshot_expires: Option<i64>,
+    pub(crate) license_exclude_dev: bool,
+    pub(crate) license_exclude_build: bool,
+    pub(crate) duplicates_exclude_dev: bool,
     pub(crate) full_lock: bool,
     pub(crate) registry_advisories_only: bool,
     pub(crate) unknown_registries: Option<String>,
@@ -147,6 +150,9 @@ persist!(Supply {
     advisory_sources,
     max_snapshot_age,
     snapshot_expires,
+    license_exclude_dev,
+    license_exclude_build,
+    duplicates_exclude_dev,
     full_lock,
     registry_advisories_only,
     unknown_registries,
@@ -235,6 +241,18 @@ pub(super) const KEYS: &[ManifestKey] = &[
     key(
         "max-snapshot-age",
         "Require a RustSec refresh within this many seconds. For a pin, use `snapshot.expires` instead.",
+    ),
+    key(
+        "license-exclude-dev",
+        "Skip licenses of development-only packages in the full lock.",
+    ),
+    key(
+        "license-exclude-build",
+        "Skip licenses of build-only packages in the full lock.",
+    ),
+    key(
+        "duplicates-exclude-dev",
+        "Skip development-only packages when checking duplicate versions in the full lock.",
     ),
     key(
         "scope",
@@ -561,6 +579,9 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         orgs: list(table, "git-organizations")?.unwrap_or_default(),
         unmaintained: scope("unmaintained")?,
         unsound: scope("unsound")?,
+        license_exclude_dev: flag(table, "license-exclude-dev")?,
+        license_exclude_build: flag(table, "license-exclude-build")?,
+        duplicates_exclude_dev: flag(table, "duplicates-exclude-dev")?,
         full_lock: match doc.string(table, "scope") {
             Ok(None | Some("plans")) => false,
             Ok(Some("full-lock")) => true,
@@ -601,6 +622,11 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         targets: list(table, "targets")?.unwrap_or_default(),
         ..Supply::default()
     };
+    if !policy.full_lock
+        && (policy.license_exclude_dev || policy.license_exclude_build || policy.duplicates_exclude_dev)
+    {
+        return Err("dependency class filters require `scope = \"full-lock\"`".into());
+    }
     for url in &policy.private_sources {
         if crate::sys::net::client::Url::parse(url).is_err() || url.contains(['?', '#']) {
             return Err("`private-sources` needs HTTP or HTTPS URL prefixes without queries or fragments".into());

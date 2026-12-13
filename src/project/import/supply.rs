@@ -68,6 +68,12 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                     writeln!(text, "{native} = {}", quote(fallback)).unwrap_or_default();
                 }
             }
+            if !supplied("licenses", "include-dev") {
+                text.push_str("license-exclude-dev = true\n");
+            }
+            if !supplied("bans", "multiple-versions-include-dev") {
+                text.push_str("duplicates-exclude-dev = true\n");
+            }
             if !supplied("licenses", "confidence-threshold") {
                 text.push_str("license-confidence = 0.8\n");
             }
@@ -104,11 +110,20 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         Some(())
                     }
                     (true, "licenses", "include-dev" | "include-build")
-                    | (true, "bans", "multiple-versions-include-dev")
-                        if matches!(value.value, Value::Boolean(true)) =>
-                    {
-                        Some(())
-                    }
+                    | (true, "bans", "multiple-versions-include-dev") => match value.value {
+                        Value::Boolean(enabled) => {
+                            if !enabled {
+                                let flag = match key.name.as_ref() {
+                                    "include-dev" => "license-exclude-dev",
+                                    "include-build" => "license-exclude-build",
+                                    _ => "duplicates-exclude-dev",
+                                };
+                                writeln!(text, "{flag} = true").unwrap_or_default();
+                            }
+                            Some(())
+                        }
+                        _ => None,
+                    },
                     (true, "graph", "targets") => {
                         if let Value::Array(arr) = &value.value {
                             doc.items(arr)

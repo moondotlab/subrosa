@@ -3181,6 +3181,26 @@ fn full_lock_follows_external_cargo_paths() {
         ],
     );
     check("../external", "=1.2.3", &[]);
+
+    // A license exclusion applies only to paths of its class. The source check still reaches the dependency.
+    let member = fs::read_to_string(scratch.0.join("util/subrosa.toml")).unwrap();
+    for (table, filter, denied) in [
+        ("test-deps", "dev", false),
+        ("build-deps", "build", false),
+        ("deps", "dev", true),
+        ("build-deps", "dev", true),
+    ] {
+        scratch.write("util/subrosa.toml", &member.replace("[deps]", &format!("[{table}]")));
+        scratch.write("subrosa.toml", &format!("{policy}license-exclude-{filter}=true\n"));
+        let (code, out) = scratch.sr_in("audit", &["audit", "--offline", "--deny-exit-code", "--format", "json"]);
+        assert_eq!(code, Some(if denied { 12 } else { 8 }), "{table} {filter}: {out}");
+        assert!(out.contains("package `external 1.2.3` violates `source`"), "{out}");
+        assert_eq!(
+            out.contains("package `external 1.2.3` violates `license`"),
+            denied,
+            "{out}"
+        );
+    }
 }
 
 /// An explicitly selected feature can enable code that the default plan omits. A denied feature must stop

@@ -233,6 +233,11 @@ Remove the verifier to revoke trust. SR6019 blocks required checks until trusted
 
 ### Review dependency rules
 
+In full-lock mode, `license-exclude-dev` skips licenses for packages that only development paths reach.
+Use `license-exclude-build` for packages that only build paths reach. Use `duplicates-exclude-dev` to filter duplicate versions separately.
+An ordinary dependency path keeps the package in both checks. The source and advisory checks still apply.
+Import preserves cargo-deny's defaults. It excludes development-only packages from license and duplicate checks and includes build dependencies.
+
 Use `git` for permitted repository URLs and `targets` for target triples. Use `features` to permit or deny package features.
 Give each exception a package, rule, reason, and expiry date. An optional `via` list restricts it to the named direct dependents.
 Use `version = "=1.2.3"` to limit an exception to one package version.
