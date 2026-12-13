@@ -733,6 +733,12 @@ Options
                                        the binary
       --advisory-verifier <publisher>  Print the public verifier for the
                                        advisory signing seed and publisher
+      --link-verifier <publisher>      Print the release verifier for a trusted
+                                       link signing job
+      --sign-link <receipt>            Verify linked objects and publish the
+                                       receipt for --binary in a release job
+      --link-receipt <receipt>         Check --binary against its signed link
+                                       map and the project license policy
       --review-verifier <auditor>      Print the public verifier for a review
                                        signing seed and auditor
       --sign-review <body>             Sign one version review in a trusted job

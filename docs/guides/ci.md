@@ -141,6 +141,41 @@ A missing or invalid inventory fails with SR6021. A valid inventory gives an SR6
 The warning marks incomplete coverage. The inventory can omit native libraries and cannot prove which objects the linker included.
 The `packages` field counts only crates.io entries. The audit skips workspace rules and yanks. Vulnerabilities fail the check.
 
+### Check the final link on macOS
+
+Use a protected release job for one ARM64 or x86-64 Mach-O executable, library or bundle.
+Keep the release signing key separate from the advisory and audit keys.
+A trusted signer must check the origin of the link map, package archives and license declarations.
+Subrosa verifies each object digest before signing. It cannot establish who ran the linker.
+
+1. Give the signing process a random Ed25519 seed in `SUBROSA_LINK_SIGNING_KEY`. Use 64 lowercase hexadecimal digits.
+2. Run `sr audit --link-verifier ci` there. Give the public verifier to consumers through a trusted channel.
+3. Set `link-trust` outside the project on both machines. Separate the verifier, target triple and toolchain SHA-256 digest with spaces.
+4. Ask the linker for `release.note.map`. Preserve all its inputs, including the exact archive members.
+5. Write `release.note.inventory` from the release records. Use one line per object except the linker itself.
+6. Run `sr audit --binary app --sign-link release.note` in the linker’s working directory after the final change to the executable.
+7. Distribute the executable, note, map, inventory and any signed call export together. Check the map for private paths before distribution.
+8. Run `sr audit --binary app --link-receipt release.note --format json` in the project that sets the license policy.
+
+Use ASCII, a single space between fields and a final LF. Sort by input digest. The inventory accepts 65536 rows and 32 MiB.
+
+```text
+<input> <kind> <object> <origin> <package> <version> <archive> <license>
+```
+
+Hash the complete map object line without its line ending for `input`.
+Hash the actual object or archive member bytes for `object`. Use the source archive digest for `archive`.
+Write all SHA-256 digests as 64 lowercase hexadecimal digits.
+Use `rust`, `native` or `system` for `kind`. Give bundled C code its own source and license.
+Use padded base64 of UTF-8 for the origin, exact version and SPDX license expression.
+SR6024 reports incomplete evidence, including `unknown` inputs and missing fields marked with `-`.
+The JSON summary reports the executable digest in `artifact` and the number of map inputs in `link_inputs`.
+
+The optional `release.note.calls` file holds resolved compiler calls.
+Subrosa checks the artifact, target, toolchain, advisory set and retained release units before it uses those calls.
+A call from project code counts as direct. A call through a dependency counts as transitive.
+Missing compiler support leaves the finding unverified. A function check never removes a package finding.
+
 ### Refresh RustSec in CI
 
 Use the workspace root and a store that the trusted job can write. Later jobs need access to the same evidence.

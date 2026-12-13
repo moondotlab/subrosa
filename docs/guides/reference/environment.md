@@ -44,6 +44,7 @@ subrosa writes this page from its surface table (`sr debug reference environment
 | `RUSTC_WRAPPER` | Set to an empty value for each test process, so a Cargo that the test starts runs no wrapper of rustc. The server of a wrapper would keep the temporary directory of the test, which subrosa removes. |
 | `SUBROSA_REMOTE_BLOBS` | The endpoint that holds the blobs of the team store, when `remote` names a store of records only. |
 | `SUBROSA_ADVISORY_SIGNING_KEY` | The separate Ed25519 seed for `sr audit --publish-advisories` in trusted CI, in 64 lowercase hexadecimal digits. |
+| `SUBROSA_LINK_SIGNING_KEY` | The separate Ed25519 seed for `sr audit --sign-link` in 64 lowercase hexadecimal digits. |
 | `SUBROSA_REVIEW_SIGNING_KEY` | The separate Ed25519 seed for `sr audit --sign-review` in 64 lowercase hexadecimal digits. |
 | `SUBROSA_REMOTE_SIGNING_KEY` | The signing seed of `sr store publish`: 64 hexadecimal digits. |
 | `SUBROSA_OCI_TOKEN` | The bearer token for a team store in an OCI registry. |

@@ -19,6 +19,16 @@ fn run(data: &[u8]) {
     let Some((&choice, rest)) = data.split_first() else {
         return;
     };
+    if choice == b'L' {
+        if let Ok(text) = std::str::from_utf8(rest) {
+            use subrosa::format::log::link::{Calls, Link, apple_map, inventory};
+            drop(Link::parse(text));
+            drop(Calls::parse(text));
+            drop(inventory(text));
+            drop(apple_map(text, "aarch64-apple-darwin"));
+        }
+        return;
+    }
     if choice == b'R' {
         if let Ok(body) = std::str::from_utf8(rest) {
             drop(subrosa::format::log::review::Review::parse(body));

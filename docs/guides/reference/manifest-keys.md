@@ -281,6 +281,11 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `require-reviews` | Require these signed review criteria for each registry archive in the full lock. |
 | `advisory-sources` | Require these HTTPS origins in a signed team snapshot. Machine settings approve the sources and publisher. |
 | `max-snapshot-age` | Require a RustSec refresh within this many seconds. For a pin, use `snapshot.expires` instead. |
+| `exclude-dev` | Exclude development dependencies from the cargo-deny graph. |
+| `exclude-unpublished` | Skip unpublished workspace members as roots. Keep reachable dependencies. |
+| `audit-full-lock` | Check registry advisories across the full Cargo lock even when cargo-deny filters its graph. |
+| `graph-exclude` | Exclude Cargo package specifications and dependencies reachable only through them. |
+| `target-features` | Specify the target CPU features for each target triple in the Cargo graph. |
 | `license-exclude-dev` | Skip licenses of development-only packages in the full lock. |
 | `license-exclude-build` | Skip licenses of build-only packages in the full lock. |
 | `duplicates-exclude-dev` | Skip development-only packages when checking duplicate versions in the full lock. |

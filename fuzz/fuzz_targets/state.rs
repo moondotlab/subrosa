@@ -25,8 +25,17 @@ const BUILD: &str = "fuzz";
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().expect("fuzz runtime"));
 
 fn run(data: &[u8]) {
-    if let Some(index) = data.strip_prefix(b"rustsec-v4") {
-        drop(subrosa::source::advisory::Database::decode(index, true));
+    if let Some(index) = data.strip_prefix(b"rustsec-v") {
+        use subrosa::source::advisory::{Database, IndexKind};
+        let Some((&version, index)) = index.split_first() else {
+            return;
+        };
+        let kind = match version {
+            b'5' => IndexKind::Functions,
+            b'4' => IndexKind::Dates,
+            _ => IndexKind::Packages,
+        };
+        drop(Database::decode(index, kind, kind));
         return;
     }
     RUNTIME.run(async |runtime| {

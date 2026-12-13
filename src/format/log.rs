@@ -2,6 +2,9 @@
 //! subrosa entries and lookups. A proof of the log lives here too. It does no I/O: it names each tile that it needs, and
 //! computes a root of the tree from the tiles that it holds.
 
+/// Signed final link inventories and compiler evidence.
+pub mod link;
+
 /// Signed version review bodies.
 pub mod review;
 
@@ -28,7 +31,7 @@ pub struct Broken(pub &'static str);
 
 pub(crate) const NOTE_LIMIT: usize = 64 << 10;
 
-fn sha256(text: &str) -> Option<Sha256> {
+pub(crate) fn sha256(text: &str) -> Option<Sha256> {
     if text.len() != 64 {
         return None;
     }

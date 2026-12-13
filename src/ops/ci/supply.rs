@@ -2,6 +2,7 @@
 
 mod lock;
 pub(crate) mod review;
+pub(crate) mod shipped;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,6 +28,7 @@ pub(crate) struct Report {
     pub(crate) snapshot: Sha256,
     pub(crate) team: Option<String>,
     pub(crate) reviews: Vec<[Sha256; 3]>,
+    pub(crate) release: Option<(Sha256, usize)>,
     pub(crate) waited: Duration,
     pub(crate) parsed: Duration,
     pub(crate) checked: Duration,
@@ -46,15 +48,24 @@ type Findings = BTreeMap<(String, String, String, String), Finding>;
 
 #[derive(Default)]
 struct Finding {
+    direct: Option<bool>,
     contexts: BTreeSet<String>,
     sources: BTreeMap<String, String>,
 }
 
 /// Keep each source and its advice, even when a second database publishes a different range for the same ID.
-fn affected(findings: &mut Findings, issue: &advisory::Advisory, origin: &str, version: String, context: String) {
+fn affected(
+    findings: &mut Findings,
+    issue: &advisory::Advisory,
+    origin: &str,
+    version: String,
+    context: String,
+    direct: Option<bool>,
+) {
     let finding = findings
         .entry((issue.package.clone(), version, issue.id.clone(), String::new()))
         .or_default();
+    finding.direct = finding.direct.max(direct);
     finding.contexts.insert(context);
     finding.sources.entry(origin.to_owned()).or_insert_with(|| issue.fix());
 }
@@ -260,7 +271,7 @@ pub(crate) async fn audit_packages(
 ) -> Result<Report, Vec<Diagnostic>> {
     let (session, start) = Session::start(runtime, request).await?;
     let store = Store::new(session.store("audit Cargo.lock")?);
-    let snapshot = advisory::snapshot(runtime, &session.client, &store, None, &start, refresh).await;
+    let snapshot = advisory::snapshot(runtime, &session.client, &store, None, &start, refresh, false).await;
     let result = snapshot.map_err(|error| vec![error]).map(|snapshot| {
         let started = Instant::now();
         let policy = Supply {
@@ -318,7 +329,7 @@ pub(crate) async fn audit_packages(
                 findings: &mut findings,
                 used: &Usage::default(),
             }
-            .advisories(&snapshot, (None, None), index);
+            .advisories(&snapshot, (None, None), index, None);
         }
         report(None, &snapshot, count, findings, started.elapsed())
     });
@@ -388,7 +399,10 @@ async fn assess(
     };
     let store = Store::new(session.store("supply-chain")?);
     let acquired = Instant::now();
-    let snapshot = match session.snapshot(runtime, root, &store, Some(policy), refresh).await {
+    let snapshot = match session
+        .snapshot(runtime, root, &store, Some(policy), refresh, false)
+        .await
+    {
         Ok(snapshot) => snapshot,
         Err(error) => return Ok(Err(error)),
     };
@@ -452,7 +466,14 @@ async fn assess(
                 used.exceptions.borrow_mut().insert(i);
                 continue;
             }
-            affected(findings, issue, origin, compiler.release.to_string(), label.to_owned());
+            affected(
+                findings,
+                issue,
+                origin,
+                compiler.release.to_string(),
+                label.to_owned(),
+                None,
+            );
         }
     };
     let coverage = if policy.full_lock {
@@ -663,7 +684,7 @@ async fn assess(
             }
             if entry.excluded {
                 if policy.audit_full_lock && check.registry {
-                    check.advisories(&snapshot, (None, None), source);
+                    check.advisories(&snapshot, (None, None), source, None);
                     packages.insert((name.to_owned(), entry.version.to_string(), source.to_owned()));
                 }
                 continue;
@@ -814,7 +835,15 @@ fn report(
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let mut deny_exit = 0;
-    for ((name, version, rule, fix), Finding { contexts, sources }) in findings {
+    for (
+        (name, version, rule, fix),
+        Finding {
+            contexts,
+            sources,
+            direct,
+        },
+    ) in findings
+    {
         let level = match rule.as_str() {
             "cargo-vet-exemption" => "warn",
             "unused-allowed-source" => policy.unused_allowed_source.as_deref().unwrap_or("allow"),
@@ -906,9 +935,11 @@ fn report(
             ))
         }
         let evidence = match rule.as_str() {
-            id if id.starts_with("RUSTSEC-") || id.starts_with("CVE-") => {
-                "function reachability remains unverified. This finding uses the affected version"
-            }
+            id if id.starts_with("RUSTSEC-") || id.starts_with("CVE-") => match direct {
+                Some(true) => "direct call to an affected function from project code",
+                Some(false) => "transitive call to an affected function through a dependency",
+                None => "function reachability remains unverified. This finding uses the affected version",
+            },
             "features" | "workspace-default-features" | "external-default-features" => {
                 "this rule requires the resolved features of the selected build"
             }
@@ -926,6 +957,7 @@ fn report(
         snapshot: hash,
         team: snapshot.team.clone(),
         reviews: Vec::new(),
+        release: None,
         waited: snapshot.waited,
         parsed: snapshot.parsed,
         checked,
@@ -1129,9 +1161,15 @@ impl Check<'_> {
             .insert((self.context)());
     }
 
-    fn advisories(&mut self, advisories: &advisory::Snapshot, (os, arch): (Option<&str>, Option<&str>), source: &str) {
+    fn advisories(
+        &mut self,
+        advisories: &advisory::Snapshot,
+        (os, arch): (Option<&str>, Option<&str>),
+        source: &str,
+        calls: Option<&BTreeMap<&str, bool>>,
+    ) {
         let (name, version, policy) = (self.name, self.version, self.policy);
-        for (origin, advisory) in advisories.matching(name).filter(|(_, a)| !a.toolchain) {
+        for (origin, advisory, paths) in advisories.matching(name).filter(|(_, a, _)| !a.toolchain) {
             if (policy.registry_advisories_only || advisory.registry.is_some())
                 && !(self.registry && advisory.matches_registry(source))
             {
@@ -1149,12 +1187,28 @@ impl Check<'_> {
                 continue;
             }
             if version.is_none_or(|v| advisory.affects(v, os, arch)) && !self.except(&advisory.id) {
+                let direct = calls.zip(paths).zip(version).and_then(|((calls, paths), version)| {
+                    paths
+                        .iter()
+                        .filter_map(|(path, ranges)| {
+                            let direct = *calls.get(path.as_str())?;
+                            ranges
+                                .iter()
+                                .any(|r| {
+                                    crate::format::semver::VersionReq::parse(r)
+                                        .is_ok_and(|range| range.contains_installed(version))
+                                })
+                                .then_some(direct)
+                        })
+                        .max()
+                });
                 affected(
                     self.findings,
                     advisory,
                     origin,
                     version.map(ToString::to_string).unwrap_or_default(),
                     (self.context)(),
+                    direct,
                 );
             }
         }
@@ -1203,13 +1257,13 @@ impl Check<'_> {
                 "supply a verified license expression or a recognizable license file".into(),
             );
         }
-        self.expression(license);
+        self.expression(license, true);
     }
 
-    fn expression(&mut self, license: Option<&str>) {
+    fn expression(&mut self, license: Option<&str>, rust: bool) {
         let policy = self.policy;
         let allowed = |id: &str| {
-            self.except(&format!("license:{id}"))
+            (rust && self.except(&format!("license:{id}")))
                 || policy.licenses.as_ref().map_or_else(
                     || matches!(id, "MIT" | "Apache-2.0"),
                     |allowed| {
@@ -1220,8 +1274,8 @@ impl Check<'_> {
                     },
                 )
         };
-        if !license.is_some_and(|s| licensed(s, allowed)) {
-            self.record(
+        if !license.is_some_and(|s| licensed(s, allowed)) && !(rust && self.except("license")) {
+            self.require(
                 "license",
                 format!(
                     "review the license expression `{}` and allow an approved license",
@@ -1240,7 +1294,7 @@ impl Check<'_> {
         manifest: &project::Package,
     ) {
         let (name, version, policy) = (self.name, self.version, self.policy);
-        self.advisories(advisories, (os, arch), source);
+        self.advisories(advisories, (os, arch), source, None);
         if let Some(list) = &policy.build_scripts
             && manifest.crates.iter().any(|c| c.kind == project::CrateKind::Build)
         {

@@ -16,6 +16,7 @@ The machine configuration file is `subrosa/config.toml` in the configuration dir
 | `store` | `SUBROSA_STORE` | The directory of the store: outputs, their records, and engine state. The default is `subrosa` in the cache directory of the user. An empty value keeps no state. |
 | `advisory-trust` |  | The advisory verifier key, first trusted sequence and approved HTTPS sources, separated by spaces. |
 | `advisory-dir` |  | The absolute directory of the signed advisory note and its archives outside the project. |
+| `link-trust` |  | The public release verifier, expected target triple and toolchain SHA-256 digest, separated by spaces. |
 | `review-trust` |  | The sorted comma-separated review criteria and up to 32 auditor verifier keys, separated by spaces. |
 | `review-dir` |  | The absolute directory of signed reviews outside the project. Name each file `<archive-sha256>.note`. |
 | `remote` | `SUBROSA_REMOTE` | The team record endpoint and public verifier key, separated by a space. |
