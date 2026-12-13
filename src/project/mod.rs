@@ -1649,6 +1649,8 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<lint::Check>(),
     #[cfg(feature = "toolchain")]
     Kind::of::<lint::CheckedSource>(),
+    #[cfg(feature = "toolchain")]
+    Kind::of::<lint::ExpressionFiles>(),
     Kind::of::<Named>(),
     Kind::of::<CommandDefaults>(),
     Kind::of::<TestTable>(),

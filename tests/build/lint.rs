@@ -132,3 +132,33 @@ fn native_lint_trial_never_selects_a_build_toolchain() {
     assert!(ran);
     assert_eq!(check(), (out, false));
 }
+
+/// A return expression from an included file is valid Rust. Removing the call must invalidate that grammar choice.
+#[test]
+fn native_lint_uses_the_expression_at_an_include_site() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-expression").unwrap());
+    scratch.write(
+        "Cargo.toml",
+        "[package]\nname='sample'\nversion='1.0.0'\nedition='2024'\n",
+    );
+    scratch.write("src/lib.rs", "fn value() -> Option<u8> { include!(\"value.rs\") }");
+    scratch.write("src/value.rs", "Some(1)");
+    let args = ["lint", "--format", "json", "--offline"];
+    let (code, out) = scratch.sr_in("native", &args);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(
+        Json::parse(&out).get("files").items()[1].get("path").text(),
+        "src/value.rs"
+    );
+    scratch.write("src/lib.rs", "// include!(\"value.rs\")\nfn value() {}");
+    let (code, out) = scratch.sr_in("native", &args);
+    assert_eq!(code, Some(1), "{out}");
+    let diagnostics = records(&out, "diagnostic");
+    let [line] = diagnostics.as_slice() else {
+        panic!("{out}")
+    };
+    assert_eq!(
+        Json::parse(line).get("message").text(),
+        "src/value.rs at 0..4 — expected item"
+    );
+}

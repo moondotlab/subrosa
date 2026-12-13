@@ -19,7 +19,7 @@ use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder},
     engine::{Cx, Failure, Query},
-    sys::fs::slashed,
+    sys::fs::{normal, slashed},
 };
 
 const DEFINITIONS: &str = "subrosa.rules";
@@ -109,7 +109,7 @@ impl Query for Check {
                 }
                 cx.cooperate().await;
                 let key = (root.dir.join(file), context, policy.matching);
-                for (path, digest, hits) in policy.check(cx, &key, &root.dir, file, example.as_ref()).await? {
+                for (path, digest, hits) in policy.check(cx, &key, &root.dir, (dir, file), example.as_ref()).await? {
                     revision.str(&slashed(&path));
                     revision.str(context.0.as_str());
                     revision.digest(&digest);
@@ -294,7 +294,7 @@ impl<'a> Policy<'a> {
         cx: &mut Cx<'_>,
         key: &<CheckedSource as Query>::Key,
         root: &Path,
-        file: &Path,
+        (dir, file): (&Path, &Path),
         example: Option<&Example>,
     ) -> Result<Vec<File>, Failure> {
         if example.is_none()
@@ -314,7 +314,20 @@ impl<'a> Policy<'a> {
             return Ok(empty());
         }
         let (edition, crate_root) = key.1;
-        let tree = rsc_syntax::parse(&source, syntax(edition));
+        let mut tree = rsc_syntax::parse(&source, syntax(edition));
+        if !crate_root
+            && tree
+                .diagnostics()
+                .iter()
+                .any(|error| error.reason == rsc_syntax::ParseError::Expected("item"))
+            && cx
+                .get::<ExpressionFiles>(&(root.join(dir), edition))
+                .await?
+                .binary_search(&key.0)
+                .is_ok()
+        {
+            tree = rsc_syntax::parse_expression(&source, syntax(edition));
+        }
         let failure = |error| incomplete(file, error);
         if let Some((name, expected)) = example {
             let checked = self.rules.check_file(&tree, Limits::default()).map_err(failure)?;
@@ -383,4 +396,70 @@ fn incomplete(path: &Path, error: CheckError<'_>) -> Failure {
         CheckError::DuplicateExpectation(range) => (range, "this scope already expects the rule".to_owned()),
     };
     vec![Diagnostic::error("SR8102", format!("{} at {range:?} — {reason}", slashed(path))).label(range, reason)]
+}
+
+/// A file can contain an expression when an authored include uses it in expression position.
+/// Only a failed item parse needs this index. Each captured call site participates in invalidation.
+pub(super) struct ExpressionFiles;
+
+impl Query for ExpressionFiles {
+    const NAME: &'static str = "LintExpressionFiles";
+    type Key = (PathBuf, Edition);
+    type Value = Vec<PathBuf>;
+
+    async fn compute(cx: &mut Cx<'_>, (dir, edition): &Self::Key) -> Result<Self::Value, Failure> {
+        use rsc_syntax::NodeKind;
+        let mut sites = BTreeMap::new();
+        for (_, path) in cx.get::<RustSources>(dir).await?.iter() {
+            let Some(bytes) = cx.take(path).await? else { continue };
+            if !str::from_utf8(&bytes).is_ok_and(|text| text.contains("include")) {
+                continue;
+            }
+            let tree = rsc_syntax::parse(&bytes, syntax(*edition));
+            if tree
+                .diagnostics()
+                .iter()
+                .any(rsc_syntax::ParseDiagnostic::rejects_parse)
+            {
+                continue;
+            }
+            for node in tree
+                .root()
+                .descendants_pruned(|kind| matches!(kind, NodeKind::Attribute | NodeKind::TokenTree))
+            {
+                let mut children = node.child_nodes();
+                let (Some(callee), Some(args)) = (children.next(), children.next()) else {
+                    continue;
+                };
+                if callee.kind() != NodeKind::Path || callee.text() != b"include" || args.kind() != NodeKind::TokenTree
+                {
+                    continue;
+                }
+                let Some(literal) = args.text().strip_prefix(b"(").and_then(|s| s.strip_suffix(b")")) else {
+                    continue;
+                };
+                let Some(name) = literal
+                    .trim_ascii()
+                    .strip_prefix(b"\"")
+                    .and_then(|s| s.strip_suffix(b"\""))
+                else {
+                    continue;
+                };
+                let Ok(name) = str::from_utf8(name) else { continue };
+                if name.contains(['\\', '"']) {
+                    continue;
+                }
+                let source = normal(&path.with_file_name(name));
+                let expression = node.kind() == NodeKind::Expression;
+                sites
+                    .entry(source)
+                    .and_modify(|valid| *valid &= expression)
+                    .or_insert(expression);
+            }
+        }
+        Ok(sites
+            .into_iter()
+            .filter_map(|(path, expression)| expression.then_some(path))
+            .collect())
+    }
 }
