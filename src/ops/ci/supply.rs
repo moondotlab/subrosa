@@ -98,7 +98,11 @@ pub(crate) async fn run(
 }
 
 /// Inspects a workspace under its lock. Cargo trials keep all translated files in the store.
-pub(crate) async fn audit(runtime: &rt::Context, request: &Request<'_>, refresh: bool) -> Answer<Result<Report, Diagnostic>> {
+pub(crate) async fn audit(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    refresh: bool,
+) -> Answer<Result<Report, Diagnostic>> {
     Session::found(runtime, request, async |session, root| {
         let mut root = root.as_ref().clone();
         if root.trial.is_some() {
@@ -124,7 +128,15 @@ pub(crate) async fn audit(runtime: &rt::Context, request: &Request<'_>, refresh:
             }
         }
         session.lend_resolves(true);
-        assess(session, runtime, request, &root, &crate::plan::Request::default(), refresh).await
+        assess(
+            session,
+            runtime,
+            request,
+            &root,
+            &crate::plan::Request::default(),
+            refresh,
+        )
+        .await
     })
     .await
 }
@@ -239,8 +251,7 @@ async fn assess(
     };
     let store = Store::new(session.store("supply-chain")?);
     let acquired = Instant::now();
-    let snapshot = match advisory::snapshot(runtime, &session.client, &store, Some(policy), &root.dir, refresh).await
-    {
+    let snapshot = match advisory::snapshot(runtime, &session.client, &store, Some(policy), &root.dir, refresh).await {
         Ok(snapshot) => snapshot,
         Err(error) => return Ok(Err(error)),
     };
@@ -479,10 +490,15 @@ async fn assess(
             let key = (root.clone(), batch.to_vec());
             let statuses = session.engine.get::<crate::resolve::YankStatus>(runtime, &key).await?;
             for ((registry, name, version), status) in key.1.iter().zip(statuses.iter()) {
-                if *status == Some(true) && let Some(index) = policy.exceptions.iter().position(|e| {
-                    e.rule == "yanked" && e.package == *name && now < e.expires && e.via.is_empty()
-                        && e.version.as_ref().is_some_and(|r| r.matches(version))
-                }) {
+                if *status == Some(true)
+                    && let Some(index) = policy.exceptions.iter().position(|e| {
+                        e.rule == "yanked"
+                            && e.package == *name
+                            && now < e.expires
+                            && e.via.is_empty()
+                            && e.version.as_ref().is_some_and(|r| r.matches(version))
+                    })
+                {
                     used.exceptions.borrow_mut().insert(index);
                     continue;
                 }
@@ -510,7 +526,14 @@ async fn assess(
         .iter()
         .map(|&i| &policy.exceptions[i])
         .filter(|e| e.rule.starts_with("license:"))
-        .map(|e| (&e.package, e.version.as_ref().map(ToString::to_string), &e.via, e.expires))
+        .map(|e| {
+            (
+                &e.package,
+                e.version.as_ref().map(ToString::to_string),
+                &e.via,
+                e.expires,
+            )
+        })
         .collect();
     for (_, exception) in policy
         .exceptions
@@ -518,10 +541,18 @@ async fn assess(
         .enumerate()
         .filter(|(i, e)| now < e.expires && !used.exceptions.borrow().contains(i))
     {
-        let rule = if exception.rule.starts_with("RUSTSEC-") || exception.rule.starts_with("CVE-") || exception.rule == "yanked" {
+        let rule = if exception.rule.starts_with("RUSTSEC-")
+            || exception.rule.starts_with("CVE-")
+            || exception.rule == "yanked"
+        {
             "unused-advisories"
         } else if exception.rule.starts_with("license:") {
-            if license_hits.contains(&(&exception.package, exception.version.as_ref().map(ToString::to_string), &exception.via, exception.expires)) {
+            if license_hits.contains(&(
+                &exception.package,
+                exception.version.as_ref().map(ToString::to_string),
+                &exception.via,
+                exception.expires,
+            )) {
                 continue;
             }
             "unused-licenses"
@@ -709,7 +740,9 @@ impl Check<'_> {
             (e.package == self.name
                 || (e.package == "*" && (e.rule.starts_with("RUSTSEC-") || e.rule.starts_with("CVE-"))))
                 && e.rule == rule
-                && e.version.as_ref().is_none_or(|r| self.version.is_some_and(|v| r.matches(v)))
+                && e.version
+                    .as_ref()
+                    .is_none_or(|r| self.version.is_some_and(|v| r.matches(v)))
                 && self.now < e.expires
                 && (e.via.is_empty() || self.via(&e.via))
         });
@@ -851,9 +884,16 @@ impl Check<'_> {
             };
             self.record(rule, format!("verify the source `{source}` and allow its exact origin"));
         }
-        if !policy.allow.is_empty() && !(self.member && policy.allow_workspace)
-            && !policy.allow.iter().any(|(package, req)| package == name && req.as_ref().is_none_or(|r| version.is_some_and(|v| r.matches(v)))) {
-            self.record("not-allowed", format!("review `{name}` and add its permitted versions to `allow`"));
+        if !policy.allow.is_empty()
+            && !(self.member && policy.allow_workspace)
+            && !policy.allow.iter().any(|(package, req)| {
+                package == name && req.as_ref().is_none_or(|r| version.is_some_and(|v| r.matches(v)))
+            })
+        {
+            self.record(
+                "not-allowed",
+                format!("review `{name}` and add its permitted versions to `allow`"),
+            );
         }
         for ban in policy.denied.iter().filter(|r| {
             !r.duplicates
@@ -1001,7 +1041,12 @@ fn inspect(
             allowed_source,
             &manifests[&at],
         );
-        for rule in policy.features.iter().filter(|r| r.package == name && r.version.as_ref().is_none_or(|req| version.is_none_or(|v| req.matches(v)))) {
+        for rule in policy.features.iter().filter(|r| {
+            r.package == name
+                && r.version
+                    .as_ref()
+                    .is_none_or(|req| version.is_none_or(|v| req.matches(v)))
+        }) {
             let enabled: BTreeSet<_> = u.features.iter().map(|(id, _)| names.text(*id)).collect();
             let allow: BTreeSet<_> = rule.allow.iter().map(String::as_str).collect();
             if enabled.iter().any(|f| rule.excludes(f)) || (rule.exact && enabled != allow) {
@@ -1019,9 +1064,10 @@ fn inspect(
 }
 
 fn allowed_path(policy: &Supply, source: &str) -> bool {
-    policy.external_paths.iter().any(|p| p == source) || std::path::Path::new(source)
-        .components()
-        .all(|p| matches!(p, std::path::Component::Normal(_) | std::path::Component::CurDir))
+    policy.external_paths.iter().any(|p| p == source)
+        || std::path::Path::new(source)
+            .components()
+            .all(|p| matches!(p, std::path::Component::Normal(_) | std::path::Component::CurDir))
 }
 
 /// cargo-deny excludes a compatibility crate when every dependent has the same name.

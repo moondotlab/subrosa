@@ -591,7 +591,8 @@ async fn unpack(
     let feed = |(_, reading, extract): &mut (Sha256, Reading, Extract), batch: archive::Batch| {
         batch.consume(|bytes| reading.feed(bytes, &mut |event| extract.write(event)))
     };
-    let finish = |(hash, reading, extract): (Sha256, Reading, Extract)| reading.finish(hash).and_then(|()| extract.finish());
+    let finish =
+        |(hash, reading, extract): (Sha256, Reading, Extract)| reading.finish(hash).and_then(|()| extract.finish());
     archive::stream(runtime, &mut body, state, (feed, finish), archive::Bound::Cpu).await
 }
 

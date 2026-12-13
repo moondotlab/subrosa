@@ -49,12 +49,12 @@ fn update(native: &[&str], cargo_args: Option<&[&str]>) -> Result<(), String> {
         step(&format!("sr {}", words[0]), &mut sr.command(words))?;
     }
     if let Some(cargo_args) = cargo_args {
-    for manifest in manifests().skip(1) {
-        step(
-            &format!("update {manifest}"),
-            cargo(&["update", "--manifest-path", manifest]).args(cargo_args),
-        )?;
-    }
+        for manifest in manifests().skip(1) {
+            step(
+                &format!("update {manifest}"),
+                cargo(&["update", "--manifest-path", manifest]).args(cargo_args),
+            )?;
+        }
     }
     // The paths are those of the root, from each directory that runs the task.
     let diff = output(git(root()).args(["diff", "--stat", "--", "*Cargo.lock", "subrosa*.lock"]))?;

@@ -37,7 +37,10 @@ pub(super) fn answer(status: u16, body: &[u8]) -> Option<Revision> {
     (status == 200).then(|| Revision::of_hex(hex)).flatten()
 }
 
-pub(crate) async fn lookup(net: &crate::sys::net::client::Net, url: &str) -> Result<Revision, crate::diagnostic::Diagnostic> {
+pub(crate) async fn lookup(
+    net: &crate::sys::net::client::Net,
+    url: &str,
+) -> Result<Revision, crate::diagnostic::Diagnostic> {
     use crate::sys::net::client::{Class, Method};
     let fields = vec![("accept".to_owned(), ACCEPT.to_owned())];
     let (status, _, body) = crate::source::send(net, (Method::Get, url, None), Class::Wait, fields).await?;

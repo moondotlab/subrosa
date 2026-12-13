@@ -279,9 +279,12 @@ impl Index {
                     })
                 })?;
                 if let Some(prefix) = &self.prefix
-                    && path != prefix && !path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'))
+                    && path != prefix
+                    && !path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'))
                 {
-                    return Err(Refused::Tar(tar::Error { rule: "the archive does not match the RustSec revision" }));
+                    return Err(Refused::Tar(tar::Error {
+                        rule: "the archive does not match the RustSec revision",
+                    }));
                 }
                 if let Some((_, rest)) = path.split_once('/')
                     && (rest.starts_with("crates/") || rest.starts_with("rust/"))
@@ -313,7 +316,11 @@ struct Current {
     hash: Sha256,
 }
 
-persist!(Current { fetched, revision, hash });
+persist!(Current {
+    fetched,
+    revision,
+    hash
+});
 
 fn stale(why: impl Into<String>) -> Diagnostic {
     Diagnostic::error("SR6019", why.into()).help("run `sr audit --refresh` with network access in the same store")
@@ -321,10 +328,12 @@ fn stale(why: impl Into<String>) -> Diagnostic {
 
 impl Current {
     fn read(store: &Store) -> Result<Option<Self>, Diagnostic> {
-        let Some(bytes) = store.checkpoint(CURRENT, 128)
-            .map_err(|e| stale(format!("cannot read the RustSec refresh time: {e}")))? else {
-                return Ok(None);
-            };
+        let Some(bytes) = store
+            .checkpoint(CURRENT, 128)
+            .map_err(|e| stale(format!("cannot read the RustSec refresh time: {e}")))?
+        else {
+            return Ok(None);
+        };
         let mut d = Decoder::new(&bytes);
         Self::decode(&mut d)
             .filter(|c| d.rest().is_empty() && c.fetched > 0 && crate::vcs::Revision::of_hex(&c.revision).is_some())
@@ -334,7 +343,10 @@ impl Current {
 
     fn check(&self, now: i64, limit: Option<i64>) -> Result<(), Diagnostic> {
         if now < self.fetched || limit.is_some_and(|seconds| now.saturating_sub(self.fetched) >= seconds) {
-            return Err(stale(format!("the RustSec refresh for {} is expired or in the future", self.revision)));
+            return Err(stale(format!(
+                "the RustSec refresh for {} is expired or in the future",
+                self.revision
+            )));
         }
         Ok(())
     }
@@ -351,9 +363,14 @@ pub(crate) async fn snapshot(
 ) -> Result<Snapshot, Diagnostic> {
     let now = crate::resolve::instant();
     if let Some((source, hash)) = policy.and_then(|p| p.snapshot.as_ref()) {
-        if policy.and_then(|p| p.snapshot_expires).is_some_and(|expiry| now >= expiry) {
-            return Err(Diagnostic::error("SR6019", format!("the RustSec pin for `{source}` has expired"))
-                .help("review the archive, checksum and expiry in `[policy.supply-chain.snapshot]`"));
+        if policy
+            .and_then(|p| p.snapshot_expires)
+            .is_some_and(|expiry| now >= expiry)
+        {
+            return Err(
+                Diagnostic::error("SR6019", format!("the RustSec pin for `{source}` has expired"))
+                    .help("review the archive, checksum and expiry in `[policy.supply-chain.snapshot]`"),
+            );
         }
         return pinned(runtime, net, store, source, *hash, root).await;
     }
@@ -363,28 +380,39 @@ pub(crate) async fn snapshot(
         if net.offline() {
             return Err(stale("cannot refresh RustSec offline"));
         }
-        let _lock = archive::exclusive(runtime, &store.root().join(CURRENT), |_| false).await
+        let _lock = archive::exclusive(runtime, &store.root().join(CURRENT), |_| false)
+            .await
             .map_err(|e| stale(format!("cannot lock the RustSec refresh: {e}")))?;
         let start = Instant::now();
-        let revision = crate::vcs::github_revision(net, "https://api.github.com/repos/RustSec/advisory-db/commits/HEAD")
-            .await.map_err(|e| stale(format!("cannot refresh RustSec: {}", e.message)))?.hex();
+        let revision =
+            crate::vcs::github_revision(net, "https://api.github.com/repos/RustSec/advisory-db/commits/HEAD")
+                .await
+                .map_err(|e| stale(format!("cannot refresh RustSec: {}", e.message)))?
+                .hex();
         let fetched = crate::resolve::instant();
         let lookup = start.elapsed();
         let source = url(&revision);
         let mut result = if revision == REVISION {
             pinned(runtime, net, store, &source, SHA256, root).await?
         } else {
-            load(runtime, net, store, &source, Expected::Revision(&revision), root).await
+            load(runtime, net, store, &source, Expected::Revision(&revision), root)
+                .await
                 .map_err(|e| stale(format!("cannot refresh RustSec: {}", e.message)))?
         };
         result.waited += lookup;
-        let current = Current { revision, hash: result.hash, fetched };
+        let current = Current {
+            revision,
+            hash: result.hash,
+            fetched,
+        };
         current.check(crate::resolve::instant(), limit)?;
         let mut record = Writer::into(Vec::new());
         current.encode(&mut record);
         let bytes = record.finish();
         let owned = store.clone();
-        runtime.blocking(bytes.len(), move || owned.keep_checkpoint(CURRENT, &bytes)).await
+        runtime
+            .blocking(bytes.len(), move || owned.keep_checkpoint(CURRENT, &bytes))
+            .await
             .map_err(|e| stale(format!("cannot save the RustSec refresh: {e}")))?;
         return Ok(result);
     }
@@ -399,13 +427,25 @@ pub(crate) async fn snapshot(
 }
 
 async fn pinned(
-    runtime: &rt::Context, net: &Net, store: &Store, url: &str, hash: Sha256, root: &Path,
+    runtime: &rt::Context,
+    net: &Net,
+    store: &Store,
+    url: &str,
+    hash: Sha256,
+    root: &Path,
 ) -> Result<Snapshot, Diagnostic> {
-    load(runtime, net, store, url, Expected::Digest(hash), root).await.map_err(|why| {
-        Diagnostic::error("SR6019", format!("the supply-chain check needs RustSec snapshot {hash}"))
+    load(runtime, net, store, url, Expected::Digest(hash), root)
+        .await
+        .map_err(|why| {
+            Diagnostic::error(
+                "SR6019",
+                format!("the supply-chain check needs RustSec snapshot {hash}"),
+            )
             .note(why.message.as_str())
-            .help(format!("restore access to `{url}` or supply a verified snapshot in `[policy.supply-chain]`"))
-    })
+            .help(format!(
+                "restore access to `{url}` or supply a verified snapshot in `[policy.supply-chain]`"
+            ))
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -431,17 +471,18 @@ async fn load(
     root: &Path,
 ) -> Result<Snapshot, Diagnostic> {
     let owned = store.clone();
-    if let Expected::Digest(hash) = expected && let Some((records, stored)) = runtime
-        .blocking(0, move || {
-            let bytes = owned.index(&index_key(hash))?;
-            let mut d = Decoder::new(&bytes);
-            let records = Vec::<Advisory>::decode(&mut d)?;
-            (!records.is_empty()
-                && d.rest().is_empty()
-                && records.is_sorted_by(|a, b| (&a.package, &a.id) < (&b.package, &b.id)))
-            .then_some((records, record::Body::stored_len(bytes.len())))
-        })
-        .await
+    if let Expected::Digest(hash) = expected
+        && let Some((records, stored)) = runtime
+            .blocking(0, move || {
+                let bytes = owned.index(&index_key(hash))?;
+                let mut d = Decoder::new(&bytes);
+                let records = Vec::<Advisory>::decode(&mut d)?;
+                (!records.is_empty()
+                    && d.rest().is_empty()
+                    && records.is_sorted_by(|a, b| (&a.package, &a.id) < (&b.package, &b.id)))
+                .then_some((records, record::Body::stored_len(bytes.len())))
+            })
+            .await
     {
         return Ok(Snapshot {
             hash,

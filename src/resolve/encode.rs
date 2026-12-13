@@ -1245,7 +1245,11 @@ impl<I: Index> Encoding<'_, I> {
             out.push(Incompatibility {
                 terms: vec![Term {
                     var,
-                    set: self.matching(var, |c| self.request.policy.excludes_feature(&self.names.read(), c, feature, self.now)),
+                    set: self.matching(var, |c| {
+                        self.request
+                            .policy
+                            .excludes_feature(&self.names.read(), c, feature, self.now)
+                    }),
                 }],
                 cause,
             });

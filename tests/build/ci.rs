@@ -2180,16 +2180,35 @@ fn supply_chain_stops_work_before_execution_and_reuse() {
 #[test]
 fn required_snapshot_freshness_precedes_reuse() {
     let scratch = Scratch::new("supply-freshness");
-    scratch.write("util/subrosa.toml", "[package]\nname='util'\nversion='0.9.0'\nlicense='MIT'\n");
-    fs::write(scratch.0.join("pin.gz"), include_bytes!("../fixtures/advisory/fixed.tar.gz")).unwrap();
-    let configure = |rule: &str| scratch.root(&["util"], &format!("[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\n{rule}\n"));
-    let pin = |date| configure(&format!("snapshot={{source='pin.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f',expires={date}}}"));
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='util'\nversion='0.9.0'\nlicense='MIT'\n",
+    );
+    fs::write(
+        scratch.0.join("pin.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    let configure = |rule: &str| {
+        scratch.root(
+            &["util"],
+            &format!("[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\n{rule}\n"),
+        )
+    };
+    let pin = |date| {
+        configure(&format!(
+            "snapshot={{source='pin.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f',expires={date}}}"
+        ))
+    };
     pin("2999-01-01");
     assert_eq!(scratch.sr(&["lock"]).status.code(), Some(0));
     let run = |args: &[&str]| scratch.sr_in("freshness", &[args, &["--offline", "--format", "json"]].concat());
     let (code, first) = run(&["audit", "--refresh"]);
     assert_eq!(code, Some(0), "{first}");
-    assert_eq!(Json::parse(records(&first, "supply-chain")[0]).get("snapshot").text(), "653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f");
+    assert_eq!(
+        Json::parse(records(&first, "supply-chain")[0]).get("snapshot").text(),
+        "653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f"
+    );
     fs::remove_file(scratch.0.join("pin.gz")).unwrap();
     let args = ["check", "--locked"];
     let (code, built) = run(&args);
@@ -2201,7 +2220,10 @@ fn required_snapshot_freshness_precedes_reuse() {
         let error = Json::parse(records(&out, "diagnostic")[0]);
         assert_eq!(error.get("code").text(), "SR6019");
         assert_eq!(error.get("message").text(), why);
-        assert!(records(&out, "event").is_empty() && records(&out, "build").is_empty(), "{out}");
+        assert!(
+            records(&out, "event").is_empty() && records(&out, "build").is_empty(),
+            "{out}"
+        );
     };
     pin("2000-01-01");
     refused("the RustSec pin for `pin.gz` has expired");
@@ -3005,17 +3027,29 @@ fn full_lock_follows_external_cargo_paths() {
     // An exact path can admit the parent package. The allowlist and license still apply to its actual version.
     let policy = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
     let policy = policy.split("deny=[").next().unwrap();
-    scratch.write("../external/Cargo.toml", "[package]\nname='external'\nversion='1.2.3'\nlicense='ISC'\n");
+    scratch.write(
+        "../external/Cargo.toml",
+        "[package]\nname='external'\nversion='1.2.3'\nlicense='ISC'\n",
+    );
     let check = |path: &str, version: &str, expected: &[&str]| {
         scratch.write("subrosa.toml", &format!("{policy}external-paths=['{path}']\nallow-workspace=true\nallow=[{{package='external',version='{version}'}}]\nexceptions=[{{package='external',version='{version}',rule='license:ISC',reason='reviewed',expires=2999-01-01}}]\n"));
         let (code, stdout) = scratch.sr_in("audit", &["audit", "--offline", "--format", "json"]);
         assert_eq!(code, Some(i32::from(!expected.is_empty())), "{stdout}");
-        let messages: Vec<_> = records(&stdout, "diagnostic").into_iter()
-            .map(|line| Json::parse(line).get("message").text().to_owned()).collect();
+        let messages: Vec<_> = records(&stdout, "diagnostic")
+            .into_iter()
+            .map(|line| Json::parse(line).get("message").text().to_owned())
+            .collect();
         assert_eq!(messages, expected, "{stdout}");
     };
     check("..", "=1.2.3", &["package `external 1.2.3` violates `source`"]);
-    check("../external", "=1.2.2", &["package `external 1.2.3` violates `license`", "package `external 1.2.3` violates `not-allowed`"]);
+    check(
+        "../external",
+        "=1.2.2",
+        &[
+            "package `external 1.2.3` violates `license`",
+            "package `external 1.2.3` violates `not-allowed`",
+        ],
+    );
     check("../external", "=1.2.3", &[]);
 }
 

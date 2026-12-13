@@ -280,10 +280,19 @@ pub(super) const KEYS: &[ManifestKey] = &[
         "Allowed registry sources. The default list contains `crates-io`.",
     ),
     key("git", "Allowed Git source URLs."),
-    key("external-paths", "Exact package directories outside the workspace, relative to its root."),
+    key(
+        "external-paths",
+        "Exact package directories outside the workspace, relative to its root.",
+    ),
     key("targets", "Target triples for the build plans to check."),
-    key("allow", "A nonempty list permits only the named packages and version ranges."),
-    key("allow-workspace", "Permit workspace members outside the package allowlist."),
+    key(
+        "allow",
+        "A nonempty list permits only the named packages and version ranges.",
+    ),
+    key(
+        "allow-workspace",
+        "Permit workspace members outside the package allowlist.",
+    ),
     key(
         "deny",
         "Package restrictions by name, version range, and direct dependent.",
@@ -503,7 +512,10 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         ..Supply::default()
     };
     for path in &policy.external_paths {
-        if !path.starts_with("../") && path != ".." || path.contains(['\\', ':']) || path.split('/').any(|p| matches!(p, "" | ".")) {
+        if !path.starts_with("../") && path != ".."
+            || path.contains(['\\', ':'])
+            || path.split('/').any(|p| matches!(p, "" | "."))
+        {
             return Err("`external-paths` needs relative paths that start with `..`".into());
         }
     }
@@ -629,7 +641,12 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                     let rule = string(entry, "rule")?;
                     let version = version()?;
                     let via = list(entry, "via")?.unwrap_or_default();
-                    if rule == "yanked" && (!via.is_empty() || version.as_ref().is_none_or(|v| !v.is_exact() || !matches!(v.comparators(), [c] if c.patch().is_some()))) {
+                    if rule == "yanked"
+                        && (!via.is_empty()
+                            || version.as_ref().is_none_or(|v| {
+                                !v.is_exact() || !matches!(v.comparators(), [c] if c.patch().is_some())
+                            }))
+                    {
                         return Err("a yanked exception needs an exact version and no `via`".into());
                     }
                     policy.exceptions.push(Exception {

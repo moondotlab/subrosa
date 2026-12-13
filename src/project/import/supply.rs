@@ -103,10 +103,14 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         }
                         _ => None,
                     },
-                    (true, "advisories", "maximum-db-staleness") => field(&key.name).and_then(staleness).map(|seconds| {
-                        writeln!(text, "max-snapshot-age = {seconds}").unwrap_or_default();
-                    }),
-                    (true, "advisories", "disable-yank-checking") if matches!(value.value, Value::Boolean(false)) => Some(()),
+                    (true, "advisories", "maximum-db-staleness") => {
+                        field(&key.name).and_then(staleness).map(|seconds| {
+                            writeln!(text, "max-snapshot-age = {seconds}").unwrap_or_default();
+                        })
+                    }
+                    (true, "advisories", "disable-yank-checking") if matches!(value.value, Value::Boolean(false)) => {
+                        Some(())
+                    }
                     (true, "bans", "skip" | "skip-tree" | "allow") => {
                         let Value::Array(arr) = &value.value else {
                             report.push(unconverted(file, &path));
@@ -126,7 +130,11 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                                 more(
                                     &doc,
                                     t,
-                                    if key.name == "skip-tree" { &["name", "crate", "version", "reason", "depth"] } else { &["name", "crate", "version", "reason"] },
+                                    if key.name == "skip-tree" {
+                                        &["name", "crate", "version", "reason", "depth"]
+                                    } else {
+                                        &["name", "crate", "version", "reason"]
+                                    },
                                     file,
                                     &at,
                                     &mut report,
@@ -414,13 +422,24 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
 fn staleness(duration: &str) -> Option<i64> {
     let value = duration.strip_prefix('P')?;
     let (digits, unit) = if let Some(time) = value.strip_prefix('T') {
-        (time.get(..time.len().checked_sub(1)?)?, match time.as_bytes().last()? {
-            b'H' => 3600, b'M' => 60, b'S' => 1, _ => return None,
-        })
+        (
+            time.get(..time.len().checked_sub(1)?)?,
+            match time.as_bytes().last()? {
+                b'H' => 3600,
+                b'M' => 60,
+                b'S' => 1,
+                _ => return None,
+            },
+        )
     } else {
-        (value.get(..value.len().checked_sub(1)?)?, match value.as_bytes().last()? {
-            b'W' => 604800, b'D' => 86400, _ => return None,
-        })
+        (
+            value.get(..value.len().checked_sub(1)?)?,
+            match value.as_bytes().last()? {
+                b'W' => 604800,
+                b'D' => 86400,
+                _ => return None,
+            },
+        )
     };
     digits.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
     digits.parse::<i64>().ok()?.checked_mul(unit).filter(|s| *s > 0)
@@ -524,7 +543,8 @@ fn denied_package(
     }
     let suggestion;
     if let Some(table) = table
-        && let Some(alternative) = doc.string(table, "use-instead").ok()? {
+        && let Some(alternative) = doc.string(table, "use-instead").ok()?
+    {
         suggestion = format!("{reason}. Use `{alternative}` instead");
         reason = &suggestion;
     }
@@ -674,24 +694,36 @@ fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str) -> Option<(String, b
     match &item.value {
         Value::String(s) if id(s) => Some((exception(file, "*", None, s, None, None), true)),
         Value::Table(t) if file != AUDIT && doc.get(t, "id").is_some() => {
-            if doc.entries(t).any(|(k, _)| !matches!(k.name.as_ref(), "id" | "reason" | "expiry")) {
+            if doc
+                .entries(t)
+                .any(|(k, _)| !matches!(k.name.as_ref(), "id" | "reason" | "expiry"))
+            {
                 return None;
             }
             let advisory = doc.string(t, "id").ok()??;
-            if !id(advisory) { return None; }
+            if !id(advisory) {
+                return None;
+            }
             let reason = doc.string(t, "reason").ok()?.filter(|s| !s.trim().is_empty());
             let expiry = match doc.string(t, "expiry").ok()? {
                 None => None,
                 Some(text) => {
                     let mut date = toml::Datetime::parse(text)?;
-                    if date.time.is_some() { return None; }
+                    if date.time.is_some() {
+                        return None;
+                    }
                     let next = toml::Date::from_unix_days(date.date?.unix_days() + 1);
-                    if next.year > 9999 { return None; }
+                    if next.year > 9999 {
+                        return None;
+                    }
                     date.date = Some(next);
                     Some(date.to_string())
                 }
             };
-            Some((exception(file, "*", None, advisory, reason, expiry.as_deref()), reason.is_none() || expiry.is_none()))
+            Some((
+                exception(file, "*", None, advisory, reason, expiry.as_deref()),
+                reason.is_none() || expiry.is_none(),
+            ))
         }
         _ if file != AUDIT => {
             let (name, version) = spec(doc, item)?;
@@ -701,18 +733,30 @@ fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str) -> Option<(String, b
                 return None;
             }
             let reason = if let Value::Table(t) = &item.value {
-                if doc.entries(t).any(|(k, _)| !matches!(k.name.as_ref(), "name" | "version" | "crate" | "reason")) {
+                if doc
+                    .entries(t)
+                    .any(|(k, _)| !matches!(k.name.as_ref(), "name" | "version" | "crate" | "reason"))
+                {
                     return None;
                 }
                 doc.string(t, "reason").ok()?
-            } else { None };
+            } else {
+                None
+            };
             Some((exception(file, name, Some(&version), "yanked", reason, None), true))
         }
         _ => None,
     }
 }
 
-fn exception(file: &str, package: &str, version: Option<&str>, rule: &str, reason: Option<&str>, expires: Option<&str>) -> String {
+fn exception(
+    file: &str,
+    package: &str,
+    version: Option<&str>,
+    rule: &str,
+    reason: Option<&str>,
+    expires: Option<&str>,
+) -> String {
     let expires = expires.unwrap_or("1970-01-01");
     let version = version.map(|v| format!(", version = {}", quote(v))).unwrap_or_default();
     let reason = reason.map_or_else(|| format!("imported from {file}. Review before use"), str::to_owned);
