@@ -898,6 +898,10 @@ impl Exec<'_> {
         (names, env): (&[String], Vec<(String, Value)>),
         since: Mark,
     ) -> Result<(), Failure> {
+        // A rejected check replays its diagnostic record. Only successful actions can enter build history.
+        if done.rejected {
+            return Ok(());
+        }
         let recalled = Recalled {
             done: done.clone(),
             key,
