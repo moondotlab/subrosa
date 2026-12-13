@@ -317,6 +317,9 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `unused-licenses` | The level for unused license exceptions. Use `allow` (the default), `warn`, or `deny`. |
 | `unused-allowed-licenses` | The level for unused entries in `licenses`. Use `allow` (the default), `warn`, or `deny`. |
 | `std-replacements` | The level for dependencies with a standard library replacement. Use `allow` (the default), `warn`, or `deny`. |
+| `std-scope` | Check dependencies of workspace members (workspace), other packages (transitive), all packages (all) or none. |
+| `std-ignore-rust-version` | Ignore the minimum Rust version for workspace, transitive, all or none of the dependents. |
+| `std-rust-version` | The minimum Rust version for a dependent without a declared minimum. |
 | `license-confidence` | The minimum score for identifying a license from its file. Give a decimal number from 0.0 to 1.0. |
 | `clarify` | Reviewed license expressions for specific package files and checksums. |
 

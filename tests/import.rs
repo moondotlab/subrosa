@@ -6337,6 +6337,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     let scratch = scratch::Scratch::new("import-supply-policy").unwrap();
     let root = scratch.join("workspace");
     let deny = include_str!("../deny.toml")
+        .replace("[bans.std-replacements]", "[bans.std-replacements]\nrust-version='1.69'\nignore-rust-version='transitive'\nignore=[{crate='once_cell@1.21.4',reason='keep the fallible API'}]")
         .replace("[graph]", "[graph]\nfeatures=['example/extra']")
         .replace("[sources]", "[sources]\nrequired-git-spec='tag'\nunused-allowed-org='deny'\nprivate=['https://example.org/team']")
         .replace("[licenses]", "[licenses]\nclarify=[{crate='legacy@1.2.0', expression='MIT', license-files=[{path='LICENSE',hash=1},{path='NOTICE',hash=2}]}]\nprivate={ignore=true,ignore-sources=['https://example.org/private']}")
@@ -6408,6 +6409,10 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         "wildcards = \"deny\"",
         "license-confidence = 0.93",
         "std-replacements = \"warn\"",
+        "std-scope = \"workspace\"",
+        "std-rust-version = \"1.69\"",
+        "std-ignore-rust-version = \"transitive\"",
+        "package = \"once_cell\", version = \"=1.21.4\", rule = \"std-replacements\", reason = \"keep the fallible API\"",
         "rule = \"RUSTSEC-2026-9999\"",
         "expires = 1970-01-01",
     ] {

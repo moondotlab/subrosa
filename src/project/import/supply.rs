@@ -374,16 +374,48 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         _ => None,
                     },
                     (true, "bans", "std-replacements") => {
-                        if let Value::Table(t) = &value.value
-                            && doc.string(t, "scope").ok().flatten() == Some("workspace")
-                            && let Ok(Some(level @ ("allow" | "warn" | "deny"))) = doc.string(t, "level")
-                        {
-                            more(&doc, t, &["scope", "level"], file, &path, &mut report);
-                            writeln!(text, "std-replacements = {}", quote(level)).unwrap_or_default();
-                            Some(())
-                        } else {
-                            None
+                        let Value::Table(t) = &value.value else {
+                            report.push(unconverted(file, &path));
+                            continue;
+                        };
+                        if doc.get(t, "level").is_none() {
+                            text.push_str("std-replacements = \"deny\"\n");
                         }
+                        for (field, entry) in doc.entries(t) {
+                            let at = format!("{path}.{}", field.name);
+                            let key = field.name.as_ref();
+                            if key == "ignore" && let Value::Array(items) = &entry.value {
+                                for (index, item) in doc.items(items).enumerate() {
+                                    let at = format!("{at}[{index}]");
+                                    let Some((name, version)) = spec(&doc, item) else {
+                                        unconverted_keys(&doc, item, file, &at, &mut report);
+                                        continue;
+                                    };
+                                    let reason = if let Value::Table(t) = &item.value {
+                                        more(&doc, t, &["crate", "name", "version", "reason"], file, &at, &mut report);
+                                        doc.string(t, "reason").ok().flatten()
+                                    } else {
+                                        None
+                                    };
+                                    exceptions.push(exception(file, name, version.as_deref(), "std-replacements", reason, None));
+                                    report.push(review(file, &at));
+                                }
+                                continue;
+                            }
+                            let native = match (key, doc.string(t, key).ok().flatten()) {
+                                ("level", Some(v @ ("allow" | "warn" | "deny"))) => Some(("std-replacements", v)),
+                                ("scope", Some(v @ ("all" | "none" | "workspace" | "transitive"))) => Some(("std-scope", v)),
+                                ("ignore-rust-version", Some(v @ ("all" | "none" | "workspace" | "transitive"))) => Some(("std-ignore-rust-version", v)),
+                                ("rust-version", Some(v)) if crate::project::read::rust_release(v).is_some() => Some(("std-rust-version", v)),
+                                _ => None,
+                            };
+                            if let Some((name, v)) = native {
+                                writeln!(text, "{name} = {}", quote(v)).unwrap_or_default();
+                            } else {
+                                unconverted_keys(&doc, entry, file, &at, &mut report);
+                            }
+                        }
+                        Some(())
                     }
                     (true, "licenses", "confidence-threshold") => match value.value {
                         Value::Float(n) if (0.0..=1.0).contains(&n) => {

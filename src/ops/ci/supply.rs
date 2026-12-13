@@ -571,6 +571,8 @@ async fn assess(
             || exception.rule == "yanked"
         {
             "unused-advisories"
+        } else if exception.rule == "std-replacements" {
+            "unmatched-replacement-ignore"
         } else if exception.rule.starts_with("license:") {
             if license_hits.contains(&(
                 &exception.package,
@@ -628,6 +630,7 @@ fn report(
             | "unlicensed"
             | "license-parse"
             | "license-file"
+            | "unmatched-replacement-ignore"
             | "unmatched-allow-build-script"
             | "allowed-script-without-script"
             | "unnecessary-skip"
@@ -1048,19 +1051,27 @@ fn inspect(
     .map(|i| plan.actions.package[i] as usize)
     .collect();
     let mut parents = vec![BTreeSet::new(); plan.actions.abi.len()];
-    let mut member_minimum = vec![None; plan.actions.abi.len()];
+    let mut dependent_minimum = vec![None; plan.actions.abi.len()];
     for (i, u) in units.iter().enumerate() {
         for edge in &u.inputs {
             let target = plan.actions.package[edge.unit().index()] as usize;
             if target != plan.actions.package[i] as usize {
                 parents[target].insert(names.text(u.package));
-                if u.member() {
-                    let minimum = manifests[&(plan.actions.package[i] as usize)]
-                        .rust_version
-                        .as_deref()
-                        .and_then(crate::resolve::release)
-                        .map_or(u64::MAX, |v| v.minor);
-                    member_minimum[target] = Some(member_minimum[target].unwrap_or(0u64).max(minimum));
+                let scope = if u.member() { "workspace" } else { "transitive" };
+                let includes = |value: &str| value == "all" || value == scope;
+                if includes(policy.std_scope.as_deref().unwrap_or("workspace")) {
+                    let minimum = if policy.std_ignore_rust_version.as_deref().is_some_and(includes) {
+                        u64::MAX
+                    } else {
+                        manifests[&(plan.actions.package[i] as usize)]
+                            .rust_version
+                            .as_deref()
+                            .and_then(crate::resolve::release)
+                            .map(|v| v.minor)
+                            .or(policy.std_rust_minor)
+                            .unwrap_or(u64::MAX)
+                    };
+                    dependent_minimum[target] = Some(dependent_minimum[target].unwrap_or(0u64).max(minimum));
                 }
             }
         }
@@ -1114,7 +1125,7 @@ fn inspect(
         };
         if matches!(u.place, Place::Store { .. })
             && source == crate::source::CRATES_IO
-            && let Some(msrv) = member_minimum[at]
+            && let Some(msrv) = dependent_minimum[at]
             && let Some((minor, api)) = project::supply::replacement(name)
             && minor <= msrv
             && policy.std_replacements.as_deref().is_some_and(|level| level != "allow")
