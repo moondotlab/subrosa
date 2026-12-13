@@ -244,9 +244,10 @@ pub async fn resolve(
         return Ok(*revision);
     }
     if let Some(url) = github::url(origin, reference)
-        && let Ok(revision) = github::lookup(net, &url).await {
-            return Ok(revision);
-        }
+        && let Ok(revision) = github::lookup(net, &url).await
+    {
+        return Ok(revision);
+    }
     if !cache.join("HEAD").is_file() {
         init(context, git, cache, Format::Sha1).await?;
     }
@@ -283,10 +284,10 @@ pub async fn expand(
     let starts = |revision: &Revision| !short.is_empty() && revision.hex().starts_with(short);
     if let Some(url) = github::commit(origin, short)
         && let Ok(revision) = github::lookup(net, &url).await
-            && starts(&revision)
-        {
-            return Ok(revision);
-        }
+        && starts(&revision)
+    {
+        return Ok(revision);
+    }
     if !cache.join("HEAD").is_file() {
         init(context, git, cache, Format::Sha1).await?;
     }

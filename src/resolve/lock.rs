@@ -1697,10 +1697,10 @@ impl YankStatus {
 
 impl Query for YankStatus {
     const NAME: &'static str = "YankStatus";
-    type Key = (Root, Vec<(String, String, Version)>);
+    type Key = (Root, Vec<(String, String, Version)>, bool);
     type Value = Vec<Option<bool>>;
 
-    async fn compute(cx: &mut Cx<'_>, (root, selected): &Self::Key) -> Result<Self::Value, Failure> {
+    async fn compute(cx: &mut Cx<'_>, (root, selected, refresh): &Self::Key) -> Result<Self::Value, Failure> {
         use super::Index as _;
         cx.get::<Drift>(&root.native().join("subrosa.toml")).await?;
         let manifest = cx.get::<project::Load>(root).await?;
@@ -1713,6 +1713,9 @@ impl Query for YankStatus {
             .collect::<Result<Vec<_>, Failure>>()?;
         let (mut metadata, _) = service(cx, root, &manifest.packages, &manifest.settings.registries);
         let runtime = cx.runtime();
+        if !refresh {
+            metadata.reuse_yanks(runtime, &selected).await;
+        }
         let prefer = Prefer::default();
         let answer = runtime
             .ask(

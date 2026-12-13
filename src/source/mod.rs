@@ -506,6 +506,50 @@ impl<'e> Metadata<'e> {
         }
     }
 
+    /// Seed a locked yank check from the current index bytes or a verified sparse note. A stale local digest,
+    /// missing record, staged version or checksum log needs the ordinary metadata reader.
+    pub(crate) async fn reuse_yanks(&mut self, runtime: &rt::Context, selected: &[(String, Sym, Version)]) {
+        let Some(store) = self.store.clone() else { return };
+        if !self.staged.is_empty() {
+            return;
+        }
+        let mut keys = FastMap::default();
+        for (registry, name, _) in selected {
+            let key = (Source::Registry(registry.as_str().into()), *name);
+            if let Some(entry) = self.registry(&key)
+                && entry.log.is_none()
+            {
+                keys.insert(key, (Arc::clone(&entry.name), entry.location.clone()));
+            }
+        }
+        let names = Arc::clone(&self.names);
+        let budget = runtime.buffers().clone();
+        let hits = runtime
+            .blocking(0, move || {
+                keys.into_iter()
+                    .filter_map(|(key, (registry, location))| {
+                        let path = crate::format::index::path(names.read().text(key.1));
+                        let digest = match location {
+                            Location::Dir(dir) => {
+                                dir.join("config.json").is_file().then_some(())?;
+                                let (_, bytes) = crate::sys::fs::read(&dir.join(path), &budget).ok()?;
+                                B3::of(&bytes?)
+                            }
+                            Location::Url(url) => {
+                                let note = store.note(Notes::Fetch, &format!("{url}/{path}"))?;
+                                B3::from_bytes(*note.first_chunk()?)
+                            }
+                        };
+                        // A failed cache read falls through to the resolver, which diagnoses unavailable evidence.
+                        let versions = recorded(&registry, &digest, &names, Some(&store), &budget).ok()??;
+                        Some((key, Ok(Arc::new(versions))))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await;
+        self.answered.extend(hits);
+    }
+
     /// Ends the service. First each read that no solve asked stops, so each request
     /// in flight gives its capacity back to the client. Then the records and notes that wait are written, and the
     /// operation waits for each write. The answers drop on a worker, off the path of the root, with `beside`, which

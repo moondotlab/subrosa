@@ -410,7 +410,10 @@ impl Reader {
     fn run(&mut self, sink: &mut impl FnMut(&[u8]) -> ControlFlow<()>) -> Result<ControlFlow<()>, Error> {
         let flow = self.blocks(sink)?;
         if flow.is_continue() && matches!(self.state, State::Trailer) {
-            let mut bits = Bits { bytes: &self.input, at: self.bit };
+            let mut bits = Bits {
+                bytes: &self.input,
+                at: self.bit,
+            };
             let result = trailer(&mut bits, self.crc.value(), self.length);
             self.bit = bits.at;
             if let Ok(checked) = result {
@@ -493,16 +496,20 @@ pub(super) fn zlib(bytes: &[u8], limit: usize) -> Option<Vec<u8>> {
         ..Reader::default()
     };
     let mut result = Vec::new();
-    let flow = reader.blocks(&mut |bytes| {
-        if bytes.len() > limit - result.len() {
-            return ControlFlow::Break(());
-        }
-        result.extend_from_slice(bytes);
-        ControlFlow::Continue(())
-    }).ok()?;
-    (flow.is_continue() && matches!(reader.state, State::Trailer)
+    let flow = reader
+        .blocks(&mut |bytes| {
+            if bytes.len() > limit - result.len() {
+                return ControlFlow::Break(());
+            }
+            result.extend_from_slice(bytes);
+            ControlFlow::Continue(())
+        })
+        .ok()?;
+    (flow.is_continue()
+        && matches!(reader.state, State::Trailer)
         && reader.bit.div_ceil(8) == payload.len()
-        && crate::digest::adler32(&result) == u32::from_be_bytes(*checksum)).then_some(result)
+        && crate::digest::adler32(&result) == u32::from_be_bytes(*checksum))
+    .then_some(result)
 }
 
 /// Reads the ten-byte member header (RFC 1952, Section 2.3). Skips optional extra, name, comment, and header-CRC

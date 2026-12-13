@@ -262,7 +262,7 @@ pub(super) fn elf(data: &[u8], wanted: &[u8]) -> Option<Range<usize>> {
     };
     let strings = data.get(range(&sections[names * 64..])?)?;
     let mut found = None;
-    for entry in sections.chunks_exact(64) {
+    for entry in sections.as_chunks::<64>().0 {
         if strings.get(number(entry, 0)?..)?.starts_with(wanted) {
             // SHT_NOBITS occupies memory only. Other sections need no file range for this lookup.
             if number(entry, 4)? == 8 || found.is_some() {
@@ -288,7 +288,7 @@ pub(super) fn mach(data: &[u8], wanted: &[u8]) -> Option<Range<usize>> {
         // LC_SEGMENT_64 has one 80-byte header per section after its 72-byte header.
         if number(command, 0)? == 0x19 {
             let bytes = number(command, 64)?.checked_mul(80)?;
-            for entry in command.get(72..)?.get(..bytes)?.chunks_exact(80) {
+            for entry in command.get(72..)?.get(..bytes)?.as_chunks::<80>().0 {
                 if entry.starts_with(wanted) {
                     if found.is_some() {
                         return None;

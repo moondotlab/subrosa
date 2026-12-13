@@ -28,7 +28,7 @@ fn pe(data: &[u8]) -> Option<&[u8]> {
     let header = data.get(number(data, 60)?..)?.strip_prefix(b"PE\0\0")?;
     let table = header.get(20 + usize::from(word(header, 16)?)..)?;
     let mut section = None;
-    for entry in table.get(..usize::from(word(header, 2)?) * 40)?.chunks_exact(40) {
+    for entry in table.get(..usize::from(word(header, 2)?) * 40)?.as_chunks::<40>().0 {
         if entry.starts_with(b".dep-v0\0") {
             let size = number(entry, 8)?;
             if section.is_some() || size > number(entry, 16)? {
@@ -130,11 +130,21 @@ mod tests {
             (&include_bytes!("../../fuzz/corpus/coff/auditable-exe")[..], Some(512)),
         ] {
             let packages = read(bytes).unwrap();
-            let actual: Vec<_> = packages.iter().map(|p| (p.name.as_str(), p.version.to_string(), p.source.as_deref())).collect();
-            assert_eq!(actual, [
-                ("tool", "1.0.0".to_owned(), None),
-                ("aws-smithy-json", "0.62.5".to_owned(), Some("sparse+https://index.crates.io/")),
-            ]);
+            let actual: Vec<_> = packages
+                .iter()
+                .map(|p| (p.name.as_str(), p.version.to_string(), p.source.as_deref()))
+                .collect();
+            assert_eq!(
+                actual,
+                [
+                    ("tool", "1.0.0".to_owned(), None),
+                    (
+                        "aws-smithy-json",
+                        "0.62.5".to_owned(),
+                        Some("sparse+https://index.crates.io/")
+                    ),
+                ]
+            );
             let mut damaged = bytes.to_vec();
             let last = end.map_or(bytes.len() - 1, |offset| offset + number(bytes, 400).unwrap() - 1);
             damaged[last] ^= 1;

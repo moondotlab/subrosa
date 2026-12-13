@@ -321,7 +321,12 @@ async fn assess(
     let needs_plan = !policy.full_lock
         || !policy.features.is_empty()
         || !policy.graph_features.is_empty()
-        || [policy.workspace_defaults.as_deref(), policy.external_defaults.as_deref()].into_iter().any(|level| matches!(level, Some("warn" | "deny")))
+        || [
+            policy.workspace_defaults.as_deref(),
+            policy.external_defaults.as_deref(),
+        ]
+        .into_iter()
+        .any(|level| matches!(level, Some("warn" | "deny")))
         || policy.std_replacements.as_deref().is_some_and(|level| level != "allow");
     let mut targets: Vec<_> = policy.targets.iter().map(|t| Some(t.as_str())).collect();
     if let Some(target) = wanted.target.as_deref()
@@ -341,7 +346,9 @@ async fn assess(
     }
     for target in targets.into_iter().filter(|_| needs_plan) {
         let contexts = crate::plan::contexts(&project, target)?;
-        if !policy.graph_features.is_empty() && let Some(first) = contexts.first() {
+        if !policy.graph_features.is_empty()
+            && let Some(first) = contexts.first()
+        {
             let graph = crate::plan::Request {
                 kinds: first.request.kinds.clone(),
                 target: target.map(str::to_owned),
@@ -505,7 +512,7 @@ async fn assess(
     if !selected.is_empty() && policy.yanked.as_deref() != Some("allow") {
         let selected: Vec<_> = selected.into_iter().collect();
         for batch in selected.chunks(crate::resolve::YankStatus::BATCH) {
-            let key = (root.clone(), batch.to_vec());
+            let key = (root.clone(), batch.to_vec(), refresh && !session.client.offline());
             let statuses = session.engine.get::<crate::resolve::YankStatus>(runtime, &key).await?;
             for ((registry, name, version), status) in key.1.iter().zip(statuses.iter()) {
                 if *status == Some(true)
@@ -686,25 +693,43 @@ struct Usage {
 
 impl Usage {
     fn allowed(&self, policy: &Supply, source: &str, git: bool) -> bool {
-        let exact = if git { Some(&policy.git) } else { policy.registries.as_ref() };
+        let exact = if git {
+            Some(&policy.git)
+        } else {
+            policy.registries.as_ref()
+        };
         if !git && exact.is_none() && source == crate::source::CRATES_IO {
             return true;
         }
         let origin = source.strip_prefix("sparse+").unwrap_or(source).trim_end_matches('/');
-        let matched = exact.into_iter().flatten().find(|id| id.strip_prefix("sparse+").unwrap_or(id).trim_end_matches('/') == origin)
-            .or_else(|| policy.private_sources.iter().find(|prefix| {
-                let Ok(url) = crate::sys::net::client::Url::parse(origin) else { return false };
-                crate::sys::net::client::Url::parse(prefix).is_ok_and(|p|
-                    p.https() == url.https() && p.host() == url.host() && p.port() == url.port()
-                    && url.path().starts_with(p.path().trim_end_matches('/')))
-            }))
+        let matched = exact
+            .into_iter()
+            .flatten()
+            .find(|id| id.strip_prefix("sparse+").unwrap_or(id).trim_end_matches('/') == origin)
             .or_else(|| {
-                if !git { return None; }
+                policy.private_sources.iter().find(|prefix| {
+                    let Ok(url) = crate::sys::net::client::Url::parse(origin) else {
+                        return false;
+                    };
+                    crate::sys::net::client::Url::parse(prefix).is_ok_and(|p| {
+                        p.https() == url.https()
+                            && p.host() == url.host()
+                            && p.port() == url.port()
+                            && url.path().starts_with(p.path().trim_end_matches('/'))
+                    })
+                })
+            })
+            .or_else(|| {
+                if !git {
+                    return None;
+                }
                 let url = crate::sys::net::client::Url::parse(origin).ok()?;
                 let (owner, _) = url.path().trim_start_matches('/').split_once('/')?;
-                policy.orgs.iter().find(|org| org.split_once('/').is_some_and(|(host, group)| {
-                    host.eq_ignore_ascii_case(url.host()) && group.eq_ignore_ascii_case(owner)
-                }))
+                policy.orgs.iter().find(|org| {
+                    org.split_once('/').is_some_and(|(host, group)| {
+                        host.eq_ignore_ascii_case(url.host()) && group.eq_ignore_ascii_case(owner)
+                    })
+                })
             });
         if let Some(id) = matched {
             self.sources.borrow_mut().insert(id.clone());
@@ -724,7 +749,13 @@ impl Usage {
                 .or_default();
         };
         let used = self.sources.borrow();
-        for id in policy.registries.iter().flatten().chain(&policy.git).chain(&policy.private_sources) {
+        for id in policy
+            .registries
+            .iter()
+            .flatten()
+            .chain(&policy.git)
+            .chain(&policy.private_sources)
+        {
             if id != crate::source::CRATES_IO && !used.contains(id) {
                 report(id, "unused-allowed-source");
             }
@@ -794,8 +825,13 @@ struct Check<'a> {
 impl Check<'_> {
     fn git_spec(&mut self, kind: &str) {
         let rank = |name| project::supply::GIT_SPECS.iter().position(|k| *k == name);
-        if let Some(minimum) = self.policy.git_spec.as_deref() && rank(kind) < rank(minimum) {
-            self.record("required-git-spec", format!("replace the Git reference `{kind}` with `{minimum}` or a more specific reference"));
+        if let Some(minimum) = self.policy.git_spec.as_deref()
+            && rank(kind) < rank(minimum)
+        {
+            self.record(
+                "required-git-spec",
+                format!("replace the Git reference `{kind}` with `{minimum}` or a more specific reference"),
+            );
         }
     }
 
@@ -881,13 +917,21 @@ impl Check<'_> {
         let (name, version, policy) = (self.name, self.version, self.policy);
         self.advisories(advisories, (os, arch), source);
         let private = policy.private_licenses.as_ref().is_some_and(|registries| {
-            ((self.registry || self.source_git) && policy.license_sources.iter().any(|url| {
-                let origin = source.strip_prefix("git+").unwrap_or(source).split(['?', '#']).next().unwrap_or(source);
-                origin.strip_prefix("sparse+").unwrap_or(origin).trim_end_matches('/') == url.strip_prefix("sparse+").unwrap_or(url).trim_end_matches('/')
-            })) || manifest
-                .publish
-                .as_ref()
-                .is_some_and(|publish| publish.iter().all(|r| registries.contains(r)))
+            ((self.registry || self.source_git)
+                && policy.license_sources.iter().any(|url| {
+                    let origin = source
+                        .strip_prefix("git+")
+                        .unwrap_or(source)
+                        .split(['?', '#'])
+                        .next()
+                        .unwrap_or(source);
+                    origin.strip_prefix("sparse+").unwrap_or(origin).trim_end_matches('/')
+                        == url.strip_prefix("sparse+").unwrap_or(url).trim_end_matches('/')
+                }))
+                || manifest
+                    .publish
+                    .as_ref()
+                    .is_some_and(|publish| publish.iter().all(|r| registries.contains(r)))
         });
         let license = review.as_ref().ok().and_then(Option::as_deref);
         if !private {
@@ -1096,7 +1140,10 @@ fn inspect(
             })
         };
         if check.source_git {
-            let kind = source.split_once('?').and_then(|(_, q)| q.split_once('=')).map_or("any", |(k, _)| k);
+            let kind = source
+                .split_once('?')
+                .and_then(|(_, q)| q.split_once('='))
+                .map_or("any", |(k, _)| k);
             check.git_spec(kind);
         }
         let allowed_source = match u.place {
@@ -1142,8 +1189,12 @@ fn inspect(
             }
         }
         if (defaults == Some("warn") || (defaults == Some("deny") && !default_allowed))
-            && u.features.iter().any(|(id, _)| names.text(*id) == "default") {
-            check.record(rule_name, "disable the default feature or allow it for this package".into());
+            && u.features.iter().any(|(id, _)| names.text(*id) == "default")
+        {
+            check.record(
+                rule_name,
+                "disable the default feature or allow it for this package".into(),
+            );
         }
     }
     duplicates(versions, policy, context, findings);
@@ -1237,7 +1288,12 @@ async fn reviewed_license(
 ) -> License {
     use std::{io::Read as _, path::PathBuf};
     const LIMIT: u64 = 256 << 10;
-    let rules: Vec<_> = policy.clarifications.iter().filter(|r| r.applies(name, package)).cloned().collect();
+    let rules: Vec<_> = policy
+        .clarifications
+        .iter()
+        .filter(|r| r.applies(name, package))
+        .cloned()
+        .collect();
     if rules.is_empty() && (package.license.is_some() || policy.license_confidence.is_none()) {
         return Ok(package.license.clone());
     }
@@ -1274,7 +1330,10 @@ async fn reviewed_license(
             let mut reviewed = None;
             let mut changed = false;
             for rule in &rules {
-                if reviewed.replace(&rule.expression).is_some_and(|prior| prior != &rule.expression) {
+                if reviewed
+                    .replace(&rule.expression)
+                    .is_some_and(|prior| prior != &rule.expression)
+                {
                     return Err(format!("conflicting license expressions for `{}`", rule.package));
                 }
                 let bytes = read(std::path::Path::new(&rule.file))?;

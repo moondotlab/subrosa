@@ -2343,6 +2343,12 @@ fn full_lock_checks_an_unlinked_registry_version() {
             ]
         )
     );
+    // Only the registry bytes change. A cached decision must follow the new evidence.
+    scratch.write("registry/cf/g-/cfg-if", super::sources::CFG_IF);
+    assert_eq!(
+        check("full-lock"),
+        (Some(1), vec!["package `cfg-if 1.0.4` violates `denied-package`".into()])
+    );
 }
 
 /// A target-specific subtree cannot exempt another source of the same version on a target that never links it.
@@ -2427,7 +2433,7 @@ fn a_shared_git_tree_keeps_each_linked_origin() {
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),
     )
     .unwrap();
-    scratch.root(&["consumer"], &format!("[policy]\nduplicates='warn'\nrequired=['supply-chain']\n[policy.supply-chain]\ngit=['{first}']\nsnapshot={{source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"));
+    scratch.root(&["consumer"], &format!("[policy]\nduplicates='warn'\nrequired=['supply-chain']\n[policy.supply-chain]\ngit=['{first}','https://github.com/example/unused']\nrequired-git-spec='tag'\nunused-allowed-source='deny'\ngit-organizations=['github.com/unused']\nunused-allowed-org='deny'\nsnapshot={{source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"));
     let output = scratch.sr(&["ci", "--format", "json"]);
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{stdout}");
@@ -2438,6 +2444,16 @@ fn a_shared_git_tree_keeps_each_linked_origin() {
             .any(|r| r.contains("SR6020") && r.contains("violates `source`") && r.contains(&second)),
         "{stdout}"
     );
+    for message in [
+        "package `upstream 1.0.0` violates `required-git-spec`",
+        "package `https://github.com/example/unused` violates `unused-allowed-source`",
+        "package `github.com/unused` violates `unused-allowed-org`",
+    ] {
+        assert!(
+            diagnostics.iter().any(|r| Json::parse(r).get("message").text() == message),
+            "{stdout}"
+        );
+    }
 }
 
 /// The level, then the file below the real root of `scratch` with `/` for each separator, the line, and the column of
@@ -3090,8 +3106,15 @@ fn supply_chain_checks_the_requested_features() {
 #[test]
 fn supply_chain_keeps_graph_features_and_versioned_defaults() {
     let scratch = Scratch::new("audit-graph");
-    scratch.write("util/subrosa.toml", "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[features]\ndefault=[]\nextra=[]\n");
-    fs::write(scratch.0.join("snapshot.gz"), include_bytes!("../fixtures/advisory/fixed.tar.gz")).unwrap();
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[features]\ndefault=[]\nextra=[]\n",
+    );
+    fs::write(
+        scratch.0.join("snapshot.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
     let check = |version: &str, expected: &[&str]| {
         scratch.root(&["util"], &format!(
             "[policy.supply-chain]\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n\
@@ -3099,12 +3122,17 @@ fn supply_chain_keeps_graph_features_and_versioned_defaults() {
              features=[{{package='util',version='{version}',allow=['default'],deny=['extra']}}]\n"
         ));
         assert_eq!(scratch.sr(&["lock"]).status.code(), Some(0));
-        let (code, out) = scratch.sr_in("policy", &["audit","--offline","--format","json"]);
-        let messages: Vec<_> = records(&out, "diagnostic").into_iter()
-            .map(|line| Json::parse(line).get("message").text().to_owned()).collect();
+        let (code, out) = scratch.sr_in("policy", &["audit", "--offline", "--format", "json"]);
+        let messages: Vec<_> = records(&out, "diagnostic")
+            .into_iter()
+            .map(|line| Json::parse(line).get("message").text().to_owned())
+            .collect();
         assert_eq!(code, Some(1), "{out}");
-        assert_eq!(messages,expected,"{out}");
+        assert_eq!(messages, expected, "{out}");
     };
     check("=1.0.0", &["package `util 1.0.0` violates `features`"]);
-    check("=1.0.1", &["package `util 1.0.0` violates `workspace-default-features`"]);
+    check(
+        "=1.0.1",
+        &["package `util 1.0.0` violates `workspace-default-features`"],
+    );
 }

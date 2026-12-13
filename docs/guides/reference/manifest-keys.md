@@ -281,6 +281,14 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `registry-advisories-only` | Set to true to check advisories only for packages from their registry. |
 | `unknown-registries` | The level for an unlisted registry. Use `allow`, `warn`, or `deny` (the default). |
 | `unknown-git` | The level for an unlisted Git source. Use `allow`, `warn`, or `deny` (the default). |
+| `unused-allowed-source` | The level for an unused allowed source. |
+| `unused-allowed-org` | The level for an unused Git organization. |
+| `workspace-default-features` | The level for the enabled default feature of a member. |
+| `external-default-features` | The level for the enabled default feature of a dependency outside the workspace. |
+| `graph-features` | Features to include in an additional workspace plan for each target. |
+| `private-sources` | Private registry or Git URL prefixes that can supply dependencies. |
+| `private-license-sources` | Exact private sources exempt from license checks when private-licenses applies. |
+| `required-git-spec` | The minimum Git reference. Use any, branch, tag or rev in increasing order. |
 | `git-organizations` | Allowed Git organizations as a list of `host/owner` strings. |
 | `unmaintained` | Which dependencies to check for unmaintained advisories. Use `all`, `workspace`, `transitive`, or `none`. |
 | `unsound` | Which dependencies to check for unsound advisories. Use `all`, `workspace`, `transitive`, or `none`. |
@@ -356,6 +364,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | Key | What it sets |
 | --- | --- |
 | `package` | The package name. |
+| `version` | The optional package version requirement. |
 | `file` | The license file path inside the package. |
 | `blake3` | The BLAKE3 digest as 64 lowercase hexadecimal digits. Supply exactly one checksum. |
 | `xxh32` | The unsigned 32-bit checksum used by cargo-deny. Supply exactly one checksum. |

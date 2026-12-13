@@ -86,7 +86,11 @@ pub(crate) struct Clarification {
 
 impl Clarification {
     pub(crate) fn applies(&self, name: &str, package: &super::Package) -> bool {
-        self.package == name && self.version.as_ref().is_none_or(|req| package.version.as_ref().is_some_and(|v| req.matches(v)))
+        self.package == name
+            && self
+                .version
+                .as_ref()
+                .is_none_or(|req| package.version.as_ref().is_some_and(|v| req.matches(v)))
     }
 }
 persist!(Clarification {
@@ -234,12 +238,30 @@ pub(super) const KEYS: &[ManifestKey] = &[
     ),
     key("unused-allowed-source", "The level for an unused allowed source."),
     key("unused-allowed-org", "The level for an unused Git organization."),
-    key("workspace-default-features", "The level for the enabled default feature of a member."),
-    key("external-default-features", "The level for the enabled default feature of a dependency outside the workspace."),
-    key("graph-features", "Features to include in an additional workspace plan for each target."),
-    key("private-sources", "Private registry or Git URL prefixes that can supply dependencies."),
-    key("private-license-sources", "Exact private sources exempt from license checks when private-licenses applies."),
-    key("required-git-spec", "The minimum Git reference. Use any, branch, tag or rev in increasing order."),
+    key(
+        "workspace-default-features",
+        "The level for the enabled default feature of a member.",
+    ),
+    key(
+        "external-default-features",
+        "The level for the enabled default feature of a dependency outside the workspace.",
+    ),
+    key(
+        "graph-features",
+        "Features to include in an additional workspace plan for each target.",
+    ),
+    key(
+        "private-sources",
+        "Private registry or Git URL prefixes that can supply dependencies.",
+    ),
+    key(
+        "private-license-sources",
+        "Exact private sources exempt from license checks when private-licenses applies.",
+    ),
+    key(
+        "required-git-spec",
+        "The minimum Git reference. Use any, branch, tag or rev in increasing order.",
+    ),
     key(
         "git-organizations",
         "Allowed Git organizations as a list of `host/owner` strings.",
@@ -538,7 +560,10 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
     for path in &policy.external_paths {
         if !path.starts_with("../") && path != ".."
             || path.contains(['\\', ':'])
-            || path.split('/').skip_while(|p| *p == "..").any(|p| matches!(p, "" | "." | ".."))
+            || path
+                .split('/')
+                .skip_while(|p| *p == "..")
+                .any(|p| matches!(p, "" | "." | ".."))
         {
             return Err("`external-paths` needs relative paths that start with `..`".into());
         }

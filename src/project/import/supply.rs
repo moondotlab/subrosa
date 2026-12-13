@@ -208,7 +208,14 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             report.push(unconverted(file, &path));
                             continue;
                         };
-                        more(&doc, t, &["ignore", "registries", "ignore-sources"], file, &path, &mut report);
+                        more(
+                            &doc,
+                            t,
+                            &["ignore", "registries", "ignore-sources"],
+                            file,
+                            &path,
+                            &mut report,
+                        );
                         if let Some(entry) = doc.get(t, "ignore-sources") {
                             let key = format!("{path}.ignore-sources");
                             if let Some(list) = strings(&doc, entry) {
@@ -235,8 +242,16 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                     }),
                     (true, "advisories", "yanked" | "unused-ignored-advisory")
                     | (true, "licenses", "unused-license-exception" | "unused-allowed-license")
-                    | (true, "sources", "unknown-registry" | "unknown-git" | "unused-allowed-org" | "unused-allowed-source")
-                    | (true, "bans", "multiple-versions" | "wildcards" | "workspace-default-features" | "external-default-features") => {
+                    | (
+                        true,
+                        "sources",
+                        "unknown-registry" | "unknown-git" | "unused-allowed-org" | "unused-allowed-source",
+                    )
+                    | (
+                        true,
+                        "bans",
+                        "multiple-versions" | "wildcards" | "workspace-default-features" | "external-default-features",
+                    ) => {
                         let native = match key.name.as_ref() {
                             "unused-ignored-advisory" => "unused-advisories",
                             "unused-license-exception" => "unused-licenses",
@@ -296,7 +311,9 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             let parsed = (|| {
                                 let Value::Table(t) = &n.value else { return None };
                                 let (package, version) = spec(&doc, n)?;
-                                let version = version.map(|v| format!(", version = {}", quote(&v))).unwrap_or_default();
+                                let version = version
+                                    .map(|v| format!(", version = {}", quote(&v)))
+                                    .unwrap_or_default();
                                 more(
                                     &doc,
                                     t,
@@ -310,12 +327,24 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                                 let mut rows = Vec::new();
                                 for (index, file_node) in doc.items(files).enumerate() {
                                     let Value::Table(f) = &file_node.value else { return None };
-                                    more(&doc, f, &["path", "hash"], file, &format!("{at}.license-files[{index}]"), &mut report);
+                                    more(
+                                        &doc,
+                                        f,
+                                        &["path", "hash"],
+                                        file,
+                                        &format!("{at}.license-files[{index}]"),
+                                        &mut report,
+                                    );
                                     let path = doc.string(f, "path").ok()??;
-                                    let Value::Integer(hash) = doc.get(f, "hash")?.value else { return None };
+                                    let Value::Integer(hash) = doc.get(f, "hash")?.value else {
+                                        return None;
+                                    };
                                     rows.push(format!(
                                         "{{ package = {}{version}, file = {}, xxh32 = {}, expression = {} }}",
-                                        quote(package), quote(path), u32::try_from(hash).ok()?, quote(expr)
+                                        quote(package),
+                                        quote(path),
+                                        u32::try_from(hash).ok()?,
+                                        quote(expr)
                                     ));
                                 }
                                 (!rows.is_empty()).then_some(rows)
