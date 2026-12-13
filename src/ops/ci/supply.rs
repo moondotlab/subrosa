@@ -451,6 +451,8 @@ async fn assess(
         )
     };
     let mut packages = BTreeSet::new();
+    let check_yanks = policy.yank_level() != "allow";
+    let need_versions = check_yanks || policy.check_patches();
     let mut selected = BTreeSet::new();
     let mut licenses = BTreeMap::new();
     let used = Usage::default();
@@ -604,7 +606,7 @@ async fn assess(
             now,
             (&mut packages, &mut findings, &used),
         );
-        for (i, unit) in planned.units.units.iter().enumerate().filter(|_| !policy.full_lock) {
+        for (i, unit) in planned.units.units.iter().enumerate().filter(|_| need_versions && !policy.full_lock) {
             if let Place::Store { registry, .. } = unit.place
                 && let Some(version) = &planned.actions.abi[planned.actions.package[i] as usize].version
             {
@@ -653,7 +655,7 @@ async fn assess(
             let (source, allowed_source) = match &entry.source {
                 project::Source::Registry(registry) => {
                     let origin = project::registry(&project.settings.registries, registry);
-                    if !entry.excluded || policy.audit_full_lock {
+                    if need_versions && (!entry.excluded || policy.audit_full_lock) {
                         selected.insert((registry.to_string(), entry.name.clone(), entry.version.clone()));
                     }
                     (origin, !entry.excluded && used.allowed(policy, origin, false))
@@ -767,11 +769,12 @@ async fn assess(
         }
         duplicates(versions, policy, "full lock", &mut findings);
     }
-    let check_yanks = policy.yank_level() != "allow";
     let waived = used.waived.take();
-    if !selected.is_empty() && (check_yanks || !waived.is_empty()) {
-        let selected: Vec<_> = selected.into_iter().collect();
-        for batch in selected.chunks(crate::resolve::YankStatus::BATCH) {
+    if check_yanks || !waived.is_empty() {
+        const BATCH: usize = crate::resolve::YankStatus::BATCH;
+        let mut versions = selected.into_iter();
+        for _ in 0..versions.len().div_ceil(BATCH) {
+            let batch: Vec<_> = versions.by_ref().take(BATCH).collect();
             let ignored = |(registry, name, version): &(String, String, crate::format::semver::Version)| {
                 if waived.is_empty() {
                     return None;
@@ -788,7 +791,7 @@ async fn assess(
             }
             let key = (
                 root.clone(),
-                batch.to_vec(),
+                batch,
                 (refresh && !session.client.offline(), patches),
             );
             let statuses = session.engine.get::<crate::resolve::YankStatus>(runtime, &key).await?;
