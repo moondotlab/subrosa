@@ -76,9 +76,7 @@ impl<'a> Review<'a> {
             .ok_or(invalid)?;
         let package = fields
             .next()
-            .filter(|s| {
-                (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-            })
+            .filter(|s| crate::project::is_crate_name(s,false))
             .ok_or(invalid)?;
         let version = decoded(fields.next().ok_or(invalid)?, 256)
             .and_then(|s| Version::parse(&s).ok())
