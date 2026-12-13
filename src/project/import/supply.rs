@@ -717,6 +717,19 @@ fn review(file: &str, path: &str) -> Line {
 }
 
 /// cargo-deny includes the last day of an ignore. Native exceptions end at the start of the following day.
+fn expiry_date(text: &str) -> Option<String> {
+    let mut date = toml::Datetime::parse(text)?;
+    if date.time.is_some() {
+        return None;
+    }
+    let next = toml::Date::from_unix_days(date.date?.unix_days() + 1);
+    if next.year > 9999 {
+        return None;
+    }
+    date.date = Some(next);
+    Some(date.to_string())
+}
+
 fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str) -> Option<(String, bool)> {
     let id = |s: &str| s.starts_with("RUSTSEC-") || s.starts_with("CVE-");
     match &item.value {
@@ -735,18 +748,7 @@ fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str) -> Option<(String, b
             let reason = doc.string(t, "reason").ok()?.filter(|s| !s.trim().is_empty());
             let expiry = match doc.string(t, "expiry").ok()? {
                 None => None,
-                Some(text) => {
-                    let mut date = toml::Datetime::parse(text)?;
-                    if date.time.is_some() {
-                        return None;
-                    }
-                    let next = toml::Date::from_unix_days(date.date?.unix_days() + 1);
-                    if next.year > 9999 {
-                        return None;
-                    }
-                    date.date = Some(next);
-                    Some(date.to_string())
-                }
+                Some(text) => Some(expiry_date(text)?),
             };
             Some((
                 exception(file, "*", None, advisory, reason, expiry.as_deref()),
