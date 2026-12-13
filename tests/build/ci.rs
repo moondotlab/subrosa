@@ -2331,19 +2331,14 @@ fn supply_chain_rechecks_the_archive_and_the_expiry() {
     assert_eq!(reasons[0].0, "SR6019");
 }
 
-/// Full-lock CI reports a banned, yanked registry version that no build selects. A plan-only check stays clean.
-/// A local edit or a refresh replaces the yank decision. A warm audit sends no request even without an ETag.
-/// Moving the only affected record into the separate cargo-fuzz workspace must keep the refusal.
-#[test]
-fn full_lock_checks_an_unlinked_registry_version() {
-    let scratch = Scratch::new("supply-full-lock");
+fn locked_archive(name: &str, index: &str) -> Scratch {
+    let scratch = Scratch::new(name);
     scratch.write(
         "util/subrosa.toml",
         "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n",
     );
-    let index = super::sources::CFG_IF.replace("\"yanked\":false", "\"yanked\":true");
     scratch.write("registry/config.json", r#"{"dl":"{crate}-{version}.crate"}"#);
-    scratch.write("registry/cf/g-/cfg-if", &index);
+    scratch.write("registry/cf/g-/cfg-if", index);
     fs::write(
         scratch.0.join("registry/cfg-if-1.0.4.crate"),
         super::sources::CFG_IF_ARCHIVE,
@@ -2362,6 +2357,16 @@ fn full_lock_checks_an_unlinked_registry_version() {
         include_bytes!("../fixtures/advisory/fixed.tar.gz"),
     )
     .unwrap();
+    scratch
+}
+
+/// Full-lock CI reports a banned, yanked registry version that no build selects. A plan-only check stays clean.
+/// A local edit or a refresh replaces the yank decision. A warm audit sends no request even without an ETag.
+/// Moving the only affected record into the separate cargo-fuzz workspace must keep the refusal.
+#[test]
+fn full_lock_checks_an_unlinked_registry_version() {
+    let index = super::sources::CFG_IF.replace("\"yanked\":false", "\"yanked\":true");
+    let scratch = locked_archive("supply-full-lock", &index);
     scratch.write(
         "harness/subrosa.toml",
         "[package]\nname='fuzz-harness'\nversion='0.1.0'\nlicense='MIT'\n[package.metadata]\ncargo-fuzz=true\n",
