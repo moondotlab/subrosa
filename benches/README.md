@@ -92,6 +92,8 @@ The group accepts the installed stable toolchain when its compiler matches the p
 
 The lab warms a Cargo checkout and a Subrosa checkout with the same change to the `hd fix` diagnostic.
 Each step keeps the previous changes and edits one more file. The tools alternate which goes first.
+To start at step 3, run `cargo xtask lab deep hd-lang --from hd_diag`.
+The lab applies the earlier edits before warmup and times only steps 3 and 4.
 
 | Step | Edited crate | Expected result |
 | ---: | --- | --- |

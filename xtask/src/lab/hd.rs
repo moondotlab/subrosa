@@ -57,7 +57,14 @@ fn installed(pin: &str) -> Result<(PathBuf, &str), String> {
     }
 }
 
-pub(super) fn run(sr: &Path, summary: &mut Summary, deep: bool) -> Result<(), String> {
+pub(super) fn run(sr: &Path, summary: &mut Summary, deep: bool, from: Option<&str>) -> Result<(), String> {
+    let first = match from {
+        None => 0,
+        Some(name) => CASES
+            .iter()
+            .position(|case| case.edit.file.split('/').next() == Some(name))
+            .ok_or_else(|| format!("unknown hd-lang edit crate {name}"))?,
+    };
     let project = bench::checkout("hd-lang")?;
     let pin = bench::project_toolchain(&project)?;
     let (cargo, channel) = if deep {
@@ -93,6 +100,9 @@ pub(super) fn run(sr: &Path, summary: &mut Summary, deep: bool) -> Result<(), St
         if deep {
             for tree in trees {
                 LEAF.apply(tree)?;
+                for case in CASES.iter().take(first) {
+                    case.edit.apply(tree)?;
+                }
             }
         }
         let mut base = cargo("build");
@@ -144,7 +154,7 @@ pub(super) fn run(sr: &Path, summary: &mut Summary, deep: bool) -> Result<(), St
                 &args,
                 true,
             );
-            return edits(summary, &work, [&base, &trial, &reference], retained);
+            return edits(summary, &work, [&base, &trial, &reference], retained, first);
         }
         base.arg("--offline");
         candidate.arg("--offline");
@@ -265,7 +275,10 @@ const NORMALIZED: &str = "# invoice_report";
 const CASES: [Case; 4] = [
     Case {
         edit: Edit {
-            changes: &[(KEYWORD, r#"Class::Keyword => { let bench_syntax = self; "keyword-v" },"#)],
+            changes: &[(
+                KEYWORD,
+                r#"Class::Keyword => { let bench_syntax = self; "keyword-v" },"#,
+            )],
             ..SYNTAX
         },
         heading: "# invoice-report",
@@ -274,7 +287,10 @@ const CASES: [Case; 4] = [
     Case {
         edit: Edit {
             file: "hd_project/src/manifest.rs",
-            changes: &[("n.clone_into(&mut m.name);", r#"let bench_project = n; m.name = n.replace('-', "_");"#)],
+            changes: &[(
+                "n.clone_into(&mut m.name);",
+                r#"let bench_project = n; m.name = n.replace('-', "_");"#,
+            )],
         },
         heading: NORMALIZED,
         diagnostic: ORIGINAL,
@@ -282,7 +298,16 @@ const CASES: [Case; 4] = [
     Case {
         edit: Edit {
             file: "hd_diag/src/codes.rs",
-            changes: &[(r#"Self::UnknownName => "unknown-name","#, r#"Self::UnknownName => { let bench_diag = self; "undefined-name" },"#)],
+            changes: &[
+                (
+                    r#"Self::UnknownName => "unknown-name","#,
+                    r#"Self::UnknownName => { let bench_diag = self; "undefined-name" },"#,
+                ),
+                (
+                    r#""unknown-name" => Self::UnknownName,"#,
+                    r#""undefined-name" => Self::UnknownName,"#,
+                ),
+            ],
         },
         heading: NORMALIZED,
         diagnostic: "error: src/main.hd:2:5: undefined-name: `missing` is not defined",
@@ -290,7 +315,10 @@ const CASES: [Case; 4] = [
     Case {
         edit: Edit {
             file: "hd_base/src/lines.rs",
-            changes: &[("(multi(offset) - multi(start)) + 1;", "(multi(offset) - multi(start)); let bench_base = column;")],
+            changes: &[(
+                "(multi(offset) - multi(start)) + 1;",
+                "(multi(offset) - multi(start)); let bench_base = column;",
+            )],
         },
         heading: NORMALIZED,
         diagnostic: "error: src/main.hd:2:4: undefined-name: `missing` is not defined",
@@ -425,12 +453,13 @@ fn edits(
     work: &Path,
     [base, trial, reference]: [&Workflow<'_>; 3],
     retained: [&[PathBuf]; 2],
+    first: usize,
 ) -> Result<(), String> {
     let mut previous = build_id(base.bin)?;
     if build_id(trial.bin)? != previous {
         return Err("hd-lang seed identifiers differ".to_owned());
     }
-    for (index, case) in CASES.iter().enumerate() {
+    for (index, case) in CASES.iter().enumerate().skip(first) {
         let label = format!("hd-lang deep {}, two jobs", case.edit.file);
         eprintln!("── {label}");
         let dir = work.join(index.to_string());

@@ -445,6 +445,10 @@ fn measure(
     {
         println!("cpus {}", cpus.trim());
     }
+    let (names, from) = match (verb, names) {
+        ("deep", [project, "--from", first]) => (std::slice::from_ref(project), Some(*first)),
+        _ => (names, None),
+    };
     if let [name] = names
         && let Some(pin) = bench::CORPUS.iter().find(|p| p.name == *name)
     {
@@ -476,12 +480,12 @@ fn measure(
             let sr = sr(summary)?;
             projects.try_for_each(|name| workflow(name, runs, (&sr, base), (verb, profile), summary))
         }
-        "deep" if names != ["hd-lang"] => Err("usage: cargo xtask lab deep hd-lang".to_owned()),
+        "deep" if names != ["hd-lang"] => Err("usage: cargo xtask lab deep hd-lang [--from CRATE]".to_owned()),
         "edit" | "deep" if names == ["hd-lang"] => {
             if runs != 1 || !matches!(base, Base::Cargo) {
                 return Err("hd-lang requires one pair against Cargo".to_owned());
             }
-            hd::run(&sr(summary)?, summary, verb == "deep")
+            hd::run(&sr(summary)?, summary, verb == "deep", from)
         }
         "edit" => {
             let sr = sr(summary)?;
