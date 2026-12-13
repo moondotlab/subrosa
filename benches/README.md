@@ -84,6 +84,31 @@ Both Windows builds enable `tokio/fs` because this revision uses that feature wi
 Each tool builds once before timing. A leaf edit changes the error from `hd fix`. A deeper edit changes syntax highlighting.
 The lab checks 18 changed keyword markers and compares the generated tree byte for byte with a clean Cargo result.
 
+### Deep edits in hd-lang
+
+Run `cargo xtask lab deep hd-lang` to time four edits separately. The release suite keeps its shorter build comparison.
+Use the project's Rust 1.100.1 with Clippy and the Node version that hd-lang requires.
+The group accepts the installed stable toolchain when its compiler matches the pin.
+
+The lab warms a Cargo checkout and a Subrosa checkout with the same change to the `hd fix` diagnostic.
+Each step keeps the previous changes and edits one more file. The tools alternate which goes first.
+
+| Step | Edited crate | Expected result |
+| ---: | --- | --- |
+| 1 | `hd_syntax` | The HTML contains 18 changed keyword markers. |
+| 2 | `hd_project` | The package heading changes from `invoice-report` to `invoice_report`. |
+| 3 | `hd_diag` | An unresolved name gives `undefined-name`. |
+| 4 | `hd_base` | The same error moves from column 5 to column 4. |
+
+Each clock starts after the write. It includes Clippy, the build, `hd fix`, `hd doc` and one `hd_command` library test.
+The two-job run selects `limit_tests::a_leading_format_flag_moves_after_the_command`.
+Each edit adds an unused variable so the lab can check for a current warning in that file.
+Outside the clock, each step checks its program identifier and generated files against a clean Cargo build.
+The lab also checks the diagnostic on a small invalid package.
+
+Read each pair and its retained bytes in `benchmarks/raw/<host>/lab.jsonl`.
+Set `SUBROSA_BENCH_SR` to choose a release binary and `SUBROSA_BENCH_BASELINES` to choose a separate output directory.
+
 ### Separate compatibility checks
 
 The oracle corpus (`cargo xtask oracle --corpus`) is the 24 projects of task 4.13 and sqlx 0.9.0, each at a release

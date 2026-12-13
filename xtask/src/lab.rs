@@ -53,6 +53,7 @@
 //! - `edit`: the edit loop of a corpus project with [`EDITS`] (ripgrep by default), in the defaults mode. After a cold
 //!   build of each tool, each kind of edit starts with one edit of each tool that is not measured. Then come the
 //!   measured turns. Each edit changes the code that the edit before it built.
+//! - `deep hd-lang`: four successive changes to compiler libraries. Compare each full edit loop with Cargo.
 //! - `worktree`: the worktree workload ([`worktree`]), against Cargo, Cargo with sccache, Mr. Boxington,
 //!   huacnlee/cargo, and Mitts, with the bytes of the state of each tool.
 //! - `since`: affected build packages after one edit, checked against a stock Cargo rebuild ([`since`]).
@@ -127,6 +128,7 @@ const VERBS: &[&str] = &[
     "build",
     "check",
     "edit",
+    "deep",
     "test",
     "bench",
     "doc",
@@ -162,7 +164,7 @@ const AGAINST: &[&str] = &[
     "replay",
 ];
 
-const USAGE: &str = "usage: cargo xtask lab fetch|lock|build|check|edit|test|bench|doc|coverage|worktree|since|agents|tls|\
+const USAGE: &str = "usage: cargo xtask lab fetch|lock|build|check|edit|deep|test|bench|doc|coverage|worktree|since|agents|tls|\
                      unpack|staging|disk|worktree-edit|replay|observer|fresh-tests|hero|stale|study [--runs N] [--against TOOL] [--own-defaults] [--llvm] [--clients N] [--profile NAME] [--trace] [NAME...]";
 
 /// The bound of `--clients`, above the 180 clients of the largest run.
@@ -474,11 +476,12 @@ fn measure(
             let sr = sr(summary)?;
             projects.try_for_each(|name| workflow(name, runs, (&sr, base), (verb, profile), summary))
         }
-        "edit" if names == ["hd-lang"] => {
+        "deep" if names != ["hd-lang"] => Err("usage: cargo xtask lab deep hd-lang".to_owned()),
+        "edit" | "deep" if names == ["hd-lang"] => {
             if runs != 1 || !matches!(base, Base::Cargo) {
                 return Err("hd-lang requires one pair against Cargo".to_owned());
             }
-            hd::run(&sr(summary)?, summary)
+            hd::run(&sr(summary)?, summary, verb == "deep")
         }
         "edit" => {
             let sr = sr(summary)?;
