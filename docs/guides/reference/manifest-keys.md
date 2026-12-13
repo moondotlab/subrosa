@@ -275,7 +275,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 
 | Key | What it sets |
 | --- | --- |
-| `cargo-policy` | Keep the original Cargo policy files for export. Export checks the rules and refuses independent edits. |
+| `cargo-policy` | Keep Cargo policy files for executable scans, cargo-audit and export. Export checks the rules and refuses independent edits. |
 | `snapshot` | Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data. |
 | `cargo-vet` | Apply the local Cargo Vet policy, audit history and locked imports to the full lock. |
 | `require-reviews` | Require these signed review criteria for each registry archive in the full lock. |

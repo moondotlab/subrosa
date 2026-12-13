@@ -3725,3 +3725,59 @@ fn an_ignored_advisory_needs_an_installable_patch() {
     scratch.write("registry/cf/g-/cfg-if", &format!("{version}{yanked}"));
     assert!(!check("^1.0.4", 0).contains("violates `patched`"));
 }
+
+/// Cargo Audit can deny a target-specific warning. A warm check must follow filters and yank settings independently.
+#[test]
+fn cargo_audit_levels_and_filters_apply_to_the_same_lock() {
+    let index = super::sources::CFG_IF.replace("\"yanked\":false", "\"yanked\":true");
+    let scratch = locked_archive("cargo-audit-settings", &index);
+    fs::write(
+        scratch.0.join("snapshot.gz"),
+        include_bytes!("../fixtures/advisory/target.tar.gz"),
+    )
+    .unwrap();
+    let check = |settings, status| {
+        scratch.root(
+            &["util"],
+            &format!(
+                r#"
+[policy.supply-chain]
+scope = "full-lock"
+audit-full-lock = true
+registry-advisories-only = true
+snapshot = {{source="snapshot.gz",sha256="dbdbc84bd8cfaf89052347f90bc0559ffb9eef531c6c105e9104c0b688be9159"}}
+cargo-policy = {{".cargo/audit.toml"="{settings}"}}
+"#
+            ),
+        );
+        let out = scratch.sr(&[
+            "audit",
+            "--format",
+            "json",
+            "--set",
+            &format!("index={}", scratch.0.join("registry").display()),
+        ]);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(status), "{text}");
+        records(&text, "diagnostic")
+            .into_iter()
+            .map(Json::parse)
+            .map(|r| format!("{} {}", r.get("severity").text(), r.get("message").text()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        check(r"[target]\nos='windows'", 0),
+        ["warning package `cfg-if 1.0.4` violates `yanked`"]
+    );
+    assert_eq!(
+        check(r"[yanked]\nenabled=false\n[target]\narch='x86_64'", 0),
+        ["warning package `cfg-if 1.0.4` violates `RUSTSEC-2026-9997`"]
+    );
+    assert_eq!(
+        check(
+            r"[yanked]\nenabled=false\n[output]\nquiet=false\ndeny=['unmaintained']",
+            1
+        ),
+        ["error package `cfg-if 1.0.4` violates `RUSTSEC-2026-9997`"]
+    );
+}

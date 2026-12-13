@@ -229,7 +229,7 @@ pub(crate) async fn audit(
                     } else {
                         "linux"
                     };
-                    check.advisories(&snapshot, (Some(os), arch), origin, paths);
+                    check.advisories(&snapshot, (Some(os), arch), origin, paths, false);
                 }
             }
             if let Err(issues) = calls {

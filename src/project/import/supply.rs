@@ -19,6 +19,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
         text.push_str("audit-full-lock = true\n");
     }
     let mut report = Vec::new();
+    let mut audit = crate::project::supply::Audit::default();
     let mut exceptions = Vec::new();
     let mut skipped = Vec::new();
     let mut advisory_sources = std::collections::BTreeSet::new();
@@ -120,6 +121,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             }
                         })
                     }
+                    (false, _, _) if audit_setting(&mut audit, &doc, &path, value) => Some(()),
                     (false, "database", "url") => field("url")
                         .map(|url| report.push(source_review(&mut advisory_sources, file, path.clone(), url))),
                     (true, "graph", "exclude") => strings(&doc, value)
@@ -673,6 +675,45 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
     (text, report)
 }
 
+/// Use the same typed settings on import and on every read of the preserved Cargo policy.
+pub(in crate::project) fn audit_setting(
+    audit: &mut crate::project::supply::Audit,
+    doc: &Document<'_>,
+    path: &str,
+    value: &Node<'_>,
+) -> bool {
+    let dest = match (path, &value.value) {
+        ("yanked.enabled", Value::Boolean(enabled)) => {
+            audit.skip_yanks = !enabled;
+            return true;
+        }
+        ("output.format", Value::String(s)) => return matches!(s.as_ref(), "terminal" | "json" | "sarif"),
+        ("output.quiet", Value::Boolean(_)) => return true,
+        ("output.deny", _) => &mut audit.denied,
+        ("target.os", _) => &mut audit.os,
+        ("target.arch", _) => &mut audit.arch,
+        _ => return false,
+    };
+    let values = match &value.value {
+        Value::String(s) if path != "output.deny" => vec![s.as_ref()],
+        _ => match strings(doc, value) {
+            Some(values) => values,
+            None => return false,
+        },
+    };
+    for name in values {
+        if path == "output.deny" {
+            if !matches!(name, "warnings" | "unmaintained" | "unsound" | "yanked") {
+                return false;
+            }
+        } else if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return false;
+        }
+        dest.push(name.to_owned());
+    }
+    true
+}
+
 /// Read the same build rules on import and when loading the preserved Cargo policy.
 pub(in crate::project) fn scan(doc: &Document<'_>) -> Result<Option<Box<crate::project::supply::Scan>>, String> {
     use crate::project::supply::{Bypass, Scan};
@@ -791,7 +832,7 @@ pub(in crate::project) fn scan(doc: &Document<'_>) -> Result<Option<Box<crate::p
     Ok((level("executables", "deny")? != "allow").then(|| Box::new(scan)))
 }
 
-/// Only the export needs the original text. Keep it out of the cached build settings and lock identity.
+/// Keep the original text out of the cached build settings and lock identity.
 pub(in crate::project) fn originals<'d, 'a>(
     doc: &'d Document<'a>,
     table: &Table<'a>,

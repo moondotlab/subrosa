@@ -112,6 +112,11 @@ impl Advisory {
         format!("{fix}. See {url}")
     }
 
+    pub(crate) fn targets(&self, os: &[String], arch: &[String]) -> bool {
+        let overlaps = |a: &[String], b: &[String]| a.is_empty() || b.is_empty() || a.iter().any(|v| b.contains(v));
+        overlaps(&self.os, os) && overlaps(&self.arch, arch)
+    }
+
     pub(crate) fn affects(&self, version: &Version, os: Option<&str>, arch: Option<&str>) -> bool {
         let target = |set: &[String], value: Option<&str>| {
             set.is_empty() || value.is_none_or(|v| set.iter().any(|item| item == v))

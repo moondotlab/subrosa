@@ -48,6 +48,7 @@ type Findings = BTreeMap<(String, String, String, String), Finding>;
 
 #[derive(Default)]
 struct Finding {
+    fatal: bool,
     direct: Option<bool>,
     contexts: BTreeSet<String>,
     sources: BTreeMap<String, String>,
@@ -61,10 +62,12 @@ fn affected(
     version: String,
     context: String,
     direct: Option<bool>,
+    fatal: bool,
 ) {
     let finding = findings
         .entry((issue.package.clone(), version, issue.id.clone(), String::new()))
         .or_default();
+    finding.fatal |= fatal;
     finding.direct = finding.direct.max(direct);
     finding.contexts.insert(context);
     finding.sources.entry(origin.to_owned()).or_insert_with(|| issue.fix());
@@ -329,7 +332,7 @@ pub(crate) async fn audit_packages(
                 findings: &mut findings,
                 used: &Usage::default(),
             }
-            .advisories(&snapshot, (None, None), index, None);
+            .advisories(&snapshot, (None, None), index, None, false);
         }
         report(None, &snapshot, count, findings, started.elapsed())
     });
@@ -473,6 +476,7 @@ async fn assess(
                 compiler.release.to_string(),
                 label.to_owned(),
                 None,
+                true,
             );
         }
     };
@@ -692,7 +696,7 @@ async fn assess(
             }
             if entry.excluded {
                 if policy.audit_full_lock && check.registry {
-                    check.advisories(&snapshot, (None, None), source, None);
+                    check.advisories(&snapshot, (None, None), source, None, true);
                     packages.insert((name.to_owned(), entry.version.to_string(), source.to_owned()));
                 }
                 continue;
@@ -763,7 +767,7 @@ async fn assess(
         }
         duplicates(versions, policy, "full lock", &mut findings);
     }
-    let check_yanks = policy.yanked.as_deref() != Some("allow");
+    let check_yanks = policy.yank_level() != "allow";
     let waived = used.waived.take();
     if !selected.is_empty() && (check_yanks || !waived.is_empty()) {
         let selected: Vec<_> = selected.into_iter().collect();
@@ -930,6 +934,7 @@ fn report(
     for (
         (name, version, rule, fix),
         Finding {
+            fatal,
             contexts,
             sources,
             direct,
@@ -960,7 +965,7 @@ fn report(
             | "unmatched-skip-root" => "warn",
             "unknown-registry" => policy.unknown_registries.as_deref().unwrap_or("deny"),
             "unknown-git" => policy.unknown_git.as_deref().unwrap_or("deny"),
-            "yanked" => policy.yanked.as_deref().unwrap_or("deny"),
+            "yanked" => policy.yank_level(),
             "patched" => policy.patched.as_deref().unwrap_or("allow"),
             "workspace-duplicates" => policy.workspace_duplicates.as_deref().unwrap_or("allow"),
             "workspace-unused" => policy.workspace_unused.as_deref().unwrap_or("allow"),
@@ -969,6 +974,7 @@ fn report(
             "std-replacements" => policy.std_replacements.as_deref().unwrap_or("allow"),
             "unused-advisories" => policy.unused_advisories.as_deref().unwrap_or("allow"),
             "unused-licenses" => policy.unused_licenses.as_deref().unwrap_or("allow"),
+            _ if !fatal && !sources.is_empty() => "warn",
             _ if detached
                 && snapshot
                     .database
@@ -1266,6 +1272,7 @@ impl Check<'_> {
         (os, arch): (Option<&str>, Option<&str>),
         source: &str,
         calls: Option<&BTreeMap<&str, bool>>,
+        excluded: bool,
     ) {
         let (name, version, policy) = (self.name, self.version, self.policy);
         for (origin, advisory, paths) in advisories.matching(name).filter(|(_, a, _)| !a.toolchain) {
@@ -1279,10 +1286,16 @@ impl Check<'_> {
                 Some("unsound") => policy.unsound.as_deref(),
                 _ => None,
             };
-            if matches!(scope, Some("none"))
-                || (scope == Some("workspace") && !self.direct)
-                || (scope == Some("transitive") && !self.transitive)
-            {
+            let audit = policy
+                .audit
+                .as_deref()
+                .filter(|_| self.registry && os.is_none() && arch.is_none());
+            let native = audit.is_none_or(|a| !a.only && !excluded)
+                && scope != Some("none")
+                && (scope != Some("workspace") || self.direct)
+                && (scope != Some("transitive") || self.transitive);
+            let audited = audit.filter(|a| advisory.targets(&a.os, &a.arch));
+            if !native && audited.is_none() {
                 continue;
             }
             if version.is_none_or(|v| advisory.affects(v, os, arch)) {
@@ -1323,6 +1336,11 @@ impl Check<'_> {
                     version.map(ToString::to_string).unwrap_or_default(),
                     (self.context)(),
                     direct,
+                    native
+                        || advisory
+                            .informational
+                            .as_deref()
+                            .is_none_or(|kind| audited.is_some_and(|a| a.denies(kind))),
                 );
             }
         }
@@ -1424,7 +1442,7 @@ impl Check<'_> {
         manifest: &project::Package,
     ) {
         let (name, version, policy) = (self.name, self.version, self.policy);
-        self.advisories(advisories, (os, arch), source, None);
+        self.advisories(advisories, (os, arch), source, None, false);
         if policy.scan.is_none() {
             self.script(manifest);
         }

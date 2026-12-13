@@ -22,6 +22,7 @@ pub struct Supply {
     pub(crate) exclude_dev: bool,
     pub(crate) exclude_unpublished: bool,
     pub(crate) audit_full_lock: bool,
+    pub(crate) audit: Option<Box<Audit>>,
     pub(crate) graph_exclude: Vec<Exclusion>,
     pub(crate) target_features: Vec<(String, Vec<String>)>,
     pub(crate) license_exclude_dev: bool,
@@ -77,6 +78,29 @@ pub struct Supply {
     pub(crate) denied: Vec<Ban>,
     pub(crate) features: Vec<Features>,
     pub(crate) exceptions: Vec<Exception>,
+}
+
+/// Cargo Audit checks registry packages independently of cargo-deny's graph.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Audit {
+    pub(crate) only: bool,
+    pub(crate) os: Vec<String>,
+    pub(crate) arch: Vec<String>,
+    pub(crate) denied: Vec<String>,
+    pub(crate) skip_yanks: bool,
+}
+persist!(Audit {
+    only,
+    os,
+    arch,
+    denied,
+    skip_yanks
+});
+
+impl Audit {
+    pub(crate) fn denies(&self, kind: &str) -> bool {
+        self.denied.iter().any(|k| k == "warnings" || k == kind)
+    }
 }
 
 /// The executable policy in the preserved cargo-deny file. Only the full lock supplies its graph.
@@ -204,6 +228,7 @@ persist!(Supply {
     exclude_dev,
     exclude_unpublished,
     audit_full_lock,
+    audit,
     graph_exclude,
     target_features,
     license_exclude_dev,
@@ -290,7 +315,7 @@ pub(crate) const GIT_SPECS: [&str; 4] = ["any", "branch", "tag", "rev"];
 pub(super) const KEYS: &[ManifestKey] = &[
     key(
         "cargo-policy",
-        "Keep Cargo policy files for executable scans and export. Export checks the rules and refuses independent edits.",
+        "Keep Cargo policy files for executable scans, cargo-audit and export. Export checks the rules and refuses independent edits.",
     ),
     key(
         "snapshot",
@@ -593,6 +618,20 @@ pub(super) const SKIP: &[ManifestKey] = &[
 ];
 
 impl Supply {
+    pub(crate) fn yank_level(&self) -> &str {
+        let explicit = self.yanked.as_deref();
+        let Some(audit) = &self.audit else {
+            return explicit.unwrap_or("deny");
+        };
+        if audit.skip_yanks || explicit == Some("deny") {
+            explicit.unwrap_or("allow")
+        } else if audit.denies("yanked") {
+            "deny"
+        } else {
+            "warn"
+        }
+    }
+
     pub(crate) fn check_patches(&self) -> bool {
         self.patched.as_deref().is_some_and(|s| s != "allow")
             && self
@@ -733,7 +772,32 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             .transpose()
     };
     keys(table, KEYS)?;
-    let [deny, _] = super::import::supply::originals(doc, table)?;
+    let [deny, audit] = super::import::supply::originals(doc, table)?;
+    let audit = if let Some((file, text)) = audit {
+        let original = toml::parse(text.as_bytes()).map_err(|_| format!("invalid Cargo policy in `{file}`"))?;
+        let mut settings = Audit {
+            only: deny.is_none(),
+            ..Audit::default()
+        };
+        for (section, node) in original.entries(original.root()) {
+            let Value::Table(fields) = &node.value else {
+                return Err(format!("invalid section in `{file}`"));
+            };
+            for (key, value) in original.entries(fields) {
+                let path = format!("{}.{}", section.name, key.name);
+                if !matches!(
+                    path.as_str(),
+                    "advisories.ignore" | "database.path" | "database.url" | "database.git-fetch-with-cli"
+                ) && !super::import::supply::audit_setting(&mut settings, &original, &path, value)
+                {
+                    return Err(format!("invalid `{path}` in `{file}`"));
+                }
+            }
+        }
+        Some(Box::new(settings))
+    } else {
+        None
+    };
     let scan = if let Some((file, text)) = deny {
         let original = toml::parse(text.as_bytes()).map_err(|_| format!("invalid Cargo policy in `{file}`"))?;
         super::import::supply::scan(&original).map_err(|key| format!("invalid `bans.build.{key}` in `{file}`"))?
@@ -781,6 +845,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
     }
     let mut policy = Supply {
         scan,
+        audit,
         cargo_vet: flag(table, "cargo-vet")?,
         require_reviews: list(table, "require-reviews")?.unwrap_or_default(),
         advisory_sources,
