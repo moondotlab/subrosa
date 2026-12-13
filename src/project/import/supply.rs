@@ -41,7 +41,16 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
         let default_expiry = advisories
             .and_then(|t| doc.string(t, "ignore-expiry").ok().flatten())
             .and_then(expiry_date);
-        if file != AUDIT {
+        if file == AUDIT {
+            if missing_quiet(&doc) {
+                report.push(line(
+                    "SR3003",
+                    file,
+                    "output.quiet".into(),
+                    "Cargo Audit requires `quiet` in `[output]`. Set it to true or false",
+                ));
+            }
+        } else {
             text.push_str("skip-forwarded-duplicates = true\n");
             let supplied = |section, key| {
                 doc.table(doc.root(), section)
@@ -673,6 +682,11 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
         writeln!(text, "cargo-policy = {{ {} }}", files.join(", ")).unwrap_or_default();
     }
     (text, report)
+}
+
+/// Cargo Audit defaults the whole output section, but requires `quiet` in an explicit section.
+pub(in crate::project) fn missing_quiet(doc: &Document<'_>) -> bool {
+    matches!(doc.table(doc.root(), "output"), Ok(Some(t)) if doc.get(t, "quiet").is_none())
 }
 
 /// Use the same typed settings on import and on every read of the preserved Cargo policy.

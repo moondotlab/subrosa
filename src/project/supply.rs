@@ -775,6 +775,9 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
     let [deny, audit] = super::import::supply::originals(doc, table)?;
     let audit = if let Some((file, text)) = audit {
         let original = toml::parse(text.as_bytes()).map_err(|_| format!("invalid Cargo policy in `{file}`"))?;
+        if super::import::supply::missing_quiet(&original) {
+            return Err(format!("missing `output.quiet` in `{file}`"));
+        }
         let mut settings = Audit {
             only: deny.is_none(),
             ..Audit::default()

@@ -6558,7 +6558,7 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
             ),
             (
                 ".cargo/audit.toml",
-                "[database]\nstale=true\nurl='https://example.org/other'\n",
+                "[database]\nstale=true\nurl='https://example.org/other'\n[output]\ndeny=['yanked']\n",
             ),
         ],
     );
@@ -6593,6 +6593,7 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
         [
             ".cargo/audit.toml: database.stale is not imported as written",
             ".cargo/audit.toml: database.url is not imported as written",
+            ".cargo/audit.toml: output.quiet is not imported as written",
             "deny.toml: advisories.db-urls[0] is not imported as written",
             "deny.toml: advisories.db-urls[1] is not imported as written",
             "deny.toml: bans.build.bypass[0].build-script-hash is not imported as written",
