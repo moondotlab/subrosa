@@ -428,9 +428,9 @@ async fn assess(
                 project::Source::Registry(registry) => {
                     let origin = project::registry(&project.settings.registries, registry);
                     selected.insert((registry.to_string(), entry.name.clone(), entry.version.clone()));
-                    (origin, policy.registry(origin))
+                    (origin, used.allowed(policy, origin, false))
                 }
-                project::Source::Git { url, .. } => (url.as_str(), policy.git_source(url)),
+                project::Source::Git { url, .. } => (url.as_str(), used.allowed(policy, url, true)),
                 project::Source::Path(dir) => (dir.as_str(), entry.member || allowed_path(policy, dir)),
             };
             let name = entry.name.as_str();
@@ -657,6 +657,25 @@ struct Usage {
 }
 
 impl Usage {
+    fn allowed(&self, policy: &Supply, source: &str, git: bool) -> bool {
+        if !git {
+            return policy.registries.as_ref().map_or(source == crate::source::CRATES_IO, |allowed| {
+                allowed.iter().any(|id| id == source)
+            });
+        }
+        policy.git.iter().any(|allowed| allowed == source)
+            || crate::sys::net::client::Url::parse(source).is_ok_and(|parsed| {
+                let owner = parsed.path().trim_start_matches('/').split_once('/').map(|(owner, _)| owner);
+                owner.is_some_and(|owner| {
+                    policy.orgs.iter().any(|org| {
+                        org.split_once('/').is_some_and(|(host, group)| {
+                            host.eq_ignore_ascii_case(parsed.host()) && group.eq_ignore_ascii_case(owner)
+                        })
+                    })
+                })
+            })
+    }
+
     fn unused(&self, policy: &Supply, packages: &BTreeSet<Package>, findings: &mut Findings) {
         let mut report = |subject: &str, rule: &str| {
             findings
@@ -1022,11 +1041,11 @@ fn inspect(
         let allowed_source = match u.place {
             Place::Member => true,
             Place::Path => allowed_path(policy, source),
-            Place::Store { .. } => policy.registry(source),
+            Place::Store { .. } => used.allowed(policy, source, false),
             Place::Git { .. } => source
                 .strip_prefix("git+")
                 .and_then(|s| s.split(['?', '#']).next())
-                .is_some_and(|url| policy.git_source(url)),
+                .is_some_and(|url| used.allowed(policy, url, true)),
         };
         check.package(
             advisories,

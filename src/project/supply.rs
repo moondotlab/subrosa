@@ -180,34 +180,6 @@ persist!(Exception {
     expires
 });
 
-impl Supply {
-    pub(crate) fn registry(&self, source: &str) -> bool {
-        self.registries
-            .as_ref()
-            .map_or(source == crate::source::CRATES_IO, |allowed| {
-                allowed.iter().any(|id| id == source)
-            })
-    }
-
-    pub(crate) fn git_source(&self, url: &str) -> bool {
-        self.git.iter().any(|allowed| allowed == url)
-            || crate::sys::net::client::Url::parse(url).is_ok_and(|parsed| {
-                let owner = parsed
-                    .path()
-                    .trim_start_matches('/')
-                    .split_once('/')
-                    .map(|(owner, _)| owner);
-                owner.is_some_and(|owner| {
-                    self.orgs.iter().any(|org| {
-                        org.split_once('/').is_some_and(|(host, group)| {
-                            host.eq_ignore_ascii_case(parsed.host()) && group.eq_ignore_ascii_case(owner)
-                        })
-                    })
-                })
-            })
-    }
-}
-
 /// The parser and the manifest reference use the same key tables.
 pub(super) const KEYS: &[ManifestKey] = &[
     key(
