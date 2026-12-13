@@ -140,6 +140,30 @@ pub(crate) struct Scope<'a> {
     settings: BTreeMap<&'a str, (usize, &'a Setting)>,
 }
 
+impl<'a> Scope<'a> {
+    /// A forbidden rule keeps its level. Otherwise the last applicable flag wins.
+    /// Only Clippy warnings take the separate rustc warnings level.
+    pub(super) fn project(&self, entry: Entry<'_>) -> Option<&'a Setting> {
+        let selected = self.selected(entry);
+        if entry.provider == Provider::Clippy
+            && selected.map_or_else(|| level_name(entry.default), |s| s.1.as_str()) == "warn"
+            && let Some((_, warnings)) = self.settings.get("warnings")
+            && warnings.1 != "warn"
+        {
+            return Some(*warnings);
+        }
+        selected
+    }
+
+    fn selected(&self, entry: Entry<'_>) -> Option<&'a Setting> {
+        entry
+            .selectors()
+            .filter_map(|name| self.settings.get(name))
+            .max_by_key(|(order, setting)| (setting.1 == "forbid", *order))
+            .map(|(_, setting)| *setting)
+    }
+}
+
 pub(crate) struct Row<'a> {
     pub(crate) entry: Entry<'a>,
     pub(crate) provider: &'static str,
@@ -181,23 +205,10 @@ impl<'a> Catalog<'a> {
         Ok(Self { entries, scopes })
     }
 
-    /// A forbidden rule keeps its level. Otherwise the last applicable flag wins.
-    /// Only Clippy warnings take the separate rustc warnings level.
     pub(crate) fn rows(&self, scope: &Scope<'a>) -> impl Iterator<Item = Row<'a>> {
         self.entries.iter().map(move |&entry| {
             let default = level_name(entry.default);
-            let mut selected = entry
-                .selectors()
-                .filter_map(|name| scope.settings.get(name))
-                .max_by_key(|(order, setting)| (setting.1 == "forbid", *order))
-                .map(|(_, setting)| *setting);
-            if entry.provider == Provider::Clippy
-                && selected.map_or(default, |s| s.1.as_str()) == "warn"
-                && let Some((_, warnings)) = scope.settings.get("warnings")
-                && warnings.1 != "warn"
-            {
-                selected = Some(*warnings);
-            }
+            let selected = scope.project(entry);
             Row {
                 entry,
                 provider: match entry.provider {

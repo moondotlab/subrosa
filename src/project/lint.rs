@@ -167,15 +167,19 @@ async fn levels(cx: &mut Cx<'_>, root: &Root, dir: &Path, apart: bool) -> Result
     Ok(levels)
 }
 
+fn level(text: &str) -> Result<Level, Failure> {
+    match text {
+        "allow" => Ok(Level::Allow),
+        "warn" => Ok(Level::Warn),
+        "deny" => Ok(Level::Deny),
+        "forbid" => Ok(Level::Forbid),
+        other => Err(vec![Diagnostic::error("SR8101", format!("invalid level `{other}`"))]),
+    }
+}
+
 fn apply_native(levels: &mut BTreeMap<String, Level>, lints: &[Lint]) -> Result<(), Failure> {
     for lint in lints.iter().filter(|lint| lint.native()) {
-        let level = match lint.level {
-            "allow" => Level::Allow,
-            "warn" => Level::Warn,
-            "deny" => Level::Deny,
-            "forbid" => Level::Forbid,
-            other => return Err(vec![Diagnostic::error("SR8101", format!("invalid level `{other}`"))]),
-        };
+        let level = level(lint.level)?;
         if levels.insert(lint.name.clone(), level) == Some(Level::Forbid) && level != Level::Forbid {
             return Err(vec![Diagnostic::error(
                 "SR8101",

@@ -13,7 +13,7 @@ use super::{Crate, CrateKind, Edition, Manifest, Role, Root, Source, read::is_cr
 use crate::{
     diagnostic::Diagnostic,
     engine::{
-        Cx, Failure, Query,
+        Cx, Failure, Query, Reads,
         inputs::{DirEntries, EnvOs, FileDigest, Home, PathKind, RealPath},
         resource,
     },
@@ -910,7 +910,7 @@ pub(crate) const CLIPPY: ToolConfig = ToolConfig {
 
 impl ToolConfig {
     /// The first file in the directory `real` that configures the tool, as the tool reads them.
-    pub(crate) async fn at_root(&self, cx: &mut Cx<'_>, real: &Path) -> Result<Option<PathBuf>, Failure> {
+    pub(crate) async fn at_root(&self, cx: &mut impl Reads, real: &Path) -> Result<Option<PathBuf>, Failure> {
         for name in self.names {
             let path = real.join(name);
             if cx.get::<PathKind>(&path).await?.is_some() {
@@ -939,10 +939,8 @@ impl ToolConfig {
     /// rustfmt from the directory of a crate root.
     pub(crate) async fn nearest(&self, cx: &mut Cx<'_>, real: &Path, dir: &Path) -> Result<Option<String>, Failure> {
         for at in dir.ancestors().filter(|at| !at.as_os_str().is_empty()) {
-            for name in self.names {
-                if cx.get::<PathKind>(&real.join(at).join(name)).await?.is_some() {
-                    return Ok(Some(slashed(at)));
-                }
+            if self.at_root(cx, &real.join(at)).await?.is_some() {
+                return Ok(Some(slashed(at)));
             }
         }
         Ok(None)
