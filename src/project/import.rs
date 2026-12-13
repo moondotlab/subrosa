@@ -19,8 +19,8 @@ pub(crate) use census::{UPDATE_JOB, dependabot, schedule};
 pub(crate) use compare::compare;
 use compare::{entry_dep, native_entries, never_built, reached, test_only};
 pub(crate) use members::FUZZ;
-use members::{APART, Member, apart, glob, outside};
-pub(in crate::project) use members::{CargoMember, CargoMembers};
+use members::{APART, Member, glob, outside};
+pub(in crate::project) use members::{CargoMember, CargoMembers, apart};
 use package::{flagged, lints_text, package_text};
 use profiles::{Committed, Profiles, committed, profiles_text};
 pub(crate) use recipes::{fix_recipe, recipe};
@@ -30,9 +30,10 @@ use ui::{Converted, Trybuild, cargo_test, trybuild};
 pub(in crate::project) use walk::CargoPaths;
 use walk::{ALIASES, Inherited, Toolchain, set, sets, setters, variable_line, walk};
 pub(crate) use workspace::full;
+pub(super) use workspace::given_lints;
 use workspace::{
-    Given, default_text, dep_text, domain_text, git_lines, given_lints, list_text, merge, publish_text, shared_kept,
-    source_text, sourced, unresolved, workspace_text,
+    Given, default_text, dep_text, domain_text, git_lines, list_text, merge, publish_text, shared_kept, source_text,
+    sourced, unresolved, workspace_text,
 };
 
 use std::{
@@ -751,7 +752,7 @@ fn translate(
     // They cover each member. So a member that Cargo gives other lints takes none of them, and holds its own
     // (`[lints] workspace = false`).
     let rooted: &[CargoLint] = match members.iter().find(|member| member.dir.is_empty()) {
-        Some(package) => given_lints(package, workspace),
+        Some(package) => given_lints(package.manifest, workspace),
         None => workspace.map_or(&[][..], |workspace| &workspace.lints[..]),
     };
     let fuzz_dir = fuzz.map(|member| member.dir);

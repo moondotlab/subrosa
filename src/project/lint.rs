@@ -13,7 +13,7 @@ use std::{
 use rsc_lint::{CheckError, DefinitionProblem, ExampleError, Level, Limits, Origin, RuleFile, Rules};
 
 use super::{
-    Edition, Load, Manifest, Resolve, Root, RustSources,
+    Edition, Lint, Load, Manifest, Resolve, Root, RustSources,
     import::{CargoMember, CargoMembers},
     role,
 };
@@ -161,23 +161,28 @@ async fn levels(cx: &mut Cx<'_>, root: &Root, dir: &Path, apart: bool) -> Result
         } else {
             &draft.package.as_ref().expect("resolved member").lints
         };
-        for lint in lints.iter().filter(|lint| lint.native()) {
-            let level = match lint.level {
-                "allow" => Level::Allow,
-                "warn" => Level::Warn,
-                "deny" => Level::Deny,
-                "forbid" => Level::Forbid,
-                other => return Err(vec![Diagnostic::error("SR8101", format!("invalid level `{other}`"))]),
-            };
-            if levels.insert(lint.name.clone(), level) == Some(Level::Forbid) && level != Level::Forbid {
-                return Err(vec![Diagnostic::error(
-                    "SR8101",
-                    format!("cannot lower forbidden rule `{}`", lint.name),
-                )]);
-            }
-        }
+        apply_native(&mut levels, lints)?;
     }
     Ok(levels)
+}
+
+fn apply_native(levels: &mut BTreeMap<String, Level>, lints: &[Lint]) -> Result<(), Failure> {
+    for lint in lints.iter().filter(|lint| lint.native()) {
+        let level = match lint.level {
+            "allow" => Level::Allow,
+            "warn" => Level::Warn,
+            "deny" => Level::Deny,
+            "forbid" => Level::Forbid,
+            other => return Err(vec![Diagnostic::error("SR8101", format!("invalid level `{other}`"))]),
+        };
+        if levels.insert(lint.name.clone(), level) == Some(Level::Forbid) && level != Level::Forbid {
+            return Err(vec![Diagnostic::error(
+                "SR8101",
+                format!("cannot lower forbidden rule `{}`", lint.name),
+            )]);
+        }
+    }
+    Ok(())
 }
 
 async fn sources(
@@ -225,6 +230,15 @@ async fn sources(
     Ok(sources)
 }
 
+fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Allow => "allow",
+        Level::Warn => "warn",
+        Level::Deny => "deny",
+        Level::Forbid => "forbid",
+    }
+}
+
 struct Policy<'a> {
     rules: Rules<'a>,
     indices: BTreeMap<&'a str, usize>,
@@ -234,7 +248,7 @@ struct Policy<'a> {
 }
 
 impl<'a> Policy<'a> {
-    fn compile(bytes: &'a [u8], definition: Option<&B3>, mut levels: BTreeMap<String, Level>) -> Result<Self, Failure> {
+    fn rules(bytes: &'a [u8], mut levels: BTreeMap<String, Level>) -> Result<Rules<'a>, Failure> {
         let rules = Rules::compile(
             &[RuleFile {
                 name: DEFINITIONS,
@@ -265,6 +279,11 @@ impl<'a> Policy<'a> {
                 format!("unknown native lint `{name}`"),
             )]);
         }
+        Ok(rules)
+    }
+
+    fn compile(bytes: &'a [u8], definition: Option<&B3>, levels: BTreeMap<String, Level>) -> Result<Self, Failure> {
+        let rules = Self::rules(bytes, levels)?;
         let mut revision = Encoder::new(Domain::Fingerprint);
         revision.str("sr lint");
         revision.option(definition, |out, hash| out.digest(hash));
@@ -273,12 +292,7 @@ impl<'a> Policy<'a> {
         let mut registry = Vec::new();
         let mut indices = BTreeMap::new();
         for (index, rule) in rules.iter().enumerate() {
-            let level = match rule.level {
-                Level::Allow => "allow",
-                Level::Warn => "warn",
-                Level::Deny => "deny",
-                Level::Forbid => "forbid",
-            };
+            let level = level_name(rule.level);
             indices.insert(rule.name, index);
             revision.str(rule.name);
             revision.str(level);

@@ -510,8 +510,11 @@ pub(super) fn dep_text(
 pub(super) type Given<'g> = (&'g [CargoLint], &'g [String], &'g [CargoLint]);
 
 /// The lints that Cargo gives `member`: its own table, else those of `workspace` when it inherits them, else none.
-pub(super) fn given_lints<'l>(member: &'l Member<'_>, workspace: Option<&'l CargoWorkspace>) -> &'l [CargoLint] {
-    match &member.manifest.lints {
+pub(in crate::project) fn given_lints<'l>(
+    manifest: &'l CargoManifest,
+    workspace: Option<&'l CargoWorkspace>,
+) -> &'l [CargoLint] {
+    match &manifest.lints {
         Some(Field::Own(lints)) => lints,
         Some(Field::Inherited) => workspace.map_or(&[], |workspace| &workspace.lints),
         None => &[],

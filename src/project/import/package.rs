@@ -523,7 +523,7 @@ impl Manifest<'_, '_, '_> {
         let (text, report) = (&mut *self.text, &mut *self.report);
         // The root lints cover each crate, but each package declares its own cfgs, also those of `--check-cfg`.
         let (flag_lints, checks, rooted) = flags;
-        let lints = given_lints(member, context.workspace);
+        let lints = given_lints(member.manifest, context.workspace);
         let checked: Vec<CargoLint>;
         let declared = match checks.is_empty() {
             true => lints,

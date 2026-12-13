@@ -173,7 +173,7 @@ pub(crate) const FUZZ: &str = "fuzz";
 
 /// Whether the package of `manifest` at `dir` is the package of `cargo fuzz init` that is the root of its own workspace:
 /// it declares `[workspace]`, or the root manifest `root` declares none or excludes it.
-pub(super) fn apart(root: &CargoManifest, dir: &str, manifest: &CargoManifest) -> bool {
+pub(in crate::project) fn apart(root: &CargoManifest, dir: &str, manifest: &CargoManifest) -> bool {
     dir == FUZZ
         && manifest.package.as_ref().is_some_and(cargo::CargoPackage::fuzz)
         && (manifest.workspace.is_some() || root.workspace.as_ref().is_none_or(|workspace| workspace.excludes(dir)))

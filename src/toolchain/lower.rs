@@ -543,6 +543,25 @@ pub(crate) struct Clippy {
     pub(crate) members: Vec<(String, String)>,
 }
 
+/// Apply member overrides before sorting. Cargo breaks equal priorities by descending name for Clippy.
+pub(crate) fn ordered_lints<'a>(root: &'a [Lint], member: &'a [Lint], apart: bool, clippy: bool) -> Vec<&'a Lint> {
+    let mut lints: Vec<_> = root
+        .iter()
+        .filter(|lint| !apart && !member.iter().any(|own| own.tool == lint.tool && own.name == lint.name))
+        .chain(member)
+        .collect();
+    lints.sort_by(|a, b| {
+        a.priority.cmp(&b.priority).then_with(|| {
+            if clippy {
+                b.name.cmp(&a.name)
+            } else {
+                a.name.cmp(&b.name)
+            }
+        })
+    });
+    lints
+}
+
 impl Lowering {
     /// The lowering of a plan with no unit, with the identity of the toolchain `toolchain`: that of the run of a bundle,
     /// which builds nothing.
@@ -1979,29 +1998,11 @@ impl Lowering {
     fn member_lints(&self, unit: usize, rustdoc: bool) -> Vec<&Lint> {
         let abi = &self.abi[self.package[unit] as usize];
         let owned = |lint: &Lint| lint.tool.is_none() && lint.name.replace('-', "_") == crate::format::rustc::OWNED;
-        let mut lints: Vec<&Lint> = (self.lints.iter())
-            .filter(|lint| {
-                !abi.apart
-                    && !abi
-                        .lints
-                        .iter()
-                        .any(|own| own.tool == lint.tool && own.name == lint.name)
-            })
-            .chain(&abi.lints)
-            .filter(|lint| match rustdoc {
-                true => lint.tool != Some("clippy") && !owned(lint),
-                false => lint.tool != Some("rustdoc") && (self.unused_externs[unit] || !owned(lint)),
-            })
-            .collect();
         let clippy = !rustdoc && self.runs_clippy(unit);
-        lints.sort_by(|a, b| {
-            a.priority.cmp(&b.priority).then_with(|| {
-                if clippy {
-                    b.name.cmp(&a.name)
-                } else {
-                    a.name.cmp(&b.name)
-                }
-            })
+        let mut lints = ordered_lints(&self.lints, &abi.lints, abi.apart, clippy);
+        lints.retain(|lint| match rustdoc {
+            true => lint.tool != Some("clippy") && !owned(lint),
+            false => lint.tool != Some("rustdoc") && (self.unused_externs[unit] || !owned(lint)),
         });
         lints
     }
