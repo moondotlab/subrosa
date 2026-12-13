@@ -541,18 +541,21 @@ pub(crate) async fn update_list(runtime: &rt::Context, request: &Request<'_>) ->
             }
         }
         let issues = if packages.values().any(|v| !v.is_empty()) {
-            session.advisories(runtime, root).await?.records
+            Some(session.advisories(runtime, root).await?)
         } else {
-            Vec::new()
+            None
         };
         let mut out = crate::format::json::Writer::new();
         out.object_start();
         for (name, versions) in packages {
             out.key(&name);
             out.array_start();
-            let start = issues.partition_point(|a| a.package < name);
-            for issue in issues[start..].iter().take_while(|a| a.package == name) {
-                if !issue.toolchain && versions.iter().any(|version| issue.affects(version, None, None)) {
+            let mut seen = std::collections::BTreeSet::new();
+            for (_, issue) in issues.iter().flat_map(|index| index.matching(&name)) {
+                if !issue.toolchain
+                    && versions.iter().any(|version| issue.affects(version, None, None))
+                    && seen.insert(&issue.id)
+                {
                     out.string(&issue.id);
                 }
             }
@@ -568,19 +571,25 @@ pub(crate) async fn update_list(runtime: &rt::Context, request: &Request<'_>) ->
 pub(crate) async fn repair(runtime: &rt::Context, request: &Request<'_>, id: &str) -> Answer<Locks> {
     Session::found(runtime, request, async |session, root| {
         let snapshot = session.advisories(runtime, root).await?;
-        let issue = snapshot
-            .records
-            .into_iter()
-            .find(|issue| !issue.toolchain && issue.id == id)
-            .ok_or_else(|| {
-                vec![Diagnostic::error(
-                    "SR0004",
-                    format!("the RustSec snapshot has no package advisory `{id}`"),
-                )]
-            })?;
+        let mut matches = snapshot
+            .indexes()
+            .flat_map(|(_, records)| records)
+            .filter(|issue| !issue.toolchain && issue.id == id);
+        let issue = matches.next().ok_or_else(|| {
+            vec![Diagnostic::error(
+                "SR0004",
+                format!("the advisory set has no package advisory `{id}`"),
+            )]
+        })?;
+        if matches.any(|other| other != issue) {
+            return Err(vec![
+                Diagnostic::error("SR6019", format!("the sources disagree on the repair for `{id}`"))
+                    .help("review each affected range and select a version that fixes every finding"),
+            ]);
+        }
         let update = crate::resolve::Update {
             names: vec![issue.package.clone()],
-            precise: Some(crate::resolve::Precise::Advisory(Arc::new(issue))),
+            precise: Some(crate::resolve::Precise::Advisory(Arc::new(issue.clone()))),
         };
         session
             .locks::<crate::resolve::Replayed>(runtime, root, true, Some(&update))

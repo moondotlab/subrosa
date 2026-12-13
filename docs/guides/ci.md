@@ -148,7 +148,7 @@ The `packages` field counts only crates.io entries. The audit skips workspace ru
 
 Use the workspace root and a store that the trusted job can write. Later jobs need access to the same evidence.
 A refresh in a disposable runner cannot update a developer's local store.
-If your policy uses custom databases, [keep the cargo-deny check](#keep-custom-advisory-databases).
+If your policy uses custom databases, [verify the signed set separately](#verify-a-signed-advisory-set).
 
 1. Schedule `sr audit --refresh` daily in a trusted job. Keep its store for later builds.
 2. Set `max-snapshot-age = 172800` in `[policy.supply-chain]` to require a refresh within two days.
@@ -181,16 +181,55 @@ The detached `--file` check reads no workspace policy. Use `sr audit --refresh -
 
 RustSec publishes most records under CC0. Records adapted from GitHub use CC BY 4.0 and identify their source. [RustSec license](https://github.com/RustSec/advisory-db/blob/9af89d8dc6de67777f9d58b78106c8add835ea2b/LICENSE.txt)
 
-### Keep custom advisory databases
+### Verify a signed advisory set
 
-Keep cargo-deny in CI if your `deny.toml` selects a private advisory database with `advisories.db-urls`.
-A workspace audit reports SR3003 for each proposed database. The same check covers `database.url` in `.cargo/audit.toml`.
-Review the source and its publisher key outside the checkout. A RustSec refresh covers only RustSec.
-The archive checksum identifies the bytes in the store. It cannot authenticate a private publisher.
+Import preserves HTTPS sources from `advisories.db-urls` and `database.url` in `[policy.supply-chain] advisory-sources`.
+SR3006 asks you to review each source. A project cannot approve a key.
+Keep your existing checks until the decisions and scope match. Resolve each SR3003 before removing a check.
 
-1. Keep the configured databases and their access controls in the existing job.
-2. Run `sr audit --file Cargo.lock --format json` against the same lock. Compare RustSec findings at the same revision.
-3. Report the scope of each result. A passing detached lock check leaves the private database unchecked.
+#### Set up the signing job
+
+1. Use a protected job outside the project. Give only this job a separate Ed25519 signing seed.
+2. Set `SUBROSA_ADVISORY_SIGNING_KEY` to its 64 lowercase hexadecimal digits. Keep the seed out of logs.
+3. Run `sr audit --advisory-verifier ci` to print the public verifier for publisher `ci`.
+4. Distribute the verifier and first trusted sequence through a channel that your team controls.
+5. Set the following machine keys on the signing host and each verifier. Replace the example values.
+
+```toml
+advisory-trust = "<public verifier> 1 https://team.example/advisories"
+advisory-dir = "/absolute/path/to/advisories"
+```
+
+List each approved source after the sequence. Use one space between values. Keep the distribution directory outside the project.
+Keep the store across runs. The store holds the last accepted sequence for each publisher.
+
+#### Publish the complete set
+
+1. Fetch changed revisions from approved origins in the trusted job. Verify each revision before staging its archive.
+2. Save each RustSec database archive as `<sha256>.tar.gz` under `advisory-dir`. Keep previous archives intact.
+3. Write a proposal like this one. Replace every placeholder.
+
+```text
+subrosa-advisories-v1 ci 1 <observed> <expires>
+https://team.example/advisories <revision> <sha256>
+```
+
+4. Run `sr audit --publish-advisories proposal` in the signing job. Distribute the archives before `advisories.note`.
+5. Run `sr audit --offline --format json` in the project with the required evidence in the store.
+
+Use Unix seconds for both times. Use lowercase hexadecimal digits for each Git revision and SHA-256 digest.
+List each approved URL once in ascending byte order. Use ASCII, one space between fields and a final line feed.
+The signed note can contain up to 32 sources in 64 KiB. The combined indexes can use up to 64 MiB.
+
+The signer checks the staged archive bytes and contents. Your job establishes which revision produced those bytes.
+A failed archive check leaves the previous publication in place. Increase the sequence each time the body changes.
+The verifier checks the signature, sources, times and sequence before reuse.
+The `signed_advisories` field identifies the publisher, sequence and SHA-256 digest of the proposal.
+RustSec remains independent. A team signature cannot remove a RustSec finding.
+The detached `--file` and `--binary` checks skip the project policy and team sources.
+
+To rotate the key, keep the publisher name and set a floor above the last accepted sequence.
+Remove the verifier to revoke trust. SR6019 blocks required checks until trusted evidence returns.
 
 ### Review dependency rules
 

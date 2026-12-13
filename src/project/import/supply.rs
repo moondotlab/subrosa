@@ -18,6 +18,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
     let mut report = Vec::new();
     let mut exceptions = Vec::new();
     let mut skipped = Vec::new();
+    let mut advisory_sources = std::collections::BTreeSet::new();
     let mut allowed = Vec::new();
     for (file, bytes) in inputs.into_iter().flatten() {
         let Ok(doc) = toml::parse(bytes) else {
@@ -86,13 +87,17 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                     (true, "advisories", "db-urls") => {
                         strings(&doc, value).filter(|urls| !urls.is_empty()).map(|urls| {
                             for (index, url) in urls.into_iter().enumerate() {
-                                report.push(source_review(file, format!("{path}[{index}]"), url));
+                                report.push(source_review(
+                                    &mut advisory_sources,
+                                    file,
+                                    format!("{path}[{index}]"),
+                                    url,
+                                ));
                             }
                         })
                     }
-                    (false, "database", "url") => {
-                        field("url").map(|url| report.push(source_review(file, path.clone(), url)))
-                    }
+                    (false, "database", "url") => field("url")
+                        .map(|url| report.push(source_review(&mut advisory_sources, file, path.clone(), url))),
                     (true, "graph", "exclude-dev" | "exclude-unpublished")
                         if matches!(value.value, Value::Boolean(false)) =>
                     {
@@ -555,8 +560,11 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
     if !exceptions.is_empty() {
         writeln!(text, "exceptions = [{}]", exceptions.join(", ")).unwrap_or_default();
     }
+    if !advisory_sources.is_empty() {
+        writeln!(text, "advisory-sources = {}", toml::string_array(advisory_sources)).unwrap_or_default();
+    }
     // Never copy a rejected URL or an unknown setting into the native manifest.
-    if report.is_empty() {
+    if report.iter().all(|line| line.diagnostic.code == "SR3006") {
         let files = inputs
             .into_iter()
             .flatten()
@@ -643,7 +651,8 @@ pub(crate) async fn export_policy(
     if original == [None, None] {
         return Ok(Vec::new());
     }
-    let (text, lines) = convert(original.map(|f| f.map(|(path, text)| (path, text.as_bytes()))));
+    let (text, mut lines) = convert(original.map(|f| f.map(|(path, text)| (path, text.as_bytes()))));
+    lines.retain(|line| line.diagnostic.code != "SR3006");
     if !lines.is_empty() {
         return Err(refuse(lines));
     }
@@ -935,16 +944,24 @@ fn unconverted_keys(doc: &Document<'_>, node: &Node<'_>, file: &str, path: &str,
 }
 
 /// Never repeat a credential or follow a checkout URL during import.
-fn source_review(file: &str, path: String, url: &str) -> Line {
-    let why = if url.len() <= 2048
-        && !url.contains(['?', '#'])
-        && crate::sys::net::client::Url::parse(url).is_ok_and(|u| u.https())
-    {
-        format!("review the source `{url}` and its publisher key outside the checkout. Keep the external check")
-    } else {
-        "supply an HTTPS source without credentials, a query or a fragment. Keep the external check".into()
-    };
-    line("SR3003", file, path, &why)
+fn source_review(sources: &mut std::collections::BTreeSet<String>, file: &str, path: String, url: &str) -> Line {
+    if !crate::format::log::AdvisorySet::source(url) {
+        return line(
+            "SR3003",
+            file,
+            path,
+            "supply an HTTPS source without credentials, a query or a fragment. Keep the external check",
+        );
+    }
+    sources.insert(url.to_owned());
+    line(
+        "SR3006",
+        file,
+        path,
+        &format!(
+            "review the source `{url}` and its publisher key outside the checkout. Set `advisory-trust` and `advisory-dir`"
+        ),
+    )
 }
 
 fn unconverted(file: &str, path: &str) -> Line {

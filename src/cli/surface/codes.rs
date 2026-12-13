@@ -1752,7 +1752,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR6019",
         summary: "the advisory snapshot is unavailable",
-        explanation: "Run `sr audit --refresh` to refresh RustSec in the store. For a pinned archive, restore the exact bytes or review the pin and its expiry.",
+        explanation: "Run `sr audit --refresh` to refresh RustSec in the store. For a pinned archive, restore the exact bytes or review the pin and its expiry. For a signed set, check `advisory-trust`, `advisory-dir`, the sequence and the expiry.",
     },
     Code {
         code: "SR6020",

@@ -1105,10 +1105,23 @@ async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<Option<(String
 
 /// An audit must refuse a policy that needs review before the trial selects a compiler.
 pub(crate) async fn audit_policy(r: &mut impl Reads, root: &Path) -> Result<(), Failure> {
-    if let Some((_, lines)) = supply_policy(r, root).await?
-        && !lines.is_empty()
-    {
-        return Err(supply::refuse(lines));
+    if let Some((_, mut lines)) = supply_policy(r, root).await? {
+        if lines.iter().any(|line| line.diagnostic.code == "SR3006") {
+            let configured = r
+                .get::<super::config::Machine>(&"advisory-trust".to_owned())
+                .await?
+                .is_some();
+            lines.retain_mut(|line| {
+                if line.diagnostic.code == "SR3006" {
+                    line.diagnostic.code = "SR3003";
+                    return !configured;
+                }
+                true
+            });
+        }
+        if !lines.is_empty() {
+            return Err(supply::refuse(lines));
+        }
     }
     Ok(())
 }

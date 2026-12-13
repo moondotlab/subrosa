@@ -23,6 +23,87 @@ const SIGNATURES: usize = 100;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Broken(pub &'static str);
 
+/// A complete publisher statement. The signature covers the exact body, including its final LF.
+#[derive(Debug)]
+pub struct AdvisorySet<'a> {
+    pub(crate) publisher: &'a str,
+    pub(crate) sequence: u64,
+    pub(crate) observed: i64,
+    pub(crate) expires: i64,
+    pub(crate) sources: Vec<(&'a str, &'a str, Sha256)>,
+}
+
+impl<'a> AdvisorySet<'a> {
+    pub(crate) const LIMIT: usize = 64 << 10;
+    pub(crate) const SOURCES: usize = 32;
+
+    pub(crate) fn source(url: &str) -> bool {
+        url.len() <= 2048
+            && url.is_ascii()
+            && !url.contains(['?', '#', '\\'])
+            && crate::sys::net::client::Url::parse(url).is_ok_and(|url| url.https())
+    }
+
+    /// Parse the exact body before signing or after signature verification. Parsing alone grants no trust.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first invalid field, source ordering error or size violation.
+    pub fn parse(body: &'a str) -> Result<Self, Broken> {
+        let invalid = Broken("invalid advisory set header");
+        if body.len() > Self::LIMIT || !body.is_ascii() {
+            return Err(invalid);
+        }
+        let mut lines = body.strip_suffix('\n').ok_or(invalid)?.split('\n');
+        let mut fields = lines.next().ok_or(invalid)?.split(' ');
+        let positive = |s: &str| decimal(s).filter(|n| *n > 0).ok_or(invalid);
+        if fields.next() != Some("subrosa-advisories-v1") {
+            return Err(invalid);
+        }
+        let publisher = fields
+            .next()
+            .filter(|s| super::team::namespace_name(s))
+            .ok_or(invalid)?;
+        let sequence = positive(fields.next().ok_or(invalid)?)?;
+        let observed = i64::try_from(positive(fields.next().ok_or(invalid)?)?).map_err(|_| invalid)?;
+        let expires = i64::try_from(positive(fields.next().ok_or(invalid)?)?).map_err(|_| invalid)?;
+        if fields.next().is_some() || expires <= observed {
+            return Err(invalid);
+        }
+        let mut sources = Vec::new();
+        let mut previous = "";
+        for line in lines {
+            let row = Broken("expected a sorted HTTPS source, Git revision and SHA-256 digest");
+            let (source, rest) = line.split_once(' ').ok_or(row)?;
+            let (revision, hash) = rest.split_once(' ').ok_or(row)?;
+            if sources.len() == Self::SOURCES
+                || source <= previous
+                || !Self::source(source)
+                || crate::vcs::Revision::of_hex(revision).is_none()
+                || hash.len() != 64
+            {
+                return Err(row);
+            }
+            sources.push((
+                source,
+                revision,
+                Sha256::from_bytes(crate::digest::unhex(hash).ok_or(row)?),
+            ));
+            previous = source;
+        }
+        if sources.is_empty() {
+            return Err(Broken("the advisory set needs at least one source"));
+        }
+        Ok(Self {
+            publisher,
+            sequence,
+            observed,
+            expires,
+            sources,
+        })
+    }
+}
+
 /// A verifier key of a signed note: the name of its signer, its key ID, and its Ed25519 public key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Key {

@@ -178,7 +178,7 @@ A build script that runs Cargo can require extra configuration. [Nested builds](
 Import reads package, source, license, and advisory rules from `deny.toml` and `.cargo/audit.toml`.
 Import sets `scope = "full-lock"` and adds `supply-chain` to the required checks when it finds either file.
 Review each reported setting and each exception. Check [the exported policies](export.md#dependency-policy) before changing CI.
-If SR3003 names `advisories.db-urls`, [keep the custom database check](ci.md#keep-custom-advisory-databases).
+For custom databases, [review each source and configure the verifier](ci.md#verify-a-signed-advisory-set).
 A detached lockfile audit skips that setting.
 Require `supply-chain` in the root policy and run `sr ci --locked` for your target and feature contexts. [Dependency policy](ci.md#check-dependency-policy)
 

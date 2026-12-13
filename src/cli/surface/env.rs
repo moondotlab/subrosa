@@ -171,6 +171,10 @@ pub(super) const ENV: &[EnvVar] = &[
         summary: "The endpoint that holds the blobs of the team store, when `remote` names a store of records only",
     },
     EnvVar {
+        name: "SUBROSA_ADVISORY_SIGNING_KEY",
+        summary: "The separate Ed25519 seed for `sr audit --publish-advisories` in trusted CI, in 64 lowercase hexadecimal digits",
+    },
+    EnvVar {
         name: "SUBROSA_REMOTE_SIGNING_KEY",
         summary: "The signing seed of `sr store publish`: 64 hexadecimal digits",
     },

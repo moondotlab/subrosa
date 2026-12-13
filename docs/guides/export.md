@@ -18,9 +18,9 @@ the root `[toolchain]` names a `channel`. It prints a line for each native item 
 
 Check the policy files before removing the native manifests. Cargo does not run cargo-deny or cargo-audit during a build.
 
-When import converts all settings without a review, `cargo-policy` in `[policy.supply-chain]` keeps each original file and its path.
+When import converts all rules, `cargo-policy` in `[policy.supply-chain]` keeps each original file and its path.
 Review the stored text, including comments, before you commit it. Keep the original files when import reports SR3003.
-A native archive pin and its expiry apply only to Subrosa.
+A native archive pin, its expiry and the machine trust settings apply only to Subrosa.
 
 1. Run `sr export` to restore missing policy files from `cargo-policy`.
 2. Run `sr export --check` to check the files and their rules.

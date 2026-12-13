@@ -620,6 +620,43 @@ pub(super) async fn audit(
     let refresh = parsed.flag("refresh");
     let file = parsed.value("file");
     let binary = parsed.value("binary");
+    let publish = parsed.value("publish-advisories");
+    let verifier = parsed.value("advisory-verifier");
+    if (publish.is_some() || verifier.is_some())
+        && (file.is_some()
+            || binary.is_some()
+            || refresh
+            || parsed.flag("deny-exit-code")
+            || (publish.is_some() && verifier.is_some()))
+    {
+        return Err(fail(
+            Diagnostic::error("SR0005", "publish the signed advisory set separately from an audit"),
+            EXIT_USAGE,
+        ));
+    }
+    if let Some(publisher) = verifier {
+        let key = crate::source::advisory::verifier(publisher).map_err(|e| fail(e, EXIT_FAILED))?;
+        match format {
+            Format::Human => writeln!(stdout, "{key}").unwrap_or_default(),
+            Format::Json => super::emit(stdout, records::verifier("advisory-verifier", &key).as_bytes()),
+        }
+        return Ok(());
+    }
+    if let Some(body) = publish {
+        let count = ci::supply::publish(runtime, &request, std::path::Path::new(body))
+            .await
+            .map_err(|e| (e, EXIT_FAILED))?;
+        match format {
+            Format::Human => {
+                writeln!(stderr, "Published a signed advisory set with {count} sources").unwrap_or_default()
+            }
+            Format::Json => super::emit(
+                stdout,
+                records::published("advisories-published", "sources", count).as_bytes(),
+            ),
+        }
+        return Ok(());
+    }
     if file.is_some() && binary.is_some() {
         return Err(fail(
             Diagnostic::error("SR0005", "select either `--file` or `--binary`"),
@@ -717,6 +754,10 @@ fn supply_report(
         row.string("supply-chain");
         row.key("snapshot");
         row.string(report.snapshot.hex().digits(64));
+        if let Some(team) = &report.team {
+            row.key("signed_advisories");
+            row.string(team);
+        }
         for (key, value) in [
             ("packages", report.packages as u64),
             ("stored_bytes", report.bytes as u64),

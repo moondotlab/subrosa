@@ -28,8 +28,7 @@ use std::{
 };
 
 pub(crate) fn seed(variable: &str) -> io::Result<rscrypto::Ed25519SecretKey> {
-    let secret = std::env::var(variable)
-        .map_err(|_| io::Error::other(format!("the signing job needs {variable}")))?;
+    let secret = std::env::var(variable).map_err(|_| io::Error::other(format!("the signing job needs {variable}")))?;
     crate::digest::signing_key(&secret).ok_or_else(|| io::Error::other("the signing seed needs 64 hexadecimal digits"))
 }
 

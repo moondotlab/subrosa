@@ -196,7 +196,10 @@ pub(super) async fn publish(
     let (published, _) = op.answer(store::publish_team(runtime, &inputs.request()).await, (stdout, stderr))?;
     match format {
         Format::Human => writeln!(stderr, "Published {published} team build records").unwrap_or_default(),
-        Format::Json => super::emit(stdout, records::published("remote-published", "records", published).as_bytes()),
+        Format::Json => super::emit(
+            stdout,
+            records::published("remote-published", "records", published).as_bytes(),
+        ),
     }
     Ok(())
 }

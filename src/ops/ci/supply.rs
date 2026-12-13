@@ -24,6 +24,7 @@ use crate::{
 
 pub(crate) struct Report {
     pub(crate) snapshot: Sha256,
+    pub(crate) team: Option<String>,
     pub(crate) waited: Duration,
     pub(crate) parsed: Duration,
     pub(crate) checked: Duration,
@@ -39,7 +40,22 @@ type Evidence<'a> = (&'a mut BTreeSet<Package>, &'a mut Findings, &'a Usage);
 type Versions<'a> = BTreeMap<&'a str, BTreeSet<(String, &'a str, &'a str)>>;
 type License = Result<Option<String>, String>;
 type Manifests = BTreeMap<usize, crate::engine::Value<project::Package>>;
-type Findings = BTreeMap<(String, String, String, String), BTreeSet<String>>;
+type Findings = BTreeMap<(String, String, String, String), Finding>;
+
+#[derive(Default)]
+struct Finding {
+    contexts: BTreeSet<String>,
+    sources: BTreeMap<String, String>,
+}
+
+/// Keep each source and its advice, even when a second database publishes a different range for the same ID.
+fn affected(findings: &mut Findings, issue: &advisory::Advisory, origin: &str, version: String, context: String) {
+    let finding = findings
+        .entry((issue.package.clone(), version, issue.id.clone(), String::new()))
+        .or_default();
+    finding.contexts.insert(context);
+    finding.sources.entry(origin.to_owned()).or_insert_with(|| issue.fix());
+}
 
 /// Finds duplicate exemptions at package identities. A tree root has depth one.
 fn exempt<'a, I: IntoIterator<Item = usize>>(
@@ -90,12 +106,36 @@ pub(crate) async fn run(
     Session::found(runtime, request, async |session, root| {
         session.lend_resolves(request.locked);
         let report = assess(session, runtime, request, root, wanted, false).await?;
-        if report.as_ref().is_ok_and(|result| result.findings.is_empty()) {
+        if report
+            .as_ref()
+            .is_ok_and(|result| result.findings.is_empty() && result.team.is_none())
+        {
             session.admitted = Some(root.as_ref().clone());
         }
         Ok(report)
     })
     .await
+}
+
+/// Verify every archive before a signing job replaces the team's complete set. Never open a project.
+pub(crate) async fn publish(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    path: &std::path::Path,
+) -> Result<usize, Vec<Diagnostic>> {
+    let machine = super::super::query::machine_of(runtime, request).await?;
+    let trust = advisory::Trust::read(&machine.settings).map_err(|e| vec![e])?;
+    let store = Store::new(
+        machine
+            .store
+            .ok_or_else(|| vec![Diagnostic::error("SR6019", "the signing job needs a store")])?,
+    );
+    let net = crate::sys::net::client::Net::new(machine.net);
+    trust
+        .verify(runtime, &net, &store, advisory::Job::Publish(path))
+        .await
+        .map(|_| trust.count())
+        .map_err(|e| vec![e])
 }
 
 /// Inspects a workspace under its lock. Cargo trials keep all translated files in the store.
@@ -276,7 +316,7 @@ pub(crate) async fn audit_packages(
                 findings: &mut findings,
                 used: &Usage::default(),
             }
-            .advisories(&snapshot.records, (None, None), index);
+            .advisories(&snapshot, (None, None), index);
         }
         report(None, &snapshot, count, findings, started.elapsed())
     });
@@ -341,7 +381,10 @@ async fn assess(
     } else {
         Duration::ZERO
     };
-    let toolchain_issues: Vec<_> = snapshot.records.iter().filter(|a| a.toolchain).collect();
+    let toolchain_issues: Vec<_> = snapshot
+        .indexes()
+        .flat_map(|(source, records)| records.iter().filter(|a| a.toolchain).map(move |a| (source, a)))
+        .collect();
     let started = Instant::now();
     let now = crate::resolve::instant();
     let mut findings = Findings::new();
@@ -375,9 +418,9 @@ async fn assess(
     let used = Usage::default();
     let check_toolchain = |os: Option<&str>, arch: Option<&str>, label: &str, findings: &mut Findings| {
         let Some(compiler) = &compiler else { return };
-        for issue in toolchain_issues
+        for &(origin, issue) in toolchain_issues
             .iter()
-            .filter(|a| a.affects(&compiler.release, os, arch))
+            .filter(|(_, a)| a.affects(&compiler.release, os, arch))
         {
             if let Some(i) = policy.exceptions.iter().position(|e| {
                 (e.package.as_str(), e.rule.as_str()) == (issue.package.as_str(), issue.id.as_str())
@@ -388,15 +431,7 @@ async fn assess(
                 used.exceptions.borrow_mut().insert(i);
                 continue;
             }
-            findings
-                .entry((
-                    issue.package.clone(),
-                    compiler.release.to_string(),
-                    issue.id.clone(),
-                    issue.fix(),
-                ))
-                .or_default()
-                .insert(label.to_owned());
+            affected(findings, issue, origin, compiler.release.to_string(), label.to_owned());
         }
     };
     let coverage = if policy.full_lock {
@@ -489,7 +524,7 @@ async fn assess(
         inspect(
             (&planned, &manifests),
             policy,
-            (&snapshot.records, &reviewed),
+            (&snapshot, &reviewed),
             &label,
             now,
             (&mut packages, &mut findings, &used),
@@ -581,14 +616,7 @@ async fn assess(
                 _ => store.path(&entry.dir),
             };
             let license = reviewed_license(runtime, name, &manifest, (&dir, &root.dir), policy, &mut licenses).await;
-            check.package(
-                &snapshot.records,
-                (None, None),
-                &license,
-                source,
-                allowed_source,
-                &manifest,
-            );
+            check.package(&snapshot, (None, None), &license, source, allowed_source, &manifest);
             for dep in &entry.wildcards {
                 check.record(
                     "wildcards",
@@ -716,7 +744,7 @@ fn report(
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let mut deny_exit = 0;
-    for ((name, version, rule, fix), contexts) in findings {
+    for ((name, version, rule, fix), Finding { contexts, sources }) in findings {
         let level = match rule.as_str() {
             "unused-allowed-source" => policy.unused_allowed_source.as_deref().unwrap_or("allow"),
             "unused-allowed-org" => policy.unused_allowed_org.as_deref().unwrap_or("allow"),
@@ -780,7 +808,21 @@ fn report(
                 (Diagnostic::error("SR6020", message), &mut errors)
             }
         };
-        error = error.help(fix).note(format!("RustSec snapshot {hash}"));
+        error = error.note(format!("RustSec snapshot {hash}"));
+        if let Some(team) = &snapshot.team {
+            error = error.note(format!("signed advisory set {team}"));
+        }
+        if sources.is_empty() {
+            error = error.help(fix);
+        } else if snapshot.feeds.is_empty() {
+            for fix in sources.into_values() {
+                error = error.help(fix);
+            }
+        } else {
+            for (origin, fix) in sources {
+                error = error.help(format!("{origin} recommends that you {fix}"));
+            }
+        }
         if !contexts.is_empty() {
             error = error.note(format!(
                 "required by {}",
@@ -806,6 +848,7 @@ fn report(
     }
     Report {
         snapshot: hash,
+        team: snapshot.team.clone(),
         waited: snapshot.waited,
         parsed: snapshot.parsed,
         checked,
@@ -1000,23 +1043,14 @@ impl Check<'_> {
                     fix,
                 ))
                 .or_default()
+                .contexts
                 .insert((self.context)());
         }
     }
 
-    fn advisories(
-        &mut self,
-        advisories: &[advisory::Advisory],
-        (os, arch): (Option<&str>, Option<&str>),
-        source: &str,
-    ) {
+    fn advisories(&mut self, advisories: &advisory::Snapshot, (os, arch): (Option<&str>, Option<&str>), source: &str) {
         let (name, version, policy) = (self.name, self.version, self.policy);
-        let start = advisories.partition_point(|a| a.package.as_str() < name);
-        for advisory in advisories[start..]
-            .iter()
-            .take_while(|a| a.package == name)
-            .filter(|a| !a.toolchain)
-        {
+        for (origin, advisory) in advisories.matching(name).filter(|(_, a)| !a.toolchain) {
             if (policy.registry_advisories_only || advisory.registry.is_some())
                 && !(self.registry && advisory.matches_registry(source))
             {
@@ -1033,15 +1067,21 @@ impl Check<'_> {
             {
                 continue;
             }
-            if version.is_none_or(|v| advisory.affects(v, os, arch)) {
-                self.record(&advisory.id, advisory.fix());
+            if version.is_none_or(|v| advisory.affects(v, os, arch)) && !self.except(&advisory.id) {
+                affected(
+                    self.findings,
+                    advisory,
+                    origin,
+                    version.map(ToString::to_string).unwrap_or_default(),
+                    (self.context)(),
+                );
             }
         }
     }
 
     fn package(
         &mut self,
-        advisories: &[advisory::Advisory],
+        advisories: &advisory::Snapshot,
         (os, arch): (Option<&str>, Option<&str>),
         review: &License,
         source: &str,
@@ -1161,7 +1201,7 @@ impl Check<'_> {
 fn inspect(
     (plan, manifests): (&Planned, &Manifests),
     policy: &Supply,
-    (advisories, reviewed): (&[advisory::Advisory], &BTreeMap<usize, License>),
+    (advisories, reviewed): (&advisory::Snapshot, &BTreeMap<usize, License>),
     context: &str,
     now: i64,
     (packages, findings, used): Evidence<'_>,
@@ -1387,6 +1427,7 @@ fn duplicates(versions: Versions<'_>, policy: &Supply, context: &str, findings: 
                 fix,
             ))
             .or_default()
+            .contexts
             .insert(context.to_owned());
     }
 }
@@ -1613,6 +1654,7 @@ fn wildcard(plan: &Planned, manifests: &Manifests, policy: &Supply, context: &st
                         ),
                     ))
                     .or_default()
+                    .contexts
                     .insert(context.to_owned());
             }
         }

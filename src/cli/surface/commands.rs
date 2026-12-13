@@ -1455,6 +1455,22 @@ pub(super) const COMMANDS: &[Command] = &[
                 summary: "Check crates.io entries in a cargo-auditable inventory without running the binary",
             },
             Opt {
+                long: "advisory-verifier",
+                short: None,
+                value: Some("publisher"),
+                values: &[],
+                repeatable: false,
+                summary: "Print the public verifier for the advisory signing seed and publisher",
+            },
+            Opt {
+                long: "publish-advisories",
+                short: None,
+                value: Some("body"),
+                values: &[],
+                repeatable: false,
+                summary: "Verify the staged archives and sign the advisory set in a trusted job",
+            },
+            Opt {
                 long: "deny-exit-code",
                 short: None,
                 value: None,

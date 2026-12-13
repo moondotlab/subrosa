@@ -3250,3 +3250,110 @@ fn supply_chain_keeps_graph_features_and_versioned_defaults() {
         &["package `util 1.0.0` violates `workspace-default-features`"],
     );
 }
+
+/// A signed set must block a new denial before reuse. An incomplete publication, a key removal or a replay
+/// must never turn the same locked package green. Two applicable databases must produce one finding.
+#[test]
+fn signed_advisories_protect_a_warm_build_and_preserve_the_last_complete_set() {
+    const A: &str = "e9f1a49561884c9027bf77ac9ca7268b844d91dc5e4ed6df36cf07cd795d71ad";
+    const B: &str = "653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f";
+    const KEY: &str = "ci+015195bf+AYqI4910CfGV/VLbLTy6XXLKZwm/HZQSG/N0iAG0D29c";
+    let scratch = Scratch::new("signed-advisories");
+    let dir = scratch.0.parent().unwrap().join("advisories");
+    fs::create_dir(&dir).unwrap();
+    for (hash, bytes) in [
+        (A, &include_bytes!("../fixtures/advisory/affected.tar.gz")[..]),
+        (B, &include_bytes!("../fixtures/advisory/fixed.tar.gz")[..]),
+    ] {
+        fs::write(dir.join(format!("{hash}.tar.gz")), bytes).unwrap();
+    }
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname='util'\nversion='0.9.0'\nlicense='MIT'\n",
+    );
+    scratch.root(&["util"],&format!(
+        "[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nadvisory-sources=['https://team.example/one','https://team.example/two']\nsnapshot={{source='fixed.gz',sha256='{B}'}}\n"
+    ));
+    fs::write(
+        scratch.0.join("fixed.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    let trust = format!("advisory-trust={KEY} 1 https://team.example/one https://team.example/two");
+    let location = format!("advisory-dir={}", dir.display());
+    let command = |args: &[&str]| {
+        let mut command = scratch.command(&["--offline", "--format", "json", "--set", &trust, "--set", &location]);
+        command.args(args);
+        command
+    };
+    let publish = |number, first: &str, second: &str, status| {
+        let revision = "a".repeat(40);
+        scratch.write("proposal", &format!("subrosa-advisories-v1 ci {number} 1 32503680000\nhttps://team.example/one {revision} {first}\nhttps://team.example/two {revision} {second}\n"));
+        let result = command(&["audit", "--publish-advisories", "proposal"])
+            .env("SUBROSA_ADVISORY_SIGNING_KEY", "01".repeat(32))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(status), "{text}");
+        if status == 0 {
+            assert_eq!(text.trim(), r#"{"type":"advisories-published","sources":2}"#);
+        } else {
+            assert!(
+                text.contains("https://team.example/two") && text.contains("SR6019"),
+                "{text}"
+            );
+        }
+    };
+    let verifier = command(&["audit", "--advisory-verifier", "ci"])
+        .env("SUBROSA_ADVISORY_SIGNING_KEY", "01".repeat(32))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(verifier.stdout).unwrap().trim(),
+        format!(r#"{{"type":"advisory-verifier","verifier":"{KEY}"}}"#)
+    );
+    let note = dir.join("advisories.note");
+    publish(1, B, B, 0);
+    let initial = fs::read(&note).unwrap();
+    let run = |args: &[&str], status| {
+        let result = command(args).output().unwrap();
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(status), "{text}");
+        text
+    };
+    run(&["build"], 0);
+    let lock = fs::read(scratch.0.join("subrosa.lock")).unwrap();
+    let warm = run(&["build", "--locked"], 0);
+    assert!(warm.contains("\"compiled\":0,\"reused\":1"), "{warm}");
+    let revoked = run(&["build", "--locked", "--set", "advisory-trust="], 1);
+    assert!(
+        revoked.contains("SR6019") && records(&revoked, "event").is_empty(),
+        "{revoked}"
+    );
+    publish(2, A, &"0".repeat(64), 1);
+    assert_eq!(fs::read(&note).unwrap(), initial);
+    publish(2, A, A, 0);
+    let blocked = run(&["build", "--locked"], 1);
+    assert!(records(&blocked, "event").is_empty(), "{blocked}");
+    let diagnostics = records(&blocked, "diagnostic");
+    assert_eq!(diagnostics.len(), 1, "{blocked}");
+    let error = Json::parse(diagnostics[0]);
+    assert_eq!(
+        error.get("message").text(),
+        "package `util 0.9.0` violates `RUSTSEC-2026-9999`"
+    );
+    assert!(
+        blocked.contains("https://team.example/one") && blocked.contains("https://team.example/two"),
+        "{blocked}"
+    );
+    let audit = run(&["audit"], 1);
+    assert!(audit.contains("\"signed_advisories\":\"ci 2 sha256:"), "{audit}");
+    assert!(audit.contains("\"acquisition_us\":0,\"parse_us\":0"), "{audit}");
+    fs::write(note, initial).unwrap();
+    let replay = run(&["build", "--locked"], 1);
+    assert!(
+        replay.contains("rolls back") && records(&replay, "event").is_empty(),
+        "{replay}"
+    );
+    assert_eq!(fs::read(scratch.0.join("subrosa.lock")).unwrap(), lock);
+}

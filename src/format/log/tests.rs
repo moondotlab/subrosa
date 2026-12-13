@@ -379,3 +379,37 @@ fn a_publisher_is_weaker_after_a_trusted_publish() {
     assert_eq!(trusted.weaker(&read("token")), None);
     assert_eq!(Publisher::read("GitHub a/b c"), None);
 }
+
+/// An ambiguous signed source set could let the publisher and the consumer select different archives.
+#[test]
+fn signed_advisories_require_canonical_sources_and_freshness_fields() {
+    use super::AdvisorySet;
+    let header = "subrosa-advisories-v1 ci 9 1 10\n";
+    let row = "https://a.example/db aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+    let body = format!("{header}{row}");
+    let set = AdvisorySet::parse(&body).unwrap();
+    assert_eq!(
+        (set.publisher, set.sequence, set.observed, set.expires),
+        ("ci", 9, 1, 10)
+    );
+    assert_eq!(set.sources[0].0, "https://a.example/db");
+    for bad in [
+        header.to_owned(),
+        body.trim_end().to_owned(),
+        format!("{body}{row}"),
+        format!("{body}{}", row.replace("a.example", "0.example")),
+        body.replace("v1", "v2"),
+        body.replace("ci ", "ci  "),
+        body.replace("9 1", "0 1"),
+        body.replace("9 1", "09 1"),
+        body.replace("1 10", "10 10"),
+        body.replace("https:", "http:"),
+        body.replace("a.example", "user@a.example"),
+        body.replace("/db", "/db?key=value"),
+        body.replace("aaaa", "AAaa"),
+        body.replace("abcdef", "abcde"),
+        body.replace('\n', "\r\n"),
+    ] {
+        assert!(AdvisorySet::parse(&bad).is_err(), "{bad:?}");
+    }
+}

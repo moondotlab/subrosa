@@ -804,7 +804,7 @@ A resolve keeps the versions of the lock, and the index of the registry no longe
 
 ## SR6019: the advisory snapshot is unavailable
 
-Run `sr audit --refresh` to refresh RustSec in the store. For a pinned archive, restore the exact bytes or review the pin and its expiry.
+Run `sr audit --refresh` to refresh RustSec in the store. For a pinned archive, restore the exact bytes or review the pin and its expiry. For a signed set, check `advisory-trust`, `advisory-dir`, the sequence and the expiry.
 
 ## SR6020: a package violates supply-chain policy
 

@@ -277,6 +277,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | --- | --- |
 | `cargo-policy` | Keep the original Cargo policy files for export. Export checks the rules and refuses independent edits. |
 | `snapshot` | Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data. |
+| `advisory-sources` | Require these HTTPS origins in a signed team snapshot. Machine settings approve the sources and publisher. |
 | `max-snapshot-age` | Require a RustSec refresh within this many seconds. For a pin, use `snapshot.expires` instead. |
 | `scope` | Use `plans` (the default) for packages in the selected builds. Use `full-lock` to include every locked package. |
 | `registry-advisories-only` | Set to true to check advisories only for packages from their registry. |

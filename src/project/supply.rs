@@ -14,6 +14,7 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Supply {
     pub(crate) snapshot: Option<(String, Sha256)>,
+    pub(crate) advisory_sources: Vec<String>,
     pub(crate) max_snapshot_age: Option<i64>,
     pub(crate) snapshot_expires: Option<i64>,
     pub(crate) full_lock: bool,
@@ -143,6 +144,7 @@ pub(crate) struct Exception {
 
 persist!(Supply {
     snapshot,
+    advisory_sources,
     max_snapshot_age,
     snapshot_expires,
     full_lock,
@@ -225,6 +227,10 @@ pub(super) const KEYS: &[ManifestKey] = &[
     key(
         "snapshot",
         "Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data.",
+    ),
+    key(
+        "advisory-sources",
+        "Require these HTTPS origins in a signed team snapshot. Machine settings approve the sources and publisher.",
     ),
     key(
         "max-snapshot-age",
@@ -519,7 +525,20 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         .and_then(|d| d.date)
         .map(|d| d.unix_days() * 86_400)
     };
+    let mut advisory_sources = list(table, "advisory-sources")?.unwrap_or_default();
+    advisory_sources.sort_unstable();
+    if advisory_sources.len() > crate::format::log::AdvisorySet::SOURCES
+        || advisory_sources.windows(2).any(|pair| pair[0] == pair[1])
+        || advisory_sources
+            .iter()
+            .any(|url| !crate::format::log::AdvisorySet::source(url))
+    {
+        return Err(
+            "`advisory-sources` takes up to 32 distinct HTTPS origins without credentials, queries or fragments".into(),
+        );
+    }
     let mut policy = Supply {
+        advisory_sources,
         max_snapshot_age: match doc.get(table, "max-snapshot-age").map(|node| &node.value) {
             None => None,
             Some(Value::Integer(seconds @ 1..)) => Some(*seconds),

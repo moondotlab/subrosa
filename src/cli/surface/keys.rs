@@ -10,6 +10,16 @@ pub(super) const KEYS: &[ConfigKey] = &[
         env: Some("SUBROSA_STORE"),
     },
     ConfigKey {
+        name: "advisory-trust",
+        summary: "The advisory verifier key, first trusted sequence and approved HTTPS sources, separated by spaces",
+        env: None,
+    },
+    ConfigKey {
+        name: "advisory-dir",
+        summary: "The absolute directory of the signed advisory note and its archives outside the project",
+        env: None,
+    },
+    ConfigKey {
         name: "remote",
         summary: "The team record endpoint and public verifier key, separated by a space",
         env: Some("SUBROSA_REMOTE"),

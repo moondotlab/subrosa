@@ -44,6 +44,7 @@ pub(in crate::ops) struct Session {
     pub(super) net: crate::sys::net::client::Config,
     /// The client of the network, which the engine shares.
     pub(in crate::ops) client: Arc<crate::sys::net::client::Net>,
+    advisory_trust: Option<Result<crate::source::advisory::Trust, Diagnostic>>,
     /// The store operation of the command, from its first use to the close of the session.
     shared: Option<Arc<crate::exec::Shared>>,
     /// The budgets of the store, and the `--set` options of the command, which a sweep at its close takes.
@@ -150,8 +151,11 @@ impl Session {
             engine.share(store.clone());
         }
         let budget = machine.budget;
+        let advisory_trust = project::config::value(&machine.settings, "advisory-trust")
+            .map(|_| crate::source::advisory::Trust::read(&machine.settings));
         let client = machine.lend(&mut engine, request.env);
         let mut session = Self {
+            advisory_trust,
             engine,
             storage,
             state,
@@ -1137,7 +1141,9 @@ impl Session {
         let outline = self.engine.get::<project::Load>(runtime, root).await?;
         let policy = outline.settings.supply.as_deref();
         let store = crate::store::Store::new(self.store("dependency updates")?);
-        self.snapshot(runtime, root, &store, policy, false).await.map_err(|error| vec![error])
+        self.snapshot(runtime, root, &store, policy, false)
+            .await
+            .map_err(|error| vec![error])
     }
 
     /// Builds, policy checks and dependency updates use the same advisory inputs.
@@ -1149,7 +1155,29 @@ impl Session {
         policy: Option<&project::supply::Supply>,
         refresh: bool,
     ) -> Result<crate::source::advisory::Snapshot, Diagnostic> {
-        crate::source::advisory::snapshot(runtime, &self.client, store, policy, &root.dir, refresh).await
+        use crate::source::advisory;
+        let Some(required) = policy.filter(|p| !p.advisory_sources.is_empty()) else {
+            return advisory::snapshot(runtime, &self.client, store, policy, &root.dir, refresh).await;
+        };
+        let trust = self.advisory_trust.as_ref().ok_or_else(|| {
+            Diagnostic::error("SR6019", "the project requires signed advisory sources").help(
+                "approve the publisher and sources in `advisory-trust` and set `advisory-dir` outside the project",
+            )
+        })?;
+        let team = trust
+            .as_ref()
+            .map_err(Clone::clone)?
+            .verify(runtime, &self.client, store, advisory::Job::Check(&root.dir, required))
+            .await?;
+        let mut snapshot = advisory::snapshot(runtime, &self.client, store, policy, &root.dir, refresh).await?;
+        snapshot.team = Some(team.identity);
+        for (sources, feed) in team.feeds {
+            snapshot.waited += feed.waited;
+            snapshot.parsed += feed.parsed;
+            snapshot.stored += feed.stored;
+            snapshot.feeds.push((sources, feed.records));
+        }
+        Ok(snapshot)
     }
 
     /// Reads each domain lock. An update resolves each domain that holds a selected package.

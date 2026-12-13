@@ -14,6 +14,8 @@ The machine configuration file is `subrosa/config.toml` in the configuration dir
 | Key | Variable | What it sets |
 | --- | --- | --- |
 | `store` | `SUBROSA_STORE` | The directory of the store: outputs, their records, and engine state. The default is `subrosa` in the cache directory of the user. An empty value keeps no state. |
+| `advisory-trust` |  | The advisory verifier key, first trusted sequence and approved HTTPS sources, separated by spaces. |
+| `advisory-dir` |  | The absolute directory of the signed advisory note and its archives outside the project. |
 | `remote` | `SUBROSA_REMOTE` | The team record endpoint and public verifier key, separated by a space. |
 | `remote-required` | `SUBROSA_REMOTE_REQUIRED` | Fail the build when the configured team store is unavailable. |
 | `verify-sample` | `SUBROSA_VERIFY_SAMPLE` | Rebuild one in N team hits on protected producers. The default is 1/64. |

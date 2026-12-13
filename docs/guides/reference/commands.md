@@ -723,23 +723,32 @@ advisories alone.
 Usage: sr audit [options]
 
 Options
-      --refresh            Refresh RustSec in the store before the check. Keep
-                           an explicit workspace pin
-      --file <Cargo.lock>  Check only registry advisories in this Cargo
-                           lockfile. Skip workspace policy and yanks
-      --binary <path>      Check crates.io entries in a cargo-auditable
-                           inventory without running the binary
-      --deny-exit-code     Return cargo-deny exit bits for errors in advisories
-                           (1), bans (2), licenses (4) and sources (8)
-  -h, --help               Show help
-  -V, --version            Show version
-      --format <format>    human or json
-      --color <when>       auto, always, or never
-      --set <key=value>    Override a configuration key for this run
-      --offline            Use no network, and name what the store lacks
-  -j, --jobs <n>           Run at most this many actions and tool threads at
-                           once (the machine key `jobs`)
-      --trace <file>       Write a Chrome trace of the command to this file
+      --refresh                        Refresh RustSec in the store before the
+                                       check. Keep an explicit workspace pin
+      --file <Cargo.lock>              Check only registry advisories in this
+                                       Cargo lockfile. Skip workspace policy and
+                                       yanks
+      --binary <path>                  Check crates.io entries in a
+                                       cargo-auditable inventory without running
+                                       the binary
+      --advisory-verifier <publisher>  Print the public verifier for the
+                                       advisory signing seed and publisher
+      --publish-advisories <body>      Verify the staged archives and sign the
+                                       advisory set in a trusted job
+      --deny-exit-code                 Return cargo-deny exit bits for errors in
+                                       advisories (1), bans (2), licenses (4)
+                                       and sources (8)
+  -h, --help                           Show help
+  -V, --version                        Show version
+      --format <format>                human or json
+      --color <when>                   auto, always, or never
+      --set <key=value>                Override a configuration key for this run
+      --offline                        Use no network, and name what the store
+                                       lacks
+  -j, --jobs <n>                       Run at most this many actions and tool
+                                       threads at once (the machine key `jobs`)
+      --trace <file>                   Write a Chrome trace of the command to
+                                       this file
 
 Everything is experimental in 0.x.
 ```

@@ -1,5 +1,8 @@
 //! The RustSec snapshot of a supply-chain check. The archive digest keys its parsed package index.
 
+mod team;
+pub(crate) use team::{Job, Trust, verifier};
+
 use std::{
     collections::BTreeSet,
     path::Path,
@@ -223,9 +226,32 @@ pub fn parse(bytes: &[u8]) -> Result<Option<Advisory>, &'static str> {
 pub(crate) struct Snapshot {
     pub(crate) hash: Sha256,
     pub(crate) records: Vec<Advisory>,
+    pub(crate) team: Option<String>,
+    pub(crate) feeds: Vec<(Vec<String>, Vec<Advisory>)>,
     pub(crate) waited: Duration,
     pub(crate) parsed: Duration,
     pub(crate) stored: usize,
+}
+
+impl Snapshot {
+    /// Each source has its own sorted, digest-keyed index. Never copy a combined database on a warm check.
+    pub(crate) fn indexes(&self) -> impl Iterator<Item = (&str, &[Advisory])> {
+        std::iter::once(("RustSec", self.records.as_slice())).chain(
+            self.feeds
+                .iter()
+                .flat_map(|(sources, records)| sources.iter().map(|source| (source.as_str(), records.as_slice()))),
+        )
+    }
+
+    pub(crate) fn matching<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (&'a str, &'a Advisory)> {
+        self.indexes().flat_map(move |(source, records)| {
+            let start = records.partition_point(|a| a.package.as_str() < name);
+            records[start..]
+                .iter()
+                .take_while(move |a| a.package == name)
+                .map(move |issue| (source, issue))
+        })
+    }
 }
 
 #[derive(Default)]
@@ -451,6 +477,7 @@ async fn pinned(
 #[derive(Clone, Copy)]
 enum Expected<'a> {
     Digest(Sha256),
+    Staged(Sha256),
     Revision(&'a str),
 }
 
@@ -485,6 +512,8 @@ async fn load(
             .await
     {
         return Ok(Snapshot {
+            team: None,
+            feeds: Vec::new(),
             hash,
             records,
             stored,
@@ -507,7 +536,7 @@ async fn load(
     let opened = opening.elapsed();
     let mut index = Index::default();
     let hash = match expected {
-        Expected::Digest(hash) => Some(hash),
+        Expected::Digest(hash) | Expected::Staged(hash) => Some(hash),
         Expected::Revision(rev) => {
             index.prefix = Some(format!("advisory-db-{rev}"));
             None
@@ -549,6 +578,8 @@ async fn load(
         .await
         .map_err(|error| Diagnostic::error("SR5002", format!("cannot store the RustSec index: {error}")))?;
     Ok(Snapshot {
+        team: None,
+        feeds: Vec::new(),
         hash,
         records,
         stored,
