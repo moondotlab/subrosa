@@ -72,6 +72,19 @@ fn location<'a>(item: SyntaxNode<'a>, source: &[u8], file: &Path) -> Result<Opti
     Ok(path)
 }
 
+fn module_dir(file: &Path, crate_root: bool) -> PathBuf {
+    if crate_root || file.ends_with("mod.rs") {
+        file.parent().unwrap_or_else(|| Path::new("")).to_owned()
+    } else {
+        file.with_extension("")
+    }
+}
+
+fn contains(sources: &[(String, PathBuf)], path: &Path) -> bool {
+    let name = slashed(path);
+    sources.binary_search_by(|(source, _)| source.cmp(&name)).is_ok()
+}
+
 /// In a flat module file, ordinary children use the module directory. A path attribute uses the file directory.
 /// Inside an inline module both use the directory selected by that module.
 fn children(
@@ -150,11 +163,7 @@ impl Policy<'_> {
         crate_root: bool,
     ) -> Result<Vec<File>, Failure> {
         let sources = cx.get::<RustSources>(&root.join(dir)).await?;
-        let contains = |path: &Path| {
-            let Ok(name) = path.strip_prefix(dir) else { return false };
-            let name = slashed(name);
-            sources.binary_search_by(|(source, _)| source.cmp(&name)).is_ok()
-        };
+        let captured = |path: &Path| path.strip_prefix(dir).is_ok_and(|name| contains(&sources, name));
         let prepare = |path: &Path, tree: &SyntaxTree<'_>| {
             self.rules
                 .prepare_module(tree, Limits::default().work)
@@ -164,12 +173,8 @@ impl Policy<'_> {
         let mut files = vec![(file.to_path_buf(), digest, Vec::new())];
         let mut seen = BTreeSet::from([file.to_path_buf()]);
         let mut links = BTreeMap::new();
-        let base = if crate_root || file.ends_with("mod.rs") {
-            file.parent().unwrap_or_else(|| Path::new("")).to_owned()
-        } else {
-            file.with_extension("")
-        };
-        let mut pending = vec![(0, children(tree, file, base, &contains)?)];
+        let base = module_dir(file, crate_root);
+        let mut pending = vec![(0, children(tree, file, base, &captured)?)];
         // Each new file consumes a slot in the bounded module set. The evaluator also bounds traversal work.
         while let Some((parent, declarations)) = pending.pop() {
             for (start, path, base) in declarations {
@@ -182,7 +187,7 @@ impl Policy<'_> {
                 let child_tree = rsc_syntax::parse(&source, tree.edition());
                 let id = modules.len();
                 modules.push(prepare(&path, &child_tree)?);
-                pending.push((id, children(&child_tree, &path, base, &contains)?));
+                pending.push((id, children(&child_tree, &path, base, &captured)?));
                 files.push((path, digest, Vec::new()));
                 links.insert((parent, start), id);
             }
