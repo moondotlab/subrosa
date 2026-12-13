@@ -250,9 +250,28 @@ jobs:
           gh run download "$REHEARSAL" --repo "$GITHUB_REPOSITORY" --name release-bundle --dir publish
           (cd publish && sha256sum --check --strict sha256.sum)
 
-      - uses: "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8" # v4.2.2
+      - id: provenance
+        uses: "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8" # v4.2.2
         with:
           subject-checksums: publish/sha256.sum
+
+      - name: Verify the provenance of each release archive before upload
+        shell: bash
+        working-directory: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          for target in {x86_64,aarch64}-unknown-linux-{gnu,musl} x86_64-pc-windows-msvc aarch64-apple-darwin; do
+            case $target in
+              *-windows-*) archive=subrosa-$target.zip ;;
+              *) archive=subrosa-$target.tar.gz ;;
+            esac
+            gh attestation verify "$archive" --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
+          done
 
       - name: Stage the release assets in a draft
         shell: bash
