@@ -1470,14 +1470,13 @@ impl Engine {
         // path is never longer than its key. Without this capacity, verification stats each input itself.
         let in_flight = jobs.len().min(rt::STAT_INPUT_BATCH);
         let Ok(_batch) = runtime.graph().reserve(
-            jobs.len() * (size_of::<(PathBuf, Vec<Id<Stamp>>)>() + size_of::<Id<Stamp>>() + longest)
+            jobs.len() * (size_of::<Watch>() + size_of::<NodeId>() + longest)
                 + in_flight * (3 * size_of::<(Watch, io::Result<Metadata>)>() + longest),
         ) else {
             return;
         };
-        // Each path that needs a stat, with the stamp row of each input that watches it, and each native lookup of an
-        // input that verifies by value.
-        let (mut paths, mut natives): (FastMap<PathBuf, Vec<Id<Stamp>>>, Vec<_>) = Default::default();
+        // Each stamp row occurs once. Link rows that watch the same path in the space for their pending replies.
+        let (mut paths, mut natives) = (FastMap::default(), Vec::new());
         for &node in jobs {
             let record = &self.records[node];
             let kind = self.kinds[usize::from(record.kind)];
@@ -1488,9 +1487,10 @@ impl Engine {
             let (Some(path), Some(row)) = ((kind.watched)(self.keys.resolve(record.key)), record.stamp) else {
                 continue;
             };
-            match self.taken.get(&path) {
-                Some(metadata) => self.ahead[row.index()] = Ahead::of(self.stamps[row], metadata),
-                None => paths.entry(path).or_default().push(row),
+            if let Some(metadata) = self.taken.get(&path) {
+                self.ahead[row.index()] = Ahead::of(self.stamps[row], metadata);
+            } else if let Some(previous) = paths.insert(path, row) {
+                self.ahead[row.index()] = Ahead::Next(previous);
             }
         }
         // A pass whose stats find no capacity keeps none of them, and a later pass stats those paths again.
@@ -1499,7 +1499,7 @@ impl Engine {
             .reserve(paths.len() * (size_of::<(PathBuf, io::Result<Metadata>)>() + longest))
             .map(|capacity| self.taken_capacity.push(capacity))
             .is_ok();
-        let mut jobs = paths.into_iter().map(|(path, rows)| Watch { rows, path });
+        let mut jobs = paths.into_iter().map(|(path, row)| Watch { row, path });
         loop {
             let stamps = runtime.metadata_many(&mut jobs).await;
             if stamps.is_empty() {
@@ -1507,8 +1507,13 @@ impl Engine {
             }
             Counts::add(&self.work.counts.statted, stamps.len() as u64);
             for (watch, metadata) in stamps {
-                for row in watch.rows {
-                    self.ahead[row.index()] = Ahead::of(self.stamps[row], &metadata);
+                let mut row = watch.row;
+                loop {
+                    let reply = Ahead::of(self.stamps[row], &metadata);
+                    let Ahead::Next(next) = std::mem::replace(&mut self.ahead[row.index()], reply) else {
+                        break;
+                    };
+                    row = next;
                 }
                 if kept {
                     self.taken.insert(watch.path, metadata);
@@ -2192,7 +2197,7 @@ impl Engine {
                 Some(row) => match self.ahead.get_mut(row.index()).map_or(Ahead::Unknown, std::mem::take) {
                     Ahead::Same => true,
                     Ahead::Changed => false,
-                    Ahead::Unknown => match (kind.watched)(self.keys.resolve(self.records[id].key)) {
+                    Ahead::Unknown | Ahead::Next(_) => match (kind.watched)(self.keys.resolve(self.records[id].key)) {
                         Some(path) => {
                             Counts::add(&self.work.counts.statted, 1);
                             let old = self.stamps[row];
@@ -2495,9 +2500,9 @@ pub struct Prefetch {
     dirs: rt::Batch<(Value<PathBuf>, rt::Listing)>,
 }
 
-/// A stamp request: a path, and the stamp row of each input that watches it.
+/// A stamp request for a path and the head of its list of stamp rows.
 struct Watch {
-    rows: Vec<Id<Stamp>>,
+    row: Id<Stamp>,
     path: PathBuf,
 }
 
@@ -2507,6 +2512,8 @@ enum Ahead {
     /// No stat was taken ahead.
     #[default]
     Unknown,
+    /// Another row needs the same stat. A cancelled batch leaves both rows without a reply.
+    Next(Id<Stamp>),
     /// The stat matches the stamp, which is not racy.
     Same,
     /// The stat differs or failed, or the stamp is racy.
