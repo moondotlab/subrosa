@@ -300,7 +300,7 @@ A file or a `metadata` table of the project configures a tool that builds throug
 
 ## SR3014: the project has no Cargo form
 
-`sr export` writes nothing when an item of the native files has no Cargo form at all: a package with two library crates, two domains that bind two versions of one compatibility line of a package, or two entries of one dependency of a package that differ. Apply the change in the diagnostic to the named item. Run `sr export` again.
+`sr export` writes nothing when an item of the native files has no Cargo form at all: a package with two library crates, two domains that bind two versions of one compatibility line of a package, or two entries of one dependency of a package that differ. Export also refuses conflicting changes to imported Cargo policy files. Compare the original files in `cargo-policy` with the native rules and the files on disk. Apply the change in the diagnostic to the named item. Run `sr export` again.
 
 ## SR3015: Cargo needs a package that the lock lacks
 

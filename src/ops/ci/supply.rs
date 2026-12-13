@@ -31,6 +31,7 @@ pub(crate) struct Report {
     pub(crate) packages: usize,
     pub(crate) findings: Vec<Diagnostic>,
     pub(crate) warnings: Vec<Diagnostic>,
+    pub(crate) deny_exit: u8,
 }
 
 type Package = (String, String, String);
@@ -141,12 +142,78 @@ pub(crate) async fn audit(
     .await
 }
 
+/// Keep one shortest prefix per parent. A diamond needs both incoming edges, and a cycle must end.
+struct Paths {
+    parents: Vec<Vec<usize>>,
+    previous: Vec<Option<usize>>,
+}
+
+impl Paths {
+    fn new(mut queue: Vec<usize>, edges: Vec<Vec<usize>>) -> Self {
+        let mut parents = vec![Vec::new(); edges.len()];
+        for (i, children) in edges.iter().enumerate() {
+            for &child in children {
+                parents[child].push(i);
+            }
+        }
+        let mut previous = vec![None; edges.len()];
+        for &root in &queue {
+            previous[root] = Some(root);
+        }
+        // Each package enters the queue once.
+        let mut at = 0;
+        while let Some(&parent) = queue.get(at) {
+            at += 1;
+            for &child in &edges[parent] {
+                if previous[child].is_none() {
+                    previous[child] = Some(parent);
+                    queue.push(child);
+                }
+            }
+        }
+        Self { parents, previous }
+    }
+
+    fn describe<'a>(&self, id: usize, context: &str, name: impl Fn(usize) -> &'a str) -> String {
+        // Bound expansion when many incoming edges share a deep chain. Always mark omitted paths.
+        const PARENTS: usize = 32;
+        const DEPTH: usize = 64;
+        let mut paths = BTreeSet::new();
+        for &parent in self.parents[id].iter().take(PARENTS) {
+            let mut path = vec![name(id)];
+            let mut at = parent;
+            while at != id {
+                if path.len() == DEPTH {
+                    path.push("…");
+                    break;
+                }
+                path.push(name(at));
+                let Some(before) = self.previous[at] else { break };
+                if before == at {
+                    break;
+                }
+                at = before;
+            }
+            path.reverse();
+            paths.insert(path.join(" → "));
+        }
+        if self.parents[id].len() > PARENTS {
+            paths.insert(format!("{} additional parents", self.parents[id].len() - PARENTS));
+        }
+        if paths.is_empty() {
+            context.to_owned()
+        } else {
+            format!("{context} ({})", paths.into_iter().collect::<Vec<_>>().join(", "))
+        }
+    }
+}
+
 /// Detached inputs have no workspace, target or source tree. Only registry advisories apply.
 pub(crate) async fn audit_packages(
     runtime: &rt::Context,
     request: &Request<'_>,
     packages: &[crate::format::lock::cargo::Locked],
-    context: &str,
+    inventory: Option<(usize, Vec<Vec<usize>>)>,
     refresh: bool,
 ) -> Result<Report, Vec<Diagnostic>> {
     let (session, start) = Session::start(runtime, request).await?;
@@ -161,7 +228,26 @@ pub(crate) async fn audit_packages(
         let mut findings = Findings::new();
         let now = crate::resolve::instant();
         let mut count = 0;
-        for package in packages {
+        let context = if inventory.is_some() {
+            "cargo-auditable"
+        } else {
+            "Cargo.lock"
+        };
+        let paths = std::cell::LazyCell::new(|| {
+            let (roots, edges) = match inventory {
+                Some((root, edges)) => (vec![root], edges),
+                None => {
+                    let roots = packages
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, p)| p.source.is_none().then_some(i))
+                        .collect();
+                    (roots, crate::resolve::cargo_edges(packages))
+                }
+            };
+            Paths::new(roots, edges)
+        });
+        for (i, package) in packages.iter().enumerate() {
             let Some(index) = package
                 .source
                 .as_deref()
@@ -186,7 +272,7 @@ pub(crate) async fn audit_packages(
                 version: Some(&package.version),
                 parents: &BTreeSet::new(),
                 now,
-                context: context.into(),
+                context: &|| paths.describe(i, context, |at| &packages[at].name),
                 findings: &mut findings,
                 used: &Usage::default(),
             }
@@ -264,7 +350,7 @@ async fn assess(
             .entry((
                 exception.package.clone(),
                 String::new(),
-                "expired-exception".into(),
+                format!("expired-exception:{}", exception.rule),
                 format!(
                     "the exception for `{}` expired. Review its expiry and reason ({})",
                     exception.rule, exception.reason
@@ -469,7 +555,17 @@ async fn assess(
                 version: Some(&entry.version),
                 parents: &parents,
                 now,
-                context: "full lock".into(),
+                context: &|| {
+                    if entry.parents.is_empty() {
+                        return "full lock".into();
+                    }
+                    let paths = entry
+                        .parents
+                        .iter()
+                        .map(|parent| format!("{parent} → {name}"))
+                        .collect::<Vec<_>>();
+                    format!("full lock ({})", paths.join(", "))
+                },
                 findings: &mut findings,
                 used: &used,
             };
@@ -619,6 +715,7 @@ fn report(
     let hash = snapshot.hash;
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
+    let mut deny_exit = 0;
     for ((name, version, rule, fix), contexts) in findings {
         let level = match rule.as_str() {
             "unused-allowed-source" => policy.unused_allowed_source.as_deref().unwrap_or("allow"),
@@ -659,11 +756,29 @@ fn report(
         } else {
             format!("{name} {version}")
         };
-        let message = format!("package `{subject}` violates `{rule}`");
+        let expired = rule.strip_prefix("expired-exception:");
+        let label = if expired.is_some() { "expired-exception" } else { &rule };
+        let message = format!("package `{subject}` violates `{label}`");
         let (mut error, out) = match level {
             "allow" => continue,
             "warn" => (Diagnostic::warning("SR6020", message), &mut warnings),
-            _ => (Diagnostic::error("SR6020", message), &mut errors),
+            _ => {
+                // cargo-deny assigns one bit to each failed check. Warnings never set a bit.
+                deny_exit |= match expired.unwrap_or(&rule) {
+                    "yanked" | "unused-advisories" => 1,
+                    id if id.starts_with("RUSTSEC-") || id.starts_with("CVE-") => 1,
+                    id if id.starts_with("license:") => 4,
+                    "license" | "unused-licenses" | "unused-allowed-licenses" => 4,
+                    "source"
+                    | "unknown-git"
+                    | "unknown-registry"
+                    | "required-git-spec"
+                    | "unused-allowed-source"
+                    | "unused-allowed-org" => 8,
+                    _ => 2,
+                };
+                (Diagnostic::error("SR6020", message), &mut errors)
+            }
         };
         error = error.help(fix).note(format!("RustSec snapshot {hash}"));
         if !contexts.is_empty() {
@@ -671,6 +786,21 @@ fn report(
                 "required by {}",
                 contexts.into_iter().collect::<Vec<_>>().join(", ")
             ))
+        }
+        let evidence = match rule.as_str() {
+            id if id.starts_with("RUSTSEC-") || id.starts_with("CVE-") => {
+                "function reachability remains unverified. This finding uses the affected version"
+            }
+            "features" | "workspace-default-features" | "external-default-features" => {
+                "this rule requires the resolved features of the selected build"
+            }
+            "license" | "license-file" | "license-parse" | "no-license-field" | "unlicensed" | "build-script" => {
+                "this rule requires the package sources"
+            }
+            _ => "",
+        };
+        if !evidence.is_empty() {
+            error = error.note(evidence);
         }
         out.push(error);
     }
@@ -683,6 +813,7 @@ fn report(
         packages,
         findings: errors,
         warnings,
+        deny_exit,
     }
 }
 
@@ -820,7 +951,7 @@ struct Check<'a> {
     version: Option<&'a crate::format::semver::Version>,
     parents: &'a BTreeSet<&'a str>,
     now: i64,
-    context: String,
+    context: &'a dyn Fn() -> String,
     findings: &'a mut Findings,
     used: &'a Usage,
 }
@@ -869,7 +1000,7 @@ impl Check<'_> {
                     fix,
                 ))
                 .or_default()
-                .insert(self.context.clone());
+                .insert((self.context)());
         }
     }
 
@@ -1113,15 +1244,18 @@ fn inspect(
             now,
             findings,
             used,
-            context: format!(
-                "{context} ({} {})",
-                if u.role == crate::plan::Role::Host {
-                    "host"
-                } else {
-                    "target"
-                },
-                names.text(u.triple)
-            ),
+            context: &|| {
+                format!(
+                    "{context} ({} {}, {})",
+                    if u.role == crate::plan::Role::Host {
+                        "host"
+                    } else {
+                        "target"
+                    },
+                    names.text(u.triple),
+                    plan.units.path(&names, i)
+                )
+            },
         };
         if matches!(u.place, Place::Store { .. })
             && source == crate::source::CRATES_IO

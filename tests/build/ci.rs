@@ -2124,7 +2124,7 @@ fn sr_ci_fails_on_a_missing_check_and_on_format_drift() {
 }
 
 /// A required advisory check must stop execution and reuse before a denied package reaches a build.
-/// The affected archive covers util 0.9.0. A build shard must refuse it even if another shard owns the check.
+/// Missing function evidence must stay unverified. A build shard must refuse util 0.9.0 even if another shard owns the check.
 #[test]
 fn supply_chain_stops_work_before_execution_and_reuse() {
     let scratch = Scratch::new("supply-admission");
@@ -2159,6 +2159,10 @@ fn supply_chain_stops_work_before_execution_and_reuse() {
                 let error = Json::parse(line);
                 error.get("code").text() == "SR6020"
                     && error.get("message").text() == "package `util 0.9.0` violates `RUSTSEC-2026-9999`"
+                    && error
+                        .get("notes")
+                        .texts()
+                        .contains(&"function reachability remains unverified. This finding uses the affected version")
             }),
             "{stdout}"
         );
@@ -2411,6 +2415,40 @@ fn full_lock_checks_an_unlinked_registry_version() {
     assert_eq!(requests(), ["/cf/g-/cfg-if 200", "/config.json 200"]);
     assert!(audit(false).contains("violates `yanked`"));
     assert_eq!(requests(), Vec::<String>::new());
+}
+
+/// Cargo-deny combines all failed checks. Existing automation must see 2 | 4 | 8 and the default exit must stay 1.
+#[test]
+fn audit_preserves_cargo_deny_exit_bits_on_request() {
+    let scratch = Scratch::new("deny-exit");
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname='app'\nversion='1.0.0'\nlicense='ISC'\n",
+    );
+    scratch.write("app/src/lib.rs", "");
+    fs::write(
+        scratch.0.join("fixed.gz"),
+        include_bytes!("../fixtures/advisory/fixed.tar.gz"),
+    )
+    .unwrap();
+    scratch.root(
+        &["app"],
+        concat!(
+            "[policy.supply-chain]\nscope='full-lock'\nlicenses=['MIT']\n",
+            "exceptions=[{package='app',rule='license:ISC',reason='review',expires=2020-01-01}]\n",
+            "allow=[{ package='another' }]\ngit=['https://example.org/unused']\nunused-allowed-source='deny'\n",
+            "snapshot={source='fixed.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
+        ),
+    );
+    scratch.write("Cargo.lock", "version=4\n[[package]]\nname='app'\nversion='1.0.0'\n");
+    for (args, expected) in [(&["audit"][..], 1), (&["audit", "--deny-exit-code"][..], 14)] {
+        let output = scratch.sr(args);
+        assert_eq!(output.status.code(), Some(expected));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        for rule in ["license", "expired-exception", "not-allowed", "unused-allowed-source"] {
+            assert!(stderr.contains(&format!("violates `{rule}`")), "{stderr}");
+        }
+    }
 }
 
 /// A target-specific subtree cannot exempt another source of the same version on a target that never links it.

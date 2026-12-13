@@ -407,6 +407,7 @@ complete -c sr -n 'test (__sr_path) = \'sr fix\'' -l trace -d 'Write a Chrome tr
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l refresh -d 'Refresh RustSec in the store before the check. Keep an explicit workspace pin'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l file -d 'Check only registry advisories in this Cargo lockfile. Skip workspace policy and yanks'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l binary -d 'Check crates.io entries in a cargo-auditable inventory without running the binary'
+complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l deny-exit-code -d 'Return cargo-deny exit bits for errors in advisories (1), bans (2), licenses (4) and sources (8)'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l help -d 'Show help'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l version -d 'Show version'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l format -d 'human or json'

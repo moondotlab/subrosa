@@ -157,6 +157,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | SQLx needs the preparation of its database. | | [Other tools](tools.md) |
 | `sr audit --binary` checks only crates.io packages in a cargo-auditable inventory. A missing or invalid inventory fails the check. | SR6021 | [Check a binary](../ci.md#check-a-binary) |
 | `sr audit --file` checks registry advisories only. It accepts a Cargo lockfile up to 64 MiB. | SR6007 | [Dependency policy](../ci.md#check-dependency-policy) |
+| Export refuses edits that conflict with an imported policy. Reconcile the files with `cargo-policy` and the native rules. | SR3014 | [Dependency policy](../export.md#dependency-policy) |
 | An unsupported cargo-deny or cargo-audit setting stops a Cargo workspace audit. Review the named key. | SR3003 | [Dependency policy](../ci.md#check-dependency-policy) |
 | Run `sr audit --refresh` to refresh RustSec. For a pinned archive, check access, the checksum, and the expiry date. | SR6019 | [Dependency policy](../ci.md#check-dependency-policy) |
 | Version 0.2.0 shares native release libraries on macOS Arm64, GNU/Linux x64 and Arm64, and Windows x64 with MSVC. Linux producers need Landlock ABI 3 or later. Custom backends stay local. | SR5080 | [Team store](../ci.md#share-a-protected-branchs-builds) |

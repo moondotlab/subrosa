@@ -6385,7 +6385,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         .replace("[graph]", "[graph]\nfeatures=['example/extra']")
         .replace("[sources]", "[sources]\nrequired-git-spec='tag'\nunused-allowed-org='deny'\nprivate=['https://example.org/team']")
         .replace("[licenses]", "[licenses]\nclarify=[{crate='legacy@1.2.0', expression='MIT', license-files=[{path='LICENSE',hash=1},{path='NOTICE',hash=2}]}]\nprivate={ignore=true,ignore-sources=['https://example.org/private']}")
-        .replace("[advisories]", "[advisories]\nmaximum-db-staleness='P1DT12H'\ndisable-yank-checking=true\nignore-expiry='2027-12-31'\nignore=[{id='RUSTSEC-2026-0010',reason='unreachable',expiry='2028-02-29'},{id='RUSTSEC-2026-0011',reason='disabled'},{id='RUSTSEC-2026-0012',expiry='2029-01-01'},'legacy@1.0.1']")
+        .replace("[advisories]", "[advisories]\nmaximum-db-staleness='P1.5D'\ndisable-yank-checking=true\nignore-expiry='2027-12-31'\nignore=[{id='RUSTSEC-2026-0010',reason='unreachable',expiry='2028-02-29'},{id='RUSTSEC-2026-0011',reason='disabled'},{id='RUSTSEC-2026-0012',expiry='2029-01-01'},'legacy@1.0.1']")
         .replace("[bans]", "[bans]\nallow=['example@1.0.0']\nallow-workspace=true\nworkspace-default-features='warn'\nexternal-default-features='deny'")
         .replace("crate = \"rscrypto\"", "crate = 'rscrypto:>=0.1'")
         .replace("crate = \"cmake\"", "crate = 'cmake', use-instead='native'")
@@ -6424,6 +6424,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     assert!(native.contains("license = \"MIT\""));
     for expected in [
         "required = [\"check\", \"test\", \"supply-chain\"]",
+        "scope = \"full-lock\"",
         "version = \"=1.2.3\"",
         "version = \">=1.1, <2\"",
         "via = [\"libfuzzer-sys\"]",
@@ -6546,9 +6547,12 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
             ),
             (
                 "deny.toml",
-                "[graph]\nexclude-dev=true\n[bans.build]\ninterpreted='deny'\ninclude-dependencies=true\n",
+                "[graph]\nexclude-dev=true\n[advisories]\ndb-urls=['https://example.org/team','https://secret@example.org/untrusted']\n[bans.build]\ninterpreted='deny'\ninclude-dependencies=true\n",
             ),
-            (".cargo/audit.toml", "[database]\nstale=true\n"),
+            (
+                ".cargo/audit.toml",
+                "[database]\nstale=true\nurl='https://example.org/other'\n",
+            ),
         ],
     );
     let before = tree(&ws);
@@ -6565,6 +6569,8 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("https://example.org/team") && stdout.contains("https://example.org/other"));
+    assert!(!stdout.contains("secret@"));
     let mut messages: Vec<_> = stdout
         .lines()
         .map(|line| {
@@ -6579,6 +6585,9 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
         messages,
         [
             ".cargo/audit.toml: database.stale is not imported as written",
+            ".cargo/audit.toml: database.url is not imported as written",
+            "deny.toml: advisories.db-urls[0] is not imported as written",
+            "deny.toml: advisories.db-urls[1] is not imported as written",
             "deny.toml: bans.build.executables is not imported as written",
             "deny.toml: bans.build.include-dependencies is not imported as written",
             "deny.toml: bans.build.interpreted is not imported as written",
@@ -6586,4 +6595,60 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
         ]
     );
     assert_eq!(tree(&ws), before);
+}
+
+/// Export must restore both imported policies exactly. A shadow file or an edit on either side must stop export.
+#[test]
+fn cargo_policy_round_trip_refuses_drift() {
+    let dir = scratch::Scratch::new("cargo-policy-export").unwrap();
+    let ws = dir.join("ws");
+    let policies = [
+        (
+            ".cargo/deny.toml",
+            "# reviewed\r\n[licenses]\r\nallow=['MIT']\r\n[bans]\r\nwildcards='deny'\r\n",
+        ),
+        (".cargo/audit.toml", "[advisories]\nignore=[] # no exceptions\n"),
+    ];
+    write_files(
+        &ws,
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname='example'\nversion='1.0.0'\nedition='2024'\nlicense='MIT'\n",
+            ),
+            ("src/lib.rs", ""),
+        ],
+    );
+    write_files(&ws, &policies);
+    let run = |args: &[&str], status| {
+        let (code, out, err) = native(&dir, args);
+        assert_eq!(code, Some(status), "{out} {err}");
+        if status == 1 {
+            assert!(err.contains("SR3014"), "{err}");
+        }
+    };
+    run(&["import"], 0);
+    for (path, text) in policies {
+        assert_eq!(fs::read(ws.join(path)).unwrap(), text.as_bytes());
+        fs::remove_file(ws.join(path)).unwrap();
+    }
+    run(&["export", "--check"], 1);
+    run(&["export"], 0);
+    for (path, text) in policies {
+        assert_eq!(fs::read(ws.join(path)).unwrap(), text.as_bytes());
+    }
+    fs::write(ws.join("deny.toml"), "[licenses]\nallow=[]\n").unwrap();
+    run(&["export", "--check"], 1);
+    fs::remove_file(ws.join("deny.toml")).unwrap();
+    let edited = "[advisories]\nignore=['RUSTSEC-2026-9999']\n";
+    fs::write(ws.join(policies[1].0), edited).unwrap();
+    run(&["export"], 1);
+    assert_eq!(fs::read_to_string(ws.join(policies[1].0)).unwrap(), edited);
+    write_files(&ws, &policies);
+    let manifest = ws.join("subrosa.toml");
+    let changed = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("wildcards = \"deny\"", "wildcards = \"allow\"");
+    fs::write(manifest, changed).unwrap();
+    run(&["export", "--check"], 1);
 }

@@ -2,8 +2,10 @@
 
 use super::{Line, line};
 use crate::{
-    engine::Failure,
+    diagnostic::Diagnostic,
+    engine::{Failure, Reads},
     format::toml::{self, Document, Node, Table, Value, quote},
+    project::{Root, Settings},
 };
 use std::fmt::Write as _;
 
@@ -12,7 +14,7 @@ pub(super) const AUDIT: &str = ".cargo/audit.toml";
 
 /// The converted policy and each source key that still needs a decision.
 pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>) {
-    let mut text = String::from("\n[policy.supply-chain]\nregistry-advisories-only = true\n");
+    let mut text = String::from("\n[policy.supply-chain]\nscope = \"full-lock\"\nregistry-advisories-only = true\n");
     let mut report = Vec::new();
     let mut exceptions = Vec::new();
     let mut skipped = Vec::new();
@@ -81,6 +83,27 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                 let path = format!("{}.{}", section.name, key.name);
                 let field = |key: &str| doc.string(table, key).ok().flatten();
                 let converted = match (file != AUDIT, section.name.as_ref(), key.name.as_ref()) {
+                    (true, "advisories", "db-urls") => {
+                        strings(&doc, value).filter(|urls| !urls.is_empty()).map(|urls| {
+                            for (index, url) in urls.into_iter().enumerate() {
+                                report.push(source_review(file, format!("{path}[{index}]"), url));
+                            }
+                        })
+                    }
+                    (false, "database", "url") => {
+                        field("url").map(|url| report.push(source_review(file, path.clone(), url)))
+                    }
+                    (true, "graph", "exclude-dev" | "exclude-unpublished")
+                        if matches!(value.value, Value::Boolean(false)) =>
+                    {
+                        Some(())
+                    }
+                    (true, "licenses", "include-dev" | "include-build")
+                    | (true, "bans", "multiple-versions-include-dev")
+                        if matches!(value.value, Value::Boolean(true)) =>
+                    {
+                        Some(())
+                    }
                     (true, "graph", "targets") => {
                         if let Value::Array(arr) = &value.value {
                             doc.items(arr)
@@ -532,43 +555,158 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
     if !exceptions.is_empty() {
         writeln!(text, "exceptions = [{}]", exceptions.join(", ")).unwrap_or_default();
     }
+    // Never copy a rejected URL or an unknown setting into the native manifest.
+    if report.is_empty() {
+        let files = inputs
+            .into_iter()
+            .flatten()
+            .filter_map(|(file, bytes)| {
+                let body = std::str::from_utf8(bytes).ok()?;
+                Some(format!("{} = {}", quote(file), quote(body)))
+            })
+            .collect::<Vec<_>>();
+        writeln!(text, "cargo-policy = {{ {} }}", files.join(", ")).unwrap_or_default();
+    }
     (text, report)
 }
 
-/// Read the whole units of cargo-deny 0.22.3 in order. It uses 365 days per year and 30.43 days per month.
-fn staleness(duration: &str) -> Option<i64> {
-    let mut rest = duration.strip_prefix('P')?;
-    let mut seconds = 0_i64;
-    for (suffix, factor) in [
-        ('W', 604800),
-        ('Y', 31536000),
-        ('M', 2629152),
-        ('D', 86400),
-        ('T', 0),
-        ('H', 3600),
-        ('M', 60),
-        ('S', 1),
-    ] {
-        if suffix == 'T' {
-            let Some(time) = rest.strip_prefix('T') else { break };
-            if time.is_empty() {
-                return None;
-            }
-            rest = time;
-            continue;
-        }
-        let n = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let (digits, unit) = rest.split_at_checked(n)?;
-        if let Some(tail) = unit.strip_prefix(suffix) {
-            let value = digits.parse::<i64>().ok()?;
-            seconds = seconds.checked_add(value.checked_mul(factor)?)?;
-            rest = tail;
-            if suffix == 'W' {
-                break;
-            }
+/// Only the export needs the original text. Keep it out of the cached build settings and lock identity.
+pub(in crate::project) fn originals<'d, 'a>(
+    doc: &'d Document<'a>,
+    table: &Table<'a>,
+) -> Result<[Option<(&'d str, &'d str)>; 2], String> {
+    let mut files = [None, None];
+    let Some(files_table) = doc
+        .table(table, "cargo-policy")
+        .map_err(|_| "`cargo-policy` needs a table")?
+    else {
+        return Ok(files);
+    };
+    for (key, node) in doc.entries(files_table) {
+        let path = key.name.as_ref();
+        let slot = if path == AUDIT {
+            &mut files[1]
+        } else if DENY.contains(&path) {
+            &mut files[0]
+        } else {
+            return Err(format!("unknown Cargo policy path `{path}`"));
+        };
+        let Value::String(body) = &node.value else {
+            return Err(format!("Cargo policy `{path}` needs TOML text"));
+        };
+        if slot.replace((path, body.as_ref())).is_some() {
+            return Err("select only one cargo-deny policy file".into());
         }
     }
-    (rest.is_empty() && seconds > 0).then_some(seconds)
+    Ok(files)
+}
+
+fn section<'d, 'a>(doc: &'d Document<'a>) -> Option<&'d Table<'a>> {
+    let policy = doc.table(doc.root(), "policy").ok()??;
+    doc.table(policy, "supply-chain").ok()?
+}
+
+pub(super) fn refuse(lines: Vec<Line>) -> Failure {
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut error = line.diagnostic;
+            error.severity = crate::diagnostic::Severity::Error;
+            error
+        })
+        .collect()
+}
+
+/// Compare the rules after translating the original files again. Independent edits must never overwrite each other.
+pub(crate) async fn export_policy(
+    reads: &mut impl Reads,
+    root: &Root,
+    settings: &Settings,
+    check: bool,
+) -> Result<Vec<(String, String)>, Failure> {
+    let Some(native) = settings.supply.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let refused = |why: String| {
+        vec![
+            Diagnostic::error("SR3014", why)
+                .help("reconcile the Cargo policy files and `[policy.supply-chain]` before export"),
+        ]
+    };
+    let bytes = reads
+        .read(&root.native().join(crate::MANIFEST))
+        .await?
+        .ok_or_else(|| refused("missing native policy".into()))?;
+    let doc = toml::parse(&bytes).map_err(|_| refused("cannot read the native policy".into()))?;
+    let table = section(&doc).ok_or_else(|| refused("missing supply-chain policy".into()))?;
+    let original = originals(&doc, table).map_err(refused)?;
+    if original == [None, None] {
+        return Ok(Vec::new());
+    }
+    let (text, lines) = convert(original.map(|f| f.map(|(path, text)| (path, text.as_bytes()))));
+    if !lines.is_empty() {
+        return Err(refuse(lines));
+    }
+    let translated = toml::parse(text.as_bytes()).map_err(|_| refused("cannot translate the Cargo policy".into()))?;
+    let table = section(&translated).ok_or_else(|| refused("missing translated policy".into()))?;
+    let mut expected = crate::project::supply::read(&translated, table).map_err(refused)?;
+    // An independent Subrosa archive pin and its expiry have no Cargo equivalent.
+    expected.snapshot.clone_from(&native.snapshot);
+    expected.snapshot_expires = native.snapshot_expires;
+    if &expected != native || !settings.required.contains(&"supply-chain") {
+        return Err(refused(
+            "the imported Cargo policy and the native supply-chain rules differ".into(),
+        ));
+    }
+    let mut files = Vec::new();
+    // cargo-deny stops at the first matching file. Lower-priority files have no effect.
+    for path in DENY.into_iter().chain([AUDIT]) {
+        if path != AUDIT && !files.is_empty() {
+            continue;
+        }
+        let held = reads.read(&root.dir.join(path)).await?;
+        let Some((_, text)) = original.into_iter().flatten().find(|(file, _)| *file == path) else {
+            if held.is_some() {
+                return Err(refused(format!("unexpected Cargo policy file `{path}`")));
+            }
+            continue;
+        };
+        if let Some(bytes) = held {
+            if crate::view::cargo::export::digest(&bytes) != crate::view::cargo::export::digest(text.as_bytes()) {
+                return Err(refused(format!("Cargo policy file `{path}` changed after import")));
+            }
+        } else if check {
+            return Err(refused(format!("missing Cargo policy file `{path}`. Run `sr export`")));
+        }
+        files.push((path.to_owned(), text.to_owned()));
+    }
+    Ok(files)
+}
+
+/// Cargo-deny uses 365 days per year and 30.43 days per month. The native clock counts whole seconds.
+fn staleness(duration: &str) -> Option<i64> {
+    let mut rest = duration.strip_prefix('P')?;
+    let mut seconds = 0.0;
+    let mut units = |rest: &mut &str, factors: &[(char, f64)]| -> Option<()> {
+        for &(suffix, factor) in factors {
+            let n = rest.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+            let (digits, unit) = rest.split_at_checked(n)?;
+            if let Some(tail) = unit.strip_prefix(suffix) {
+                seconds += digits.parse::<f64>().ok()? * factor;
+                *rest = tail;
+            }
+        }
+        Some(())
+    };
+    units(&mut rest, &[('Y', 31536000.0), ('M', 2629152.0), ('D', 86400.0)])?;
+    if let Some(time) = rest.strip_prefix('T') {
+        rest = time;
+        units(&mut rest, &[('H', 3600.0), ('M', 60.0), ('S', 1.0)])?;
+    }
+    units(&mut rest, &[('W', 604800.0)])?;
+    let duration = std::time::Duration::try_from_secs_f64(seconds).ok()?;
+    let whole = i64::try_from(duration.as_secs()).ok()?;
+    (rest.is_empty() && whole > 0 && duration.subsec_nanos() == 0).then_some(whole)
 }
 
 /// The native sources of the `allow-registry` or `allow-git` list `list`. Each spelling of crates.io becomes
@@ -796,15 +934,17 @@ fn unconverted_keys(doc: &Document<'_>, node: &Node<'_>, file: &str, path: &str,
     }
 }
 
-pub(super) fn refuse(lines: Vec<Line>) -> Failure {
-    lines
-        .into_iter()
-        .map(|line| {
-            let mut error = line.diagnostic;
-            error.severity = crate::diagnostic::Severity::Error;
-            error
-        })
-        .collect()
+/// Never repeat a credential or follow a checkout URL during import.
+fn source_review(file: &str, path: String, url: &str) -> Line {
+    let why = if url.len() <= 2048
+        && !url.contains(['?', '#'])
+        && crate::sys::net::client::Url::parse(url).is_ok_and(|u| u.https())
+    {
+        format!("review the source `{url}` and its publisher key outside the checkout. Keep the external check")
+    } else {
+        "supply an HTTPS source without credentials, a query or a fragment. Keep the external check".into()
+    };
+    line("SR3003", file, path, &why)
 }
 
 fn unconverted(file: &str, path: &str) -> Line {

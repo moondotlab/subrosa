@@ -12,6 +12,7 @@ Use `sr import --check` for a preview. Apply an import only when the project own
 
 Run `sr audit --format json` at the workspace root. Read each `diagnostic` and check the exit status.
 A `supply-chain` record describes the evidence. A later diagnostic can still fail the check.
+Use [`--deny-exit-code`](ci.md#check-dependency-policy) for cargo-deny exit codes. Read each `SR6020` before decoding the exit status.
 
 | Code | What the agent should do |
 | --- | --- |

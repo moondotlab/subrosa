@@ -1318,7 +1318,8 @@ pub(crate) async fn plan(
 }
 
 mod nextest;
-mod supply;
+pub(super) mod supply;
+pub(crate) use supply::export_policy;
 pub(crate) mod table;
 #[cfg(test)]
 mod tests;

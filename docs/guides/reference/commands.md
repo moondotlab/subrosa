@@ -729,6 +729,8 @@ Options
                            lockfile. Skip workspace policy and yanks
       --binary <path>      Check crates.io entries in a cargo-auditable
                            inventory without running the binary
+      --deny-exit-code     Return cargo-deny exit bits for errors in advisories
+                           (1), bans (2), licenses (4) and sources (8)
   -h, --help               Show help
   -V, --version            Show version
       --format <format>    human or json

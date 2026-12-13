@@ -136,6 +136,16 @@ pub(super) async fn confined(runtime: &rt::Context, dir: &Path, paths: Vec<Strin
 /// The errors of an input that the export reads, and SR3014 for an item with no Cargo form.
 async fn rendered(session: &mut Session, runtime: &rt::Context, root: &Root) -> Result<form::Export, Vec<Diagnostic>> {
     let outline = session.engine.get::<Load>(runtime, root).await?;
+    let policies = project::import::export_policy(
+        &mut crate::engine::At {
+            runtime,
+            engine: &mut session.engine,
+        },
+        root,
+        &outline.settings,
+        false,
+    )
+    .await?;
     let test = session.engine.get::<TestTable>(runtime, root).await?;
     let mut locks = Vec::with_capacity(outline.domains.len());
     for domain in 0..outline.domains.len() {
@@ -154,7 +164,10 @@ async fn rendered(session: &mut Session, runtime: &rt::Context, root: &Root) -> 
         (&profiles, &held),
         locks.iter().map(|lock| &**lock),
     );
-    form::export(&view, &inputs)
+    let mut export = form::export(&view, &inputs)?;
+    export.files.extend(policies);
+    export.files.sort();
+    Ok(export)
 }
 
 /// How one file of the export holds the promise of git.
@@ -258,6 +271,7 @@ impl Query for Fresh {
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Checked, Failure> {
         let tracked = cx.get::<vcs::Tracked>(&root.dir).await;
         let outline = cx.get::<Load>(root).await?;
+        project::import::export_policy(cx, root, &outline.settings, true).await?;
         let dirs: Vec<String> = (outline.packages.iter())
             .filter(|dir| !dir.as_os_str().is_empty())
             .map(slashed)

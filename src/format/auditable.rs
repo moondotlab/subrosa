@@ -9,10 +9,21 @@ use super::{
     semver::Version,
 };
 
+/// The package list and its dependency indices. Identity stays local to the inventory.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Inventory {
+    /// The package at each inventory index.
+    pub packages: Vec<Locked>,
+    /// The indices of the dependencies of each package.
+    pub dependencies: Vec<Vec<usize>>,
+    /// The index of the executable package.
+    pub root: usize,
+}
+
 /// Reads a single cargo-auditable v0 inventory without running the binary. Only crates.io entries identify a registry.
 /// Returns `None` for missing, invalid or oversized evidence. The binary limit is 64 MiB. The JSON limit is 8 MiB.
 #[must_use]
-pub fn read(data: &[u8]) -> Option<Vec<Locked>> {
+pub fn read(data: &[u8]) -> Option<Inventory> {
     (data.len() <= super::MAX_BYTES).then_some(())?;
     let section = match data {
         [0x7f, b'E', b'L', b'F', 2, 1, ..] => data.get(archive::elf(data, b".dep-v0\0")?)?,
@@ -40,11 +51,11 @@ fn pe(data: &[u8]) -> Option<&[u8]> {
     section
 }
 
-fn inventory(bytes: &[u8]) -> Option<Vec<Locked>> {
+fn inventory(bytes: &[u8]) -> Option<Inventory> {
     let mut reader = json::object(bytes)?;
     let mut packages = None;
     let mut edges = Vec::new();
-    let mut roots = 0;
+    let mut root = None;
     while let Some(key) = reader.next_key()? {
         if key != "packages" {
             reader.skip_value().ok()?;
@@ -55,13 +66,15 @@ fn inventory(bytes: &[u8]) -> Option<Vec<Locked>> {
         }
         packages = Some(reader.array(|reader, event| {
             (event == Event::ObjectStart).then_some(())?;
-            let (package, root, dependencies) = package(reader)?;
-            roots += usize::from(root);
+            let (package, executable, dependencies) = package(reader)?;
+            if executable && root.replace(edges.len()).is_some() {
+                return None;
+            }
             edges.push(dependencies);
             Some(package)
         })?);
     }
-    if reader.next_event().ok()?.is_some() || roots != 1 {
+    if reader.next_event().ok()?.is_some() {
         return None;
     }
     // Remove each package once all its parents have gone. A cycle leaves at least one package behind.
@@ -78,7 +91,11 @@ fn inventory(bytes: &[u8]) -> Option<Vec<Locked>> {
             }
         }
     }
-    parents.iter().all(|&n| n == 0).then_some(packages?)
+    parents.iter().all(|&n| n == 0).then_some(Inventory {
+        packages: packages?,
+        dependencies: edges,
+        root: root?,
+    })
 }
 
 fn package(reader: &mut Reader<'_>) -> Option<(Locked, bool, Vec<usize>)> {
@@ -129,8 +146,11 @@ mod tests {
             (&include_bytes!("../../fuzz/corpus/coff/auditable-macho")[..], None),
             (&include_bytes!("../../fuzz/corpus/coff/auditable-exe")[..], Some(512)),
         ] {
-            let packages = read(bytes).unwrap();
-            let actual: Vec<_> = packages
+            let inventory = read(bytes).unwrap();
+            assert_eq!(inventory.root, 0);
+            assert_eq!(inventory.dependencies, [vec![1], vec![]]);
+            let actual: Vec<_> = inventory
+                .packages
                 .iter()
                 .map(|p| (p.name.as_str(), p.version.to_string(), p.source.as_deref()))
                 .collect();

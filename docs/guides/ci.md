@@ -90,7 +90,16 @@ A workspace check can also need package sources, registry data, and compiler inf
 Use `--offline` to prohibit downloads. Subrosa reports missing inputs.
 Use `--format json` for JSON Lines. Read the `diagnostic` records and the exit status. The `supply-chain` record describes the evidence.
 
-For example, a Cargo project that excludes development dependencies needs a policy review.
+The notes identify findings that require resolved features or package sources.
+A dependency path identifies the packages that brought in an affected version.
+A version match leaves function reachability unverified. It cannot show whether the program calls the affected function.
+
+Use `sr audit --deny-exit-code` if automation reads cargo-deny exit codes.
+Add 1 for advisory errors, 2 for bans, 4 for licenses and 8 for sources. Count each category once.
+For example, errors in bans, licenses and sources give 14. Warnings add nothing.
+The option keeps Subrosa diagnostics. Check for input errors before you interpret the sum.
+
+A Cargo project that excludes development dependencies needs a policy review.
 
 ```console
 $ sr audit --offline
@@ -100,8 +109,8 @@ Run `sr explain SR3003` for the explanation.
 ```
 
 1. Run `sr audit` alongside your existing checks on the same revision.
-2. Compare the packages, rules, exceptions, advisory dates, and failures. Keep each existing check until the same rules pass.
-3. Keep separate checks for unsupported settings, missing binary evidence, and automation that requires the other tools' output formats.
+2. Compare the packages, rules, exceptions, advisory dates, severity, output and exit status.
+3. Keep the existing checks until the complete policy and automation agree.
 
 For automatic checks, add `supply-chain` to the required checks in the native root manifest. This policy permits two licenses.
 
@@ -130,6 +139,7 @@ A package can satisfy an SPDX `OR` expression with either license. It must satis
 
 Subrosa accepts little-endian ELF64, 64-bit Mach-O and PE files up to 64 MiB.
 It reads one `.dep-v0` section and checks the zlib checksum before decoding up to 8 MiB of JSON.
+A finding can include one path through each direct parent. The report marks omissions after 32 parents or 64 packages per path.
 A missing or invalid inventory fails with SR6021. A valid inventory gives an SR6021 warning with the SHA-256 digest of the binary.
 The warning marks incomplete coverage. The inventory can omit native libraries and cannot prove which objects the linker included.
 The `packages` field counts only crates.io entries. The audit skips workspace rules and yanks. Vulnerabilities fail the check.
@@ -174,7 +184,8 @@ RustSec publishes most records under CC0. Records adapted from GitHub use CC BY 
 ### Keep custom advisory databases
 
 Keep cargo-deny in CI if your `deny.toml` selects a private advisory database with `advisories.db-urls`.
-A workspace audit reports SR3003 for that key. A RustSec refresh covers only RustSec.
+A workspace audit reports SR3003 for each proposed database. The same check covers `database.url` in `.cargo/audit.toml`.
+Review the source and its publisher key outside the checkout. A RustSec refresh covers only RustSec.
 The archive checksum identifies the bytes in the store. It cannot authenticate a private publisher.
 
 1. Keep the configured databases and their access controls in the existing job.
@@ -202,7 +213,8 @@ A private source permission still requires a license check. Set `private-license
 
 `sr import` reads `deny.toml` and `.cargo/audit.toml`. Review each reported key and set an expiry for each imported exception.
 Keep a separate check for any rule you still need outside the imported policy.
-Set `scope = "full-lock"` in `[policy.supply-chain]` to check packages outside the selected build plans.
+Import sets `scope = "full-lock"` in `[policy.supply-chain]` when it finds a Cargo policy file.
+A hand-written policy defaults to `plans`. Use `full-lock` to include packages outside the selected build plans.
 The check reads each domain lock and the original `Cargo.lock`. It includes optional packages and packages for other targets.
 The default `scope = "plans"` checks the packages in the selected build plans. Feature rules use the features of each selected plan.
 Set `graph-features` to include an additional workspace plan for each target.
@@ -224,20 +236,20 @@ For Agave, cargo-deny needed Cargo metadata with one additional forwarded featur
 
 1. Import the policy. Review each reported input and set an expiry for each waiver.
 2. Run both checks against the same lock and advisory snapshot. Inspect the additional full-lock findings.
-3. Remove the corresponding cargo-deny or cargo-audit job once the native check covers your policy.
+3. Check the [exported policies](export.md#dependency-policy) with the original tools before changing CI.
 
 Keep an external check for these settings when your policy uses them.
 
 | Policy | Settings that need cargo-deny |
 | --- | --- |
 | Graph | Package exclusions, per-target feature lists, `exclude-dev`, and `exclude-unpublished` |
-| Advisories | Custom databases and paths, Git fetch options, patch policy, fractional durations and relative expiry dates |
+| Advisories | Custom databases and paths, Git fetch options, patch policy, subsecond durations and relative expiry dates |
 | Bans | Workspace dependency rules and dev-only duplicate settings |
 | Build scripts | Executable or interpreted-file detection, file globs, checksum bypasses, and scans of build dependencies |
 | Licenses | Build or dev filters |
 | Sources | Private source prefixes outside HTTP and HTTPS |
 
-Subrosa converts whole units of `maximum-db-staleness`, such as `P2D` or `P1DT12H`.
+Subrosa converts `maximum-db-staleness` to whole seconds. Both `P1.5D` and `P1DT12H` give 129600 seconds.
 Import maps `disable-yank-checking = true` to `yanked = "allow"`. This disables registry yank checks.
 An advisory ignore with a reason and an absolute expiry date includes that last day in cargo-deny.
 An individual date takes precedence over `ignore-expiry`. Import sets the native expiry to the next midnight UTC.

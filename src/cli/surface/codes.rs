@@ -606,7 +606,10 @@ pub(super) const CODES: &[Code] = &[
         summary: "the project has no Cargo form",
         explanation: "`sr export` writes nothing when an item of the native files has no Cargo form at all: a \
                       package with two library crates, two domains that bind two versions of one compatibility \
-                      line of a package, or two entries of one dependency of a package that differ. Apply the change in the diagnostic to the named item. Run `sr export` again.",
+                      line of a package, or two entries of one dependency of a package that differ. \
+                      Export also refuses conflicting changes to imported Cargo policy files. \
+                      Compare the original files in `cargo-policy` with the native rules and the files on disk. \
+                      Apply the change in the diagnostic to the named item. Run `sr export` again.",
     },
     Code {
         code: "SR3015",

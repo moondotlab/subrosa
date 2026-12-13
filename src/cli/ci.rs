@@ -627,7 +627,7 @@ pub(super) async fn audit(
         ));
     }
     let report = if let Some(path) = file.or(binary) {
-        let (packages, context) = if binary.is_some() {
+        let (packages, graph) = if binary.is_some() {
             let bytes = file_bytes(path, "binary")?;
             let packages = crate::format::auditable::read(&bytes).ok_or_else(|| {
                 fail(
@@ -648,7 +648,7 @@ pub(super) async fn audit(
             )
             .help("verify provenance separately against a signed artifact digest");
             super::report(stderr, stdout, &warning, format, environment);
-            (packages, "cargo-auditable")
+            (packages.packages, Some((packages.root, packages.dependencies)))
         } else {
             let bytes = file_bytes(path, "Cargo lockfile")?;
             if bytes.len() > plans::BYTES {
@@ -663,9 +663,9 @@ pub(super) async fn audit(
                     EXIT_FAILED,
                 )
             })?;
-            (packages, "Cargo.lock")
+            (packages, None)
         };
-        ci::supply::audit_packages(runtime, &request, &packages, context, refresh)
+        ci::supply::audit_packages(runtime, &request, &packages, graph, refresh)
             .await
             .map_err(|errors| (errors, EXIT_FAILED))?
     } else {
@@ -694,7 +694,12 @@ pub(super) async fn audit(
     if report.findings.is_empty() {
         Ok(())
     } else {
-        Err((report.findings, EXIT_FAILED))
+        let code = if parsed.flag("deny-exit-code") {
+            report.deny_exit
+        } else {
+            EXIT_FAILED
+        };
+        Err((report.findings, code))
     }
 }
 

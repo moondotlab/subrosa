@@ -219,6 +219,10 @@ pub(crate) const GIT_SPECS: [&str; 4] = ["any", "branch", "tag", "rev"];
 /// The parser and the manifest reference use the same key tables.
 pub(super) const KEYS: &[ManifestKey] = &[
     key(
+        "cargo-policy",
+        "Keep the original Cargo policy files for export. Export checks the rules and refuses independent edits.",
+    ),
+    key(
         "snapshot",
         "Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data.",
     ),
@@ -487,6 +491,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             .transpose()
     };
     keys(table, KEYS)?;
+    super::import::supply::originals(doc, table)?;
     let level = |name| -> Result<Option<String>, String> {
         match doc.string(table, name) {
             Ok(None) => Ok(None),
