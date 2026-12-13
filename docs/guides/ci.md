@@ -148,7 +148,17 @@ SR6019 stops a required check if the refresh is missing, too old, or in the futu
 
 Without an age limit, the first check uses the release checksum until you refresh the store.
 A complete repeat reads the local index without a network request.
+For yanks, Subrosa reads the current files of a local registry or reuses stored responses from an online registry.
+Use `sr audit --refresh` online to update these responses. A RustSec pin applies only to the advisory archive.
 The JSON record gives the archive checksum, stored bytes, and acquisition, parsing, and check times.
+
+For example, a refresh exposed this error on an unchanged lock. This excerpt shows the diagnostic message from the December 11, 2026 snapshot.
+
+```text
+package `aws-smithy-json 0.62.5` violates `RUSTSEC-2026-0661`
+```
+
+The next offline check stopped before reuse. Update the dependency to a patched version and check the new lock.
 
 For a fixed archive, replace the age limit with a pin. Use a local file or an HTTPS URL.
 Set `snapshot = { source = "advisories.tar.gz", sha256 = "<64 lowercase hex digits>", expires = 2027-07-01 }`.
@@ -167,15 +177,29 @@ A nonempty `allow` list admits only matching packages. Set `allow-workspace = tr
 Use `external-paths = [".."]` only when the parent directory itself holds a reviewed package.
 The entry permits that exact directory. Its children need separate entries.
 An expired exception fails CI. For a license file, `clarify` binds the reviewed `expression` to its `package`, `file`, and `blake3` digest.
+Use one entry for each reviewed file. Give all files for the same version the same expression.
+Subrosa checks every file. A changed BLAKE3 digest fails the check.
+For imported cargo-deny hashes, a mismatch discards the clarification and restores the declared license.
+
+Use `required-git-spec` to set a minimum Git reference. In increasing order, use `any`, `branch`, `tag`, or `rev`.
+Use `private-sources` for HTTP or HTTPS URL prefixes. Check the host, port, and full path prefix before adding one.
+Set `unused-allowed-source` and `unused-allowed-org` to `warn` or `deny` to find stale permissions.
+A private source permission still requires a license check. Set `private-licenses` and `private-license-sources` to exempt specific sources.
 
 `sr import` reads `deny.toml` and `.cargo/audit.toml`. Review each reported key and set an expiry for each imported exception.
 Keep a separate check for any rule you still need outside the imported policy.
 Set `scope = "full-lock"` in `[policy.supply-chain]` to check packages outside the selected build plans.
 The check reads each domain lock and the original `Cargo.lock`. It includes optional packages and packages for other targets.
 The default `scope = "plans"` checks the packages in the selected build plans. Feature rules use the features of each selected plan.
+Set `graph-features` to include an additional workspace plan for each target.
+Use `workspace-default-features` for members and `external-default-features` for dependencies outside the workspace.
+Each accepts `allow`, `warn`, or `deny`. A package feature rule can explicitly permit `default` for a reviewed version.
 
 For standard library suggestions, set `std-replacements = "warn"` under `[policy.supply-chain]`.
 Subrosa checks direct crates.io dependencies of workspace members in the selected build plans.
+Use `std-scope = "transitive"` for dependencies of other packages, or `"all"` for both.
+Use `std-rust-version` only as a fallback for a dependent without a minimum Rust version.
+Set `std-ignore-rust-version` to `workspace`, `transitive`, or `all` to ignore that minimum for selected dependents.
 For example, Rust 1.70 added `std::sync::OnceLock`. Check which parts of `once_cell` your code uses before removing it.
 Subrosa ships the replacement list with the executable. Updating the RustSec snapshot changes only advisory data.
 
@@ -192,19 +216,21 @@ Keep an external check for these settings when your policy uses them.
 
 | Policy | Settings that need cargo-deny |
 | --- | --- |
-| Graph | Package exclusions, named features, per-target feature lists, `exclude-dev`, and `exclude-unpublished` |
-| Advisories | Additional databases, compound freshness limits, Git options, patch policy, scoped ignores and relative expiry dates |
-| Bans | Workspace dependency rules, dev-only duplicate settings, and default-feature levels other than `allow` |
+| Graph | Package exclusions, per-target feature lists, `exclude-dev`, and `exclude-unpublished` |
+| Advisories | Custom databases and paths, Git fetch options, patch policy, fractional durations and relative expiry dates |
+| Bans | Workspace dependency rules and dev-only duplicate settings |
 | Build scripts | Executable or interpreted-file detection, file globs, checksum bypasses, and scans of build dependencies |
-| Licenses | Build or dev filters, private source exclusions and clarifications with multiple files |
-| Sources | Private sources, required Git reference types, unused allowed sources, and unused organization levels other than `allow` |
+| Licenses | Build or dev filters |
+| Sources | Private source prefixes outside HTTP and HTTPS |
 
-Subrosa converts `maximum-db-staleness` for whole weeks, days, hours, minutes or seconds in a single unit, such as `P2D`.
+Subrosa converts whole units of `maximum-db-staleness`, such as `P2D` or `P1DT12H`.
+Import maps `disable-yank-checking = true` to `yanked = "allow"`. This disables registry yank checks.
 An advisory ignore with a reason and an absolute expiry date includes that last day in cargo-deny.
-Import sets its native expiry to the next midnight. Review all ignores without a reason or expiry.
+An individual date takes precedence over `ignore-expiry`. Import sets the native expiry to the next midnight UTC.
+An ignore without a reason or expiry requires review and stays inactive.
 
 For `.cargo/audit.toml`, import converts `advisories.ignore`. Review other cargo-audit settings when the importer reports them.
-CI treats a newly imported waiver as expired until you set its expiry.
+Set a reason and expiry for each waiver that needs review. CI rejects expired waivers.
 
 ### Verify new packages against a witnessed checksum log
 
