@@ -296,12 +296,12 @@ pub(super) fn remote(usage: &crate::store::team::Measurement) -> String {
     })
 }
 
-pub(super) fn verifier(kind: &str, key: &str) -> String {
+pub(super) fn text(kind: &str, field: &str, value: &str) -> String {
     record(|w| {
         w.key("type");
         w.string(kind);
-        w.key("verifier");
-        w.string(key);
+        w.key(field);
+        w.string(value);
     })
 }
 

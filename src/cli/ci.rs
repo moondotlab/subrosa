@@ -638,7 +638,7 @@ pub(super) async fn audit(
         let key = crate::source::advisory::verifier(publisher).map_err(|e| fail(e, EXIT_FAILED))?;
         match format {
             Format::Human => writeln!(stdout, "{key}").unwrap_or_default(),
-            Format::Json => super::emit(stdout, records::verifier("advisory-verifier", &key).as_bytes()),
+            Format::Json => super::emit(stdout, records::text("advisory-verifier", "verifier", &key).as_bytes()),
         }
         return Ok(());
     }

@@ -187,7 +187,7 @@ pub(super) async fn publish(
         let key = store::team_verifier(namespace).map_err(|e| super::fail(e, super::EXIT_FAILED))?;
         match format {
             Format::Human => writeln!(stdout, "{key}").unwrap_or_default(),
-            Format::Json => super::emit(stdout, records::verifier("remote-verifier", &key).as_bytes()),
+            Format::Json => super::emit(stdout, records::text("remote-verifier", "verifier", &key).as_bytes()),
         }
         return Ok(());
     }
