@@ -14,6 +14,12 @@ use crate::{
     model::hash::FastSet,
 };
 
+/// Cargo accepts a Rust 1.x release with an optional patch number and no other components.
+pub(super) fn rust_release(text: &str) -> Option<Version> {
+    let v = crate::resolve::release(text)?;
+    (v.major == 1 && v.pre.is_empty() && v.build.is_empty()).then_some(v)
+}
+
 /// Keys with their values, in source order.
 pub(super) type Entries<'d, 'a> = Vec<(&'d Key<'a>, &'d Node<'a>)>;
 
@@ -213,13 +219,7 @@ impl<'d, 'a> Reader<'d, 'a> {
     /// `rust-version = "1.85"` or `"1.85.0"`, which [`crate::resolve::release`] reads, as Cargo reads it: a part has no
     /// leading zero, and fits in 64 bits.
     pub(super) fn release(&mut self, text: &str, span: Span) -> bool {
-        let parts: Vec<&str> = text.split('.').collect();
-        let valid = (2..=3).contains(&parts.len())
-            && parts
-                .iter()
-                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-            && parts.first() == Some(&"1")
-            && crate::resolve::release(text).is_some();
+        let valid = rust_release(text).is_some();
         if !valid {
             let message = format!("`rust-version` is a Rust release such as \"1.85\", found `{text}`");
             self.push(self.error("SR1003", span, message, "invalid release"));
