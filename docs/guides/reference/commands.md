@@ -717,8 +717,8 @@ Everything is experimental in 0.x.
 sr audit — Check locked dependencies without building
 
 Check the native workspace policy or inspect a Cargo workspace in place. An
-unsupported Cargo policy stops the audit. Use --file for registry advisories
-alone.
+unsupported Cargo policy stops the audit. Use --file or --binary for registry
+advisories alone.
 
 Usage: sr audit [options]
 
@@ -727,6 +727,8 @@ Options
                            an explicit workspace pin
       --file <Cargo.lock>  Check only registry advisories in this Cargo
                            lockfile. Skip workspace policy and yanks
+      --binary <path>      Check crates.io entries in a cargo-auditable
+                           inventory without running the binary
   -h, --help               Show help
   -V, --version            Show version
       --format <format>    human or json

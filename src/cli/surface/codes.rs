@@ -1757,6 +1757,11 @@ pub(super) const CODES: &[Code] = &[
         explanation: "A required context includes a package that the project policy rejects. Apply the correction for the named rule, then run `sr ci --locked` again. Each exception needs a reason and an expiry date.",
     },
     Code {
+        code: "SR6021",
+        summary: "incomplete binary evidence",
+        explanation: "Supply a binary with one cargo-auditable inventory. The audit checks crates.io entries only. Verify the signed artifact separately. An inventory cannot prove which objects the linker included.",
+    },
+    Code {
         code: "SR7001",
         summary: "no trusted roots",
         explanation: "subrosa checks the certificate of each origin against the roots of the host: Security.framework \

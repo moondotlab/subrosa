@@ -1426,7 +1426,7 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         name: "audit",
         summary: "Check locked dependencies without building",
-        detail: "Check the native workspace policy or inspect a Cargo workspace in place. An unsupported Cargo policy stops the audit. Use --file for registry advisories alone.",
+        detail: "Check the native workspace policy or inspect a Cargo workspace in place. An unsupported Cargo policy stops the audit. Use --file or --binary for registry advisories alone.",
         group: Group::Build,
         hidden: false,
         options: &[
@@ -1445,6 +1445,14 @@ pub(super) const COMMANDS: &[Command] = &[
                 values: &[],
                 repeatable: false,
                 summary: "Check only registry advisories in this Cargo lockfile. Skip workspace policy and yanks",
+            },
+            Opt {
+                long: "binary",
+                short: None,
+                value: Some("path"),
+                values: &[],
+                repeatable: false,
+                summary: "Check crates.io entries in a cargo-auditable inventory without running the binary",
             },
         ],
         args: &[],

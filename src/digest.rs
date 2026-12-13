@@ -335,6 +335,12 @@ impl B3Stream {
 #[derive(Clone, Debug, Default)]
 pub struct Crc32(rscrypto::checksum::Crc32);
 
+/// The checksum of a zlib stream before compression (RFC 1950).
+pub(crate) fn adler32(data: &[u8]) -> u32 {
+    use rscrypto::checksum::Checksum;
+    rscrypto::Adler32::checksum(data)
+}
+
 impl Crc32 {
     /// The zero-initialized JamCRC that LLVM writes in a COFF section definition.
     pub(crate) fn coff(bytes: &[u8]) -> u32 {

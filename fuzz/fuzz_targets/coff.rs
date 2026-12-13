@@ -5,9 +5,10 @@
 
 use std::io::Cursor;
 
-use subrosa::format::{archive, coff};
+use subrosa::format::{archive, auditable, coff};
 
 fn run(data: &[u8]) {
+    let _ = auditable::read(data);
     let _ = archive::invocation_suffix(data);
     stable(data, |bytes| coff::stabilize(bytes).is_ok());
     stable(data, |bytes| archive::stabilize(&mut Cursor::new(bytes)).is_ok());

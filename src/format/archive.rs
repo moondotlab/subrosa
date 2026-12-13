@@ -249,53 +249,59 @@ fn coff(data: &[u8]) -> Option<Range<usize>> {
 /// The section named `wanted` of the 64-bit little-endian ELF object `data`.
 pub(super) fn elf(data: &[u8], wanted: &[u8]) -> Option<Range<usize>> {
     let (table, names) = (wide(data, 0x28)?, usize::from(word(data, 0x3e)?));
-    if word(data, 0x3a)? != 64 {
+    let count = usize::from(word(data, 0x3c)?);
+    if word(data, 0x3a)? != 64 || names >= count {
         return None;
     }
-    // The name and the data of section `index`.
-    let section = |index: usize| -> Option<(usize, Range<usize>)> {
-        let at = table.checked_add(index.checked_mul(64)?)?;
-        let start = wide(data, at.checked_add(0x18)?)?;
-        let end = start.checked_add(wide(data, at.checked_add(0x20)?)?)?;
+    let sections = data.get(table..)?.get(..count * 64)?;
+    let range = |section: &[u8]| {
+        let start = wide(section, 0x18)?;
+        let end = start.checked_add(wide(section, 0x20)?)?;
         data.get(start..end)?;
-        Some((number(data, at)?, start..end))
+        Some(start..end)
     };
-    let (_, strings) = section(names)?;
-    for index in 0..usize::from(word(data, 0x3c)?) {
-        let (name, range) = section(index)?;
-        if data
-            .get(strings.start.checked_add(name)?..strings.end)?
-            .starts_with(wanted)
-        {
-            return Some(range);
+    let strings = data.get(range(&sections[names * 64..])?)?;
+    let mut found = None;
+    for entry in sections.chunks_exact(64) {
+        if strings.get(number(entry, 0)?..)?.starts_with(wanted) {
+            // SHT_NOBITS occupies memory only. Other sections need no file range for this lookup.
+            if number(entry, 4)? == 8 || found.is_some() {
+                return None;
+            }
+            found = Some(range(entry)?);
         }
     }
-    None
+    found
 }
 
 /// The section named `wanted` of the 64-bit little-endian Mach-O object `data`, in its segment.
 pub(super) fn mach(data: &[u8], wanted: &[u8]) -> Option<Range<usize>> {
-    let mut at = 32usize;
+    let mut commands = data.get(32..)?.get(..number(data, 20)?)?;
+    let mut found = None;
     for _ in 0..number(data, 16)? {
-        let size = number(data, at.checked_add(4)?)?;
-        // `LC_SEGMENT_64` holds a section header of 80 bytes for each of its sections, after 72 bytes.
-        if number(data, at)? == 0x19 {
-            for index in 0..number(data, at.checked_add(64)?)? {
-                let entry = at.checked_add(72)?.checked_add(index.checked_mul(80)?)?;
-                if data.get(entry..entry.checked_add(16)?)? == wanted {
-                    let start = number(data, entry.checked_add(48)?)?;
-                    let end = start.checked_add(wide(data, entry.checked_add(40)?)?)?;
-                    data.get(start..end)?;
-                    return Some(start..end);
-                }
-            }
-        }
+        let size = number(commands, 4)?;
         if size < 8 {
             return None;
         }
-        at = at.checked_add(size)?;
+        let (command, rest) = commands.split_at_checked(size)?;
+        commands = rest;
+        // LC_SEGMENT_64 has one 80-byte header per section after its 72-byte header.
+        if number(command, 0)? == 0x19 {
+            let bytes = number(command, 64)?.checked_mul(80)?;
+            for entry in command.get(72..)?.get(..bytes)?.chunks_exact(80) {
+                if entry.starts_with(wanted) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    let start = number(entry, 48)?;
+                    let end = start.checked_add(wide(entry, 40)?)?;
+                    data.get(start..end)?;
+                    found = Some(start..end);
+                }
+            }
+        }
     }
-    None
+    found
 }
 
 /// The little-endian 64-bit number at `at` of `bytes`.

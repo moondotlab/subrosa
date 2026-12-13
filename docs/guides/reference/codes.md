@@ -810,6 +810,10 @@ Run `sr audit --refresh` to refresh RustSec in the store. For a pinned archive, 
 
 A required context includes a package that the project policy rejects. Apply the correction for the named rule, then run `sr ci --locked` again. Each exception needs a reason and an expiry date.
 
+## SR6021: incomplete binary evidence
+
+Supply a binary with one cargo-auditable inventory. The audit checks crates.io entries only. Verify the signed artifact separately. An inventory cannot prove which objects the linker included.
+
 ## SR7001: no trusted roots
 
 subrosa checks the certificate of each origin against the roots of the host: Security.framework on macOS, the store of Windows, and on Linux the files that `SSL_CERT_FILE` and `SSL_CERT_DIR` name, else the bundle of the distribution. The host has none of them, or the PEM bundle of the key `tls-roots` cannot be read. subrosa ships no roots. Install the root certificates of the host, as the package `ca-certificates`, or name a PEM bundle in `tls-roots`.

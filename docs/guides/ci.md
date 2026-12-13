@@ -60,7 +60,7 @@ required = ["check", "test", "fmt"]
 | `features` | `sr check --all-contexts`: each feature context that `[policy] features` of a package names. |
 | `msrv` | `sr check --msrv`: each package that states `rust-version`, with that exact rustc. |
 | `fmt` | `sr fmt --check`, which changes no file. |
-| `supply-chain` | Check the selected plans or the full lock against the root policy and a checksum-pinned RustSec snapshot. |
+| `supply-chain` | Check the selected plans or the full lock against the root policy and a verified RustSec snapshot. |
 
 The summary lists checks in table order. A required `supply-chain` check runs before the work it protects.
 Each build shard checks its own inputs, even when a different shard reports the policy result.
@@ -82,6 +82,7 @@ Subrosa keeps downloaded sources, advisory data, and temporary manifests in its 
 | Cargo workspace | The packages in `Cargo.lock` and supported rules from the root cargo-deny and cargo-audit files. SR3003 identifies settings that need review. |
 | Native workspace | The root policy in `subrosa.toml`. The default scope covers the selected plans. Use `scope = "full-lock"` to include other locked packages. |
 | `sr audit --file path/to/Cargo.lock` | Registry advisories only. This command skips workspace policy, yanks, path dependencies, and Git dependencies. |
+| `sr audit --binary path/to/program` | Crates.io advisories for the Rust packages in a cargo-auditable inventory. Subrosa never runs the program. |
 
 Use `--file` when you have only a lockfile. SR6007 reports an invalid lockfile or one larger than 64 MiB.
 Vulnerabilities fail this check. Informational advisories produce warnings.
@@ -120,6 +121,18 @@ SR6020 names the package, the rule, and the fix.
 The check uses the sources, versions, features, and dependent packages that the build plan selects.
 A package ban or feature restriction can change which version `sr lock` selects. If no permitted version fits, resolution reports the conflict.
 A package can satisfy an SPDX `OR` expression with either license. It must satisfy both licenses in an `AND` expression.
+
+### Check a binary
+
+1. Obtain a binary that the producer built with [cargo-auditable](https://github.com/rust-secure-code/cargo-auditable).
+2. Check the producer’s signature and provenance against the release digest. See [Check an archive by hand](install.md#check-an-archive-by-hand) for Subrosa releases.
+3. Run `sr audit --binary path/to/program --format json`. Check the exit status and each `diagnostic` record.
+
+Subrosa accepts little-endian ELF64, 64-bit Mach-O and PE files up to 64 MiB.
+It reads one `.dep-v0` section and checks the zlib checksum before decoding up to 8 MiB of JSON.
+A missing or invalid inventory fails with SR6021. A valid inventory gives an SR6021 warning with the SHA-256 digest of the binary.
+The warning marks incomplete coverage. The inventory can omit native libraries and cannot prove which objects the linker included.
+The `packages` field counts only crates.io entries. The audit skips workspace rules and yanks. Vulnerabilities fail the check.
 
 ### Refresh RustSec in CI
 

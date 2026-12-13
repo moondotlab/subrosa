@@ -619,18 +619,33 @@ pub(super) async fn audit(
     };
     let refresh = parsed.flag("refresh");
     let file = parsed.value("file");
-    let report = if let Some(path) = file {
-        let bytes = file_bytes(path, "Cargo lockfile")?;
-        if bytes.len() > plans::BYTES {
-            return Err(fail(
-                Diagnostic::error("SR6007", "the Cargo lockfile exceeds 64 MiB"),
-                EXIT_FAILED,
-            ));
-        }
-        let packages = crate::format::lock::cargo::read(&bytes).map_err(|e| {
-            fail(Diagnostic::error("SR6007", format!("cannot check Cargo.lock: {}", e.message)), EXIT_FAILED)
-        })?;
-        ci::supply::audit_packages(runtime, &request, &packages, "Cargo.lock", refresh)
+    let binary = parsed.value("binary");
+    if file.is_some() && binary.is_some() {
+        return Err(fail(Diagnostic::error("SR0005", "select either `--file` or `--binary`"), EXIT_USAGE));
+    }
+    let report = if let Some(path) = file.or(binary) {
+        let (packages, context) = if binary.is_some() {
+            let bytes = file_bytes(path, "binary")?;
+            let packages = crate::format::auditable::read(&bytes).ok_or_else(|| {
+                fail(Diagnostic::error("SR6021", format!("incomplete inventory in `{path}`: missing, invalid or oversized cargo-auditable data"))
+                    .help("supply an ELF64, Mach-O 64 or PE binary up to 64 MiB with at most 8 MiB of inventory JSON"), EXIT_FAILED)
+            })?;
+            let digest = crate::digest::Sha256::of(&bytes);
+            let warning = Diagnostic::warning("SR6021", format!("incomplete coverage for `{path}` ({digest}): only crates.io packages from the embedded inventory"))
+                .help("verify provenance separately against a signed artifact digest");
+            super::report(stderr, stdout, &warning, format, environment);
+            (packages, "cargo-auditable")
+        } else {
+            let bytes = file_bytes(path, "Cargo lockfile")?;
+            if bytes.len() > plans::BYTES {
+                return Err(fail(Diagnostic::error("SR6007", "the Cargo lockfile exceeds 64 MiB"), EXIT_FAILED));
+            }
+            let packages = crate::format::lock::cargo::read(&bytes).map_err(|e| {
+                fail(Diagnostic::error("SR6007", format!("cannot check Cargo.lock: {}", e.message)), EXIT_FAILED)
+            })?;
+            (packages, "Cargo.lock")
+        };
+        ci::supply::audit_packages(runtime, &request, &packages, context, refresh)
             .await
             .map_err(|errors| (errors, EXIT_FAILED))?
     } else {
@@ -643,7 +658,7 @@ pub(super) async fn audit(
     };
     supply_report(&report, format, environment, (stdout, stderr));
     if format == Format::Human {
-        let label = if file.is_some() { "registry package" } else { "package" };
+        let label = if file.or(binary).is_some() { "registry package" } else { "package" };
         let status = if report.findings.is_empty() { "passed" } else { "failed" };
         let detail = format!(
             "{} · RustSec {}",

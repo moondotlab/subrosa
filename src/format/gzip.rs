@@ -480,6 +480,31 @@ impl Reader {
     }
 }
 
+/// One zlib stream with a 32 KiB window and no dictionary (RFC 1950). Refuse bytes after the Adler-32.
+pub(super) fn zlib(bytes: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let [0x78, flags, rest @ ..] = bytes else { return None };
+    if flags & 0x20 != 0 || !u16::from_be_bytes([0x78, *flags]).is_multiple_of(31) {
+        return None;
+    }
+    let (payload, checksum) = rest.split_last_chunk::<4>()?;
+    let mut reader = Reader {
+        input: payload.to_vec(),
+        state: State::Block,
+        ..Reader::default()
+    };
+    let mut result = Vec::new();
+    let flow = reader.blocks(&mut |bytes| {
+        if bytes.len() > limit - result.len() {
+            return ControlFlow::Break(());
+        }
+        result.extend_from_slice(bytes);
+        ControlFlow::Continue(())
+    }).ok()?;
+    (flow.is_continue() && matches!(reader.state, State::Trailer)
+        && reader.bit.div_ceil(8) == payload.len()
+        && crate::digest::adler32(&result) == u32::from_be_bytes(*checksum)).then_some(result)
+}
+
 /// Reads the ten-byte member header (RFC 1952, Section 2.3). Skips optional extra, name, comment, and header-CRC
 /// fields.
 fn header(bits: &mut Bits<'_>) -> Result<Result<(), Error>, Short> {

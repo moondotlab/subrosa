@@ -85,6 +85,7 @@ deny = [
 [[bans.features]]
 crate = "rscrypto"
 allow = [
+  "adler32",
   "aes-gcm",
   "alloc",
   "blake3",

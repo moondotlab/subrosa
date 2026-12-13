@@ -7,6 +7,7 @@ pub use bounds::{MAX_BYTES, MAX_DEPTH};
 
 pub mod admission;
 pub mod archive;
+pub mod auditable;
 pub mod base64;
 pub mod bundle;
 pub mod cfg;
