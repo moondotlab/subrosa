@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Prepare one proposal from Git mirrors and pins that a protected job supplies."""
+import argparse
+import os
+from pathlib import Path
+import re
+import resource
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+
+def stage(args):
+    if "SUBROSA_ADVISORY_SIGNING_KEY" in os.environ:
+        raise ValueError("give the signing key only to the separate publication step")
+    if not (1 <= len(args.source) <= 32 and args.sequence > 0 and args.expires > time.time()):
+        raise ValueError("expected 1 to 32 sources, a positive sequence and a future expiry")
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", args.publisher) or args.publisher in (".", ".."):
+        raise ValueError("invalid publisher name")
+    # Bound each archive on disk before Git writes it.
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    limit = 64 << 20
+    if soft == resource.RLIM_INFINITY or soft > limit:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+    urls = set()
+    rows = []
+    deadline = time.monotonic() + 300
+
+    def run(*cmd, output=subprocess.PIPE):
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=output, check=True,
+                              timeout=deadline - time.monotonic(), text=True).stdout
+
+    with tempfile.TemporaryDirectory(dir=args.directory) as temp:
+        archive = Path(temp) / "snapshot.tar.gz"
+        for url, pin, mirror in sorted(args.source):
+            source = urlsplit(url)
+            if (not url.isascii() or len(url) > 2048 or source.scheme != "https" or not source.hostname
+                    or source.username is not None or any(c in url for c in "?#\\")
+                    or any(c.isspace() for c in url) or url in urls):
+                raise ValueError("expected unique HTTPS origins without credentials, queries or fragments")
+            urls.add(url)
+            if not re.fullmatch("[a-f0-9]{40}([a-f0-9]{24})?", pin):
+                raise ValueError("approve the full commit ID of each source")
+            git = ["git", "--no-replace-objects", "-C", Path(mirror).resolve(strict=True)]
+            if run(*git, "remote", "get-url", "origin").rstrip("\n") != url:
+                raise ValueError(f"the mirror does not belong to {url}")
+            if args.fetch:
+                run(*git, "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+                    "fetch", "--no-tags", "--no-recurse-submodules", "origin", pin, output=subprocess.DEVNULL)
+            if run(*git, "rev-parse", "--verify", pin + "^{commit}").rstrip("\n") != pin:
+                raise ValueError(f"the pin for {url} must identify the commit itself")
+            run(*git, "fsck", "--strict", "--no-reflogs", "--no-dangling", pin, output=subprocess.DEVNULL)
+            with archive.open("wb") as stream:
+                run(*git, "archive", "--format=tar.gz", f"--prefix=advisory-db-{pin}/", pin, output=stream)
+            digest = run(args.xtask, "sha256", archive).split()[0].removeprefix("sha256:")
+            if not re.fullmatch("[a-f0-9]{64}", digest):
+                raise ValueError("xtask did not return a SHA-256 digest")
+            dest = args.directory / f"{digest}.tar.gz"
+            if not dest.exists():
+                os.link(archive, dest)
+            archive.unlink()
+            rows.append(f"{url} {pin} {digest}\n")
+        observed = int(time.time())
+        if observed >= args.expires:
+            raise ValueError("the proposal expired during staging")
+        proposal = Path(temp) / "proposal"
+        header = f"subrosa-advisories-v1 {args.publisher} {args.sequence} {observed} {args.expires}\n"
+        proposal.write_bytes((header + "".join(rows)).encode("ascii"))
+        os.link(proposal, args.directory / f"proposal-{args.sequence}")
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--xtask", type=Path, required=True)
+parser.add_argument("--directory", type=Path, required=True)
+parser.add_argument("--publisher", required=True)
+parser.add_argument("--sequence", type=int, required=True)
+parser.add_argument("--expires", type=int, required=True)
+parser.add_argument("--fetch", action="store_true", help="fetch each pinned commit from its approved HTTPS origin")
+parser.add_argument("--source", nargs=3, action="append", required=True, metavar=("HTTPS_URL", "COMMIT", "MIRROR"))
+try:
+    stage(parser.parse_args())
+except (ValueError, OSError, subprocess.SubprocessError) as error:
+    parser.error(str(error))
