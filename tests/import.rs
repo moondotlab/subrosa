@@ -1690,6 +1690,43 @@ fn a_binary_with_the_name_of_its_registry_dependency_builds_with_that_dependency
     assert_eq!((code, stdout.as_str()), (Some(0), "registry\n"), "{stderr}");
 }
 
+/// Keep the relative paths of the approved external packages and the Cargo manifests they inherit from.
+fn export_checkout(dir: &Path) -> std::path::PathBuf {
+    use subrosa::format::toml;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap();
+    let bytes = fs::read(root.join("subrosa.toml")).unwrap();
+    let manifest = toml::parse(&bytes).unwrap();
+    let policy = manifest.table(manifest.root(), "policy").unwrap().unwrap();
+    let supply = manifest.table(policy, "supply-chain").unwrap().unwrap();
+    let mut packages = Vec::new();
+    if let Some(paths) = manifest.array(supply, "external-paths").unwrap() {
+        for node in manifest.items(paths) {
+            let toml::Value::String(path) = &node.value else {
+                panic!("external package path")
+            };
+            packages.push(root.join(path.as_ref()).canonicalize().unwrap());
+        }
+    }
+    let base = root
+        .ancestors()
+        .find(|dir| packages.iter().all(|path| path.starts_with(dir)))
+        .unwrap();
+    let mirror = |path: &Path| dir.join("checkout").join(path.strip_prefix(base).unwrap());
+    for path in packages {
+        copy(&path, &mirror(&path));
+        for parent in path.ancestors().skip(1).take_while(|&dir| dir != base) {
+            let file = parent.join("Cargo.toml");
+            if file.is_file() {
+                fs::copy(&file, mirror(&file)).unwrap();
+                break;
+            }
+        }
+    }
+    let repository = mirror(&root);
+    copy(&root, &repository);
+    repository
+}
+
 /// Contract: the export of this repository imports again,
 /// so a team that goes back to Cargo keeps the project. In a copy of the root, with line 1 of each file of the export
 /// removed and with no root, `tracer`, or `xtask` `subrosa.toml`, the import takes the export as the Cargo files of a
@@ -1704,8 +1741,7 @@ fn the_export_of_this_repository_imports_again() {
     let dir = scratch::Scratch::new("self").unwrap();
     let store = dir.join("store");
     // The import runs in a copy of the checkout, so no write of an import can reach a file of the checkout.
-    let repository = dir.join("subrosa");
-    copy(Path::new(env!("CARGO_MANIFEST_DIR")), &repository);
+    let repository = export_checkout(&dir);
     for file in [
         "Cargo.toml",
         "tracer/Cargo.toml",
