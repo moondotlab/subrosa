@@ -3698,6 +3698,7 @@ fn cargo_vet_requires_an_unbroken_chain_for_each_criterion() {
 }
 
 /// An archive member has its own license. Changed bytes, missing inputs and revoked trust invalidate the release.
+/// A Linux receipt must bind the signed GNU or musl target and the CPU of the executable.
 #[test]
 fn the_link_receipt_covers_the_actual_native_member() {
     const KEY: &str = "ci+015195bf+AYqI4910CfGV/VLbLTy6XXLKZwm/HZQSG/N0iAG0D29c";
@@ -3741,7 +3742,7 @@ fn the_link_receipt_covers_the_actual_native_member() {
     );
     scratch.write("release.inventory", ROW);
     let run = |operation: &str, key: &str, target: &str, status| {
-        let trust = format!("link-trust={key} {target}-apple-darwin {}", "02".repeat(32));
+        let trust = format!("link-trust={key} {target} {}", "02".repeat(32));
         let mut command = scratch.command(&[
             "audit",
             "--offline",
@@ -3762,8 +3763,8 @@ fn the_link_receipt_covers_the_actual_native_member() {
         assert_eq!(result.status.code(), Some(status), "{text} {:?}", result.stderr);
         text
     };
-    let sign = |status| run("--sign-link", KEY, "aarch64", status);
-    let check = || run("--link-receipt", KEY, "aarch64", 1);
+    let sign = |status| run("--sign-link", KEY, "aarch64-apple-darwin", status);
+    let check = || run("--link-receipt", KEY, "aarch64-apple-darwin", 1);
     assert!(sign(0).contains(r#""inputs":1"#));
     let path = scratch.0.join("release");
     let note = fs::read(&path).unwrap();
@@ -3772,8 +3773,8 @@ fn the_link_receipt_covers_the_actual_native_member() {
         result.contains("violates `license`") && result.contains("native input"),
         "{result}"
     );
-    assert!(run("--link-receipt", KEY, "x86_64", 1).contains("differs from machine policy"));
-    assert!(run("--link-receipt", "", "aarch64", 1).contains("SR6024"));
+    assert!(run("--link-receipt", KEY, "x86_64-apple-darwin", 1).contains("differs from machine policy"));
+    assert!(run("--link-receipt", "", "aarch64-apple-darwin", 1).contains("SR6024"));
     scratch.write("libcode.a", &archive.replace("abc", "abd"));
     assert!(sign(1).contains("changed archive member"));
     scratch.write("release.inventory", &ROW.replacen("bf83", "ff83", 1));
@@ -3783,8 +3784,28 @@ fn the_link_receipt_covers_the_actual_native_member() {
     assert_eq!(fs::read(path).unwrap(), note);
     scratch.write("release.inventory", ROW);
     bytes[104] = 1;
-    fs::write(binary, bytes).unwrap();
+    fs::write(&binary, bytes).unwrap();
     assert!(check().contains("differs from the receipt"));
+    fs::write(binary, &include_bytes!("../../fuzz/corpus/log/seed-header-elf")[1..]).unwrap();
+    scratch.write("main.o", "abc");
+    scratch.write(
+        "release.map",
+        concat!(
+            "             VMA              LMA     Size Align Out     In      Symbol\n",
+            "          201120           201120       1b    16 .text\n",
+            "          201120           201120        b    16         main.o:(.text)\n",
+        ),
+    );
+    let input = "3fa2d5b281c23c4825b801191708e15861f989511c0ffe983c4fcc0c5edc4415";
+    let (_, fields) = ROW.split_once(' ').unwrap();
+    scratch.write("release.inventory", &format!("{input} {fields}"));
+    let gnu = "x86_64-unknown-linux-gnu";
+    let musl = "x86_64-unknown-linux-musl";
+    assert!(run("--sign-link", KEY, gnu, 0).contains(r#""inputs":1"#));
+    assert!(run("--sign-link", KEY, musl, 0).contains(r#""inputs":1"#));
+    assert!(run("--link-receipt", KEY, musl, 1).contains("violates `license`"));
+    assert!(run("--link-receipt", KEY, gnu, 1).contains("differs from machine policy"));
+    assert!(run("--sign-link", KEY, "aarch64-unknown-linux-musl", 1).contains("architecture differs"));
 }
 
 /// A waived advisory warrants an update only when a parent permits an available, non-yanked fix.

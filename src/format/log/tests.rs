@@ -472,7 +472,7 @@ fn lld_maps_keep_the_inputs_for_the_selected_image() {
         (
             include_bytes!("../../../fuzz/corpus/log/seed-header-elf").as_slice(),
             include_str!("../../../fuzz/corpus/log/seed-lld-elf"),
-            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux",
             "input.a(input.o)",
             false,
         ),

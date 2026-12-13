@@ -84,7 +84,12 @@ fn image(binary: &Path, target: &str) -> Result<(Sha256, Option<&'static str>), 
         .filter(|(_, m)| m.len() <= 4_u64 << 30)
         .ok_or_else(|| incomplete("expected a regular executable up to 4 GiB"))?;
     let (first, second) = link::architectures(&mut executable, meta.len()).map_err(|e| incomplete(e.0))?;
-    let peer = if target == first {
+    let matches = if first.ends_with("-unknown-linux") {
+        matches!(target.strip_prefix(first), Some("-gnu" | "-musl"))
+    } else {
+        target == first
+    };
+    let peer = if matches {
         second
     } else if second == Some(target) {
         Some(first)

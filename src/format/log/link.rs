@@ -296,6 +296,7 @@ pub fn apple_map<'a>(map: &'a [u8], triple: &str) -> Result<BTreeMap<Sha256, &'a
 }
 
 /// Identify the supported architectures without loading an executable into memory.
+/// The ELF machine field identifies the CPU. The signed target must supply the Linux C library.
 /// A universal Mach-O file needs a disjoint, matching slice for each of its two architectures.
 ///
 /// # Errors
@@ -324,8 +325,8 @@ pub fn architectures(
     };
     let single = match &header {
         [0x7f, b'E', b'L', b'F', 2, 1, 1, ..] if matches!(&header[16..18], [2 | 3, 0]) => match &header[18..20] {
-            [62, 0] => "x86_64-unknown-linux-gnu",
-            [183, 0] => "aarch64-unknown-linux-gnu",
+            [62, 0] => "x86_64-unknown-linux",
+            [183, 0] => "aarch64-unknown-linux",
             _ => return Err(invalid),
         },
         [b'M', b'Z', ..] => {
