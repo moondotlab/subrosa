@@ -518,6 +518,8 @@ pub struct Engine {
     taken: FastMap<PathBuf, io::Result<Metadata>>,
     taken_capacity: Vec<rt::Reservation>,
     /// A node identifies the exact path bytes and call. `PathBuf` equality drops a trailing slash.
+    native_same: model::BitSet<Node>,
+    /// Only a reply that needs computation keeps its full value.
     natives: FastMap<NodeId, Option<B3>>,
     work: Work,
     /// What the operation of this run lends its computations: the report of a build. No value depends on it.
@@ -956,6 +958,7 @@ impl Engine {
             ahead: Vec::new(),
             taken: FastMap::default(),
             taken_capacity: Vec::new(),
+            native_same: model::BitSet::new(0),
             natives: FastMap::default(),
             work: Work::default(),
             lent: Vec::new(),
@@ -1161,6 +1164,8 @@ impl Engine {
         self.owned.take();
         self.taken.clear();
         self.taken_capacity.clear();
+        self.native_same.clear();
+        self.natives.clear();
     }
 
     /// Drops the stats that this revision took of `path` and of its directory, in each spelling of its root. So a later
@@ -1455,6 +1460,7 @@ impl Engine {
         self.ahead.clear();
         self.ahead.resize(self.stamps.len(), Ahead::Unknown);
         self.natives.clear();
+        self.native_same.clear();
         // The index holds each path once, and a batch holds its requests, their copies in jobs, and their results. A
         // path is never longer than its key. Without this capacity, verification stats each input itself.
         let in_flight = jobs.len().min(rt::STAT_INPUT_BATCH);
@@ -1505,13 +1511,20 @@ impl Engine {
             }
         }
         // A pass whose lookups find no capacity makes none of them, and each input looks itself up.
+        if natives.is_empty() {
+            return;
+        }
         let batch = natives.len().min(rt::STAT_INPUT_BATCH);
         let Ok(_natives) = runtime.graph().reserve(
-            natives.len() * 4 * size_of::<(NodeId, Option<B3>)>()
+            self.records.len().div_ceil(64) * size_of::<u64>()
+                + natives.len() * 4 * size_of::<(NodeId, Option<B3>)>()
                 + batch * (3 * size_of::<inputs::NativeReply>() + size_of::<NodeId>() + longest),
         ) else {
             return;
         };
+        if self.native_same.domain() < self.records.len() {
+            self.native_same = model::BitSet::new(self.records.len());
+        }
         // Decode at most one batch of paths. The runtime returns replies in request order.
         let mut nodes = Vec::with_capacity(batch);
         for chunk in natives.chunks(rt::STAT_INPUT_BATCH) {
@@ -1522,8 +1535,19 @@ impl Engine {
                 Some(key)
             });
             let replies = runtime.observed_many(&mut lookups).await;
-            self.natives
-                .extend(nodes.drain(..).zip(replies.into_iter().map(|(_, reply)| reply)));
+            for (id, (_, reply)) in nodes.drain(..).zip(replies) {
+                let record = &self.records[id];
+                // A draft can also read a saved path. Only its computation can check that dependency.
+                if self.candidate.is_none()
+                    && record.deps.len == 0
+                    && self.kinds[usize::from(record.kind)].name == inputs::NativeMetadata::NAME
+                    && self.native_value(id) == Some(reply)
+                {
+                    self.native_same.insert(id);
+                } else {
+                    self.natives.insert(id, reply);
+                }
+            }
         }
     }
 
@@ -2124,23 +2148,16 @@ impl Engine {
         };
     }
 
-    /// Compare the full native reply before decoding the key again or hashing either value.
-    /// A draft can also read the saved path. Only its computation can check that dependency.
-    fn native_unchanged(&self, id: NodeId) -> bool {
-        let record = &self.records[id];
-        let Some(&reply) = self.natives.get(&id) else {
-            return false;
-        };
-        if self.candidate.is_some() || record.deps.len != 0 {
-            return false;
-        }
-        if let Slot::Live(value, _) = &record.value {
+    /// Read a native reply without allocating a shared value. An invalid encoding gives no reply.
+    fn native_value(&self, id: NodeId) -> Option<Option<B3>> {
+        if let Slot::Live(value, _) = &self.records[id].value {
             return (&**value as &dyn Any)
                 .downcast_ref::<Held<Option<B3>>>()
-                .is_some_and(|held| held.value == reply);
+                .map(|held| held.value);
         }
         let mut d = Decoder::new(self.value_bytes(id));
-        Option::<B3>::decode(&mut d) == Some(reply) && d.rest().is_empty()
+        let reply = Option::<B3>::decode(&mut d)?;
+        d.rest().is_empty().then_some(reply)
     }
 
     /// Verifies `id` at the current revision, recomputing it if it is red. A reader that holds the typed key passes
@@ -2163,7 +2180,7 @@ impl Engine {
         let kind = self.kinds[usize::from(record.kind)];
         let green = match &record.value {
             Slot::Empty | Slot::Failed(_) => false,
-            _ if kind.verify_value => kind.name == inputs::NativeMetadata::NAME && self.native_unchanged(id),
+            _ if kind.verify_value => self.native_same.contains(id),
             // A stat taken ahead counts there ([`Engine::stat_ahead`]).
             _ if kind.input => match self.records[id].stamp {
                 None => false,
@@ -2185,6 +2202,7 @@ impl Engine {
         };
         if green {
             if kind.verify_value {
+                self.native_same.remove(id);
                 // The native lookup read this input. Keep it in the explanation even when its value stayed equal.
                 self.work.computed.push(id);
             }

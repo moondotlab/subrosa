@@ -2919,14 +2919,14 @@ impl Exec<'_> {
         let (mut files, mut dirs, mut listed, mut kinds, mut rights) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (name, look, _) in &observed.paths {
-            let known = miss.captured.contains(name);
-            let path = trace::path(&self.root, name);
+            let known = || miss.captured.contains(name);
+            let path = || trace::path(&self.root, name);
             match look {
-                Look::Content | Look::Loader => files.push((path, known, opens.get(name).copied())),
-                Look::Tree => dirs.push(((path, true), known)),
-                Look::Entries => listed.push((path, known)),
-                Look::Kind => kinds.push((path, known)),
-                Look::Rights => rights.push((path, known)),
+                Look::Content | Look::Loader => files.push((path(), known(), opens.get(name).copied())),
+                Look::Tree => dirs.push(((path(), true), known())),
+                Look::Entries => listed.push((path(), known())),
+                Look::Kind => kinds.push((path(), known())),
+                Look::Rights => rights.push((path(), known())),
                 // The trace checked the native result after execution. The engine checks its value again at publication.
                 Look::Metadata(_) => {}
                 // `PATH` is a variable of the host, which a run reads at its start. An answer and a served file come

@@ -999,7 +999,12 @@ impl NativeMetadata {
             cx.remember::<Self>(&key, reply, since).await?;
             return Ok(reply);
         }
-        Ok(*cx.get::<Self>(&key).await?)
+        let id = cx.dependency::<Self>(&key)?;
+        cx.engine.verify(cx.runtime, id, Some(&key)).await?;
+        if let Some(reply) = cx.engine.native_value(id) {
+            return Ok(reply);
+        }
+        Ok(*cx.engine.fetch::<Self>(cx.runtime, id, &key).await?)
     }
 
     /// An unchanged file's saved reply is an input of the draft. A mismatch cannot match a retained native reply.

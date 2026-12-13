@@ -2017,16 +2017,20 @@ pub(super) fn name(place: Place<'_>, path: &Path) -> OsString {
     name
 }
 
-/// The path of the observed name `name` of the project at `root`: the inverse of [`name`]. A relative name joins the
-/// root part by part, so each part has the separator of the host before it, as each entry of a listing has. The
-/// engine keys a path by its bytes: a name that kept its `/` on Windows gave a second node for its file.
+/// Restore an observed name to a path. On Unix a final `/.` requires a directory.
+/// On Windows use host separators so the path has the same bytes as a directory entry.
 pub(super) fn path(root: &Path, name: &OsStr) -> PathBuf {
     let name = Path::new(name);
     if name.is_absolute() {
         return name.to_path_buf();
     }
-    let mut path = root.to_path_buf();
-    path.extend(name.components());
+    let mut path = PathBuf::with_capacity(root.as_os_str().len() + 1 + name.as_os_str().len());
+    path.push(root);
+    if cfg!(unix) {
+        path.push(name);
+    } else {
+        path.extend(name.components());
+    }
     path
 }
 

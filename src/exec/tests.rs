@@ -3585,12 +3585,15 @@ fn a_macos_build_script_that_asks_xcrun_for_the_sdk_keeps_its_result() {
 /// read: the build script of ripgrep, which runs `git rev-parse`, ran again on each switch back to a built commit,
 /// because the checkout rewrote `HEAD`. Oracle: the script takes the metadata of `data.txt` and reads it. The test
 /// replaces the file with a new one of equal bytes, and the build gives no reason. After a change of its bytes, the
-/// script runs again for `data.txt`.
+/// script runs again for `data.txt`. On Unix the directory probe must keep its trailing slash.
+/// Dropping it makes an unchanged file appear to replace a failed lookup.
 #[test]
 fn a_build_script_that_read_a_file_keys_its_bytes_and_not_its_times() {
     use events::Why;
     let scratch = Scratch::new();
     let script = "fn main() {\n    let path = std::path::Path::new(\"data.txt\");\n    \
+                  #[cfg(unix)]\n    \
+                  assert_eq!(std::fs::metadata(\"data.txt/\").unwrap_err().kind(), std::io::ErrorKind::NotADirectory);\n    \
                   let size = std::fs::metadata(path).unwrap().len();\n    \
                   let text = std::fs::read_to_string(path).unwrap();\n    \
                   println!(\"cargo::rustc-env=DATA={size}:{}\", text.trim());\n}\n";
@@ -7409,7 +7412,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (409, "4914f79edfaca2aa4dd303987a5ef8b753e7d73796657c7049a76b83bfe33d61");
+    const PINNED: (u32, &str) = (410, "4ebac9d75bde5bb479b6a1f0b1a0cefb04e5e1a544dd9a0b53281eaba18203f8");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
