@@ -70,8 +70,19 @@ gh workflow run release.yml --repo rebasedinc/subrosa --ref "$BRANCH" -f sha="$C
 The rehearsal requires passing native CI and Linux self-hosting on the same commit.
 It builds six archives, verifies their checksums, and runs each executable on its native host.
 Download the verified archives and installers from its `release-bundle` artifact.
-Rehearse on `main` before a production release. Dispatch the same workflow with `dry_run=false` and the same commit.
-It creates the version tag, attests the rehearsed archives in the public repository, and stages a draft.
+Rehearse on `main` before a production release. Keep the final link inputs on the trusted signing host.
+
+1. Create [signed receipts](docs/guides/ci.md#check-the-final-link) for the archived executable and each embedded tracer.
+   Use the SHA-256 digest of the pinned toolchain's `lib/rustlib/multirust-channel-manifest.toml`.
+   Keep signing keys out of the rehearsal and verification jobs.
+2. Supply an Actions artifact named `release-links-<full commit>` in this repository.
+   Use one directory per target triple. Include `sr.note`, `tracer`, `tracer.note` and the map and inventory for each note.
+   Each Linux directory also needs `tracer-musl` and its receipt. Use the GNU triple for `tracer` on both Linux variants.
+3. Set `SUBROSA_LINK_RUN` to the signing run ID and `SUBROSA_LINK_VERIFIER` to the public verifier in the `release` environment.
+4. Dispatch the same workflow with `dry_run=false` and the same commit.
+
+The read-only job checks the current policy and each signed input before the draft job can use the bundle.
+The workflow creates the version tag, attests the rehearsed archives in the public repository, and stages a draft.
 Sign the six checksum files with the release key and upload their signatures to the draft.
 Run `cargo xtask dist publish <tag>` from the clean tagged checkout.
 It verifies the installers, digests, signatures, and provenance before publication.

@@ -228,10 +228,67 @@ jobs:
 
           gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f sha="$GITHUB_SHA" -f dry_run=false
 
+  links:
+    name: Check the shipped inputs of each archive
+    if: ${{ !inputs.dry_run && github.ref_type == 'tag' }}
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      manifest: ${{ steps.verify.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          host-triple: x86_64-unknown-linux-gnu
+      - name: Download the rehearsal and the separately signed receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REHEARSAL: ${{ needs.candidate.outputs.rehearsal }}
+          SIGNED: ${{ vars.SUBROSA_LINK_RUN }}
+        run: |
+          [[ "$SIGNED" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Set SUBROSA_LINK_RUN in the release environment."; exit 1; }
+          gh run download "$REHEARSAL" --name release-bundle --dir publish
+          gh run download "$SIGNED" --name "release-links-$GITHUB_SHA" --dir links
+      - id: verify
+        name: Verify the root policy, each executable and its embedded tracers
+        env:
+          VERIFIER: ${{ vars.SUBROSA_LINK_VERIFIER }}
+        run: |
+          set -euo pipefail
+          : "${VERIFIER:?Set SUBROSA_LINK_VERIFIER in the release environment}"
+          cargo build --locked --bin sr
+          target/debug/sr audit --refresh --format json
+          pin=$(cargo xtask sha256 "$(rustc --print sysroot)/lib/rustlib/multirust-channel-manifest.toml" | cut -d' ' -f1)
+          image="$RUNNER_TEMP/sr"
+          : > "$RUNNER_TEMP/checked"
+          for target in {x86_64,aarch64}-unknown-linux-{gnu,musl} x86_64-pc-windows-msvc aarch64-apple-darwin; do
+            top=subrosa-$target
+            if [[ "$target" == *-windows-* ]]; then
+              archive=$top.zip
+              (ulimit -f 4194304 && unzip -p "publish/$archive" "$top/sr.exe") > "$image"
+            else
+              archive=$top.tar.gz
+              (ulimit -f 4194304 && tar -xOzf "publish/$archive" "$top/sr") > "$image"
+            fi
+            (cd publish && ../target/debug/xtask sha256 "$archive") | sed 's/^sha256://' >> "$RUNNER_TEMP/checked"
+            .github/verify-release-links --sr target/debug/sr --binary "$image" --directory "links/$target" \
+              --target "$target" --verifier "$VERIFIER" --toolchain "${pin#sha256:}"
+          done
+          cmp <(sort "$RUNNER_TEMP/checked") <(sort publish/sha256.sum)
+          manifest=$(target/debug/xtask sha256 publish/sha256.sum | cut -d' ' -f1)
+          echo "manifest=${manifest#sha256:}" >> "$GITHUB_OUTPUT"
+
   publish:
     name: Stage draft
     if: ${{ !inputs.dry_run && github.ref_type == 'tag' }}
-    needs: candidate
+    needs: [candidate, links]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
@@ -245,9 +302,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          MANIFEST: ${{ needs.links.outputs.manifest }}
           REHEARSAL: ${{ needs.candidate.outputs.rehearsal }}
         run: |
           gh run download "$REHEARSAL" --repo "$GITHUB_REPOSITORY" --name release-bundle --dir publish
+          echo "$MANIFEST  publish/sha256.sum" | sha256sum --check --strict
           (cd publish && sha256sum --check --strict sha256.sum)
 
       - id: provenance

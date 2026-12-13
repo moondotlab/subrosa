@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Verify the signed inputs of the archived sr and each embedded tracer. Run in the reviewed checkout."""
+import argparse
+import mmap
+import os
+from pathlib import Path
+import stat
+import subprocess
+import time
+
+
+def size(path, limit):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+        raise ValueError(f"expected a regular file of at most {limit} bytes at {path}")
+    return info.st_size
+
+
+def verify(args):
+    if any(k.endswith("_SIGNING_KEY") for k in os.environ):
+        raise ValueError("keep signing keys out of release verification")
+    deadline = time.monotonic() + 300
+    directory = args.directory
+    binary = args.binary
+    size(binary, 4 << 30)
+
+    def check(file, name, target):
+        trust = f"link-trust={args.verifier} {target} {args.toolchain}"
+        subprocess.run([args.sr, "audit", "--offline", "--binary", file,
+                        "--link-receipt", directory / (name + ".note"), "--set", trust, "--format", "json"],
+                       stdin=subprocess.DEVNULL, check=True, timeout=deadline - time.monotonic())
+
+    check(binary, "sr", args.target)
+    tracers = [("tracer", args.target)]
+    platform, _, abi = args.target.rpartition("-")
+    if platform.endswith("-linux") and abi in ("gnu", "musl"):
+        tracers = [("tracer", platform + "-gnu"), ("tracer-musl", platform + "-musl")]
+    spans = []
+    with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        for name, target in tracers:
+            file = directory / name
+            length = size(file, 64 << 20)
+            check(file, name, target)
+            with file.open("rb") as data, mmap.mmap(data.fileno(), 0, access=mmap.ACCESS_READ) as tracer:
+                offset = image.find(tracer)
+            if offset <= 0 or any(offset < end and start < offset + length for start, end in spans):
+                raise ValueError(f"the release does not contain a distinct copy of {name}")
+            spans.append((offset, offset + length))
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+for option in ("sr", "binary", "directory"):
+    parser.add_argument("--" + option, type=Path, required=True)
+for option in ("target", "verifier", "toolchain"):
+    parser.add_argument("--" + option, required=True)
+try:
+    verify(parser.parse_args())
+except (ValueError, OSError, subprocess.SubprocessError) as error:
+    parser.error(str(error))
