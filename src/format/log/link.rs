@@ -225,12 +225,14 @@ impl<'a> Calls<'a> {
 /// # Errors
 ///
 /// Refuse a truncated map, an unknown input, a gap in the object table or an unsupported architecture.
-pub fn apple_map<'a>(map: &'a str, triple: &str) -> Result<BTreeMap<Sha256, &'a str>, Broken> {
+pub fn apple_map<'a>(map: &'a [u8], triple: &str) -> Result<BTreeMap<Sha256, &'a str>, Broken> {
     let invalid = Broken("expected a complete Apple link map for the release architecture");
-    if map.len() > LIMIT || !map.ends_with('\n') {
+    if map.len() > LIMIT || !map.ends_with(b"\n") {
         return Err(invalid);
     }
-    let mut lines = map.lines();
+    // Apple writes unescaped literal bytes in the symbol column of a Rust link map.
+    let mut rows = map[..map.len() - 1].split(|&b| b == b'\n');
+    let mut lines = rows.by_ref().map_while(|row| std::str::from_utf8(row).ok()).fuse();
     let arch = triple.strip_suffix("-apple-darwin").ok_or(invalid)?;
     let cpu = match arch {
         "aarch64" => "arm64",
@@ -269,19 +271,174 @@ pub fn apple_map<'a>(map: &'a str, triple: &str) -> Result<BTreeMap<Sha256, &'a 
         return Err(invalid);
     }
     let mut linked = false;
-    for row in lines.take_while(|s| *s != "# Dead Stripped Symbols:") {
-        if row.starts_with("# Address") {
+    let mut rows = rows.peekable();
+    while let Some(row) = rows.next() {
+        if row == b"# Dead Stripped Symbols:"
+            || row.is_empty() && rows.peek().is_some_and(|&s| s == b"# Dead Stripped Symbols:")
+        {
+            break;
+        }
+        if row.starts_with(b"# Address") {
             continue;
         }
-        let (_, suffix) = row.split_once('[').ok_or(invalid)?;
-        let (id, name) = suffix.split_once(']').ok_or(invalid)?;
-        let id = index(id)?;
-        if id >= expected || name.trim().is_empty() {
+        let suffix = row.splitn(2, |&b| b == b'[').nth(1).ok_or(invalid)?;
+        let mut fields = suffix.splitn(2, |&b| b == b']');
+        let id = index(std::str::from_utf8(fields.next().ok_or(invalid)?).map_err(|_| invalid)?)?;
+        if id >= expected || fields.next().is_none_or(|s| s.trim_ascii().is_empty()) {
             return Err(invalid);
         }
         linked |= id != 0;
     }
     if !linked {
+        return Err(invalid);
+    }
+    Ok(inputs)
+}
+
+/// Identify the supported architectures without loading an executable into memory.
+/// A universal Mach-O file needs a disjoint, matching slice for each of its two architectures.
+///
+/// # Errors
+///
+/// Refuse a short header, an unsupported image or a malformed architecture table.
+pub fn architectures(
+    file: &mut (impl std::io::Read + std::io::Seek),
+    len: u64,
+) -> Result<(&'static str, Option<&'static str>), Broken> {
+    use std::io::SeekFrom;
+    let invalid = Broken("invalid or unsupported 64-bit release image");
+    let mut read = |at, bytes: &mut [u8]| {
+        file.seek(SeekFrom::Start(at))
+            .and_then(|_| file.read_exact(bytes))
+            .map_err(|_| invalid)
+    };
+    let mut header = [0; 64];
+    read(0, &mut header)?;
+    let mach = |bytes: &[u8]| match bytes {
+        [0xcf, 0xfa, 0xed, 0xfe, cpu, 0, 0, 1, _, _, _, _, 2 | 6 | 8, 0, 0, 0, ..] => match cpu {
+            12 => Ok("aarch64-apple-darwin"),
+            7 => Ok("x86_64-apple-darwin"),
+            _ => Err(invalid),
+        },
+        _ => Err(invalid),
+    };
+    let single = match &header {
+        [0x7f, b'E', b'L', b'F', 2, 1, 1, ..] if matches!(&header[16..18], [2 | 3, 0]) => match &header[18..20] {
+            [62, 0] => "x86_64-unknown-linux-gnu",
+            [183, 0] => "aarch64-unknown-linux-gnu",
+            _ => return Err(invalid),
+        },
+        [b'M', b'Z', ..] => {
+            let at = crate::format::coff::number(&header, 60).ok_or(invalid)? as u64;
+            if at < 64 || at + 26 > len {
+                return Err(invalid);
+            }
+            let mut pe = [0; 26];
+            read(at, &mut pe)?;
+            if !pe.starts_with(b"PE\0\0") || pe[22] & 2 == 0 || pe[24..] != [11, 2] {
+                return Err(invalid);
+            }
+            match &pe[4..6] {
+                [0x64, 0x86] => "x86_64-pc-windows-msvc",
+                [0x64, 0xaa] => "aarch64-pc-windows-msvc",
+                _ => return Err(invalid),
+            }
+        }
+        [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2, ..] => {
+            let mut slices = [(0, 0, ""); 2];
+            for (slot, row) in slices.iter_mut().zip(header[8..48].as_chunks::<20>().0) {
+                let field = |at| {
+                    row.get(at..at + 4)
+                        .and_then(|b| b.try_into().ok())
+                        .map(u32::from_be_bytes)
+                        .ok_or(invalid)
+                };
+                let at = u64::from(field(8)?);
+                let size = u64::from(field(12)?);
+                let align = field(16)?;
+                if size < 32 || at < 48 || at + size > len || align > 31 || !at.is_multiple_of(1 << align) {
+                    return Err(invalid);
+                }
+                let mut inner = [0; 32];
+                read(at, &mut inner)?;
+                if crate::format::coff::number(&inner, 4) != Some(field(0)? as usize)
+                    || crate::format::coff::number(&inner, 8) != Some(field(4)? as usize)
+                {
+                    return Err(invalid);
+                }
+                *slot = (at, at + size, mach(&inner)?);
+            }
+            slices.sort_unstable();
+            if slices[0].1 > slices[1].0 || slices[0].2 == slices[1].2 {
+                return Err(invalid);
+            }
+            return Ok((slices[0].2, Some(slices[1].2)));
+        }
+        _ => mach(&header)?,
+    };
+    Ok((single, None))
+}
+
+/// Read the object column of an LLD map. Use the first contributing section line for the input ID.
+/// LLD can name the same input for several sections. Symbol and output lines are separate columns.
+///
+/// # Errors
+///
+/// Reject unknown layouts, empty maps, malformed rows and excess inputs.
+pub fn lld_map(map: &str, windows: bool) -> Result<BTreeMap<Sha256, &str>, Broken> {
+    let invalid = Broken("expected a complete LLD section map for this release");
+    if map.len() > LIMIT || !map.ends_with('\n') {
+        return Err(invalid);
+    }
+    let mut lines = map.lines();
+    let title = if windows {
+        "Address  Size     Align Out     In      Symbol"
+    } else {
+        "             VMA              LMA     Size Align Out     In      Symbol"
+    };
+    if lines.next() != Some(title) {
+        return Err(invalid);
+    }
+    let start = title.find("Out").ok_or(invalid)?;
+    let mut inputs = BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut section = false;
+    for line in lines {
+        let (numbers, field) = line.split_at_checked(start).ok_or(invalid)?;
+        let mut words = numbers.split_ascii_whitespace();
+        for _ in 0..if windows { 2 } else { 3 } {
+            u64::from_str_radix(words.next().ok_or(invalid)?, 16).map_err(|_| invalid)?;
+        }
+        words.next().ok_or(invalid)?.parse::<u32>().map_err(|_| invalid)?;
+        if words.next().is_some() || field.trim().is_empty() {
+            return Err(invalid);
+        }
+        if !field.starts_with(' ') {
+            section = true;
+            continue;
+        }
+        if !section {
+            return Err(invalid);
+        }
+        let field = field.strip_prefix("        ").ok_or(invalid)?;
+        if field.starts_with("        ") {
+            continue;
+        }
+        let (path, part) = field
+            .strip_suffix(')')
+            .and_then(|s| s.rsplit_once(":("))
+            .ok_or(invalid)?;
+        if path.is_empty() || path.starts_with(' ') || path.chars().any(char::is_control) || part.is_empty() {
+            return Err(invalid);
+        }
+        if path == "<internal>" || !seen.insert(path) {
+            continue;
+        }
+        if inputs.len() == ROWS || inputs.insert(Sha256::of(line.as_bytes()), path).is_some() {
+            return Err(invalid);
+        }
+    }
+    if inputs.is_empty() {
         return Err(invalid);
     }
     Ok(inputs)
@@ -297,12 +454,12 @@ impl Link<'_> {
     pub(crate) fn bind<'a>(
         &self,
         artifact: Sha256,
-        map: &'a str,
+        map: &'a [u8],
         items: &'a str,
         export: Option<&'a str>,
     ) -> Result<Bound<'a>, Broken> {
         if artifact != self.artifact
-            || Sha256::of(map.as_bytes()) != self.map
+            || Sha256::of(map) != self.map
             || Sha256::of(items.as_bytes()) != self.inventory
             || export.map(|s| Sha256::of(s.as_bytes())) != self.calls
         {
@@ -310,7 +467,14 @@ impl Link<'_> {
                 "the binary or detached release evidence differs from the receipt",
             ));
         }
-        let paths = apple_map(map, self.target)?;
+        let paths = if self.target.ends_with("-apple-darwin") {
+            apple_map(map, self.target)?
+        } else {
+            lld_map(
+                std::str::from_utf8(map).map_err(|_| Broken("expected a UTF-8 LLD map"))?,
+                self.target.ends_with("-windows-msvc"),
+            )?
+        };
         let inputs = inventory(items)?;
         let mismatch = Broken("the inventory must identify each link map input exactly once");
         if paths.len() != inputs.len() {

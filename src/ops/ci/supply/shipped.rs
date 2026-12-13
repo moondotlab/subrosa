@@ -51,7 +51,7 @@ impl Trust {
         Ok(Self { key, target, toolchain })
     }
 
-    fn open<'a>(&self, note: &'a str) -> Result<Link<'a>, Diagnostic> {
+    fn open<'a>(&self, note: &'a str, target: &str) -> Result<Link<'a>, Diagnostic> {
         if !Key::single(note) {
             return Err(incomplete("expected exactly one release signature"));
         }
@@ -60,7 +60,7 @@ impl Trust {
             .open(note)
             .map_err(|_| incomplete("the release signature does not match the trusted key"))?;
         let link = Link::parse(body).map_err(|e| incomplete(e.0))?;
-        if link.publisher != self.key.name() || link.target != self.target || link.toolchain != self.toolchain {
+        if link.publisher != self.key.name() || link.target != target || link.toolchain != self.toolchain {
             return Err(incomplete(
                 "the release publisher, target or toolchain differs from machine policy",
             ));
@@ -71,33 +71,36 @@ impl Trust {
 
 struct Evidence {
     artifact: Sha256,
-    map: String,
+    map: Vec<u8>,
     inventory: String,
     calls: Option<String>,
 }
 
+// A universal file has one digest. Each slice must have its own signed map and inventory.
+fn image(binary: &Path, target: &str) -> Result<(Sha256, Option<&'static str>), Diagnostic> {
+    let problem = |e: io::Error| incomplete(format!("cannot verify {}: {e}", binary.display()));
+    let (mut executable, meta) = crate::sys::fs::open_regular(binary)
+        .map_err(problem)?
+        .filter(|(_, m)| m.len() <= 4_u64 << 30)
+        .ok_or_else(|| incomplete("expected a regular executable up to 4 GiB"))?;
+    let (first, second) = link::architectures(&mut executable, meta.len()).map_err(|e| incomplete(e.0))?;
+    let peer = if target == first {
+        second
+    } else if second == Some(target) {
+        Some(first)
+    } else {
+        return Err(incomplete("the executable architecture differs from machine policy"));
+    };
+    Ok((object_hash(&mut executable, 0..meta.len()).map_err(problem)?, peer))
+}
+
 impl Evidence {
-    fn read(binary: &Path, file: &Path, trust: &Trust, calls: bool) -> Result<Self, Diagnostic> {
-        let problem = |e: io::Error| incomplete(format!("cannot verify {}: {e}", binary.display()));
-        let (mut executable, meta) = crate::sys::fs::open_regular(binary)
-            .map_err(problem)?
-            .filter(|(_, m)| m.len() <= 4_u64 << 30)
-            .ok_or_else(|| incomplete("expected a regular executable up to 4 GiB"))?;
-        let mut header = [0; 32];
-        executable.read_exact(&mut header).map_err(problem)?;
-        let [0xcf, 0xfa, 0xed, 0xfe, cpu, 0, 0, 1, _, _, _, _, 2 | 6 | 8, 0, 0, 0, ..] = header else {
-            return Err(incomplete("expected a 64-bit Mach-O executable, library or bundle"));
-        };
-        if !matches!(
-            (cpu, trust.target.as_str()),
-            (12, "aarch64-apple-darwin") | (7, "x86_64-apple-darwin")
-        ) {
-            return Err(incomplete(
-                "the executable architecture differs from the release target",
-            ));
-        }
-        let artifact = object_hash(&mut executable, 0..meta.len()).map_err(problem)?;
-        let map = read(&file.with_added_extension("map"), link::LIMIT)?;
+    fn read(artifact: Sha256, file: &Path, calls: bool) -> Result<Self, Diagnostic> {
+        let path = file.with_added_extension("map");
+        let map = store::read_document(&path, link::LIMIT, || {
+            io::Error::other("expected a bounded release map")
+        })
+        .map_err(|e| incomplete(format!("cannot read {}: {e}", path.display())))?;
         let inventory = read(&file.with_added_extension("inventory"), link::LIMIT)?;
         let calls = calls
             .then(|| read(&file.with_added_extension("calls"), link::LIMIT))
@@ -128,78 +131,117 @@ pub(crate) async fn audit(
         let config = session.engine.get::<Machine>(runtime, &"link-trust".to_owned()).await?;
         let trust = Trust::parse(config.as_deref().unwrap_or_default()).map_err(|e| vec![e])?;
         let path = receipt.to_owned();
-        let (path, note) = runtime
-            .blocking(NOTE_LIMIT, move || read(&path, NOTE_LIMIT).map(|s| (path, s)))
-            .await
-            .map_err(|e| vec![e])?;
-        let link = trust.open(&note).map_err(|e| vec![e])?;
         let binary = binary.to_owned();
-        let calls = link.calls.is_some();
-        let evidence = runtime
-            .blocking(link::LIMIT, move || Evidence::read(&binary, &path, &trust, calls))
+        let target = trust.target.clone();
+        let (artifact, peer) = runtime
+            .blocking(0, move || image(&binary, &target))
             .await
             .map_err(|e| vec![e])?;
-        let bound = evidence.bind(&link).map_err(|e| vec![e])?;
+        let mut notes = Vec::new();
+        for target in std::iter::once(trust.target.as_str()).chain(peer) {
+            let file = if target == trust.target {
+                path.clone()
+            } else {
+                path.with_added_extension(target)
+            };
+            let (file, note) = runtime
+                .blocking(NOTE_LIMIT, move || read(&file, NOTE_LIMIT).map(|s| (file, s)))
+                .await
+                .map_err(|e| vec![e])?;
+            notes.push((target, file, note));
+        }
+        let mut proofs = Vec::new();
+        let mut pieces = Vec::new();
+        for (target, file, note) in &notes {
+            let link = trust.open(note, target).map_err(|e| vec![e])?;
+            let file = file.clone();
+            let calls = link.calls.is_some();
+            let evidence = runtime
+                .blocking(link::LIMIT, move || Evidence::read(artifact, &file, calls))
+                .await
+                .map_err(|e| vec![e])?;
+            pieces.push((link, evidence));
+        }
+        for (link, evidence) in &pieces {
+            proofs.push((link.target, evidence.bind(link).map_err(|e| vec![e])?));
+        }
+        let functions = proofs.iter().any(|(_, bound)| bound.calls.is_some());
         let (project, _) = project::load_in(runtime, &mut session.engine, root).await?;
         let default = Supply::default();
         let policy = project.settings.supply.as_deref().unwrap_or(&default);
         let store = Store::new(session.store("release audit")?);
         let snapshot = session
-            .snapshot(runtime, root, &store, Some(policy), refresh, bound.calls.is_some())
+            .snapshot(runtime, root, &store, Some(policy), refresh, functions)
             .await
             .map_err(|e| vec![e])?;
         let resolved = super::resolve_expiries(policy, &snapshot).map_err(|e| vec![e])?;
         let policy = resolved.as_ref();
-        let calls = match &bound.calls {
-            Some(calls) => compiler(session, runtime, request, root, calls, &snapshot).await,
-            None => Ok(Reached::new()),
-        };
         let mut packages = BTreeSet::new();
         let mut findings = Findings::new();
         let usage = Usage::default();
         let now = crate::resolve::instant();
-        let mut checked = BTreeSet::new();
-        for (_, input) in &bound.objects {
-            let (name, version, origin) = (input.package, &input.version, input.origin.as_str());
-            let package = (input.kind, origin, name, version, input.archive);
-            let first = packages.insert(package);
-            // A single package can contribute objects under different licenses.
-            if !checked.insert((package, &input.license)) {
-                continue;
-            }
-            let id = input.id;
-            let mut check = Check {
-                member: false,
-                registry: input.kind == "rust",
-                source_git: false,
-                direct: true,
-                transitive: true,
-                policy,
-                name,
-                version: Some(version),
-                parents: &BTreeSet::new(),
-                now,
-                findings: &mut findings,
-                used: &usage,
-                context: &|| format!("{} input {id} of {}", input.kind, link.artifact),
+        let mut errors = Vec::new();
+        let mut inputs = 0;
+        for (target, bound) in &proofs {
+            let mut checked = BTreeSet::new();
+            inputs += bound.objects.len();
+            let calls = match &bound.calls {
+                Some(calls) => compiler(session, runtime, request, root, calls, &snapshot).await,
+                None => Ok(Reached::new()),
             };
-            check.expression(Some(&input.license), input.kind == "rust");
-            if first && input.kind == "rust" {
-                let arch = link.target.split_once('-').map(|(arch, _)| arch);
-                let paths = calls
-                    .as_ref()
-                    .ok()
-                    .filter(|map| !map.is_empty())
-                    .and_then(|map| map.get(&(name.to_owned(), version.to_string(), origin.to_owned())));
-                check.advisories(&snapshot, (Some("macos"), arch), origin, paths);
+            for (_, input) in &bound.objects {
+                let (name, version, origin) = (input.package, &input.version, input.origin.as_str());
+                let package = (input.kind, origin, name, version, input.archive);
+                packages.insert(package);
+                let first = checked.insert((package, None));
+                // A single package can contribute objects under different licenses.
+                if !checked.insert((package, Some(&input.license))) {
+                    continue;
+                }
+                let id = input.id;
+                let mut check = Check {
+                    member: false,
+                    registry: input.kind == "rust",
+                    source_git: false,
+                    direct: true,
+                    transitive: true,
+                    policy,
+                    name,
+                    version: Some(version),
+                    parents: &BTreeSet::new(),
+                    now,
+                    findings: &mut findings,
+                    used: &usage,
+                    context: &|| format!("{} input {id} of {artifact} for {target}", input.kind),
+                };
+                check.expression(Some(&input.license), input.kind == "rust");
+                if first && input.kind == "rust" {
+                    let arch = target.split_once('-').map(|(arch, _)| arch);
+                    let paths = calls
+                        .as_ref()
+                        .ok()
+                        .filter(|map| !map.is_empty())
+                        .and_then(|map| map.get(&(name.to_owned(), version.to_string(), origin.to_owned())));
+                    let os = if target.ends_with("-apple-darwin") {
+                        "macos"
+                    } else if target.ends_with("-windows-msvc") {
+                        "windows"
+                    } else {
+                        "linux"
+                    };
+                    check.advisories(&snapshot, (Some(os), arch), origin, paths);
+                }
+            }
+            if let Err(issues) = calls {
+                errors.extend(issues)
             }
         }
         let mut result = report(Some(policy), &snapshot, packages.len(), findings, start.elapsed());
-        if let Err(errors) = calls {
+        if !errors.is_empty() {
             result.findings.extend(errors);
             result.deny_exit |= 2;
         }
-        result.release = Some((link.artifact, bound.objects.len()));
+        result.release = Some((artifact, inputs));
         Ok(result)
     })
     .await
@@ -299,7 +341,8 @@ fn publish(trust: &Trust, binary: &Path, path: &Path) -> Result<usize, Diagnosti
         .with_added_extension("calls")
         .try_exists()
         .map_err(|e| incomplete(e.to_string()))?;
-    let evidence = Evidence::read(binary, path, trust, export)?;
+    let (artifact, _) = image(binary, &trust.target)?;
+    let evidence = Evidence::read(artifact, path, export)?;
     let digest = |text: &str| Sha256::of(text.as_bytes()).hex().digits(64).to_owned();
     let functions = evidence.calls.as_deref().map_or_else(|| "-".to_owned(), digest);
     let body = format!(
@@ -308,7 +351,7 @@ fn publish(trust: &Trust, binary: &Path, path: &Path) -> Result<usize, Diagnosti
         evidence.artifact.hex().digits(64),
         trust.target,
         trust.toolchain.hex().digits(64),
-        digest(&evidence.map),
+        Sha256::of(&evidence.map).hex().digits(64),
         digest(&evidence.inventory)
     );
     let link = Link::parse(&body).map_err(|e| incomplete(e.0))?;
@@ -316,7 +359,7 @@ fn publish(trust: &Trust, binary: &Path, path: &Path) -> Result<usize, Diagnosti
     verify_objects(&bound.objects)?;
     let secret = store::team::seed(SEED).map_err(|e| incomplete(e.to_string()))?;
     let note = format!("{body}\n{}", trust.key.line(&secret.sign(body.as_bytes()).to_bytes()));
-    trust.open(&note)?;
+    trust.open(&note, &trust.target)?;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path
         .file_name()

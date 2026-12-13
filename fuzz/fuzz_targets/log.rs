@@ -20,12 +20,16 @@ fn run(data: &[u8]) {
         return;
     };
     if choice == b'L' {
+        use subrosa::format::log::link::{Calls, Link, apple_map, architectures, inventory, lld_map};
+        drop(apple_map(rest, "aarch64-apple-darwin"));
+        let _image = architectures(&mut std::io::Cursor::new(rest), rest.len() as u64);
         if let Ok(text) = std::str::from_utf8(rest) {
-            use subrosa::format::log::link::{Calls, Link, apple_map, inventory};
             drop(Link::parse(text));
             drop(Calls::parse(text));
             drop(inventory(text));
-            drop(apple_map(text, "aarch64-apple-darwin"));
+            for windows in [false, true] {
+                drop(lld_map(text, windows));
+            }
         }
         return;
     }

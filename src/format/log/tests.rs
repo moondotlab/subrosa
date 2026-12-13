@@ -446,3 +446,53 @@ fn version_review_binds_one_archive_and_canonical_criteria() {
         assert!(Review::parse(&bad).is_err(), "{bad:?}");
     }
 }
+
+/// Rust string literals can contain non-UTF-8 bytes. They must not hide an invalid link input.
+#[test]
+fn apple_map_checks_object_numbers_even_for_raw_literals() {
+    use super::link::apple_map;
+    let mut map = b"# Path: app\n# Arch: arm64\n# Object files:\n[  0] linker synthesized\n[  1] app.o\n\
+        # Sections:\n# Symbols:\n0x1000 0x02 [  1] literal string: \xc0\x03\n\n# Dead Stripped Symbols:\n"
+        .to_vec();
+    let target = "aarch64-apple-darwin";
+    assert_eq!(
+        apple_map(&map, target).unwrap().into_values().collect::<Vec<_>>(),
+        ["app.o"]
+    );
+    let last = map.iter().rposition(|&b| b == b']').unwrap();
+    map[last - 1] = b'2';
+    apple_map(&map, target).unwrap_err();
+}
+
+/// An LLD map must retain each linked object or archive member, even when the map repeats symbols.
+#[test]
+fn lld_maps_keep_the_inputs_for_the_selected_image() {
+    use super::link::{architectures, lld_map};
+    for (header, map, target, input, windows) in [
+        (
+            include_bytes!("../../../fuzz/corpus/log/seed-header-elf").as_slice(),
+            include_str!("../../../fuzz/corpus/log/seed-lld-elf"),
+            "x86_64-unknown-linux-gnu",
+            "input.a(input.o)",
+            false,
+        ),
+        (
+            include_bytes!("../../../fuzz/corpus/log/seed-header-pe").as_slice(),
+            include_str!("../../../fuzz/corpus/log/seed-lld-pe"),
+            "x86_64-pc-windows-msvc",
+            "input.o",
+            true,
+        ),
+    ] {
+        let image = &header[1..];
+        assert_eq!(
+            architectures(&mut std::io::Cursor::new(image), image.len() as u64).unwrap(),
+            (target, None)
+        );
+        let map = map.strip_prefix('L').unwrap();
+        let mut inputs = lld_map(map, windows).unwrap().into_values().collect::<Vec<_>>();
+        inputs.sort_unstable();
+        assert_eq!(inputs, [input, "main.o"]);
+        lld_map(map, !windows).unwrap_err();
+    }
+}
