@@ -492,6 +492,12 @@ async fn assess(
     if !needs_plan {
         check_toolchain(None, None, "full lock", &mut findings);
     }
+    let excluded: BTreeSet<_> = coverage
+        .iter()
+        .flat_map(|list| list.iter())
+        .filter(|e| needs_plan && e.excluded)
+        .map(|e| e.dir.as_str())
+        .collect();
     let mut plans = Vec::new();
     if needs_plan && wanted.selects_features() {
         plans.push(("selected build".to_owned(), wanted.clone()));
@@ -557,14 +563,14 @@ async fn assess(
             .await
         };
         inspect(
-            (&planned, &manifests),
+            (&planned, &manifests, &excluded),
             policy,
             (&snapshot, &reviewed),
             &label,
             now,
             (&mut packages, &mut findings, &used),
         );
-        for (i, unit) in planned.units.units.iter().enumerate() {
+        for (i, unit) in planned.units.units.iter().enumerate().filter(|_| !policy.full_lock) {
             if let Place::Store { registry, .. } = unit.place
                 && let Some(version) = &planned.actions.abi[planned.actions.package[i] as usize].version
             {
@@ -583,6 +589,9 @@ async fn assess(
         let mut versions = Versions::new();
         let members: BTreeSet<_> = closure.iter().filter(|e| e.member).map(|e| e.name.as_str()).collect();
         for (id, entry) in closure.iter().enumerate() {
+            if entry.excluded && !policy.audit_full_lock && entry.vet.is_none() && !reviews.rejected.contains_key(&id) {
+                continue;
+            }
             let manifest = match &entry.source {
                 project::Source::Path(_) if entry.member => {
                     session
@@ -606,10 +615,12 @@ async fn assess(
             let (source, allowed_source) = match &entry.source {
                 project::Source::Registry(registry) => {
                     let origin = project::registry(&project.settings.registries, registry);
-                    selected.insert((registry.to_string(), entry.name.clone(), entry.version.clone()));
-                    (origin, used.allowed(policy, origin, false))
+                    if !entry.excluded || policy.audit_full_lock {
+                        selected.insert((registry.to_string(), entry.name.clone(), entry.version.clone()));
+                    }
+                    (origin, !entry.excluded && used.allowed(policy, origin, false))
                 }
-                project::Source::Git { url, .. } => (url.as_str(), used.allowed(policy, url, true)),
+                project::Source::Git { url, .. } => (url.as_str(), !entry.excluded && used.allowed(policy, url, true)),
                 project::Source::Path(dir) => (dir.as_str(), entry.member || allowed_path(policy, dir)),
             };
             let name = entry.name.as_str();
@@ -644,6 +655,13 @@ async fn assess(
             }
             if let Some(reason) = reviews.rejected.remove(&id) {
                 check.require("signed-review", reason);
+            }
+            if entry.excluded {
+                if policy.audit_full_lock && check.registry {
+                    check.advisories(&snapshot, (None, None), source);
+                    packages.insert((name.to_owned(), entry.version.to_string(), source.to_owned()));
+                }
+                continue;
             }
             if let project::Source::Git { reference, .. } = &entry.source {
                 let kind = match crate::view::git_ref(reference) {
@@ -1261,7 +1279,7 @@ impl Check<'_> {
 }
 
 fn inspect(
-    (plan, manifests): (&Planned, &Manifests),
+    (plan, manifests, excluded): (&Planned, &Manifests, &BTreeSet<&str>),
     policy: &Supply,
     (advisories, reviewed): (&advisory::Snapshot, &BTreeMap<usize, License>),
     context: &str,
@@ -1286,6 +1304,9 @@ fn inspect(
     let mut parents = vec![BTreeSet::new(); plan.actions.abi.len()];
     let mut dependent_minimum = vec![None; plan.actions.abi.len()];
     for (i, u) in units.iter().enumerate() {
+        if excluded.contains(names.text(u.dir)) {
+            continue;
+        }
         for edge in &u.inputs {
             let target = plan.actions.package[edge.unit().index()] as usize;
             if target != plan.actions.package[i] as usize {
@@ -1316,6 +1337,9 @@ fn inspect(
         .collect();
     let mut versions = Versions::new();
     for (i, u) in units.iter().enumerate() {
+        if excluded.contains(names.text(u.dir)) {
+            continue;
+        }
         let at = plan.actions.package[i] as usize;
         let abi = &plan.actions.abi[at];
         let name = names.text(u.package);

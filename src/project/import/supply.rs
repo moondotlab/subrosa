@@ -15,6 +15,9 @@ pub(super) const AUDIT: &str = ".cargo/audit.toml";
 /// The converted policy and each source key that still needs a decision.
 pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>) {
     let mut text = String::from("\n[policy.supply-chain]\nscope = \"full-lock\"\nregistry-advisories-only = true\n");
+    if inputs[1].is_some() {
+        text.push_str("audit-full-lock = true\n");
+    }
     let mut report = Vec::new();
     let mut exceptions = Vec::new();
     let mut skipped = Vec::new();
@@ -104,11 +107,13 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                     }
                     (false, "database", "url") => field("url")
                         .map(|url| report.push(source_review(&mut advisory_sources, file, path.clone(), url))),
-                    (true, "graph", "exclude-dev" | "exclude-unpublished")
-                        if matches!(value.value, Value::Boolean(false)) =>
-                    {
-                        Some(())
-                    }
+                    (true, "graph", "exclude") => strings(&doc, value)
+                        .filter(|specs| {
+                            specs
+                                .iter()
+                                .all(|spec| crate::project::supply::exclusion(spec).is_some())
+                        })
+                        .map(|specs| item(&mut text, "graph-exclude", &specs)),
                     (true, "licenses", "include-dev" | "include-build")
                     | (true, "bans", "multiple-versions-include-dev") => match value.value {
                         Value::Boolean(enabled) => {
@@ -124,29 +129,50 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         }
                         _ => None,
                     },
-                    (true, "graph", "targets") => {
-                        if let Value::Array(arr) = &value.value {
-                            doc.items(arr)
-                                .map(|n| match &n.value {
-                                    Value::String(t) => Some(t.as_ref()),
-                                    Value::Table(t) if doc.entries(t).count() == 1 => {
-                                        doc.string(t, "triple").ok().flatten()
+                    (true, "graph", "targets") => (|| {
+                        let Value::Array(arr) = &value.value else { return None };
+                        let mut targets = Vec::new();
+                        let mut features = Vec::new();
+                        for target in doc.items(arr) {
+                            let (triple, values) = match &target.value {
+                                Value::String(t) => (t.as_ref(), Vec::new()),
+                                Value::Table(t) => {
+                                    let triple = doc.string(t, "triple").ok()??;
+                                    if doc
+                                        .entries(t)
+                                        .any(|(key, _)| !matches!(key.name.as_ref(), "triple" | "features"))
+                                    {
+                                        return None;
                                     }
-                                    _ => None,
-                                })
-                                .collect::<Option<Vec<_>>>()
-                                .map(|targets| item(&mut text, "targets", &targets))
-                        } else {
-                            None
+                                    let values = match doc.get(t, "features") {
+                                        Some(list) => strings(&doc, list)?,
+                                        None => Vec::new(),
+                                    };
+                                    (triple, values)
+                                }
+                                _ => return None,
+                            };
+                            if triple.is_empty() || targets.contains(&triple) {
+                                return None;
+                            }
+                            features.push(format!("{} = {}", quote(triple), toml::string_array(values)));
+                            targets.push(triple);
+                        }
+                        item(&mut text, "targets", &targets);
+                        if !features.is_empty() {
+                            writeln!(text, "target-features = {{ {} }}", features.join(", ")).unwrap_or_default();
+                        }
+                        Some(())
+                    })(),
+                    (true, "graph", "all-features" | "no-default-features" | "exclude-dev" | "exclude-unpublished") => {
+                        match value.value {
+                            Value::Boolean(b) => {
+                                writeln!(text, "{} = {b}", key.name).unwrap_or_default();
+                                Some(())
+                            }
+                            _ => None,
                         }
                     }
-                    (true, "graph", "all-features" | "no-default-features") => match value.value {
-                        Value::Boolean(b) => {
-                            writeln!(text, "{} = {b}", key.name).unwrap_or_default();
-                            Some(())
-                        }
-                        _ => None,
-                    },
                     (true, "advisories" | "licenses", "version") if matches!(value.value, Value::Integer(2)) => {
                         Some(())
                     }

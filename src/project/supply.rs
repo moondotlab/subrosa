@@ -19,6 +19,11 @@ pub struct Supply {
     pub(crate) advisory_sources: Vec<String>,
     pub(crate) max_snapshot_age: Option<i64>,
     pub(crate) snapshot_expires: Option<i64>,
+    pub(crate) exclude_dev: bool,
+    pub(crate) exclude_unpublished: bool,
+    pub(crate) audit_full_lock: bool,
+    pub(crate) graph_exclude: Vec<Exclusion>,
+    pub(crate) target_features: Vec<(String, Vec<String>)>,
     pub(crate) license_exclude_dev: bool,
     pub(crate) license_exclude_build: bool,
     pub(crate) duplicates_exclude_dev: bool,
@@ -156,6 +161,11 @@ persist!(Supply {
     advisory_sources,
     max_snapshot_age,
     snapshot_expires,
+    exclude_dev,
+    exclude_unpublished,
+    audit_full_lock,
+    graph_exclude,
+    target_features,
     license_exclude_dev,
     license_exclude_build,
     duplicates_exclude_dev,
@@ -256,6 +266,26 @@ pub(super) const KEYS: &[ManifestKey] = &[
     key(
         "max-snapshot-age",
         "Require a RustSec refresh within this many seconds. For a pin, use `snapshot.expires` instead.",
+    ),
+    key(
+        "exclude-dev",
+        "Exclude development dependencies from the cargo-deny graph.",
+    ),
+    key(
+        "exclude-unpublished",
+        "Skip unpublished workspace members as roots. Keep reachable dependencies.",
+    ),
+    key(
+        "audit-full-lock",
+        "Check registry advisories across the full Cargo lock even when cargo-deny filters its graph.",
+    ),
+    key(
+        "graph-exclude",
+        "Exclude Cargo package specifications and dependencies reachable only through them.",
+    ),
+    key(
+        "target-features",
+        "Specify the target CPU features for each target triple in the Cargo graph.",
     ),
     key(
         "license-exclude-dev",
@@ -501,6 +531,44 @@ pub(super) const SKIP: &[ManifestKey] = &[
     ),
 ];
 
+impl Supply {
+    pub(crate) fn graph_filter(&self) -> bool {
+        self.exclude_dev
+            || self.exclude_unpublished
+            || !self.graph_exclude.is_empty()
+            || !self.target_features.is_empty()
+    }
+}
+
+type Exclusion = (String, Option<crate::format::semver::Version>, Option<String>);
+
+/// A Cargo graph exclusion requires an exact version and origin when given.
+pub(super) fn exclusion(spec: &str) -> Option<Exclusion> {
+    let (name_version, origin) = if spec.contains('/') {
+        let (url, fragment) = spec
+            .split_once('#')
+            .map_or((spec, None), |(url, part)| (url, Some(part)));
+        let (_, path) = url.split_once("://")?;
+        let (_, last) = path.rsplit_once('/')?;
+        if last.is_empty() || url.contains(['?', '@']) {
+            return None;
+        }
+        let value = match fragment {
+            Some(v) if v.starts_with(|c: char| c.is_ascii_digit()) => format!("{last}@{v}"),
+            _ => fragment.unwrap_or(last).to_owned(),
+        };
+        (value, Some(url.to_owned()))
+    } else {
+        (spec.to_owned(), None)
+    };
+    let (name, version) = if let Some((name, v)) = name_version.split_once(['@', ':']) {
+        (name, Some(crate::format::semver::Version::parse(v).ok()?))
+    } else {
+        (name_version.as_str(), None)
+    };
+    super::read::is_name(name).then(|| (name.to_owned(), version, origin))
+}
+
 /// Cargo-deny uses 365 days per year and 30.43 days per month. The native clock counts whole seconds.
 pub(super) fn duration(duration: &str) -> Option<i64> {
     let mut rest = duration.strip_prefix('P')?;
@@ -625,6 +693,14 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         orgs: list(table, "git-organizations")?.unwrap_or_default(),
         unmaintained: scope("unmaintained")?,
         unsound: scope("unsound")?,
+        exclude_dev: flag(table, "exclude-dev")?,
+        exclude_unpublished: flag(table, "exclude-unpublished")?,
+        audit_full_lock: flag(table, "audit-full-lock")?,
+        graph_exclude: list(table, "graph-exclude")?
+            .unwrap_or_default()
+            .iter()
+            .map(|spec| exclusion(spec).ok_or_else(|| format!("invalid Cargo package specification `{spec}`")))
+            .collect::<Result<_, _>>()?,
         license_exclude_dev: flag(table, "license-exclude-dev")?,
         license_exclude_build: flag(table, "license-exclude-build")?,
         duplicates_exclude_dev: flag(table, "duplicates-exclude-dev")?,
@@ -668,6 +744,22 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         targets: list(table, "targets")?.unwrap_or_default(),
         ..Supply::default()
     };
+    if let Some(settings) = doc
+        .table(table, "target-features")
+        .map_err(|_| "expected a table of target features")?
+    {
+        for (key, _) in doc.entries(settings) {
+            if !policy.targets.iter().any(|t| t == key.name.as_ref()) {
+                return Err(format!("missing target `{}` in `targets`", key.name));
+            }
+            policy
+                .target_features
+                .push((key.name.to_string(), list(settings, &key.name)?.unwrap_or_default()));
+        }
+    }
+    if (policy.graph_filter() || policy.audit_full_lock) && !policy.full_lock {
+        return Err("Cargo graph filters require full-lock scope".into());
+    }
     if policy.cargo_vet && !policy.full_lock {
         return Err("`cargo-vet` requires full-lock scope".into());
     }

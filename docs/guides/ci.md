@@ -99,14 +99,11 @@ Add 1 for advisory errors, 2 for bans, 4 for licenses and 8 for sources. Count e
 For example, errors in bans, licenses and sources give 14. Warnings add nothing.
 The option keeps Subrosa diagnostics. Check for input errors before you interpret the sum.
 
-A Cargo project that excludes development dependencies needs a policy review.
-
-```console
-$ sr audit --offline
-error[SR3003]: deny.toml: graph.exclude-dev is not imported as written
-  = note: review this policy key before enabling the native supply-chain check
-Run `sr explain SR3003` for the explanation.
-```
+A cargo-deny graph can exclude packages, development dependencies or unpublished roots.
+A dependency still needs a check if another retained root reaches it.
+Target features in the graph select platform conditions for that target.
+An independent cargo-audit policy still checks registry advisories across the lock.
+Neither graph exclusions nor license filters can remove a signed review requirement.
 
 1. Run `sr audit` alongside your existing checks on the same revision.
 2. Compare the packages, rules, exceptions, advisory dates, severity, output and exit status.

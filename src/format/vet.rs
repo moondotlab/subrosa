@@ -4,8 +4,8 @@ use super::{
     semver::{Version, VersionReq},
     toml::{self, Document, Node, Table, Value},
 };
-use std::collections::{BTreeMap, BTreeSet};
 use crate::vcs::Revision;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const FILES: [&str; 3] = [
     "supply-chain/config.toml",
@@ -62,10 +62,15 @@ fn version(s: &str) -> Result<Version, String> {
 }
 
 // Only a delta can name a Git revision. A full registry review never proves the contents of a Git tree.
-fn endpoint(s: &str) -> Result<Release,String> {
-    if let Some((v,id)) = s.split_once("@git:") {
-        Ok((version(v)?,Some(Revision::of_hex(id).ok_or("expected a full Git revision in the Cargo Vet delta")?)))
-    } else { Ok((version(s)?,None)) }
+fn endpoint(s: &str) -> Result<Release, String> {
+    if let Some((v, id)) = s.split_once("@git:") {
+        Ok((
+            version(v)?,
+            Some(Revision::of_hex(id).ok_or("expected a full Git revision in the Cargo Vet delta")?),
+        ))
+    } else {
+        Ok((version(s)?, None))
+    }
 }
 
 fn date(doc: &Document<'_>, row: &Table<'_>, key: &str) -> Result<i64, String> {
@@ -238,7 +243,7 @@ impl Audits {
                 .entry(name.into())
                 .or_default()
                 .exemptions
-                .entry((v,None))
+                .entry((v, None))
                 .or_default() |= mask;
             Ok(())
         })
@@ -312,7 +317,7 @@ impl Audits {
             let package = self.packages.entry(name.to_owned()).or_default();
             let field = |k| doc.string(row, k).map_err(|e| e.to_string());
             match (field("version")?, field("delta")?, field("violation")?) {
-                (Some(s), None, None) => *package.reviews.entry((version(s)?,None)).or_default() |= mask,
+                (Some(s), None, None) => *package.reviews.entry((version(s)?, None)).or_default() |= mask,
                 (None, Some(s), None) => {
                     let (from, to) = s.split_once(" -> ").ok_or("expected a directed version delta")?;
                     package
@@ -355,7 +360,7 @@ impl Audits {
                 let package = self.packages.entry(name.into()).or_default();
                 for (v, when, owner) in &package.publishers {
                     if owner == &id && span.contains(when) {
-                        *package.reviews.entry((v.clone(),None)).or_default() |= mask;
+                        *package.reviews.entry((v.clone(), None)).or_default() |= mask;
                     }
                 }
                 Ok(())
@@ -477,7 +482,13 @@ impl Audits {
     // Keep local unpublished aliases out of the registry graph. Never give them authority over registry packages.
     pub(crate) fn check(&self, name: &str, v: &Version, origin: Origin, required: u64) -> Result<bool, String> {
         let package = self.packages.get(name);
-        let mut release = (v.clone(),match origin {Origin::Git(id)=>Some(id),_=>None});
+        let mut release = (
+            v.clone(),
+            match origin {
+                Origin::Git(id) => Some(id),
+                _ => None,
+            },
+        );
         let mut reviewed = 0;
         let mut exempt = 0;
         if let Some(p) = package {
@@ -487,7 +498,9 @@ impl Audits {
                 if !matches!(origin, Origin::Local) {
                     break;
                 }
-                let Some(next) = p.unpublished.get(&release.0) else { break };
+                let Some(next) = p.unpublished.get(&release.0) else {
+                    break;
+                };
                 if depth == p.unpublished.len() {
                     return Err("cyclic unpublished version mapping".into());
                 }
@@ -513,7 +526,7 @@ impl Audits {
 
 #[cfg(test)]
 mod tests {
-    use super::{Audits, DEPLOY, RUN, Version, Origin};
+    use super::{Audits, DEPLOY, Origin, RUN, Version};
 
     /// A publisher grant stops before its end date. A local version alias cannot cover a registry archive.
     #[test]
@@ -526,7 +539,14 @@ mod tests {
                        [[publisher.util]]\nversion='1.0.2'\nwhen='2026-01-01'\nuser-id=9\n\
                        [[unpublished.util]]\nversion='1.0.3'\naudited_as='1.0.0'\n";
         let set = Audits::parse([policy, history, locked]).unwrap();
-        let result = |patch, local, mask| set.check("util", &Version::new(1, 0, patch), if local {Origin::Local} else {Origin::Published}, mask);
+        let result = |patch, local, mask| {
+            set.check(
+                "util",
+                &Version::new(1, 0, patch),
+                if local { Origin::Local } else { Origin::Published },
+                mask,
+            )
+        };
         assert_eq!(result(0, false, DEPLOY), Ok(false));
         for patch in [1, 2, 3] {
             assert_eq!(
@@ -543,11 +563,22 @@ mod tests {
     #[test]
     fn a_git_delta_covers_only_the_named_commit() {
         let commit = "a".repeat(40);
-        let audits = format!("[[audits.dep]]\nversion='1.0.0'\ncriteria='safe-to-run'\n[[audits.dep]]\ndelta='1.0.0 -> 1.0.0@git:{commit}'\ncriteria='safe-to-run'\n");
-        let set=Audits::parse([b"",audits.as_bytes(),b""]).unwrap();
-        let check=|id:&str|set.check("dep",&Version::new(1,0,0),Origin::Git(crate::vcs::Revision::of_hex(id).unwrap()),RUN);
-        assert_eq!(check(&commit),Ok(false));
-        assert_eq!(check(&"b".repeat(40)),Err("missing Cargo Vet coverage for `dep 1.0.0` under safe-to-run".into()));
+        let audits = format!(
+            "[[audits.dep]]\nversion='1.0.0'\ncriteria='safe-to-run'\n[[audits.dep]]\ndelta='1.0.0 -> 1.0.0@git:{commit}'\ncriteria='safe-to-run'\n"
+        );
+        let set = Audits::parse([b"", audits.as_bytes(), b""]).unwrap();
+        let check = |id: &str| {
+            set.check(
+                "dep",
+                &Version::new(1, 0, 0),
+                Origin::Git(crate::vcs::Revision::of_hex(id).unwrap()),
+                RUN,
+            )
+        };
+        assert_eq!(check(&commit), Ok(false));
+        assert_eq!(
+            check(&"b".repeat(40)),
+            Err("missing Cargo Vet coverage for `dep 1.0.0` under safe-to-run".into())
+        );
     }
-
 }

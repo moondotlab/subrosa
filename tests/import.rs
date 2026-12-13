@@ -6382,7 +6382,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     let root = scratch.join("workspace");
     let deny = include_str!("../deny.toml")
         .replace("[bans.std-replacements]", "[bans.std-replacements]\nrust-version='1.69'\nignore-rust-version='transitive'\nignore=[{crate='once_cell@1.21.4',reason='keep the fallible API'}]")
-        .replace("[graph]", "[graph]\nfeatures=['example/extra']")
+        .replace("[graph]", "[graph]\nfeatures=['example/extra']\nexclude-dev=true\nexclude-unpublished=true\nexclude=['other@1.0.0']")
         .replace("[sources]", "[sources]\nrequired-git-spec='tag'\nunused-allowed-org='deny'\nprivate=['https://example.org/team']")
         .replace("[licenses]", "[licenses]\nclarify=[{crate='legacy@1.2.0', expression='MIT', license-files=[{path='LICENSE',hash=1},{path='NOTICE',hash=2}]}]\nprivate={ignore=true,ignore-sources=['https://example.org/private']}")
         .replace("[advisories]", "[advisories]\nmaximum-db-staleness='P1.5D'\ndisable-yank-checking=true\nignore-expiry='2027-12-31'\nignore=[{id='RUSTSEC-2026-0013',reason='timed',expiry='P30D'},{id='RUSTSEC-2026-0010',reason='unreachable',expiry='2028-02-29'},{id='RUSTSEC-2026-0011',reason='disabled'},{id='RUSTSEC-2026-0012',expiry='2029-01-01'},'legacy@1.0.1']")
@@ -6424,6 +6424,10 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     assert!(native.contains("license = \"MIT\""));
     for expected in [
         "required = [\"check\", \"test\", \"supply-chain\"]",
+        "exclude-dev = true",
+        "exclude-unpublished = true",
+        "graph-exclude = [\"other@1.0.0\"]",
+        "audit-full-lock = true",
         "license-exclude-dev = true",
         "duplicates-exclude-dev = true",
         "scope = \"full-lock\"",
@@ -6594,7 +6598,6 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
             "deny.toml: bans.build.executables is not imported as written",
             "deny.toml: bans.build.include-dependencies is not imported as written",
             "deny.toml: bans.build.interpreted is not imported as written",
-            "deny.toml: graph.exclude-dev is not imported as written",
         ]
     );
     assert_eq!(tree(&ws), before);

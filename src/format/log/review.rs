@@ -76,7 +76,7 @@ impl<'a> Review<'a> {
             .ok_or(invalid)?;
         let package = fields
             .next()
-            .filter(|s| crate::project::is_crate_name(s,false))
+            .filter(|s| crate::project::is_crate_name(s, false))
             .ok_or(invalid)?;
         let version = decoded(fields.next().ok_or(invalid)?, 256)
             .and_then(|s| Version::parse(&s).ok())

@@ -23,6 +23,7 @@ pub(super) struct Entry {
     pub(super) wildcards: Vec<String>,
     pub(super) member: bool,
     pub(super) vet: Option<(bool, String)>,
+    pub(super) excluded: bool,
     pub(super) skip_license: bool,
     pub(super) skip_duplicates: bool,
 }
@@ -37,6 +38,7 @@ persist!(Entry {
     wildcards,
     member,
     vet,
+    excluded,
     skip_license,
     skip_duplicates
 });
@@ -45,6 +47,13 @@ pub(super) struct Coverage;
 
 fn invalid(why: String) -> Failure {
     vec![Diagnostic::error("SR6019", why)]
+}
+
+#[derive(Clone, Copy)]
+struct Edge {
+    child: usize,
+    role: DepClass,
+    selected: bool,
 }
 
 struct Item {
@@ -93,6 +102,7 @@ impl Graph {
                         wildcards: Vec::new(),
                         member: false,
                         vet: None,
+                        excluded: false,
                         skip_license: false,
                         skip_duplicates: false,
                     },
@@ -247,34 +257,51 @@ impl Graph {
         Ok(())
     }
 
-    fn filter(&mut self, edges: &[Vec<(usize, DepClass)>], policy: &project::supply::Supply) {
-        // Do not turn a missing or unmatched edge into an exemption. Keep every unclassified package.
-        let reachable = |omit: Option<DepClass>| {
+    fn filter(&mut self, edges: &[Vec<Edge>], policy: &project::supply::Supply, unpublished: &BTreeSet<usize>) {
+        // A second path can keep an excluded root or one of its dependencies in scope.
+        let reachable = |filtered: bool, omit: Option<DepClass>| {
             let mut seen = vec![false; self.items.len()];
             let mut stack = Vec::new();
             for (id, item) in self.items.iter().enumerate() {
-                if item.entry.member {
+                if item.entry.member && !(filtered && (unpublished.contains(&id) || item.entry.excluded)) {
                     seen[id] = true;
                     stack.push(id);
                 }
             }
             // Each package enters the stack once, even in a development cycle.
             while let Some(parent) = stack.pop() {
-                for &(child, class) in &edges[parent] {
-                    if Some(class) != omit && !seen[child] {
-                        seen[child] = true;
-                        stack.push(child);
+                for &Edge {
+                    child,
+                    role: class,
+                    selected,
+                } in &edges[parent]
+                {
+                    if seen[child]
+                        || Some(class) == omit
+                        || filtered
+                            && (!selected
+                                || self.items[child].entry.excluded
+                                || class == DepClass::Test && (policy.exclude_dev || !self.items[parent].entry.member))
+                    {
+                        continue;
                     }
+                    seen[child] = true;
+                    stack.push(child);
                 }
             }
             seen
         };
-        let all = reachable(None);
-        let normal =
-            (policy.license_exclude_dev || policy.duplicates_exclude_dev).then(|| reachable(Some(DepClass::Test)));
-        let runtime = policy.license_exclude_build.then(|| reachable(Some(DepClass::Build)));
+        let all = reachable(false, None);
+        let scope = policy.graph_filter().then(|| reachable(true, None));
+        let normal = (policy.license_exclude_dev || policy.duplicates_exclude_dev)
+            .then(|| reachable(true, Some(DepClass::Test)));
+        let runtime = policy
+            .license_exclude_build
+            .then(|| reachable(true, Some(DepClass::Build)));
         for (i, item) in self.items.iter_mut().enumerate() {
+            // An unclassified locked package is still required.
             if all[i] {
+                item.entry.excluded |= scope.as_ref().is_some_and(|seen| !seen[i]);
                 let dev_only = normal.as_ref().is_some_and(|reach| !reach[i]);
                 item.entry.skip_duplicates = policy.duplicates_exclude_dev && dev_only;
                 item.entry.skip_license =
@@ -283,8 +310,8 @@ impl Graph {
         }
     }
 
-    fn vet(&mut self, edges: &[Vec<(usize, DepClass)>], audits: &crate::format::vet::Audits) -> Result<(), Failure> {
-        use crate::format::vet::{DEPLOY, RUN, Origin};
+    fn vet(&mut self, edges: &[Vec<Edge>], audits: &crate::format::vet::Audits) -> Result<(), Failure> {
+        use crate::format::vet::{DEPLOY, Origin, RUN};
         let mut roots = vec![true; self.items.len()];
         let mut required = vec![None; self.items.len()];
         let mut pending = BTreeSet::new();
@@ -294,7 +321,7 @@ impl Graph {
             .map(|i| audits.policy(&i.entry.name, &i.entry.version))
             .collect();
         for (id, children) in edges.iter().enumerate() {
-            for &(child, role) in children {
+            for &Edge { child, role, .. } in children {
                 if role != DepClass::Test || self.items[id].entry.member {
                     roots[child] = false;
                 }
@@ -311,7 +338,7 @@ impl Graph {
         }
         while let Some(id) = pending.pop_first() {
             let policy = policies[id];
-            for &(child, role) in &edges[id] {
+            for &Edge { child, role, .. } in &edges[id] {
                 let criteria = if role == DepClass::Test {
                     if !self.items[id].entry.member {
                         continue;
@@ -338,8 +365,12 @@ impl Graph {
                 Source::Path(_) if !policies[i].is_some_and(|p| p.registry) => continue,
                 Source::Path(_) => Origin::Local,
                 Source::Registry(name) if name.as_ref() == source::CRATES_IO => Origin::Published,
-                Source::Git{..} if policies[i].is_some_and(|p|p.registry) => {
-                    let revision=entry.revision.as_deref().and_then(Revision::parse).ok_or_else(||invalid(format!("missing Git revision for {}",entry.name)))?;
+                Source::Git { .. } if policies[i].is_some_and(|p| p.registry) => {
+                    let revision = entry
+                        .revision
+                        .as_deref()
+                        .and_then(Revision::parse)
+                        .ok_or_else(|| invalid(format!("missing Git revision for {}", entry.name)))?;
                     Origin::Git(revision)
                 }
                 _ => {
@@ -347,7 +378,8 @@ impl Graph {
                     continue;
                 }
             };
-            if !matches!(origin, Origin::Local) && policies[i].is_some_and(|p| p.criteria.is_some() || p.dev.is_some()) {
+            if !matches!(origin, Origin::Local) && policies[i].is_some_and(|p| p.criteria.is_some() || p.dev.is_some())
+            {
                 return Err(vec![Diagnostic::error(
                     "SR6023",
                     format!("set criteria for `{}` on its parent", entry.name),
@@ -368,6 +400,7 @@ impl Graph {
         cx: &mut Cx<'_>,
         root: &Root,
         policy: &project::supply::Supply,
+        registries: &[(String, String)],
     ) -> Result<Vec<Entry>, Failure> {
         let mut parents = vec![BTreeSet::new(); self.items.len()];
         for item in &mut self.items {
@@ -383,7 +416,8 @@ impl Graph {
             .iter()
             .any(|rule| rule.depth.is_some_and(|d| d > 1));
         let wildcards = policy.wildcards.as_deref().is_some_and(|level| level != "allow");
-        let filter = policy.cargo_vet
+        let filter = policy.graph_filter()
+            || policy.cargo_vet
             || policy.license_exclude_dev
             || policy.duplicates_exclude_dev
             || policy.license_exclude_build;
@@ -393,20 +427,52 @@ impl Graph {
             } else {
                 Vec::new()
             };
+            let mut unpublished = BTreeSet::new();
             let mut targets = Vec::new();
             if !policy.targets.is_empty() {
                 let selection = cx.get::<project::Selected>(root).await?;
                 let selection = super::compiler(&selection);
                 for target in &policy.targets {
-                    targets.push(
-                        cx.get::<toolchain::Target>(&(selection.clone(), target.clone(), None))
-                            .await?,
-                    );
+                    let mut facts = (*cx
+                        .get::<toolchain::Target>(&(selection.clone(), target.clone(), None))
+                        .await?)
+                        .clone();
+                    if let Some((_, features)) = policy.target_features.iter().find(|(name, _)| name == target) {
+                        facts.cfg.retain(|(name, _)| name != "target_feature");
+                        facts.cfg.extend(
+                            features
+                                .iter()
+                                .map(|feature| ("target_feature".to_owned(), Some(feature.clone()))),
+                        );
+                    }
+                    targets.push(facts);
                 }
             }
             for i in 0..self.items.len() {
-                let item = &self.items[i];
-                if item.children.is_empty() {
+                let item = &mut self.items[i];
+                let e = &item.entry;
+                item.entry.excluded = policy.graph_exclude.iter().any(|(name, v, url)| {
+                    if &e.name != name || v.as_ref().is_some_and(|value| value != &e.version) {
+                        return false;
+                    }
+                    match (&e.source, url) {
+                        (Source::Registry(id), None) => id.as_ref() == source::CRATES_IO,
+                        (Source::Registry(id), Some(url)) => {
+                            if id.as_ref() == source::CRATES_IO {
+                                url == "https://github.com/rust-lang/crates.io-index"
+                            } else {
+                                project::registry(registries, id).trim_start_matches("sparse+") == url
+                            }
+                        }
+                        (Source::Git { url: git, .. }, Some(url)) => git == url,
+                        (Source::Git { .. }, None) => false,
+                        (Source::Path(_), None) => true,
+                        (Source::Path(dir), Some(url)) => url
+                            .strip_prefix("file://")
+                            .is_some_and(|path| root.dir.join(dir) == std::path::Path::new(path)),
+                    }
+                });
+                if item.children.is_empty() && !(policy.exclude_unpublished && item.entry.member) {
                     continue;
                 }
                 let e = &item.entry;
@@ -421,18 +487,21 @@ impl Graph {
                     }
                     _ => cx.get::<source::Acquired>(&e.dir).await?,
                 };
+                if e.member && policy.exclude_unpublished && package.publish.as_ref().is_some_and(Vec::is_empty) {
+                    unpublished.insert(i);
+                }
                 let inspect_wildcards = wildcards && !matches!(e.source, Source::Git { .. });
                 let children = std::mem::take(&mut self.items[i].children);
                 let names = cx.names().read();
                 let mut admitted = BTreeSet::new();
                 for dep in &package.deps {
-                    if !targets.is_empty()
-                        && dep
+                    let selected = targets.is_empty()
+                        || dep
                             .spec()
                             .when
                             .as_ref()
-                            .is_some_and(|when| !targets.iter().any(|t| t.admits(when) == Some(true)))
-                    {
+                            .is_none_or(|when| targets.iter().any(|t| t.admits(when) == Some(true)));
+                    if !selected && !filter {
                         continue;
                     }
                     let (name, req) = match &dep.target {
@@ -444,11 +513,17 @@ impl Graph {
                     for &child in &children {
                         let e = &self.items[child].entry;
                         if e.name == name && req.is_none_or(|r| r.matches(&e.version)) {
-                            admitted.insert(child);
                             if filter {
-                                edges[i].push((child, dep.class));
+                                edges[i].push(Edge {
+                                    child,
+                                    role: dep.class,
+                                    selected,
+                                });
                             }
-                            linked = true;
+                            if selected {
+                                admitted.insert(child);
+                                linked = true;
+                            }
                         }
                     }
                     if inspect_wildcards && linked && super::wildcard_target(dep, &package, policy).is_some() {
@@ -463,8 +538,12 @@ impl Graph {
                     .map_err(|why| vec![Diagnostic::error("SR6023", why)])?;
                 self.vet(&edges, &audits)?;
             }
-            if policy.license_exclude_dev || policy.duplicates_exclude_dev || policy.license_exclude_build {
-                self.filter(&edges, policy);
+            if policy.graph_filter()
+                || policy.license_exclude_dev
+                || policy.duplicates_exclude_dev
+                || policy.license_exclude_build
+            {
+                self.filter(&edges, policy, &unpublished);
             }
         }
         let skipped = super::exempt(
@@ -614,7 +693,12 @@ impl Query for Coverage {
         graph.acquire(cx, root).await?;
         let default = project::supply::Supply::default();
         graph
-            .finish(cx, root, outline.settings.supply.as_deref().unwrap_or(&default))
+            .finish(
+                cx,
+                root,
+                outline.settings.supply.as_deref().unwrap_or(&default),
+                &outline.settings.registries,
+            )
             .await
     }
 }
