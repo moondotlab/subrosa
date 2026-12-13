@@ -1430,6 +1430,13 @@ pub(super) const COMMANDS: &[Command] = &[
         group: Group::Build,
         hidden: false,
         options: &[Opt {
+            long: "refresh",
+            short: None,
+            value: None,
+            values: &[],
+            repeatable: false,
+            summary: "Refresh RustSec in the store before the check. Keep an explicit workspace pin",
+        }, Opt {
             long: "file",
             short: None,
             value: Some("Cargo.lock"),

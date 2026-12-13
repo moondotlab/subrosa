@@ -13,6 +13,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
     let mut report = Vec::new();
     let mut exceptions = Vec::new();
     let mut skipped = Vec::new();
+    let mut allowed = Vec::new();
     for (file, bytes) in inputs.into_iter().flatten() {
         let Ok(doc) = toml::parse(bytes) else {
             report.push(line(
@@ -95,8 +96,18 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         Some(())
                     }
                     (true, "output", "feature-depth") if matches!(value.value, Value::Integer(0..)) => Some(()),
-                    (true, "bans", "allow") if strings(&doc, value).is_some_and(|v| v.is_empty()) => Some(()),
-                    (true, "bans", "skip" | "skip-tree") => {
+                    (true, "bans", "allow-workspace") => match value.value {
+                        Value::Boolean(b) => {
+                            writeln!(text, "allow-workspace = {b}").unwrap_or_default();
+                            Some(())
+                        }
+                        _ => None,
+                    },
+                    (true, "advisories", "maximum-db-staleness") => field(&key.name).and_then(staleness).map(|seconds| {
+                        writeln!(text, "max-snapshot-age = {seconds}").unwrap_or_default();
+                    }),
+                    (true, "advisories", "disable-yank-checking") if matches!(value.value, Value::Boolean(false)) => Some(()),
+                    (true, "bans", "skip" | "skip-tree" | "allow") => {
                         let Value::Array(arr) = &value.value else {
                             report.push(unconverted(file, &path));
                             continue;
@@ -115,7 +126,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                                 more(
                                     &doc,
                                     t,
-                                    &["name", "crate", "version", "reason", "depth"],
+                                    if key.name == "skip-tree" { &["name", "crate", "version", "reason", "depth"] } else { &["name", "crate", "version", "reason"] },
                                     file,
                                     &at,
                                     &mut report,
@@ -138,7 +149,11 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                                 write!(row, ", depth = {depth}").unwrap_or_default();
                             }
                             row.push_str(" }");
-                            skipped.push(row);
+                            if key.name == "allow" {
+                                allowed.push(row);
+                            } else {
+                                skipped.push(row);
+                            }
                         }
                         Some(())
                     }
@@ -358,15 +373,22 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         Some(())
                     }
                     (_, "advisories", "ignore") => {
-                        if let Some(ids) = strings(&doc, value) {
-                            for id in ids {
-                                exceptions.push(exception(file, "*", id, None));
+                        let Value::Array(items) = &value.value else {
+                            report.push(unconverted(file, &path));
+                            continue;
+                        };
+                        for (index, item) in doc.items(items).enumerate() {
+                            let at = format!("{path}[{index}]");
+                            if let Some((row, needs_review)) = ignored(&doc, item, file) {
+                                exceptions.push(row);
+                                if needs_review {
+                                    report.push(review(file, &at));
+                                }
+                            } else {
+                                unconverted_keys(&doc, item, file, &at, &mut report);
                             }
-                            report.push(review(file, &path));
-                            Some(())
-                        } else {
-                            None
                         }
+                        Some(())
                     }
                     _ => None,
                 };
@@ -376,6 +398,9 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
             }
         }
     }
+    if !allowed.is_empty() {
+        writeln!(text, "allow = [{}]", allowed.join(", ")).unwrap_or_default();
+    }
     if !skipped.is_empty() {
         writeln!(text, "skip-duplicates = [{}]", skipped.join(", ")).unwrap_or_default();
     }
@@ -383,6 +408,22 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
         writeln!(text, "exceptions = [{}]", exceptions.join(", ")).unwrap_or_default();
     }
     (text, report)
+}
+
+/// Converts whole weeks, days, hours, minutes or seconds. Other durations need review.
+fn staleness(duration: &str) -> Option<i64> {
+    let value = duration.strip_prefix('P')?;
+    let (digits, unit) = if let Some(time) = value.strip_prefix('T') {
+        (time.get(..time.len().checked_sub(1)?)?, match time.as_bytes().last()? {
+            b'H' => 3600, b'M' => 60, b'S' => 1, _ => return None,
+        })
+    } else {
+        (value.get(..value.len().checked_sub(1)?)?, match value.as_bytes().last()? {
+            b'W' => 604800, b'D' => 86400, _ => return None,
+        })
+    };
+    digits.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
+    digits.parse::<i64>().ok()?.checked_mul(unit).filter(|s| *s > 0)
 }
 
 /// The native sources of the `allow-registry` or `allow-git` list `list`. Each spelling of crates.io becomes
@@ -430,12 +471,9 @@ fn license_exceptions(
         report,
     );
     let allow = strings(doc, doc.get(table, "allow")?)?;
-    if version.is_some() {
-        return None;
-    }
     report.push(review(file, at));
     let reason = doc.string(table, "reason").ok().flatten();
-    let rule = |id| exception(file, name, &format!("license:{id}"), reason);
+    let rule = |id| exception(file, name, version.as_deref(), &format!("license:{id}"), reason, None);
     Some(allow.into_iter().map(rule).collect())
 }
 
@@ -466,6 +504,7 @@ fn denied_package(
                 "crate",
                 "reason",
                 "wrappers",
+                "use-instead",
                 "deny-multiple-versions",
             ],
             file,
@@ -482,6 +521,12 @@ fn denied_package(
         if duplicates && wrappers.is_some() {
             return None;
         }
+    }
+    let suggestion;
+    if let Some(table) = table
+        && let Some(alternative) = doc.string(table, "use-instead").ok()? {
+        suggestion = format!("{reason}. Use `{alternative}` instead");
+        reason = &suggestion;
     }
     let mut row = format!("{{ package = {}, reason = {}", quote(name), quote(reason));
     if let Some(version) = version {
@@ -510,10 +555,10 @@ fn feature_rule(doc: &Document<'_>, entry: &Node<'_>, file: &str, at: &str, repo
         at,
         report,
     );
-    if version.is_some() {
-        return None;
-    }
     let mut row = format!("{{ package = {}", quote(name));
+    if let Some(version) = version {
+        write!(row, ", version = {}", quote(&version)).unwrap_or_default();
+    }
     for key in ["allow", "deny"] {
         if let Some(features) = doc.get(table, key) {
             write!(row, ", {key} = {}", toml::string_array(strings(doc, features)?)).unwrap_or_default();
@@ -623,10 +668,56 @@ fn review(file: &str, path: &str) -> Line {
     )
 }
 
-fn exception(file: &str, package: &str, rule: &str, reason: Option<&str>) -> String {
+/// cargo-deny includes the last day of an ignore. Native exceptions end at the start of the following day.
+fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str) -> Option<(String, bool)> {
+    let id = |s: &str| s.starts_with("RUSTSEC-") || s.starts_with("CVE-");
+    match &item.value {
+        Value::String(s) if id(s) => Some((exception(file, "*", None, s, None, None), true)),
+        Value::Table(t) if file != AUDIT && doc.get(t, "id").is_some() => {
+            if doc.entries(t).any(|(k, _)| !matches!(k.name.as_ref(), "id" | "reason" | "expiry")) {
+                return None;
+            }
+            let advisory = doc.string(t, "id").ok()??;
+            if !id(advisory) { return None; }
+            let reason = doc.string(t, "reason").ok()?.filter(|s| !s.trim().is_empty());
+            let expiry = match doc.string(t, "expiry").ok()? {
+                None => None,
+                Some(text) => {
+                    let mut date = toml::Datetime::parse(text)?;
+                    if date.time.is_some() { return None; }
+                    let next = toml::Date::from_unix_days(date.date?.unix_days() + 1);
+                    if next.year > 9999 { return None; }
+                    date.date = Some(next);
+                    Some(date.to_string())
+                }
+            };
+            Some((exception(file, "*", None, advisory, reason, expiry.as_deref()), reason.is_none() || expiry.is_none()))
+        }
+        _ if file != AUDIT => {
+            let (name, version) = spec(doc, item)?;
+            let version = version?;
+            let req = crate::format::semver::VersionReq::parse(&version).ok()?;
+            if !req.is_exact() || !matches!(req.comparators(), [c] if c.patch().is_some()) {
+                return None;
+            }
+            let reason = if let Value::Table(t) = &item.value {
+                if doc.entries(t).any(|(k, _)| !matches!(k.name.as_ref(), "name" | "version" | "crate" | "reason")) {
+                    return None;
+                }
+                doc.string(t, "reason").ok()?
+            } else { None };
+            Some((exception(file, name, Some(&version), "yanked", reason, None), true))
+        }
+        _ => None,
+    }
+}
+
+fn exception(file: &str, package: &str, version: Option<&str>, rule: &str, reason: Option<&str>, expires: Option<&str>) -> String {
+    let expires = expires.unwrap_or("1970-01-01");
+    let version = version.map(|v| format!(", version = {}", quote(v))).unwrap_or_default();
     let reason = reason.map_or_else(|| format!("imported from {file}. Review before use"), str::to_owned);
     format!(
-        "{{ package = {}, rule = {}, reason = {}, expires = 1970-01-01 }}",
+        "{{ package = {}{version}, rule = {}, reason = {}, expires = {expires} }}",
         quote(package),
         quote(rule),
         quote(&reason)

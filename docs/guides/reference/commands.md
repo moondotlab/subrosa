@@ -723,6 +723,8 @@ alone.
 Usage: sr audit [options]
 
 Options
+      --refresh            Refresh RustSec in the store before the check. Keep
+                           an explicit workspace pin
       --file <Cargo.lock>  Check only registry advisories in this Cargo
                            lockfile. Skip workspace policy and yanks
   -h, --help               Show help

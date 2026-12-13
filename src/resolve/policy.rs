@@ -406,9 +406,9 @@ impl Policy {
             .filter(move |r| r.name == name && now >= r.after && !r.via.is_empty() && !r.via.contains(&parent))
     }
 
-    pub(super) fn excludes_feature(&self, names: &Interner, package: Sym, feature: Sym, now: i64) -> bool {
+    pub(super) fn excludes_feature(&self, names: &Interner, candidate: &Candidate, feature: Sym, now: i64) -> bool {
         self.features.iter().any(|(rule, after)| {
-            now >= *after && rule.package == names.text(package) && rule.excludes(names.text(feature))
+            now >= *after && rule.package == names.text(candidate.name) && rule.version.as_ref().is_none_or(|r| r.matches(&candidate.version)) && rule.excludes(names.text(feature))
         })
     }
 

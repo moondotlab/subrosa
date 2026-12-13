@@ -1,4 +1,4 @@
-//! `cargo xtask update [--check | --workspace]`: the only command that changes lockfiles.
+//! `cargo xtask update [--check | --workspace | PACKAGE --precise VERSION]`: the only command that changes lockfiles.
 //!
 //! `sr update` takes the newest versions that the native manifests of the main workspace allow, and `sr export` writes
 //! its Cargo files from them. `cargo update` updates the `Cargo.lock` of each standalone Cargo workspace to the newest
@@ -13,10 +13,13 @@ use crate::{
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     match args {
-        [] => update("update", &[]),
-        [flag] if flag == "--workspace" => update("lock", &["--workspace"]),
+        [] => update(&["update"], Some(&[])),
+        [flag] if flag == "--workspace" => update(&["lock"], Some(&["--workspace"])),
+        [package, flag, version] if flag == "--precise" && !package.starts_with('-') => {
+            update(&["update", package, flag, version], None)
+        }
         [flag] if flag == "--check" => check(),
-        _ => Err("usage: cargo xtask update [--check | --workspace]".to_owned()),
+        _ => Err("usage: cargo xtask update [--check | --workspace | PACKAGE --precise VERSION]".to_owned()),
     }
 }
 
@@ -38,18 +41,20 @@ fn check() -> Result<(), String> {
     }
 }
 
-/// Updates the native locks and the export of the main workspace, and the lockfile of each standalone workspace. Then
+/// Updates native locks and the export. Only a general update also updates the standalone Cargo workspaces. Then
 /// shows what changed. The export reads the trees of the store for its SR3015 lines, so `sr fetch` comes first.
-fn update(native: &str, cargo_args: &[&str]) -> Result<(), String> {
+fn update(native: &[&str], cargo_args: Option<&[&str]>) -> Result<(), String> {
     let sr = fuzz::sr()?;
-    for words in [&[native][..], &["fetch"], &["export"]] {
+    for words in [native, &["fetch"], &["export"]] {
         step(&format!("sr {}", words[0]), &mut sr.command(words))?;
     }
+    if let Some(cargo_args) = cargo_args {
     for manifest in manifests().skip(1) {
         step(
             &format!("update {manifest}"),
             cargo(&["update", "--manifest-path", manifest]).args(cargo_args),
         )?;
+    }
     }
     // The paths are those of the root, from each directory that runs the task.
     let diff = output(git(root()).args(["diff", "--stat", "--", "*Cargo.lock", "subrosa*.lock"]))?;

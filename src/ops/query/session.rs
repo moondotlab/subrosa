@@ -1135,13 +1135,9 @@ impl Session {
         root: &Root,
     ) -> Result<crate::source::advisory::Snapshot, Vec<Diagnostic>> {
         let outline = self.engine.get::<project::Load>(runtime, root).await?;
-        let pin = outline
-            .settings
-            .supply
-            .as_ref()
-            .and_then(|policy| policy.snapshot.as_ref());
+        let policy = outline.settings.supply.as_deref();
         let store = crate::store::Store::new(self.store("dependency updates")?);
-        crate::source::advisory::snapshot(runtime, &self.client, &store, pin, &root.dir)
+        crate::source::advisory::snapshot(runtime, &self.client, &store, policy, &root.dir, false)
             .await
             .map_err(|error| vec![error])
     }

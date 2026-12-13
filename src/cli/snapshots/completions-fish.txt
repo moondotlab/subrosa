@@ -403,6 +403,7 @@ complete -c sr -n 'test (__sr_path) = \'sr fix\'' -l set -d 'Override a configur
 complete -c sr -n 'test (__sr_path) = \'sr fix\'' -l offline -d 'Use no network, and name what the store lacks'
 complete -c sr -n 'test (__sr_path) = \'sr fix\'' -l jobs -d 'Run at most this many actions and tool threads at once (the machine key `jobs`)'
 complete -c sr -n 'test (__sr_path) = \'sr fix\'' -l trace -d 'Write a Chrome trace of the command to this file'
+complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l refresh -d 'Refresh RustSec in the store before the check. Keep an explicit workspace pin'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l file -d 'Check only registry advisories in this Cargo lockfile. Skip workspace policy and yanks'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l help -d 'Show help'
 complete -c sr -n 'test (__sr_path) = \'sr audit\'' -l version -d 'Show version'

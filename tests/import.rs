@@ -6337,6 +6337,10 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     let scratch = scratch::Scratch::new("import-supply-policy").unwrap();
     let root = scratch.join("workspace");
     let deny = include_str!("../deny.toml")
+        .replace("[advisories]", "[advisories]\nmaximum-db-staleness='PT36H'\nignore=[{id='RUSTSEC-2026-0010',reason='unreachable',expiry='2028-02-29'},'legacy@1.0.1']")
+        .replace("[bans]", "[bans]\nallow=['example@1.0.0']\nallow-workspace=true")
+        .replace("crate = \"rscrypto\"", "crate = 'rscrypto:>=0.1'")
+        .replace("crate = \"cmake\"", "crate = 'cmake', use-instead='native'")
         .replace("allow-git = [", "allow-git = [\"file:///local/policy-fixture\", ")
         .replace("deny = [", "deny = [\"legacy@1.2.3\", {crate=\"older:>=1.1, <2\"}, ");
     write_files(
@@ -6377,6 +6381,14 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         "via = [\"libfuzzer-sys\"]",
         "via = [\"jobserver\"]",
         "package = \"rscrypto\"",
+        "max-snapshot-age = 129600",
+        "rule = \"RUSTSEC-2026-0010\", reason = \"unreachable\", expires = 2028-03-01",
+        "package = \"legacy\", version = \"=1.0.1\", rule = \"yanked\"",
+        "allow-workspace = true",
+        "allow = [{ package = \"example\", version = \"=1.0.0\" }]",
+        "package = \"rscrypto\", version = \">=0.1\"",
+        "Use `native` instead",
+        "package = \"unicode-ident\", version = \"=1.0.27\", rule = \"license:Unicode-3.0\"",
         "exact = true",
         "wildcards = \"deny\"",
         "license-confidence = 0.93",

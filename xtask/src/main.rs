@@ -43,6 +43,8 @@ Commands
   sha256 FILE...      Print each file's SHA-256 digest through rscrypto
   update [--check | --workspace]
                       Update every lockfile. --workspace keeps compatible locked dependencies after manifest edits.
+  update PACKAGE --precise VERSION
+                      Move one native package and its required dependencies. Keep standalone Cargo locks.
   dist build          Build the signed release inputs for this host
   dist check OLD_DIR NEW_DIR
                       Install, update, check, roll back, and remove two signed builds

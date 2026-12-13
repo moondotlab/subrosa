@@ -30,24 +30,30 @@ confidence-threshold = 0.93
 # Only the fuzz workspace uses the libfuzzer-sys license exception.
 unused-license-exception = "allow"
 
+# The native policy ends these exceptions on 2027-07-01 UTC.
 # libFuzzer is LLVM code under NCSA. It is dev-only (the fuzz workspace) and
 # never linked into `sr`.
 [[licenses.exceptions]]
-crate = "libfuzzer-sys"
+crate = "libfuzzer-sys@0.4.13"
 allow = ["NCSA"]
 
 # The certificate checks of rustls (overview §13.5, owner approval 2026-10-22).
 [[licenses.exceptions]]
-crate = "rustls-webpki"
+crate = "rustls-webpki@0.104.0-alpha.8"
 allow = ["ISC"]
 
 [[licenses.exceptions]]
-crate = "untrusted"
+crate = "untrusted@0.9.0"
 allow = ["ISC"]
 
 [[licenses.exceptions]]
-crate = "subtle"
+crate = "subtle@2.6.1"
 allow = ["BSD-3-Clause"]
+
+# unicode-ident also requires MIT or Apache-2.0. Retain the Unicode notice in distributions.
+[[licenses.exceptions]]
+crate = "unicode-ident@1.0.27"
+allow = ["Unicode-3.0"]
 
 [bans]
 multiple-versions = "warn"

@@ -14,6 +14,8 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Supply {
     pub(crate) snapshot: Option<(String, Sha256)>,
+    pub(crate) max_snapshot_age: Option<i64>,
+    pub(crate) snapshot_expires: Option<i64>,
     pub(crate) full_lock: bool,
     pub(crate) registry_advisories_only: bool,
     pub(crate) unknown_registries: Option<String>,
@@ -31,6 +33,7 @@ pub struct Supply {
     pub(crate) licenses: Option<Vec<String>>,
     pub(crate) registries: Option<Vec<String>>,
     pub(crate) git: Vec<String>,
+    pub(crate) external_paths: Vec<String>,
     pub(crate) targets: Vec<String>,
     pub(crate) yanked: Option<String>,
     pub(crate) duplicates: Option<String>,
@@ -42,6 +45,8 @@ pub struct Supply {
     pub(crate) std_replacements: Option<String>,
     pub(crate) license_confidence: Option<u64>,
     pub(crate) clarifications: Vec<Clarification>,
+    pub(crate) allow: Vec<(String, Option<VersionReq>)>,
+    pub(crate) allow_workspace: bool,
     pub(crate) denied: Vec<Ban>,
     pub(crate) features: Vec<Features>,
     pub(crate) exceptions: Vec<Exception>,
@@ -88,6 +93,7 @@ pub(crate) struct Ban {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Features {
+    pub(crate) version: Option<VersionReq>,
     pub(crate) package: String,
     pub(crate) allow: Vec<String>,
     pub(crate) deny: Vec<String>,
@@ -104,6 +110,7 @@ impl Features {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Exception {
+    pub(crate) version: Option<VersionReq>,
     pub(crate) package: String,
     pub(crate) rule: String,
     pub(crate) via: Vec<String>,
@@ -113,6 +120,8 @@ pub(crate) struct Exception {
 
 persist!(Supply {
     snapshot,
+    max_snapshot_age,
+    snapshot_expires,
     full_lock,
     registry_advisories_only,
     unknown_registries,
@@ -130,6 +139,7 @@ persist!(Supply {
     licenses,
     registries,
     git,
+    external_paths,
     targets,
     yanked,
     duplicates,
@@ -141,6 +151,8 @@ persist!(Supply {
     std_replacements,
     license_confidence,
     clarifications,
+    allow,
+    allow_workspace,
     denied,
     features,
     exceptions
@@ -153,12 +165,14 @@ persist!(Ban {
     reason
 });
 persist!(Features {
+    version,
     package,
     allow,
     deny,
     exact
 });
 persist!(Exception {
+    version,
     package,
     rule,
     via,
@@ -198,7 +212,11 @@ impl Supply {
 pub(super) const KEYS: &[ManifestKey] = &[
     key(
         "snapshot",
-        "The RustSec archive and its SHA-256 digest. The default is the snapshot of this release.",
+        "Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data.",
+    ),
+    key(
+        "max-snapshot-age",
+        "Require a RustSec refresh within this many seconds. For a pin, use `snapshot.expires` instead.",
     ),
     key(
         "scope",
@@ -262,7 +280,10 @@ pub(super) const KEYS: &[ManifestKey] = &[
         "Allowed registry sources. The default list contains `crates-io`.",
     ),
     key("git", "Allowed Git source URLs."),
+    key("external-paths", "Exact package directories outside the workspace, relative to its root."),
     key("targets", "Target triples for the build plans to check."),
+    key("allow", "A nonempty list permits only the named packages and version ranges."),
+    key("allow-workspace", "Permit workspace members outside the package allowlist."),
     key(
         "deny",
         "Package restrictions by name, version range, and direct dependent.",
@@ -314,6 +335,7 @@ pub(super) const KEYS: &[ManifestKey] = &[
     ),
 ];
 pub(super) const SNAPSHOT: &[ManifestKey] = &[
+    key("expires", "The optional date when this pin expires at midnight UTC."),
     key("source", "The HTTPS URL or file path of the RustSec archive."),
     key(
         "sha256",
@@ -336,6 +358,7 @@ pub(super) const DENY: &[ManifestKey] = &[
 ];
 pub(super) const FEATURES: &[ManifestKey] = &[
     PACKAGE,
+    VERSION,
     key("allow", "Feature names that the policy permits."),
     key("deny", "Feature names that the policy prohibits."),
     key(
@@ -345,6 +368,7 @@ pub(super) const FEATURES: &[ManifestKey] = &[
 ];
 pub(super) const EXCEPTIONS: &[ManifestKey] = &[
     PACKAGE,
+    VERSION,
     VIA,
     REASON,
     key("rule", "The rule or advisory identifier that the exception covers."),
@@ -424,7 +448,22 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         Ok(Some(value @ ("all" | "workspace" | "transitive" | "none"))) => Ok(Some(value.to_owned())),
         _ => Err(format!("`{key}` needs all, workspace, transitive, or none")),
     };
+    let date = |table| {
+        match doc.get(table, "expires").map(|node| &node.value) {
+            Some(Value::Datetime(d)) => Some(*d),
+            Some(Value::String(s)) => toml::Datetime::parse(s),
+            _ => None,
+        }
+        .filter(|d| d.time.is_none())
+        .and_then(|d| d.date)
+        .map(|d| d.unix_days() * 86_400)
+    };
     let mut policy = Supply {
+        max_snapshot_age: match doc.get(table, "max-snapshot-age").map(|node| &node.value) {
+            None => None,
+            Some(Value::Integer(seconds @ 1..)) => Some(*seconds),
+            _ => return Err("`max-snapshot-age` needs a positive number of seconds".into()),
+        },
         unknown_registries: level("unknown-registries")?,
         unknown_git: level("unknown-git")?,
         orgs: list(table, "git-organizations")?.unwrap_or_default(),
@@ -459,11 +498,23 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         licenses: list(table, "licenses")?,
         registries: list(table, "registries")?,
         git: list(table, "git")?.unwrap_or_default(),
+        external_paths: list(table, "external-paths")?.unwrap_or_default(),
         targets: list(table, "targets")?.unwrap_or_default(),
         ..Supply::default()
     };
+    for path in &policy.external_paths {
+        if !path.starts_with("../") && path != ".." || path.contains(['\\', ':']) || path.split('/').any(|p| matches!(p, "" | ".")) {
+            return Err("`external-paths` needs relative paths that start with `..`".into());
+        }
+    }
     if let Some(snapshot) = doc.table(table, "snapshot").map_err(|_| "`snapshot` needs a table")? {
         keys(snapshot, SNAPSHOT)?;
+        if policy.max_snapshot_age.is_some() {
+            return Err("use `snapshot.expires` for a pin instead of `max-snapshot-age`".into());
+        }
+        if doc.get(snapshot, "expires").is_some() {
+            policy.snapshot_expires = Some(date(snapshot).ok_or("`snapshot.expires` needs an expiry date")?);
+        }
         let source = string(snapshot, "source")?;
         if source.contains("://") && !source.starts_with("https://") {
             return Err("a snapshot source needs HTTPS or a file path".to_owned());
@@ -473,7 +524,8 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             .map_err(|_| "`sha256` needs 64 lowercase hex digits")?;
         policy.snapshot = Some((source, hash));
     }
-    for key in ["deny", "features", "exceptions", "clarify", "skip-duplicates"] {
+    policy.allow_workspace = flag(table, "allow-workspace")?;
+    for key in ["allow", "deny", "features", "exceptions", "clarify", "skip-duplicates"] {
         let Some(entries) = doc
             .array(table, key)
             .map_err(|_| format!("`{key}` needs an array of tables"))?
@@ -493,6 +545,10 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                     .map_err(|_| "invalid package version range")
             };
             match key {
+                "allow" => {
+                    keys(entry, &[PACKAGE, VERSION])?;
+                    policy.allow.push((package, version()?));
+                }
                 "skip-duplicates" => {
                     keys(entry, SKIP)?;
                     let depth = match doc.get(entry, "depth").map(|v| &v.value) {
@@ -561,6 +617,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                         _ => return Err("`exact` needs a boolean".into()),
                     };
                     policy.features.push(Features {
+                        version: version()?,
                         package,
                         allow: list(entry, "allow")?.unwrap_or_default(),
                         deny: list(entry, "deny")?.unwrap_or_default(),
@@ -569,20 +626,19 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                 }
                 _ => {
                     keys(entry, EXCEPTIONS)?;
-                    let date = match doc.get(entry, "expires").map(|node| &node.value) {
-                        Some(Value::Datetime(d)) => Some(*d),
-                        Some(Value::String(s)) => toml::Datetime::parse(s),
-                        _ => None,
+                    let rule = string(entry, "rule")?;
+                    let version = version()?;
+                    let via = list(entry, "via")?.unwrap_or_default();
+                    if rule == "yanked" && (!via.is_empty() || version.as_ref().is_none_or(|v| !v.is_exact() || !matches!(v.comparators(), [c] if c.patch().is_some()))) {
+                        return Err("a yanked exception needs an exact version and no `via`".into());
                     }
-                    .filter(|d| d.time.is_none())
-                    .and_then(|d| d.date)
-                    .ok_or("a supply-chain exception needs an expiry date")?;
                     policy.exceptions.push(Exception {
+                        version,
                         package,
-                        rule: string(entry, "rule")?,
-                        via: list(entry, "via")?.unwrap_or_default(),
+                        rule,
+                        via,
                         reason: string(entry, "reason")?,
-                        expires: date.unix_days() * 86_400,
+                        expires: date(entry).ok_or("a supply-chain exception needs an expiry date")?,
                     });
                 }
             }

@@ -275,7 +275,8 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 
 | Key | What it sets |
 | --- | --- |
-| `snapshot` | The RustSec archive and its SHA-256 digest. The default is the snapshot of this release. |
+| `snapshot` | Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data. |
+| `max-snapshot-age` | Require a RustSec refresh within this many seconds. For a pin, use `snapshot.expires` instead. |
 | `scope` | Use `plans` (the default) for packages in the selected builds. Use `full-lock` to include every locked package. |
 | `registry-advisories-only` | Set to true to check advisories only for packages from their registry. |
 | `unknown-registries` | The level for an unlisted registry. Use `allow`, `warn`, or `deny` (the default). |
@@ -293,7 +294,10 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `licenses` | Allowed SPDX license identifiers. The default list contains `MIT` and `Apache-2.0`. |
 | `registries` | Allowed registry sources. The default list contains `crates-io`. |
 | `git` | Allowed Git source URLs. |
+| `external-paths` | Exact package directories outside the workspace, relative to its root. |
 | `targets` | Target triples for the build plans to check. |
+| `allow` | A nonempty list permits only the named packages and version ranges. |
+| `allow-workspace` | Permit workspace members outside the package allowlist. |
 | `deny` | Package restrictions by name, version range, and direct dependent. |
 | `features` | Allowed or denied features for a package. |
 | `exceptions` | Exceptions by package and rule. Each entry needs a reason and an expiry date. |
@@ -312,6 +316,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 
 | Key | What it sets |
 | --- | --- |
+| `expires` | The optional date when this pin expires at midnight UTC. |
 | `source` | The HTTPS URL or file path of the RustSec archive. |
 | `sha256` | The SHA-256 digest of the archive as 64 lowercase hexadecimal digits. |
 
@@ -330,6 +335,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | Key | What it sets |
 | --- | --- |
 | `package` | The package name. |
+| `version` | The optional package version requirement. |
 | `allow` | Feature names that the policy permits. |
 | `deny` | Feature names that the policy prohibits. |
 | `exact` | Set to true to require the enabled features to match the allowed list. |
@@ -339,6 +345,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | Key | What it sets |
 | --- | --- |
 | `package` | The package name. |
+| `version` | The optional package version requirement. |
 | `via` | The direct dependents that restrict the scope of this entry. |
 | `reason` | Why the rule applies. |
 | `rule` | The rule or advisory identifier that the exception covers. |

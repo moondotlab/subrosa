@@ -617,6 +617,7 @@ pub(super) async fn audit(
         locked: true,
         ..inputs.request()
     };
+    let refresh = parsed.flag("refresh");
     let file = parsed.value("file");
     let report = if let Some(path) = file {
         let bytes = file_bytes(path, "Cargo lockfile")?;
@@ -626,11 +627,11 @@ pub(super) async fn audit(
                 EXIT_FAILED,
             ));
         }
-        ci::supply::audit_lock(runtime, &request, &bytes)
+        ci::supply::audit_lock(runtime, &request, &bytes, refresh)
             .await
             .map_err(|errors| (errors, EXIT_FAILED))?
     } else {
-        let answer = ci::supply::audit(runtime, &request).await;
+        let answer = ci::supply::audit(runtime, &request, refresh).await;
         super::reports(&answer.warnings, format, environment, (stdout, stderr));
         answer
             .result

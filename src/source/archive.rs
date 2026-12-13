@@ -225,7 +225,7 @@ impl Reading {
     }
 
     /// Only a complete compressed stream and tar have a digest.
-    fn digest(&self) -> Result<Sha256, Refused> {
+    pub(super) fn digest(&self) -> Result<Sha256, Refused> {
         if self.failed {
             return Err(Refused::Io(io::Error::other("the unpack failed")));
         }

@@ -1239,13 +1239,13 @@ impl<I: Index> Encoding<'_, I> {
         if self
             .request
             .policy
-            .excludes_feature(&self.names.read(), candidates[index].name, feature, self.now)
+            .excludes_feature(&self.names.read(), &candidates[index], feature, self.now)
         {
             let cause = self.fact(Fact::FeaturePolicy);
             out.push(Incompatibility {
                 terms: vec![Term {
                     var,
-                    set: self.matching(var, |_| true),
+                    set: self.matching(var, |c| self.request.policy.excludes_feature(&self.names.read(), c, feature, self.now)),
                 }],
                 cause,
             });

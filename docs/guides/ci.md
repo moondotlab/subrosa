@@ -121,14 +121,38 @@ The check uses the sources, versions, features, and dependent packages that the 
 A package ban or feature restriction can change which version `sr lock` selects. If no permitted version fits, resolution reports the conflict.
 A package can satisfy an SPDX `OR` expression with either license. It must satisfy both licenses in an `AND` expression.
 
-The release includes the checksum of a RustSec snapshot. The first check reads the archive and stores its verified index.
+### Refresh RustSec in CI
+
+1. Schedule `sr audit --refresh` daily in a trusted job. Keep its store for later builds.
+2. Set `max-snapshot-age = 172800` in `[policy.supply-chain]` to require a refresh within two days.
+3. Run `sr audit --offline --format json` with the same store. Check the exit status and the `supply-chain` record.
+
+A refresh reads the current RustSec revision from GitHub over HTTPS. Subrosa verifies the archive before it saves the index and refresh time.
+A new finding can fail the audit. The store still keeps the new evidence to protect later builds.
+A failed download leaves the previous evidence and refresh time intact.
+The age limit measures seconds since the last successful refresh, even when the revision stays the same.
+SR6019 stops a required check if the refresh is missing, too old, or in the future.
+
+Without an age limit, the first check uses the release checksum until you refresh the store.
+A complete repeat reads the local index without a network request.
+The JSON record gives the archive checksum, stored bytes, and acquisition, parsing, and check times.
+
+For a fixed archive, replace the age limit with a pin. Use a local file or an HTTPS URL.
+Set `snapshot = { source = "advisories.tar.gz", sha256 = "<64 lowercase hex digits>", expires = 2027-07-01 }`.
+The optional expiry takes effect at midnight UTC. Even `--refresh` keeps the pin. Review the checksum and expiry to replace it.
+The detached `--file` check reads no workspace policy. Use `sr audit --refresh --file Cargo.lock` to refresh the store for detached checks.
+
 RustSec publishes most records under CC0. Records adapted from GitHub use CC BY 4.0 and identify their source. [RustSec license](https://github.com/RustSec/advisory-db/blob/9af89d8dc6de67777f9d58b78106c8add835ea2b/LICENSE.txt)
 
-Later checks reuse that index. To update it, set `snapshot = { source = "advisories.tar.gz", sha256 = "<64 lowercase hex digits>" }`.
-The source can also be an HTTPS URL. The JSON `supply-chain` record gives the checksum, stored bytes, and acquisition, parsing, and check times.
+### Review dependency rules
 
 Use `git` for permitted repository URLs and `targets` for target triples. Use `features` to permit or deny package features.
 Give each exception a package, rule, reason, and expiry date. An optional `via` list restricts it to the named direct dependents.
+Use `version = "=1.2.3"` to limit an exception to one package version.
+A `yanked` exception needs one exact version and no `via`. It cannot excuse a missing registry record.
+A nonempty `allow` list admits only matching packages. Set `allow-workspace = true` to include all workspace members.
+Use `external-paths = [".."]` only when the parent directory itself holds a reviewed package.
+The entry permits that exact directory. Its children need separate entries.
 An expired exception fails CI. For a license file, `clarify` binds the reviewed `expression` to its `package`, `file`, and `blake3` digest.
 
 `sr import` reads `deny.toml` and `.cargo/audit.toml`. Review each reported key and set an expiry for each imported exception.
@@ -156,11 +180,15 @@ Keep an external check for these settings when your policy uses them.
 | Policy | Settings that need cargo-deny |
 | --- | --- |
 | Graph | Package exclusions, named features, per-target feature lists, `exclude-dev`, and `exclude-unpublished` |
-| Advisories | Additional databases, freshness limits, Git options, patch policy, scoped or time-limited advisory ignores, and individual yanked-version ignores |
-| Bans | Nonempty package allowlists, workspace dependency rules, dev-only duplicate settings, and default-feature levels other than `allow` |
+| Advisories | Additional databases, compound freshness limits, Git options, patch policy, scoped ignores and relative expiry dates |
+| Bans | Workspace dependency rules, dev-only duplicate settings, and default-feature levels other than `allow` |
 | Build scripts | Executable or interpreted-file detection, file globs, checksum bypasses, and scans of build dependencies |
-| Licenses | Build or dev filters, private source exclusions, versioned exceptions, and clarifications with multiple files |
+| Licenses | Build or dev filters, private source exclusions and clarifications with multiple files |
 | Sources | Private sources, required Git reference types, unused allowed sources, and unused organization levels other than `allow` |
+
+Subrosa converts `maximum-db-staleness` for whole weeks, days, hours, minutes or seconds in a single unit, such as `P2D`.
+An advisory ignore with a reason and an absolute expiry date includes that last day in cargo-deny.
+Import sets its native expiry to the next midnight. Review all ignores without a reason or expiry.
 
 For `.cargo/audit.toml`, import converts `advisories.ignore`. Review other cargo-audit settings when the importer reports them.
 CI treats a newly imported waiver as expired until you set its expiry.

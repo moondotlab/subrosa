@@ -589,8 +589,11 @@ impl<'a, I: Index> Validator<'a, I> {
                 }
                 _ => false,
             },
-            (Fact::FeaturePolicy, [term]) => matches!(of(term), Subject::Feature(package, feature)
-                if !absent(&term.set) && request.policy.excludes_feature(&self.names.read(), package.1, *feature, self.now)),
+            (Fact::FeaturePolicy, [term]) => {
+                let (names, now) = (self.names, self.now);
+                matches!(of(term), Subject::Feature(package, feature)
+                    if self.lacking(package, &term.set, |c| request.policy.excludes_feature(&names.read(), c, *feature, now))?)
+            }
             (Fact::Missing, [first]) => match of(first) {
                 Subject::Feature(package, feature) => {
                     self.lacking(package, &first.set, |candidate| !declares(candidate, *feature))?
@@ -1180,9 +1183,10 @@ impl<I: Index> Check<'_, I> {
         if self.held[record].features.contains(&feature) {
             return Ok(());
         }
+        let (candidates, index) = self.held[record].version.clone();
         if self.validator.request.policy.excludes_feature(
             &self.validator.names.read(),
-            self.held[record].package.1,
+            &candidates[index],
             feature,
             self.validator.now,
         ) {
@@ -1191,7 +1195,6 @@ impl<I: Index> Check<'_, I> {
             ));
         }
         self.held[record].features.push(feature);
-        let (candidates, index) = self.held[record].version.clone();
         let declared = (candidates[index].features.iter())
             .find(|declared| declared.name == feature)
             .ok_or_else(|| broken("a feature that its version does not declare"))?;

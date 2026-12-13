@@ -230,6 +230,7 @@ pub(crate) struct Snapshot {
 
 #[derive(Default)]
 struct Index {
+    prefix: Option<String>,
     records: Vec<Advisory>,
     ids: BTreeSet<String>,
     path: String,
@@ -277,6 +278,11 @@ impl Index {
                         rule: "an entry path is not UTF-8",
                     })
                 })?;
+                if let Some(prefix) = &self.prefix
+                    && path != prefix && !path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'))
+                {
+                    return Err(Refused::Tar(tar::Error { rule: "the archive does not match the RustSec revision" }));
+                }
                 if let Some((_, rest)) = path.split_once('/')
                     && (rest.starts_with("crates/") || rest.starts_with("rust/"))
                     && path.ends_with(".md")
@@ -298,30 +304,114 @@ impl Index {
     }
 }
 
-/// Loads the project's verified archive, or the snapshot pinned by this release.
+const CURRENT: &str = "rustsec-head-v1";
+
+/// The store checks the note checksum. The payload uses the state encoding and fits in 128 bytes.
+struct Current {
+    fetched: i64,
+    revision: String,
+    hash: Sha256,
+}
+
+persist!(Current { fetched, revision, hash });
+
+fn stale(why: impl Into<String>) -> Diagnostic {
+    Diagnostic::error("SR6019", why.into()).help("run `sr audit --refresh` with network access in the same store")
+}
+
+impl Current {
+    fn read(store: &Store) -> Result<Option<Self>, Diagnostic> {
+        let Some(bytes) = store.checkpoint(CURRENT, 128)
+            .map_err(|e| stale(format!("cannot read the RustSec refresh time: {e}")))? else {
+                return Ok(None);
+            };
+        let mut d = Decoder::new(&bytes);
+        Self::decode(&mut d)
+            .filter(|c| d.rest().is_empty() && c.fetched > 0 && crate::vcs::Revision::of_hex(&c.revision).is_some())
+            .map(Some)
+            .ok_or_else(|| stale("the RustSec refresh record is invalid"))
+    }
+
+    fn check(&self, now: i64, limit: Option<i64>) -> Result<(), Diagnostic> {
+        if now < self.fetched || limit.is_some_and(|seconds| now.saturating_sub(self.fetched) >= seconds) {
+            return Err(stale(format!("the RustSec refresh for {} is expired or in the future", self.revision)));
+        }
+        Ok(())
+    }
+}
+
+/// Explicit pins never consult the moving head. An age limit requires a successful online observation.
 pub(crate) async fn snapshot(
     runtime: &rt::Context,
     net: &Net,
     store: &Store,
-    pin: Option<&(String, Sha256)>,
+    policy: Option<&crate::project::supply::Supply>,
     root: &Path,
+    refresh: bool,
 ) -> Result<Snapshot, Diagnostic> {
-    let (url, hash) = pin.cloned().unwrap_or_else(|| {
-        (
-            format!("https://codeload.github.com/RustSec/advisory-db/tar.gz/{REVISION}"),
-            SHA256,
-        )
-    });
-    load(runtime, net, store, &url, hash, root).await.map_err(|why| {
-        Diagnostic::error(
-            "SR6019",
-            format!("the supply-chain check needs RustSec snapshot {hash}"),
-        )
-        .note(why.message.as_str())
-        .help(format!(
-            "restore access to `{url}` or supply a verified snapshot in `[policy.supply-chain]`"
-        ))
+    let now = crate::resolve::instant();
+    if let Some((source, hash)) = policy.and_then(|p| p.snapshot.as_ref()) {
+        if policy.and_then(|p| p.snapshot_expires).is_some_and(|expiry| now >= expiry) {
+            return Err(Diagnostic::error("SR6019", format!("the RustSec pin for `{source}` has expired"))
+                .help("review the archive, checksum and expiry in `[policy.supply-chain.snapshot]`"));
+        }
+        return pinned(runtime, net, store, source, *hash, root).await;
+    }
+    let url = |rev: &str| format!("https://codeload.github.com/RustSec/advisory-db/tar.gz/{rev}");
+    let limit = policy.and_then(|p| p.max_snapshot_age);
+    if refresh {
+        if net.offline() {
+            return Err(stale("cannot refresh RustSec offline"));
+        }
+        let _lock = archive::exclusive(runtime, &store.root().join(CURRENT), |_| false).await
+            .map_err(|e| stale(format!("cannot lock the RustSec refresh: {e}")))?;
+        let start = Instant::now();
+        let revision = crate::vcs::github_revision(net, "https://api.github.com/repos/RustSec/advisory-db/commits/HEAD")
+            .await.map_err(|e| stale(format!("cannot refresh RustSec: {}", e.message)))?.hex();
+        let fetched = crate::resolve::instant();
+        let lookup = start.elapsed();
+        let source = url(&revision);
+        let mut result = if revision == REVISION {
+            pinned(runtime, net, store, &source, SHA256, root).await?
+        } else {
+            load(runtime, net, store, &source, Expected::Revision(&revision), root).await
+                .map_err(|e| stale(format!("cannot refresh RustSec: {}", e.message)))?
+        };
+        result.waited += lookup;
+        let current = Current { revision, hash: result.hash, fetched };
+        current.check(crate::resolve::instant(), limit)?;
+        let mut record = Writer::into(Vec::new());
+        current.encode(&mut record);
+        let bytes = record.finish();
+        let owned = store.clone();
+        runtime.blocking(bytes.len(), move || owned.keep_checkpoint(CURRENT, &bytes)).await
+            .map_err(|e| stale(format!("cannot save the RustSec refresh: {e}")))?;
+        return Ok(result);
+    }
+    match Current::read(store)? {
+        Some(current) => {
+            current.check(now, limit)?;
+            pinned(runtime, net, store, &url(&current.revision), current.hash, root).await
+        }
+        None if limit.is_some() => Err(stale("the store has no RustSec refresh")),
+        None => pinned(runtime, net, store, &url(REVISION), SHA256, root).await,
+    }
+}
+
+async fn pinned(
+    runtime: &rt::Context, net: &Net, store: &Store, url: &str, hash: Sha256, root: &Path,
+) -> Result<Snapshot, Diagnostic> {
+    load(runtime, net, store, url, Expected::Digest(hash), root).await.map_err(|why| {
+        Diagnostic::error("SR6019", format!("the supply-chain check needs RustSec snapshot {hash}"))
+            .note(why.message.as_str())
+            .help(format!("restore access to `{url}` or supply a verified snapshot in `[policy.supply-chain]`"))
     })
+}
+
+#[derive(Clone, Copy)]
+enum Expected<'a> {
+    Digest(Sha256),
+    Revision(&'a str),
 }
 
 fn index_key(hash: Sha256) -> B3 {
@@ -337,14 +427,13 @@ async fn load(
     net: &Net,
     store: &Store,
     source: &str,
-    hash: Sha256,
+    expected: Expected<'_>,
     root: &Path,
 ) -> Result<Snapshot, Diagnostic> {
-    let key = index_key(hash);
     let owned = store.clone();
-    if let Some((records, stored)) = runtime
+    if let Expected::Digest(hash) = expected && let Some((records, stored)) = runtime
         .blocking(0, move || {
-            let bytes = owned.index(&key)?;
+            let bytes = owned.index(&index_key(hash))?;
             let mut d = Decoder::new(&bytes);
             let records = Vec::<Advisory>::decode(&mut d)?;
             (!records.is_empty()
@@ -375,12 +464,25 @@ async fn load(
     let opening = Instant::now();
     let mut body = Body::open(net, &input, None).await.map_err(error)?;
     let opened = opening.elapsed();
-    let state = (hash, Reading::new(false), Index::default());
-    let feed = |(_, reading, index): &mut (Sha256, Reading, Index), batch: archive::Batch| {
+    let mut index = Index::default();
+    let hash = match expected {
+        Expected::Digest(hash) => Some(hash),
+        Expected::Revision(rev) => {
+            index.prefix = Some(format!("advisory-db-{rev}"));
+            None
+        }
+    };
+    let state = (hash, Reading::new(false), index);
+    let feed = |(_, reading, index): &mut (Option<Sha256>, Reading, Index), batch: archive::Batch| {
         batch.consume(|bytes| reading.feed(bytes, &mut |event| index.take(event)))
     };
-    let finish = |(hash, reading, mut index): (Sha256, Reading, Index)| {
-        reading.finish(hash)?;
+    let finish = |(hash, reading, mut index): (Option<Sha256>, Reading, Index)| {
+        let hash = if let Some(hash) = hash {
+            reading.finish(hash)?;
+            hash
+        } else {
+            reading.digest()?
+        };
         if index.records.is_empty() {
             return Err(Refused::Tar(tar::Error {
                 rule: "the archive contains no package advisories",
@@ -389,9 +491,9 @@ async fn load(
         index
             .records
             .sort_unstable_by(|a, b| (&a.package, &a.id).cmp(&(&b.package, &b.id)));
-        Ok(index.records)
+        Ok((hash, index.records))
     };
-    let (records, flow) = archive::stream(runtime, &mut body, state, (feed, finish), archive::Bound::Cpu)
+    let ((hash, records), flow) = archive::stream(runtime, &mut body, state, (feed, finish), archive::Bound::Cpu)
         .await
         .map_err(error)?;
     let owned = store.clone();
@@ -401,7 +503,7 @@ async fn load(
             records.encode(&mut w);
             let bytes = w.finish();
             let stored = record::Body::stored_len(bytes.len() - record::header(store::INDEX).len());
-            owned.write_index(&key, bytes).map(|()| (records, stored))
+            owned.write_index(&index_key(hash), bytes).map(|()| (records, stored))
         })
         .await
         .map_err(|error| Diagnostic::error("SR5002", format!("cannot store the RustSec index: {error}")))?;

@@ -1749,7 +1749,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR6019",
         summary: "the advisory snapshot is unavailable",
-        explanation: "The supply-chain check needs a RustSec archive with the configured SHA-256. Restore access to the snapshot or select a verified archive.",
+        explanation: "Run `sr audit --refresh` to refresh RustSec in the store. For a pinned archive, restore the exact bytes or review the pin and its expiry.",
     },
     Code {
         code: "SR6020",

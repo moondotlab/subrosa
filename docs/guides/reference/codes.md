@@ -804,7 +804,7 @@ A resolve keeps the versions of the lock, and the index of the registry no longe
 
 ## SR6019: the advisory snapshot is unavailable
 
-The supply-chain check needs a RustSec archive with the configured SHA-256. Restore access to the snapshot or select a verified archive.
+Run `sr audit --refresh` to refresh RustSec in the store. For a pinned archive, restore the exact bytes or review the pin and its expiry.
 
 ## SR6020: a package violates supply-chain policy
 
