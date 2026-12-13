@@ -606,19 +606,25 @@ async fn assess(
             now,
             (&mut packages, &mut findings, &used),
         );
-        for (i, unit) in planned.units.units.iter().enumerate().filter(|_| need_versions && !policy.full_lock) {
-            if let Place::Store { registry, .. } = unit.place
-                && let Some(version) = &planned.actions.abi[planned.actions.package[i] as usize].version
-            {
-                selected.insert((
-                    planned.names.read().text(registry).to_owned(),
-                    planned.names.read().text(unit.package).to_owned(),
-                    version.as_ref().clone(),
-                ));
-            }
+        if policy.full_lock {
+            continue;
         }
-        if !policy.full_lock && policy.wildcards.as_deref().is_some_and(|level| level != "allow") {
+        if policy.wildcards.as_deref().is_some_and(|level| level != "allow") {
             wildcard(&planned, &manifests, policy, &label, &mut findings);
+        }
+        if need_versions {
+            let names = planned.names.read();
+            for (i, unit) in planned.units.units.iter().enumerate() {
+                if let Place::Store { registry, .. } = unit.place
+                    && let Some(version) = &planned.actions.abi[planned.actions.package[i] as usize].version
+                {
+                    selected.insert((
+                        names.text(registry).to_owned(),
+                        names.text(unit.package).to_owned(),
+                        version.as_ref().clone(),
+                    ));
+                }
+            }
         }
     }
     if let Some(closure) = &coverage {
@@ -789,11 +795,7 @@ async fn assess(
             if !check_yanks && patches == 0 {
                 continue;
             }
-            let key = (
-                root.clone(),
-                batch,
-                (refresh && !session.client.offline(), patches),
-            );
+            let key = (root.clone(), batch, (refresh && !session.client.offline(), patches));
             let statuses = session.engine.get::<crate::resolve::YankStatus>(runtime, &key).await?;
             for (package, (status, available)) in key.1.iter().zip(statuses.iter()) {
                 let (registry, name, version) = package;
