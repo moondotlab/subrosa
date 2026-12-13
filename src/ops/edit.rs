@@ -1594,6 +1594,7 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
     };
     // The outcome of each context, `None` for a check with none, and whether a warning of rustc suggests a fix.
     let (mut outcomes, mut suggests) = (Vec::new(), false);
+    let mut reviews = std::collections::BTreeSet::new();
     for at in 0..contexts.contexts.len() {
         let label = contexts.contexts[at].label();
         match contexts.check(runtime, request, (at, None), (false, None)).await {
@@ -1604,8 +1605,20 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
                     .iter()
                     .map(|krate| format!("{label}: `{krate}` has errors"));
                 required.errors.extend(crates);
-                suggests |= (build.report.rendered.iter())
-                    .any(|given| given.reported.is_warning() && !given.reported.suggestions().is_empty());
+                for given in &build.report.rendered {
+                    let report = &given.reported;
+                    if !report.is_warning() || given.repeat {
+                        continue;
+                    }
+                    if let Some((span, reason)) = report.review() {
+                        let code = report.code().unwrap_or_default();
+                        let file = slashed(Path::new(&span.file));
+                        let message = format!("review `{code}` at `{file}:{}:{}`", span.line, span.column);
+                        reviews.insert((message, reason));
+                    } else if !suggests {
+                        suggests = !report.suggestions().is_empty();
+                    }
+                }
                 let outcome = match build.outcome {
                     Ok(outcome) => Some(outcome),
                     Err(errors) => {
@@ -1630,6 +1643,11 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
         let dir = root.dir.clone();
         let read = runtime.blocking(0, move || suggestions(&store, &dir, &outcomes)).await;
         (required.suggested, required.skipped) = read;
+    }
+    for (message, cause) in reviews {
+        required
+            .skipped
+            .push(Diagnostic::warning("SR1031", message).note(cause));
     }
     match contexts.invariants(runtime).await {
         Ok(answers) => {

@@ -275,6 +275,9 @@ pub(crate) fn reported(given: &Given, color: bool) -> String {
             {
                 text.insert_str(at, &format!("\n --> {}:1:1", display(&path.to_string_lossy())));
             }
+            if let Some((_, reason)) = given.reported.review() {
+                writeln!(text, "  = note: review this edit because {reason}").unwrap_or_default();
+            }
             text
         }
     }

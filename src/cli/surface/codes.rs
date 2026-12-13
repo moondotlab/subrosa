@@ -349,12 +349,10 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1031",
         summary: "no fix for a finding",
-        explanation: "A move to `[test-deps]` by `sr fix` takes only an entry of the `[deps]` of the package. When \
-                      `[test-deps]` takes the alias from another package or source, the move cannot add the entry \
-                      there. Each entry of a dependency names one package from one source. A suggestion of rustc \
-                      needs a record of each compile, and the same fix on the same bytes from each compile of each \
-                      required context that reads its file. The finding stays, and the note gives the cause. Make the \
-                      change by hand.",
+        explanation: "Each dependency alias must name one source. `sr fix` cannot move an alias to `[test-deps]` if that table \
+                      uses it for another source. Each required compile of a file must confirm the same edit on the same bytes. \
+                      Even when all agree, a Clippy edit can change program behavior. Subrosa keeps such edits for review. \
+                      Read the note before you change the source.",
     },
     Code {
         code: "SR1032",

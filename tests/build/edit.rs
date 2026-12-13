@@ -1923,6 +1923,90 @@ fn spelled_root(dir: &Path) -> PathBuf {
     link
 }
 
+/// All required contexts can agree on an edit that changes the program. Preserve the warning and its
+/// source, explain each risk once, and still apply an independent comparison that preserves NaN behavior.
+#[test]
+fn sr_fix_preserves_behavior_when_clippy_changes_the_result() {
+    let scratch = Scratch::new("fix-behavior");
+    scratch.root(&["sample"], "\n[lints.clippy]\n");
+    scratch.write("sample/subrosa.toml", "[package]\nname = \"sample\"\n");
+    let source = r#"pub fn invert() -> i32 {
+    let bytes = [128];
+    let v = bytes[0] + 0u8;
+    i32::from(!v)
+}
+pub fn differs(a: f64, b: f64) -> bool {
+    a > b || a < b
+}
+pub fn address() -> usize {
+    let p = 1 as *const u32;
+    p.addr()
+}
+pub fn second() -> Option<i32> {
+    let mut count = 0;
+    [3, 5, 7].into_iter().filter(move |_| {
+        count += 1;
+        count <= 2
+    }).last()
+}
+#[track_caller]
+pub fn caller(n: Option<u32>) -> Option<u32> {
+    match n {
+        Some(_) => Some(std::panic::Location::caller().line()),
+        None => None,
+    }
+}
+pub fn at_least(a: f64, b: f64) -> bool { a > b || a == b }
+"#;
+    let file = "sample/src/lib.rs";
+    scratch.write(file, source);
+    let output = scratch.sr(&["fix", "--format", "json"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert_eq!(
+        fs::read_to_string(scratch.0.join(file)).unwrap(),
+        source.replace("a > b || a == b", "a >= b")
+    );
+    // An editor can also read the applicability in the compiler message.
+    let records = records(&stdout, "diagnostic")
+        .into_iter()
+        .map(Json::parse)
+        .collect::<Vec<_>>();
+    let identity = records
+        .iter()
+        .find(|row| row.get("message").get("code").get("code").text() == "clippy::identity_op")
+        .unwrap();
+    assert_eq!(identity.get("suggestions"), &Json::Null);
+    let replacements = identity
+        .get("message")
+        .get("children")
+        .items()
+        .iter()
+        .flat_map(|child| child.get("spans").items())
+        .filter_map(|span| match span.get("suggested_replacement") {
+            Json::Text(text) => Some((text.as_str(), span.get("suggestion_applicability").text())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(replacements, [("bytes[0]", "MaybeIncorrect")]);
+    let mut reviews = records
+        .into_iter()
+        .filter(|row| row.get("code").text() == "SR1031")
+        .map(|row| row.get("message").text().to_owned())
+        .collect::<Vec<_>>();
+    reviews.sort();
+    assert_eq!(
+        reviews,
+        [
+            "review `clippy::double_comparisons` at `sample/src/lib.rs:7:5`",
+            "review `clippy::double_ended_iterator_last` at `sample/src/lib.rs:18:8`",
+            "review `clippy::identity_op` at `sample/src/lib.rs:3:13`",
+            "review `clippy::manual_dangling_ptr` at `sample/src/lib.rs:10:13`",
+            "review `clippy::manual_map` at `sample/src/lib.rs:22:5`",
+        ]
+    );
+}
+
 /// Contract: `sr fix` writes each machine-applicable suggestion of a warning of rustc
 /// that each compile of each required context that reads its file gives on the same bytes. It reads the suggestions
 /// from the records of the check, and it compiles nothing to find them. The import of `Debug` is unused only where

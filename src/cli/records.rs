@@ -1362,6 +1362,7 @@ fn message(w: &mut Writer, given: &Given, root: &Path) {
     };
     let (mut depth, mut name) = (0usize, None);
     let mut location = None;
+    let review = given.reported.review().is_some();
     while let Ok(Some(event)) = reader.next_event() {
         // A member name names the value that comes next, and no value after it.
         let key = name.take();
@@ -1380,6 +1381,9 @@ fn message(w: &mut Writer, given: &Given, root: &Path) {
             }
             Event::Number(_) if location.is_some() && depth == 2 && (is("line_start") || is("line_end")) => w.u64(1),
             Event::Str(text) if is("file_name") => w.string(&absolute(root, &text.decode())),
+            Event::Str(text) if review && is("suggestion_applicability") && text.is("MachineApplicable") => {
+                w.string("MaybeIncorrect");
+            }
             Event::Str(_) if is("rendered") && depth == 1 && render::native(given).is_some() => {
                 w.string(&render::reported(given, false));
             }

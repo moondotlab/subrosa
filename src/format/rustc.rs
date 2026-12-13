@@ -409,9 +409,40 @@ impl Reported {
         files
     }
 
-    /// Each machine-applicable suggestion of its spans and of its children: a set of edits that apply together. Two
-    /// suggestions are alternatives. A diagnostic whose spans have another shape than in rustc has none.
+    /// Complete groups eligible for automatic use. The stored diagnostic retains the driver's proposals.
     pub fn suggestions(&self) -> Vec<Vec<Edit>> {
+        if self.review().is_some() {
+            Vec::new()
+        } else {
+            self.proposals()
+        }
+    }
+
+    /// A successful recheck cannot prove these edits preserve behavior. The diagnostic lacks the
+    /// type or effect information needed to rule out the risk. Keep the entire proposal for review.
+    pub(crate) fn review(&self) -> Option<(Span, &'static str)> {
+        let code = self.code()?;
+        let reason = match code {
+            "clippy::identity_op" => "removing an operand can change the inferred integer type",
+            "clippy::double_comparisons" => {
+                "unordered values such as NaN compare unequal but are neither less nor greater"
+            }
+            "clippy::manual_dangling_ptr" => "the target alignment can differ from the original pointer address",
+            "clippy::double_ended_iterator_last" => "reverse iteration can change which elements the iterator visits",
+            "clippy::manual_map" => "a call through a closure can change the location reported by `track_caller`",
+            _ => return None,
+        };
+        // Only the inequality rewrite changes the result for unordered values.
+        let edit = self
+            .proposals()
+            .into_iter()
+            .flatten()
+            .find(|edit| code != "clippy::double_comparisons" || edit.replacement.contains("!="))?;
+        Some((edit.span, reason))
+    }
+
+    /// Each complete group the driver marks machine-applicable, including proposals that need review.
+    fn proposals(&self) -> Vec<Vec<Edit>> {
         let mut suggestions = Vec::new();
         let read = Reader::new(self.json().as_bytes()).ok().and_then(|mut reader| {
             (reader.next_event().ok()? == Some(Event::ObjectStart)).then_some(())?;

@@ -65,6 +65,10 @@ fn main() {
 A `rustc` record holds a compiler message and its machine-applicable suggestions for the buffer. A `diagnostic`
 record holds a Subrosa diagnostic. The last record, `editor-check`, gives `passed`, also for a clean buffer.
 
+Use only the groups in `suggestions` for automatic edits. A compiler message can still show a change that needs review.
+For example, replacing `a < b || a > b` with `a != b` changes the result when either value is NaN.
+Subrosa marks this proposal `MaybeIncorrect`. `sr fix` explains the risk with [SR1031](reference/codes.md#sr1031-no-fix-for-a-finding).
+
 The command checks the buffer in a private copy and keeps the saved file. When the check cannot keep the saved
 workspace intact, it gives `SR5038` and no Rust diagnostic or fix. A generator that writes the saved file gives it, and
 so does build-time code that reads a native fact of an unchanged input, such as its file ID. On Linux and Windows, an
