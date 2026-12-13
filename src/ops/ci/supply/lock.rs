@@ -16,6 +16,8 @@ pub(super) struct Entry {
     pub(super) name: String,
     pub(super) version: Version,
     pub(super) source: Source,
+    pub(super) checksum: Option<Sha256>,
+    pub(super) revision: Option<String>,
     pub(super) dir: String,
     pub(super) parents: Vec<String>,
     pub(super) wildcards: Vec<String>,
@@ -27,6 +29,8 @@ persist!(Entry {
     name,
     version,
     source,
+    checksum,
+    revision,
     dir,
     parents,
     wildcards,
@@ -43,8 +47,6 @@ fn invalid(why: String) -> Failure {
 
 struct Item {
     entry: Entry,
-    checksum: Option<Sha256>,
-    revision: Option<String>,
     children: Vec<usize>,
 }
 
@@ -68,7 +70,7 @@ impl Graph {
         match self.ids.entry((name, version, source, revision)) {
             btree_map::Entry::Occupied(held) => {
                 let id = *held.get();
-                if self.items[id].checksum != checksum {
+                if self.items[id].entry.checksum != checksum {
                     let entry = &self.items[id].entry;
                     return Err(invalid(format!("two checksums for {} {}", entry.name, entry.version)));
                 }
@@ -83,14 +85,14 @@ impl Graph {
                         version,
                         source,
                         dir,
+                        checksum,
+                        revision,
                         parents: Vec::new(),
                         wildcards: Vec::new(),
                         member: false,
                         skip_license: false,
                         skip_duplicates: false,
                     },
-                    checksum,
-                    revision,
                     children: Vec::new(),
                 });
                 Ok(id)
@@ -188,7 +190,7 @@ impl Graph {
             let e = &mut item.entry;
             match &e.source {
                 Source::Registry(registry) => {
-                    let checksum = item
+                    let checksum = e
                         .checksum
                         .ok_or_else(|| invalid(format!("missing archive checksum for {} {}", e.name, e.version)))?;
                     e.dir = store::source_dir(&e.name, &e.version, &checksum);
@@ -201,7 +203,7 @@ impl Graph {
                     });
                 }
                 Source::Git { url, .. } => {
-                    let rev = item
+                    let rev = e
                         .revision
                         .as_deref()
                         .and_then(Revision::parse)
@@ -224,7 +226,7 @@ impl Graph {
         for item in &mut self.items {
             let e = &mut item.entry;
             if e.dir.is_empty()
-                && let Some(rev) = &item.revision
+                && let Some(rev) = &e.revision
             {
                 let tree = store::git_dir(rev);
                 let receipt = cx

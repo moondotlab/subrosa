@@ -3392,3 +3392,70 @@ fn signed_advisories_protect_a_warm_build_and_preserve_the_last_complete_set() {
     );
     assert_eq!(fs::read(scratch.0.join("subrosa.lock")).unwrap(), lock);
 }
+
+/// A cached package cannot keep authority after a key change or accept a signature for another archive.
+#[test]
+fn signed_reviews_recheck_warm_archive_identity_and_trust() {
+    const HASH: &str = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801";
+    const KEY: &str = "ci+015195bf+AYqI4910CfGV/VLbLTy6XXLKZwm/HZQSG/N0iAG0D29c";
+    let scratch = locked_archive("signed-reviews", super::sources::CFG_IF);
+    scratch.root(&["util"], concat!(
+        "[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='full-lock'\nrequire-reviews=['deploy']\n",
+        "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n"
+    ));
+    let dir = scratch.0.parent().unwrap().join("reviews");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join(format!("{HASH}.note"));
+    let signed = |args: &[&str], byte: &str| {
+        let result = scratch
+            .command(args)
+            .env("SUBROSA_REVIEW_SIGNING_KEY", byte.repeat(32))
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let sign = |hash, criteria| {
+        scratch.write(
+            "review",
+            &format!(
+                "subrosa-audit-v1 ci 1 32503680000\nY3JhdGVzLWlv cfg-if MS4wLjQ= {hash} {criteria} {}\n",
+                "04".repeat(32)
+            ),
+        );
+        signed(&["audit", "--sign-review", "review"], "01")
+    };
+    let check = |key, status| {
+        let result = scratch.sr(&[
+            "audit",
+            "--format",
+            "json",
+            "--set",
+            &format!("index={}", scratch.0.join("registry").display()),
+            "--set",
+            &format!("review-dir={}", dir.display()),
+            "--set",
+            &format!("review-trust=deploy {key}"),
+        ]);
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(status), "{text}");
+        text
+    };
+    let note = sign(HASH, "deploy");
+    fs::write(&path, &note).unwrap();
+    let passed = check(KEY, 0);
+    assert!(
+        passed.contains(&format!(r#""signed_reviews":[{{"archive":"{HASH}","note":"#)),
+        "{passed}"
+    );
+    assert!(passed.contains(&format!(r#""evidence":"{}""#, "04".repeat(32))));
+    let other = signed(&["audit", "--review-verifier", "ci"], "02");
+    assert!(check(other.trim(), 1).contains("the review signature does not match the auditor"));
+    fs::write(&path, sign(HASH, "run")).unwrap();
+    assert!(check(KEY, 1).contains("the signed review lacks `deploy`"));
+    let other_hash = "01".repeat(32);
+    fs::write(&path, sign(&other_hash, "deploy")).unwrap();
+    assert!(check(KEY, 1).contains("the signed review does not cover this archive"));
+    fs::remove_file(&path).unwrap();
+    assert!(check(KEY, 1).contains("violates `signed-review`"));
+}

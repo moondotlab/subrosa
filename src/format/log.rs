@@ -2,6 +2,9 @@
 //! subrosa entries and lookups. A proof of the log lives here too. It does no I/O: it names each tile that it needs, and
 //! computes a root of the tree from the tiles that it holds.
 
+/// Signed version review bodies.
+pub mod review;
+
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use super::{base64, decimal};
@@ -91,11 +94,7 @@ impl<'a> AdvisorySet<'a> {
             {
                 return Err(row);
             }
-            sources.push((
-                source,
-                revision,
-                sha256(hash).ok_or(row)?,
-            ));
+            sources.push((source, revision, sha256(hash).ok_or(row)?));
             previous = source;
         }
         if sources.is_empty() {
@@ -123,9 +122,10 @@ pub struct Key {
 impl Key {
     pub(crate) fn single(note: &str) -> bool {
         note.len() <= NOTE_LIMIT
-            && note.split_once("\n\n").is_some_and(|(_, lines)| lines.lines().count() == 1)
+            && note
+                .split_once("\n\n")
+                .is_some_and(|(_, lines)| lines.lines().count() == 1)
     }
-
 
     /// The key of the text `<name>+<key ID>+<data>` (C2SP signed-note). The key ID is 8 hex digits, and the data is the
     /// base64 of the byte 1 and the 32 bytes of an Ed25519 key.

@@ -1,6 +1,7 @@
 //! Supply-chain evidence for the packages that the required contexts build.
 
 mod lock;
+pub(crate) mod review;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,6 +26,7 @@ use crate::{
 pub(crate) struct Report {
     pub(crate) snapshot: Sha256,
     pub(crate) team: Option<String>,
+    pub(crate) reviews: Vec<[Sha256; 3]>,
     pub(crate) waited: Duration,
     pub(crate) parsed: Duration,
     pub(crate) checked: Duration,
@@ -108,7 +110,7 @@ pub(crate) async fn run(
         let report = assess(session, runtime, request, root, wanted, false).await?;
         if report
             .as_ref()
-            .is_ok_and(|result| result.findings.is_empty() && result.team.is_none())
+            .is_ok_and(|result| result.findings.is_empty() && result.team.is_none() && result.reviews.is_empty())
         {
             session.admitted = Some(root.as_ref().clone());
         }
@@ -453,6 +455,21 @@ async fn assess(
     } else {
         None
     };
+    let mut reviews = match &coverage {
+        Some(entries) if !policy.require_reviews.is_empty() => {
+            review::check(
+                session,
+                runtime,
+                &root.dir,
+                &store,
+                &policy.require_reviews,
+                &project.settings.registries,
+                entries,
+            )
+            .await?
+        }
+        _ => review::Results::default(),
+    };
     let needs_plan = !policy.full_lock
         || !policy.features.is_empty()
         || !policy.graph_features.is_empty()
@@ -565,7 +582,7 @@ async fn assess(
     if let Some(closure) = coverage {
         let mut versions = Versions::new();
         let members: BTreeSet<_> = closure.iter().filter(|e| e.member).map(|e| e.name.as_str()).collect();
-        for entry in closure.iter() {
+        for (id, entry) in closure.iter().enumerate() {
             let manifest = match &entry.source {
                 project::Source::Path(_) if entry.member => {
                     session
@@ -622,6 +639,19 @@ async fn assess(
                 findings: &mut findings,
                 used: &used,
             };
+            if let Some(reason) = reviews.rejected.remove(&id) {
+                check
+                    .findings
+                    .entry((
+                        name.to_owned(),
+                        entry.version.to_string(),
+                        "signed-review".into(),
+                        reason,
+                    ))
+                    .or_default()
+                    .contexts
+                    .insert((check.context)());
+            }
             if let project::Source::Git { reference, .. } = &entry.source {
                 let kind = match crate::view::git_ref(reference) {
                     ("branch", "HEAD") => "any",
@@ -742,13 +772,15 @@ async fn assess(
             .or_default();
     }
     used.unused(policy, &packages, &mut findings);
-    Ok(Ok(report(
+    let mut result = report(
         Some(policy),
         &snapshot,
         packages.len(),
         findings,
         started.elapsed() + restored,
-    )))
+    );
+    result.reviews = reviews.accepted;
+    Ok(Ok(result))
 }
 
 /// Detached Cargo locks follow cargo-audit's default severity. The workspace sets its own levels.
@@ -872,6 +904,7 @@ fn report(
     Report {
         snapshot: hash,
         team: snapshot.team.clone(),
+        reviews: Vec::new(),
         waited: snapshot.waited,
         parsed: snapshot.parsed,
         checked,

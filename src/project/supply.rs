@@ -14,6 +14,7 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Supply {
     pub(crate) snapshot: Option<(String, Sha256)>,
+    pub(crate) require_reviews: Vec<String>,
     pub(crate) advisory_sources: Vec<String>,
     pub(crate) max_snapshot_age: Option<i64>,
     pub(crate) snapshot_expires: Option<i64>,
@@ -149,6 +150,7 @@ pub(crate) struct Exception {
 
 persist!(Supply {
     snapshot,
+    require_reviews,
     advisory_sources,
     max_snapshot_age,
     snapshot_expires,
@@ -236,6 +238,10 @@ pub(super) const KEYS: &[ManifestKey] = &[
     key(
         "snapshot",
         "Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data.",
+    ),
+    key(
+        "require-reviews",
+        "Require these signed review criteria for each registry archive in the full lock.",
     ),
     key(
         "advisory-sources",
@@ -588,6 +594,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         );
     }
     let mut policy = Supply {
+        require_reviews: list(table, "require-reviews")?.unwrap_or_default(),
         advisory_sources,
         max_snapshot_age: match doc.get(table, "max-snapshot-age").map(|node| &node.value) {
             None => None,
@@ -654,6 +661,19 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         targets: list(table, "targets")?.unwrap_or_default(),
         ..Supply::default()
     };
+    if !policy.require_reviews.is_empty() {
+        policy.require_reviews.sort_unstable();
+        if !policy.full_lock
+            || policy.require_reviews.len() > 64
+            || policy
+                .require_reviews
+                .iter()
+                .any(|id| !crate::format::team::namespace_name(id))
+            || policy.require_reviews.windows(2).any(|p| p[0] == p[1])
+        {
+            return Err("`require-reviews` needs full-lock scope and up to 64 distinct criterion names".into());
+        }
+    }
     if !policy.full_lock
         && (policy.license_exclude_dev || policy.license_exclude_build || policy.duplicates_exclude_dev)
     {

@@ -733,6 +733,10 @@ Options
                                        the binary
       --advisory-verifier <publisher>  Print the public verifier for the
                                        advisory signing seed and publisher
+      --review-verifier <auditor>      Print the public verifier for a review
+                                       signing seed and auditor
+      --sign-review <body>             Sign one version review in a trusted job
+                                       and write the note to standard output
       --publish-advisories <body>      Verify the staged archives and sign the
                                        advisory set in a trusted job
       --deny-exit-code                 Return cargo-deny exit bits for errors in

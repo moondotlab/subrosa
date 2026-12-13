@@ -622,23 +622,37 @@ pub(super) async fn audit(
     let binary = parsed.value("binary");
     let publish = parsed.value("publish-advisories");
     let verifier = parsed.value("advisory-verifier");
-    if (publish.is_some() || verifier.is_some())
-        && (file.is_some()
-            || binary.is_some()
-            || refresh
-            || parsed.flag("deny-exit-code")
-            || (publish.is_some() && verifier.is_some()))
-    {
+    let reviewer = parsed.value("review-verifier");
+    let sign = parsed.value("sign-review");
+    let jobs = [publish, verifier, reviewer, sign].into_iter().flatten().count();
+    if jobs > 1 || jobs == 1 && (file.is_some() || binary.is_some() || refresh || parsed.flag("deny-exit-code")) {
         return Err(fail(
-            Diagnostic::error("SR0005", "publish the signed advisory set separately from an audit"),
+            Diagnostic::error("SR0005", "run each signing or verifier job separately from an audit"),
             EXIT_USAGE,
         ));
     }
-    if let Some(publisher) = verifier {
-        let key = crate::source::advisory::verifier(publisher).map_err(|e| fail(e, EXIT_FAILED))?;
+    let output = if let Some(publisher) = verifier {
+        Some((
+            "advisory-verifier",
+            "verifier",
+            crate::source::advisory::verifier(publisher),
+        ))
+    } else if let Some(auditor) = reviewer {
+        Some(("review-verifier", "verifier", ci::supply::review::verifier(auditor)))
+    } else {
+        sign.map(|body| {
+            (
+                "signed-review",
+                "note",
+                ci::supply::review::sign(std::path::Path::new(body)),
+            )
+        })
+    };
+    if let Some((kind, field, result)) = output {
+        let value = result.map_err(|e| fail(e, EXIT_FAILED))?;
         match format {
-            Format::Human => writeln!(stdout, "{key}").unwrap_or_default(),
-            Format::Json => super::emit(stdout, records::text("advisory-verifier", "verifier", &key).as_bytes()),
+            Format::Human => writeln!(stdout, "{}", value.trim_end()).unwrap_or_default(),
+            Format::Json => super::emit(stdout, records::text(kind, field, &value).as_bytes()),
         }
         return Ok(());
     }
@@ -757,6 +771,19 @@ fn supply_report(
         if let Some(team) = &report.team {
             row.key("signed_advisories");
             row.string(team);
+        }
+        if !report.reviews.is_empty() {
+            row.key("signed_reviews");
+            row.array_start();
+            for review in &report.reviews {
+                row.object_start();
+                for (key, hash) in ["archive", "note", "evidence"].into_iter().zip(review) {
+                    row.key(key);
+                    row.string(hash.hex().digits(64));
+                }
+                row.object_end();
+            }
+            row.array_end();
         }
         for (key, value) in [
             ("packages", report.packages as u64),

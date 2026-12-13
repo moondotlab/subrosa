@@ -315,6 +315,14 @@ impl Check<'_> {
             |_| true,
             |_, bytes| record::open(bytes, super::RECEIPT).is_some(),
         )?;
+        self.records(
+            &receipts.join("reviews"),
+            |_| true,
+            |path, bytes| {
+                crate::format::log::review::Review::receipt(bytes)
+                    && path.file_name().and_then(|s| s.to_str()) == Some(Sha256::of(bytes).hex().digits(64))
+            },
+        )?;
         for path in self.entries(&receipts.join("package"))? {
             let receipt = super::package_receipt(&self.read(&path)?).ok_or_else(|| self.broken(&path))?;
             self.verified.records += 1;

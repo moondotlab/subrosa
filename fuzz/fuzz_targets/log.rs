@@ -19,6 +19,12 @@ fn run(data: &[u8]) {
     let Some((&choice, rest)) = data.split_first() else {
         return;
     };
+    if choice == b'R' {
+        if let Ok(body) = std::str::from_utf8(rest) {
+            drop(subrosa::format::log::review::Review::parse(body));
+        }
+        return;
+    }
     if choice == b'A' {
         if let Ok(body) = std::str::from_utf8(rest) {
             drop(subrosa::format::log::AdvisorySet::parse(body));

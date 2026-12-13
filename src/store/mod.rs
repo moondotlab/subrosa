@@ -21,6 +21,7 @@
 //!   src-v<N>/git-<revision>               the tree of a git revision with its submodules, read-only
 //!   views-v<N>/<name>                     the facts of a view and its served Cargo files, read-only
 //!   git-v<N>/<name>                       the bare cache of one git origin, and its lock
+//!   receipts-v<N>/reviews/<sha256>        signed version reviews, independent of current trust
 //!   receipts-v<N>/<tree>                  the receipt of each source tree
 //!   receipts-v<N>/package/<tree>          the receipt of each archive of `sr package`
 //!   toolchains-v<N>/                      each toolchain that subrosa installs, by its files
@@ -773,6 +774,25 @@ impl Store {
         let dir = self.root.join(LOG_NOTES);
         let name = crate::sys::fs::keep_fetched(&dir, key, text)?;
         crate::sys::fs::order(&[dir.join(name.digits(32))], &[dir.clone(), self.root.clone()], &dir)
+    }
+
+    /// Keep a verified review by content. Trust always comes from the current machine settings.
+    pub(crate) fn keep_review(&self, note: &str) -> io::Result<Sha256> {
+        let dir = self.area("receipts", RECEIPT).join("reviews");
+        let digest = Sha256::of(note.as_bytes());
+        let hex = digest.hex();
+        let name = hex.digits(64);
+        match read_note(&dir.join(name), crate::format::log::NOTE_LIMIT, || {
+            io::Error::other("invalid review receipt")
+        }) {
+            Ok(held) if held == note => (),
+            Ok(_) => return Err(io::Error::other("review receipt differs from its digest")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                within(&dir, || crate::sys::fs::write_whole(&dir, name, note.as_bytes()))?
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(digest)
     }
 
     /// Writes the receipt of the tree `dir` (overview §9.4). Gives its file, for the flush.

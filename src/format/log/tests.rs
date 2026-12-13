@@ -413,3 +413,36 @@ fn signed_advisories_require_canonical_sources_and_freshness_fields() {
         assert!(AdvisorySet::parse(&bad).is_err(), "{bad:?}");
     }
 }
+
+/// A malformed review must never authorize a different archive or a different set of criteria.
+#[test]
+fn version_review_binds_one_archive_and_canonical_criteria() {
+    use super::review::Review;
+    let body = format!(
+        "subrosa-audit-v1 ci 1 10\nY3JhdGVzLWlv cfg-if MS4wLjQ= {} deploy,run {}\n",
+        "93".repeat(32),
+        "04".repeat(32)
+    );
+    let review = Review::parse(&body).unwrap();
+    assert_eq!((review.auditor, review.observed, review.expires), ("ci", 1, 10));
+    assert_eq!((review.origin.as_str(), review.package), ("crates-io", "cfg-if"));
+    assert_eq!(review.version.to_string(), "1.0.4");
+    assert_eq!(review.criteria, ["deploy", "run"]);
+    assert_eq!(review.archive, Sha256::from_bytes([0x93; 32]));
+    assert_eq!(review.evidence, Sha256::from_bytes([4; 32]));
+    for bad in [
+        body.replace("1 10", "01 10"),
+        body.replace("1 10", "10 10"),
+        body.replace("ci ", "ci  "),
+        body.replace("cfg-if", "../cfg-if"),
+        body.replace("Y3JhdGVzLWlv", "aHR0cDovL2E="),
+        body.replace("LjQ=", "LjR="),
+        body.replace("deploy,run", "run,deploy"),
+        body.replace("deploy,run", "run,run"),
+        body.replace("9393", "aB"),
+        body.trim_end().to_owned(),
+        format!("{body}\n"),
+    ] {
+        assert!(Review::parse(&bad).is_err(), "{bad:?}");
+    }
+}

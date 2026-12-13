@@ -1463,6 +1463,22 @@ pub(super) const COMMANDS: &[Command] = &[
                 summary: "Print the public verifier for the advisory signing seed and publisher",
             },
             Opt {
+                long: "review-verifier",
+                short: None,
+                value: Some("auditor"),
+                values: &[],
+                repeatable: false,
+                summary: "Print the public verifier for a review signing seed and auditor",
+            },
+            Opt {
+                long: "sign-review",
+                short: None,
+                value: Some("body"),
+                values: &[],
+                repeatable: false,
+                summary: "Sign one version review in a trusted job and write the note to standard output",
+            },
+            Opt {
                 long: "publish-advisories",
                 short: None,
                 value: Some("body"),

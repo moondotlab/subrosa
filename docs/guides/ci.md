@@ -231,6 +231,39 @@ The detached `--file` and `--binary` checks skip the project policy and team sou
 To rotate the key, keep the publisher name and set a floor above the last accepted sequence.
 Remove the verifier to revoke trust. SR6019 blocks required checks until trusted evidence returns.
 
+### Require signed package reviews
+
+Set `scope = "full-lock"` and `require-reviews = ["deploy"]` in `[policy.supply-chain]`.
+Each registry archive then needs a signed review. The machine selects the auditors and the criteria that they can approve.
+An exemption or a name in an unsigned file grants no authority.
+
+1. Keep a separate Ed25519 seed in `SUBROSA_REVIEW_SIGNING_KEY` in the trusted review job.
+2. Run `sr audit --review-verifier ci` there. Give the public verifier to each consumer over a trusted channel.
+3. Review the exact package archive. Record the SHA-256 digest of the supporting evidence.
+4. Write the following two lines to `review`. Replace each placeholder. End both lines with LF.
+
+```text
+subrosa-audit-v1 ci <observed> <expires>
+Y3JhdGVzLWlv cfg-if MS4wLjQ= <archive-sha256> deploy <evidence-sha256>
+```
+
+Use positive Unix seconds for both times and 64 lowercase hexadecimal digits for each digest.
+The example encodes `crates-io` and `1.0.4` in padded base64. Encode the registry origin and exact version of your package.
+Separate up to 64 criteria with commas. Sort them by byte value and remove duplicates.
+
+1. Run `sr audit --sign-review review`. Save standard output as `<archive-sha256>.note` in the distribution directory.
+2. Give consumers the directory and the public verifier. Keep the directory outside the project.
+3. Set the following machine keys. Replace the path and verifier.
+
+```toml
+review-dir = "/absolute/path/to/reviews"
+review-trust = "deploy <public verifier>"
+```
+
+List up to 32 distinct auditors after the approved criteria. Separate verifiers with spaces.
+Run `sr audit --format json`. Each entry of `signed_reviews` identifies the archive, signed note and supporting evidence by digest.
+The store keeps a copy of each accepted note. Removing a verifier or note blocks the next required check.
+
 ### Review dependency rules
 
 In full-lock mode, `license-exclude-dev` skips licenses for packages that only development paths reach.

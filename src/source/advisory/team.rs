@@ -229,9 +229,7 @@ impl Trust {
                 .await
                 .map_err(|e| refused(format!("cannot lock the publication: {e}")))?;
             match runtime
-                .blocking(NOTE_LIMIT, move || {
-                    store::read_note(&path, NOTE_LIMIT, invalid)
-                })
+                .blocking(NOTE_LIMIT, move || store::read_note(&path, NOTE_LIMIT, invalid))
                 .await
             {
                 Ok(current)

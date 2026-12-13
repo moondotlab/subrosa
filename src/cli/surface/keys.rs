@@ -20,6 +20,16 @@ pub(super) const KEYS: &[ConfigKey] = &[
         env: None,
     },
     ConfigKey {
+        name: "review-trust",
+        summary: "The sorted comma-separated review criteria and up to 32 auditor verifier keys, separated by spaces",
+        env: None,
+    },
+    ConfigKey {
+        name: "review-dir",
+        summary: "The absolute directory of signed reviews outside the project. Name each file `<archive-sha256>.note`",
+        env: None,
+    },
+    ConfigKey {
         name: "remote",
         summary: "The team record endpoint and public verifier key, separated by a space",
         env: Some("SUBROSA_REMOTE"),

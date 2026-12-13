@@ -1765,6 +1765,11 @@ pub(super) const CODES: &[Code] = &[
         explanation: "Supply a binary with one cargo-auditable inventory. The audit checks crates.io entries only. Verify the signed artifact separately. An inventory cannot prove which objects the linker included.",
     },
     Code {
+        code: "SR6022",
+        summary: "cannot sign or verify a package review",
+        explanation: "Set `review-trust` and `review-dir` outside the checkout. Check the auditor key, archive checksum, criteria and expiry. Keep the signing seed in the review job.",
+    },
+    Code {
         code: "SR7001",
         summary: "no trusted roots",
         explanation: "subrosa checks the certificate of each origin against the roots of the host: Security.framework \
