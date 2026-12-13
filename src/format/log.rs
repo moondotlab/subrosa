@@ -23,6 +23,15 @@ const SIGNATURES: usize = 100;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Broken(pub &'static str);
 
+pub(crate) const NOTE_LIMIT: usize = 64 << 10;
+
+fn sha256(text: &str) -> Option<Sha256> {
+    if text.len() != 64 {
+        return None;
+    }
+    crate::digest::unhex(text).map(Sha256::from_bytes)
+}
+
 /// A complete publisher statement. The signature covers the exact body, including its final LF.
 #[derive(Debug)]
 pub struct AdvisorySet<'a> {
@@ -34,7 +43,6 @@ pub struct AdvisorySet<'a> {
 }
 
 impl<'a> AdvisorySet<'a> {
-    pub(crate) const LIMIT: usize = 64 << 10;
     pub(crate) const SOURCES: usize = 32;
 
     pub(crate) fn source(url: &str) -> bool {
@@ -51,7 +59,7 @@ impl<'a> AdvisorySet<'a> {
     /// Returns the first invalid field, source ordering error or size violation.
     pub fn parse(body: &'a str) -> Result<Self, Broken> {
         let invalid = Broken("invalid advisory set header");
-        if body.len() > Self::LIMIT || !body.is_ascii() {
+        if body.len() > NOTE_LIMIT || !body.is_ascii() {
             return Err(invalid);
         }
         let mut lines = body.strip_suffix('\n').ok_or(invalid)?.split('\n');
@@ -80,14 +88,13 @@ impl<'a> AdvisorySet<'a> {
                 || source <= previous
                 || !Self::source(source)
                 || crate::vcs::Revision::of_hex(revision).is_none()
-                || hash.len() != 64
             {
                 return Err(row);
             }
             sources.push((
                 source,
                 revision,
-                Sha256::from_bytes(crate::digest::unhex(hash).ok_or(row)?),
+                sha256(hash).ok_or(row)?,
             ));
             previous = source;
         }
@@ -114,6 +121,12 @@ pub struct Key {
 }
 
 impl Key {
+    pub(crate) fn single(note: &str) -> bool {
+        note.len() <= NOTE_LIMIT
+            && note.split_once("\n\n").is_some_and(|(_, lines)| lines.lines().count() == 1)
+    }
+
+
     /// The key of the text `<name>+<key ID>+<data>` (C2SP signed-note). The key ID is 8 hex digits, and the data is the
     /// base64 of the byte 1 and the 32 bytes of an Ed25519 key.
     ///

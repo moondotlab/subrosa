@@ -6,7 +6,7 @@ use crate::{
     digest::Sha256,
     format::{
         decimal,
-        log::{AdvisorySet, Key},
+        log::{AdvisorySet, Key, NOTE_LIMIT},
     },
     project::config,
     source::archive,
@@ -102,11 +102,7 @@ impl Trust {
     }
 
     fn open<'a>(&self, note: &'a str) -> Result<&'a str, Diagnostic> {
-        if note.len() > AdvisorySet::LIMIT
-            || note
-                .split_once("\n\n")
-                .is_none_or(|(_, signatures)| signatures.lines().count() != 1)
-        {
+        if !Key::single(note) {
             return Err(refused("expected one advisory signature in at most 64 KiB"));
         }
         self.key
@@ -193,13 +189,13 @@ impl Trust {
         let dir = self.directory.clone();
         let publishing = workspace.is_none();
         let text = runtime
-            .blocking(AdvisorySet::LIMIT, move || {
+            .blocking(NOTE_LIMIT, move || {
                 if let Some(root) = workspace
                     && dir.canonicalize()?.starts_with(root.canonicalize()?)
                 {
                     return Err(io::Error::other("keep the advisory distribution outside the project"));
                 }
-                store::read_note(&path, AdvisorySet::LIMIT, invalid)
+                store::read_note(&path, NOTE_LIMIT, invalid)
             })
             .await
             .map_err(|e| refused(format!("cannot read the advisory note: {e}")))?;
@@ -212,7 +208,7 @@ impl Trust {
             .await
             .map_err(|e| refused(format!("cannot lock the advisory checkpoint: {e}")))?;
         let prior = store
-            .checkpoint(&checkpoint, AdvisorySet::LIMIT + 256)
+            .checkpoint(&checkpoint, NOTE_LIMIT + 256)
             .map_err(|e| refused(format!("cannot read the advisory checkpoint: {e}")))?;
         let previous = prior
             .as_deref()
@@ -233,8 +229,8 @@ impl Trust {
                 .await
                 .map_err(|e| refused(format!("cannot lock the publication: {e}")))?;
             match runtime
-                .blocking(AdvisorySet::LIMIT, move || {
-                    store::read_note(&path, AdvisorySet::LIMIT, invalid)
+                .blocking(NOTE_LIMIT, move || {
+                    store::read_note(&path, NOTE_LIMIT, invalid)
                 })
                 .await
             {
