@@ -479,6 +479,9 @@ impl Query for Answer {
     type Value = Option<B3>;
 
     async fn compute(cx: &mut Cx<'_>, (root, look, name): &(Root, Look, String)) -> Result<Option<B3>, Failure> {
+        if *look == Look::Served && root.trial.is_some() {
+            return Ok(None);
+        }
         if *look == Look::Answer && name == cargo::VERSION {
             let toolchain = project::toolchain(cx, root).await?;
             return Ok(Some(B3::of(cargo::version(&toolchain.release).as_bytes())));

@@ -1375,7 +1375,36 @@ impl Exec<'_> {
     }
 
     fn served<'a>(&'a self, miss: &'a Miss) -> Option<&'a PathBuf> {
+        // A trial answers Cargo queries from the facts. Direct file reads use the checkout, including native metadata.
+        if self.project.trial.is_some() {
+            return None;
+        }
         miss.metadata.as_ref().map(|view| &view.served).or(self.served.as_ref())
+    }
+
+    /// A trial that reads a Cargo file also depends on the absence of a generated file at that path.
+    /// After import the checkout can still hold the original bytes, but the same read can now use the generated file.
+    pub(super) fn trial_files(&self, paths: &mut Vec<(OsString, Look, Option<B3>)>) {
+        if self.project.trial.is_none() {
+            return;
+        }
+        let mut files = FastSet::default();
+        for index in 0..paths.len() {
+            let (name, look, _) = &paths[index];
+            if matches!(look, Look::Answer | Look::Search | Look::Sdk | Look::Served) {
+                continue;
+            }
+            let path = Path::new(name);
+            if matches!(
+                path.file_name().and_then(OsStr::to_str),
+                Some("Cargo.toml" | "Cargo.lock")
+            ) && path.is_relative()
+                && !path.starts_with("..")
+                && files.insert(name.clone())
+            {
+                paths.push((name.clone(), Look::Served, None));
+            }
+        }
     }
 
     /// Links immutable facts beside the command report and returns the matching directory of Cargo files.
@@ -2737,6 +2766,7 @@ impl Exec<'_> {
             true => purity.in_workspace(),
             false => purity,
         };
+        self.trial_files(&mut paths);
         Ok((Observed { paths, env }, purity, (drifted, opens)))
     }
 

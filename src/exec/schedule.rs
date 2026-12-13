@@ -2935,7 +2935,7 @@ impl Exec<'_> {
     /// subrosa answered, and each Cargo file that it served.
     fn asked(&self, cx: &mut Cx<'_>, index: usize, observed: &store::Observed) {
         let mut questions = (observed.paths.iter())
-            .filter(|(_, look, _)| matches!(look, Look::Answer | Look::Served))
+            .filter(|(_, look, value)| *look == Look::Answer || *look == Look::Served && value.is_some())
             .peekable();
         if questions.peek().is_none() {
             return;

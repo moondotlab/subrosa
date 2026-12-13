@@ -386,6 +386,7 @@ impl Exec<'_> {
                 (bound(trace.purity), (drifted, trace.opens))
             }
         };
+        self.trial_files(&mut paths);
         Ok((Observed { paths, env }, purity, drifted))
     }
 

@@ -16,6 +16,9 @@ Inspect the last build that scheduled actions with `sr query timings`. Use `sr w
 Generate a container build context with `sr query --view skeleton --out <dir>`. Use `sr clean` to remove this trial's outputs.
 Commands that need native manifests, such as `sr fmt` and `sr query toolchain`, report `SR1010`.
 
+During a trial, a build script that opens `Cargo.toml` or `Cargo.lock` reads the checkout's files.
+After import, Subrosa can supply generated files from the native project. A script that reads different inputs runs again.
+
 Build scripts can read workspace members and metadata with [`$CARGO metadata --format-version 1 --no-deps`](../reference/build-facts.md#cargo-queries-that-subrosa-answers).
 The answer points to the source checkout. It omits a separate `cargo-fuzz` workspace under `fuzz/`.
 The query works offline when the store lacks a dependency that only the separate workspace needs.

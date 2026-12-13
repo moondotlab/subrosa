@@ -5461,13 +5461,57 @@ fn a_trial_builds_a_cargo_checkout_in_its_own_output_directory() {
     assert_eq!(sr(&["build"]), "profile=dev · 0 compiled, 1 reused");
 }
 
+/// A direct manifest read sees the checkout in a trial and the generated file after import.
+/// A hit on the unchanged source file alone can give the native program the trial's build identifier.
+#[test]
+fn import_checks_which_manifest_a_script_will_read() {
+    let scratch = scratch::Scratch::new("trial-read").unwrap();
+    let ws = scratch.join("ws");
+    let manifest = "# source\n[package]\nname = 'app'\nversion = '1.0.0'\nedition = '2024'\n";
+    let script = r##"fn main() {
+    let text = std::fs::read_to_string("Cargo.toml").unwrap();
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-env=SOURCE={}", text.starts_with("# source"));
+}
+"##;
+    write_files(
+        &ws,
+        &[
+            ("Cargo.toml", manifest),
+            ("build.rs", script),
+            ("src/main.rs", r#"fn main() { println!("{}", env!("SOURCE")); }"#),
+        ],
+    );
+    let run = |command: &str| {
+        let output = trial_command(&scratch, &ws, None, &[command, "--offline"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(run("run").trim(), "true");
+    run("import");
+    fs::write(ws.join("Cargo.toml"), manifest).unwrap();
+    assert_eq!(run("run").trim(), "false");
+}
+
 /// A trial serves the root Cargo workspace and explains a changed script variable.
 /// Including a separate fuzz workspace adds a false member or loses the answer and build history offline.
+/// Redirecting a direct manifest read to the generated view changes build identifiers and defeats reuse.
 #[test]
 fn a_workspace_trial_serves_metadata_and_explains_a_rebuild() {
     let scratch = scratch::Scratch::new("trial-metadata").unwrap();
     let ws = scratch.join("ws");
     let script = r##"fn main() {
+    let path = std::path::Path::new("Cargo.toml");
+    assert!(path.is_file());
+    assert!(std::fs::read_to_string(path).unwrap().starts_with("# source\n"));
+    assert!(!std::path::Path::new("../Cargo.lock").exists());
     let output = std::process::Command::new(std::env::var_os("CARGO").unwrap())
         .args(["metadata", "--format-version=1", "--no-deps"]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -5487,7 +5531,7 @@ fn a_workspace_trial_serves_metadata_and_explains_a_rebuild() {
             ),
             (
                 "app/Cargo.toml",
-                "[package]\nname = 'app'\nversion = '1.0.0'\nedition = '2024'\n",
+                "# source\n[package]\nname = 'app'\nversion = '1.0.0'\nedition = '2024'\n",
             ),
             ("app/build.rs", script),
             ("app/src/lib.rs", "pub const ID: &str = env!(\"BUILD_ID\");\n"),
