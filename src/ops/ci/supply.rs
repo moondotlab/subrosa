@@ -332,7 +332,7 @@ async fn assess(
     };
     let store = Store::new(session.store("supply-chain")?);
     let acquired = Instant::now();
-    let snapshot = match advisory::snapshot(runtime, &session.client, &store, Some(policy), &root.dir, refresh).await {
+    let snapshot = match session.snapshot(runtime, root, &store, Some(policy), refresh).await {
         Ok(snapshot) => snapshot,
         Err(error) => return Ok(Err(error)),
     };

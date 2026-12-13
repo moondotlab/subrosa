@@ -1137,9 +1137,19 @@ impl Session {
         let outline = self.engine.get::<project::Load>(runtime, root).await?;
         let policy = outline.settings.supply.as_deref();
         let store = crate::store::Store::new(self.store("dependency updates")?);
-        crate::source::advisory::snapshot(runtime, &self.client, &store, policy, &root.dir, false)
-            .await
-            .map_err(|error| vec![error])
+        self.snapshot(runtime, root, &store, policy, false).await.map_err(|error| vec![error])
+    }
+
+    /// Builds, policy checks and dependency updates use the same advisory inputs.
+    pub(in crate::ops) async fn snapshot(
+        &mut self,
+        runtime: &rt::Context,
+        root: &Root,
+        store: &crate::store::Store,
+        policy: Option<&project::supply::Supply>,
+        refresh: bool,
+    ) -> Result<crate::source::advisory::Snapshot, Diagnostic> {
+        crate::source::advisory::snapshot(runtime, &self.client, store, policy, &root.dir, refresh).await
     }
 
     /// Reads each domain lock. An update resolves each domain that holds a selected package.
