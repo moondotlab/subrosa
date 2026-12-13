@@ -331,8 +331,9 @@ syn 3: 3.0.10 in subrosa.lock
   reason: `3.0.10` is the newest version of `syn 3.x` that the filters keep
 ```
 
-A resolve takes no version that is newer than `[policy] min-publish-age`, 7 days by default. The lock line names each
-newer version that it holds back.
+The [seven-day cooldown](supply-chain/policy.md#set-a-cooldown) applies to new registry choices.
+The age rule exempts locked versions, exact project requirements and approved exceptions.
+Set `min-publish-age` in the root `[policy]` table.
 
 ## Next
 

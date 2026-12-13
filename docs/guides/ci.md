@@ -74,394 +74,53 @@ For a failed test, the diagnostic names the test and gives the command that runs
 
 ## Check dependency policy
 
-Run `sr audit` in a workspace to check dependencies without building the project.
-Subrosa keeps downloaded sources, advisory data, and temporary manifests in its store. It leaves the checkout unchanged.
-
-| Input | What Subrosa checks |
-| --- | --- |
-| Cargo workspace | The packages in `Cargo.lock` and supported rules from the root cargo-deny and cargo-audit files. SR3003 identifies settings that need review. |
-| Native workspace | The root policy in `subrosa.toml`. The default scope covers the selected plans. Use `scope = "full-lock"` to include other locked packages. |
-| `sr audit --file path/to/Cargo.lock` | Registry advisories only. This command skips workspace policy, yanks, path dependencies, and Git dependencies. |
-| `sr audit --binary path/to/program` | Crates.io advisories for the Rust packages in a cargo-auditable inventory. Subrosa never runs the program. |
-
-Use `--file` when you have only a lockfile. SR6007 reports an invalid lockfile or one larger than 64 MiB.
-Vulnerabilities fail this check. Informational advisories produce warnings.
-A workspace check can also need package sources, registry data, and compiler information for the selected targets.
-Use `--offline` to prohibit downloads. Subrosa reports missing inputs.
-Use `--format json` for JSON Lines. Read the `diagnostic` records and the exit status. The `supply-chain` record describes the evidence.
-
-The notes identify findings that require resolved features or package sources.
-A dependency path identifies the packages that brought in an affected version.
-A version match leaves function reachability unverified. It cannot show whether the program calls the affected function.
-
-Use `sr audit --deny-exit-code` if automation reads cargo-deny exit codes.
-Add 1 for advisory errors, 2 for bans, 4 for licenses and 8 for sources. Count each category once.
-For example, errors in bans, licenses and sources give 14. Warnings add nothing.
-Check for input errors before you interpret the sum.
-The sum covers every policy failure in scope. Extra full-lock findings can set more bits than cargo-deny sets.
-
-Import preserves Cargo's database paths and Git client options for export. Subrosa uses its own store and the approved advisory publisher.
-A checkout cannot change the machine's advisory directory.
-A cargo-deny graph can exclude packages, development dependencies or unpublished roots.
-A dependency still needs a check if another retained root reaches it.
-Target features in the graph select platform conditions for that target.
-An independent cargo-audit policy still checks registry advisories across the lock.
-Neither graph exclusions nor license filters can remove a signed review requirement.
-
-1. Run `sr audit` alongside your existing checks on the same revision.
-2. Compare the packages, rules, exceptions, advisory dates, severity, output and exit status.
-3. Keep the existing checks until the complete policy and automation agree.
-
-For automatic checks, add `supply-chain` to the required checks in the native root manifest. This policy permits two licenses.
-
-```toml
-[policy]
-required = ["check", "test", "supply-chain"]
-
-[policy.supply-chain]
-licenses = ["MIT", "Apache-2.0"]
-registries = ["crates-io"]
-deny = [{ package = "obsolete", reason = "The team removed this dependency" }]
-```
-
-Run `sr audit` to check the policy. Then use `sr check`, `sr build`, `sr test`, or `sr ci --locked` as usual.
-Subrosa checks the required policy before it runs a build script or reuses a build result.
-SR6020 names the package, the rule, and the fix.
-The check uses the sources, versions, features, and dependent packages that the build plan selects.
-A package ban or feature restriction can change which version `sr lock` selects. If no permitted version fits, resolution reports the conflict.
-A package can satisfy an SPDX `OR` expression with either license. It must satisfy both licenses in an `AND` expression.
-
-For a full lock, set `workspace-duplicates` and `workspace-unused` to check shared dependencies.
-Set `patched` to `warn` or `deny` to report an ignored advisory when an available fix satisfies the recorded requirements.
-A yanked version cannot supply the fix. Remove the exception after updating.
+For a Cargo trial, run [a workspace audit](supply-chain.md) before any command that runs project code.
+For a native workspace, add `supply-chain` to [the required checks](supply-chain/policy.md).
+Keep the existing required checks. Each build shard enforces the policy before execution or reuse.
 
 ### Check a binary
 
-1. Obtain a binary that the producer built with [cargo-auditable](https://github.com/rust-secure-code/cargo-auditable).
-2. Check the producer’s signature and provenance against the release digest. See [Check an archive by hand](install.md#check-an-archive-by-hand) for Subrosa releases.
-3. Run `sr audit --binary path/to/program --format json`. Check the exit status and each `diagnostic` record.
-
-Subrosa accepts little-endian ELF64, 64-bit Mach-O and PE files up to 64 MiB.
-It reads one `.dep-v0` section and checks the zlib checksum before decoding up to 8 MiB of JSON.
-A finding can include one path through each direct parent. The report marks omissions after 32 parents or 64 packages per path.
-A missing or invalid inventory fails with SR6021. A valid inventory gives an SR6021 warning with the SHA-256 digest of the binary.
-The warning marks incomplete coverage. The inventory can omit native libraries and cannot prove which objects the linker included.
-The `packages` field counts only crates.io entries. The audit skips workspace rules and yanks. Vulnerabilities fail the check.
+[Check the embedded registry inventory](supply-chain/releases.md#check-a-binary) without running the executable.
 
 ### Check the final link
 
-Use a protected release job. Keep the original link map and each object until the signing step.
-The release check accepts 64-bit ARM and x86 images in the following formats.
-
-| Image | Evidence from the linker |
-| --- | --- |
-| Mach-O | Ask Apple's linker for a map with `-map`. Keep a separate map for each architecture. |
-| Linux ELF | Give LLD `-Map=release.note.map`. Preserve the archive and member names. |
-| Windows PE | Give LLD `/lldmap:release.note.map`. Use distinct object paths. |
-
-For Linux, select the exact GNU or musl triple. The ELF header identifies the CPU. Check the runtime dependencies separately.
-An executable embedded as bytes has its own link map. Verify its own signed receipt and match the bytes inside the outer executable.
-Keep the full package check when link-time optimization combines code from several packages in one object.
-
-A Windows map can omit the archive name. Keep the external check when you cannot identify each member.
-An unsupported target or an incomplete inventory stops the check with SR6024.
-
-Keep the release signing key separate from the advisory and audit keys.
-A trusted signer must check the origin of the link map, package archives and license declarations.
-Subrosa verifies each object digest before signing. It cannot establish who ran the linker.
-
-1. Give the signing process a random Ed25519 seed in `SUBROSA_LINK_SIGNING_KEY`. Use 64 lowercase hexadecimal digits.
-2. Run `sr audit --link-verifier ci` there. Give the public verifier to consumers through a trusted channel.
-3. Set `link-trust` outside the project on both machines. Separate the verifier, target triple and toolchain SHA-256 digest with spaces.
-4. Ask the linker for `release.note.map`. Preserve all its inputs, including the exact archive members.
-5. Write `release.note.inventory` from the release records. Use one line per object except the linker itself.
-6. Run `sr audit --binary app --sign-link release.note` in the linker’s working directory after the final change to the executable.
-7. Distribute the executable, note, map, inventory and any signed call export together. Check the map for private paths before distribution.
-8. Run `sr audit --binary app --link-receipt release.note --format json` in the project that sets the license policy.
-
-Use ASCII, a single space between fields and a final LF. Sort by input digest. The inventory accepts 65536 rows and 32 MiB.
-
-```text
-<input> <kind> <object> <origin> <package> <version> <archive> <license>
-```
-
-Hash the complete map object line without its line ending for `input`.
-For LLD, use the first input section line for each path. Omit `<internal>` rows.
-Keep the map bytes intact. Apple can write binary data in the symbol column.
-Hash the actual object or archive member bytes for `object`. Use the source archive digest for `archive`.
-Write all SHA-256 digests as 64 lowercase hexadecimal digits.
-Use `rust`, `native` or `system` for `kind`. Give bundled C code its own source and license.
-Use padded base64 of UTF-8 for the origin, exact version and SPDX license expression.
-SR6024 reports incomplete evidence, including `unknown` inputs and missing fields marked with `-`.
-The JSON summary reports the executable digest in `artifact` and the number of map inputs in `link_inputs`.
-
-For a universal Mac binary, sign each architecture against the final combined file.
-Use the configured target for `release.note`. Append the other target to name the second receipt, for example `release.note.x86_64-apple-darwin`.
-Put the second map at `release.note.x86_64-apple-darwin.map` and add the same target before the inventory and call suffixes.
-The verifier checks both receipts with the same key and toolchain digest.
+[Verify the program and each embedded tracer](supply-chain/releases.md#check-the-final-link) with separate signed receipts.
 
 #### Add compiler evidence
 
-The optional `release.note.calls` file holds resolved compiler calls.
-Subrosa checks the artifact, target, toolchain, advisory set and retained release units before it uses those calls.
-A call from project code counts as direct. A call through a dependency counts as transitive.
-Missing compiler support leaves the finding unverified. A function check never removes a package finding.
-
-The Subrosa checkout includes `.github/collect-calls` for a release job without signing credentials.
-Use the pinned compiler with its driver libraries. Keep the validated build records in the same store.
-
-1. Build one executable with `sr build --release --target aarch64-apple-darwin`.
-2. Run the collector from the project root. Supply absolute paths and a new output directory.
-
-```sh
-"$SUBROSA/.github/collect-calls" --sr "$SR" --xtask "$XTASK" --sysroot "$SYSROOT" \
-  --target aarch64-apple-darwin --artifact "$APP" --output "$OUT"
-```
-
-3. Compare the map with the inventory of the release job. Keep the object files until signing finishes.
-4. Give the signing job the map, inventory, executable and call export.
-
-The collector requires one compiler action per unit, unique crate names and an identical executable after compilation.
-It cannot collect calls for every release. Keep the package finding when a macro, build script or unsupported linker prevents collection.
+[Check function reachability](supply-chain/releases.md#add-compiler-evidence) when the compiler can supply the evidence.
 
 ### Refresh RustSec in CI
 
-Use the workspace root and a store that the trusted job can write. Later jobs need access to the same evidence.
-A refresh in a disposable runner cannot update a developer's local store.
-If your policy uses custom databases, [verify the signed set separately](#verify-a-signed-advisory-set).
-
-1. Schedule `sr audit --refresh` daily in a trusted job. Keep its store for later builds.
-2. Set `max-snapshot-age = 172800` in `[policy.supply-chain]` to require a refresh within two days.
-3. Run `sr audit --offline --format json` with the same store. Check the exit status and the `supply-chain` record.
-
-A refresh reads the current RustSec revision from GitHub over HTTPS. Subrosa verifies the archive before it saves the index and refresh time.
-A new finding can fail the audit. The store still keeps the new evidence to protect later builds.
-A failed download leaves the previous evidence and refresh time intact.
-The age limit measures seconds since the last successful refresh, even when the revision stays the same.
-SR6019 stops a required check if the refresh is missing, too old, or in the future.
-
-Without an age limit, the first check uses the release checksum until you refresh the store.
-A complete repeat reads the local index without a network request.
-For yanks, Subrosa reads the current files of a local registry or reuses stored responses from an online registry.
-Use `sr audit --refresh` online to update these responses. A RustSec pin applies only to the advisory archive.
-The JSON record gives the archive checksum, stored bytes, and acquisition, parsing, and check times.
-
-For example, a refresh exposed this error on an unchanged lock. This excerpt shows the diagnostic message from the December 11, 2026 snapshot.
-
-```text
-package `aws-smithy-json 0.62.5` violates `RUSTSEC-2026-0661`
-```
-
-The next offline check stopped before reuse. Update the dependency to a patched version and check the new lock.
-
-For a fixed archive, replace the age limit with a pin. Use a local file or an HTTPS URL.
-Set `snapshot = { source = "advisories.tar.gz", sha256 = "<64 lowercase hex digits>", expires = 2027-07-01 }`.
-The optional expiry takes effect at midnight UTC. Even `--refresh` keeps the pin. Review the checksum and expiry to replace it.
-The detached `--file` check reads no workspace policy. Use `sr audit --refresh --file Cargo.lock` to refresh the store for detached checks.
-
-RustSec publishes most records under CC0. Records adapted from GitHub use CC BY 4.0 and identify their source. [RustSec license](https://github.com/RustSec/advisory-db/blob/9af89d8dc6de67777f9d58b78106c8add835ea2b/LICENSE.txt)
+[Schedule a refresh](supply-chain/advisories.md#refresh-rustsec-in-ci) in a trusted job. Make the verified index available to later jobs.
 
 ### Verify a signed advisory set
 
-Import preserves HTTPS sources from `advisories.db-urls` and `database.url` in `[policy.supply-chain] advisory-sources`.
-SR3006 asks you to review each source. A project cannot approve a key.
-Keep your existing checks until the decisions and scope match. Resolve each SR3003 before removing a check.
+[Verify a team feed](supply-chain/advisories.md#verify-a-signed-advisory-set) when the team requires additional advisory sources.
 
 #### Set up the signing job
 
-1. Use a protected job outside the project. Give only this job a separate Ed25519 signing seed.
-2. Set `SUBROSA_ADVISORY_SIGNING_KEY` to its 64 lowercase hexadecimal digits. Keep the seed out of logs.
-3. Run `sr audit --advisory-verifier ci` to print the public verifier for publisher `ci`.
-4. Distribute the verifier and first trusted sequence through a channel that your team controls.
-5. Set the following machine keys on the signing host and each verifier. Replace the example values.
-
-```toml
-advisory-trust = "<public verifier> 1 https://team.example/advisories"
-advisory-dir = "/absolute/path/to/advisories"
-```
-
-List each approved source after the sequence. Use one space between values. Keep the distribution directory outside the project.
-Keep the store across runs. The store holds the last accepted sequence for each publisher.
+[Keep the signing key in the publisher job](supply-chain/advisories.md#set-up-the-signing-job).
 
 #### Publish the complete set
 
-1. Fetch changed revisions from approved origins in the trusted job. Verify each revision before staging its archive.
-2. Save each RustSec database archive as `<sha256>.tar.gz` under `advisory-dir`. Keep previous archives intact.
-3. Write a proposal like this one. Replace every placeholder.
-
-```text
-subrosa-advisories-v1 ci 1 <observed> <expires>
-https://team.example/advisories <revision> <sha256>
-```
-
-4. Run `sr audit --publish-advisories proposal` in the signing job. Distribute the archives before `advisories.note`.
-5. Run `sr audit --offline --format json` in the project with the required evidence in the store.
-
-Use Unix seconds for both times. Use lowercase hexadecimal digits for each Git revision and SHA-256 digest.
-List each approved URL once in ascending byte order. Use ASCII, one space between fields and a final line feed.
-The signed note can contain up to 32 sources in 64 KiB. The combined indexes can use up to 64 MiB.
-
-The Subrosa checkout includes a staging command for a protected Unix job.
-Set `MIRROR` to a trusted Git mirror. Keep the origin and approved commit outside the project.
-Use a separate process for signing. The staging command refuses the signing key.
-
-```sh
-"$SUBROSA/.github/stage-advisories" --xtask "$XTASK" --directory "$FEEDS" \
-  --publisher ci --sequence 1 --expires "$EXPIRES" --source "$URL" "$COMMIT" "$MIRROR"
-```
-
-Repeat `--source` for each approved origin. Add `--fetch` to fetch the approved commits over HTTPS.
-The command checks each origin and commit, verifies the Git objects and writes the archives before `proposal-1`.
-Give that proposal to the signing job in step 4. The signer checks the staged archive bytes and contents.
-A failed archive check leaves the previous publication in place. Increase the sequence each time the body changes.
-The verifier checks the signature, sources, times and sequence before reuse.
-The `signed_advisories` field identifies the publisher, sequence and SHA-256 digest of the proposal.
-RustSec remains independent. A team signature cannot remove a RustSec finding.
-The detached `--file` and inventory-only `--binary` checks skip project policy and team sources. A link receipt requires project policy.
-
-To rotate the key, keep the publisher name and set a floor above the last accepted sequence.
-Remove the verifier to revoke trust. SR6019 blocks required checks until trusted evidence returns.
+[Publish all required sources together](supply-chain/advisories.md#publish-the-complete-set).
 
 ### Keep a Cargo Vet audit history
 
-`sr import` detects `supply-chain/config.toml` and sets `cargo-vet = true` in the full-lock policy.
-Commit that file, `supply-chain/audits.toml` and `supply-chain/imports.lock` together.
-Subrosa reads the original files in place. An export leaves the history, reviewer names, notes and imported decisions unchanged.
-Update the imported reviews in the trusted review job. The build checks the locked copies offline.
-
-A delta records a review of the changes from one version to another.
-Each required criterion needs a path from an audit or exemption through every delta to the selected version.
-A publisher grant needs the matching publisher and publication date. A conflicting violation blocks the check.
-An excluded package in a locked import stops the check. Refresh the import lock with Cargo Vet.
-The audit reports an exemption separately. Use signed package reviews when you require proof of the reviewer's identity.
+[Check the original audit files](supply-chain/reviews.md#keep-a-cargo-vet-audit-history) against the full lock.
 
 ### Require signed package reviews
 
-Set `scope = "full-lock"` and `require-reviews = ["deploy"]` in `[policy.supply-chain]`.
-Each registry archive then needs a signed review. The machine selects the auditors and the criteria that they can approve.
-An exemption or a name in an unsigned file grants no authority.
-
-1. Keep a separate Ed25519 seed in `SUBROSA_REVIEW_SIGNING_KEY` in the trusted review job.
-2. Run `sr audit --review-verifier ci` there. Give the public verifier to each consumer over a trusted channel.
-3. Review the exact package archive. Record the SHA-256 digest of the supporting evidence.
-4. Write the following two lines to `review`. Replace each placeholder. End both lines with LF.
-
-```text
-subrosa-audit-v1 ci <observed> <expires>
-Y3JhdGVzLWlv cfg-if MS4wLjQ= <archive-sha256> deploy <evidence-sha256>
-```
-
-Use positive Unix seconds for both times and 64 lowercase hexadecimal digits for each digest.
-The example encodes `crates-io` and `1.0.4` in padded base64. Encode the registry origin and exact version of your package.
-Separate up to 64 criteria with commas. Sort them by byte value and remove duplicates.
-
-1. Run `sr audit --sign-review review`. Save standard output as `<archive-sha256>.note` in the distribution directory.
-2. Give consumers the directory and the public verifier. Keep the directory outside the project.
-3. Set the following machine keys. Replace the path and verifier.
-
-```toml
-review-dir = "/absolute/path/to/reviews"
-review-trust = "deploy <public verifier>"
-```
-
-List up to 32 distinct auditors after the approved criteria. Separate verifiers with spaces.
-Run `sr audit --format json`. Each entry of `signed_reviews` identifies the archive, signed note and supporting evidence by digest.
-The store keeps a copy of each accepted note. Removing a verifier or note blocks the next required check.
+[Select reviewers and criteria](supply-chain/reviews.md#require-signed-package-reviews) for the exact registry archives.
 
 ### Review dependency rules
 
-In full-lock mode, `license-exclude-dev` skips licenses for packages that only development paths reach.
-Use `license-exclude-build` for packages that only build paths reach. Use `duplicates-exclude-dev` to filter duplicate versions separately.
-An ordinary dependency path keeps the package in both checks. The source and advisory checks still apply.
-Import preserves cargo-deny's defaults. It excludes development-only packages from license and duplicate checks and includes build dependencies.
-
-Use `git` for permitted repository URLs and `targets` for target triples. Use `features` to permit or deny package features.
-Give each exception a package, rule, reason, and expiry date. An optional `via` list restricts it to the named direct dependents.
-Use `version = "=1.2.3"` to limit an exception to one package version.
-For a time limit after publication, use `expires = "P30D"` on an advisory exception.
-The publication date plus 30 days is the last permitted UTC date. Reimporting cannot extend that period.
-Subrosa uses the earliest reported date. An older offline index needs the archive once to supply the dates.
-A `yanked` exception needs one exact version and no `via`. It cannot excuse a missing registry record.
-A nonempty `allow` list admits only matching packages. Set `allow-workspace = true` to include all workspace members.
-Use `external-paths = [".."]` only when the parent directory itself holds a reviewed package.
-The entry permits that exact directory. Its children need separate entries.
-An expired exception fails CI. For a license file, `clarify` binds the reviewed `expression` to its `package`, `file`, and `blake3` digest.
-Use one entry for each reviewed file. Give all files for the same version the same expression.
-Subrosa checks every file. A changed BLAKE3 digest fails the check.
-For imported cargo-deny hashes, a mismatch discards the clarification and restores the declared license.
-
-Use `required-git-spec` to set a minimum Git reference. In increasing order, use `any`, `branch`, `tag`, or `rev`.
-Use `private-sources` for HTTP or HTTPS URL prefixes. Check the host, port, and full path prefix before adding one.
-Set `unused-allowed-source` and `unused-allowed-org` to `warn` or `deny` to find stale permissions.
-A private source permission still requires a license check. Set `private-licenses` and `private-license-sources` to exempt specific sources.
-
-`sr import` reads `deny.toml` and `.cargo/audit.toml`. Review each reported key and set an expiry for each imported exception.
-Keep a separate check for any rule you still need outside the imported policy.
-Import sets `scope = "full-lock"` in `[policy.supply-chain]` when it finds a Cargo policy file.
-A hand-written policy defaults to `plans`. Use `full-lock` to include packages outside the selected build plans.
-The check reads each native lock and the root `Cargo.lock`. It also reads the separate `Cargo.lock` of an independent cargo-fuzz workspace.
-It includes optional packages and packages for other targets.
-The default `scope = "plans"` checks the packages in the selected build plans. Feature rules use the features of each selected plan.
-Set `graph-features` to include an additional workspace plan for each target.
-Use `workspace-default-features` for members and `external-default-features` for dependencies outside the workspace.
-Each accepts `allow`, `warn`, or `deny`. A package feature rule can explicitly permit `default` for a reviewed version.
-
-For standard library suggestions, set `std-replacements = "warn"` under `[policy.supply-chain]`.
-Subrosa checks direct crates.io dependencies of workspace members in the selected build plans.
-Use `std-scope = "transitive"` for dependencies of other packages, or `"all"` for both.
-Use `std-rust-version` only as a fallback for a dependent without a minimum Rust version.
-Set `std-ignore-rust-version` to `workspace`, `transitive`, or `all` to ignore that minimum for selected dependents.
-For example, Rust 1.70 added `std::sync::OnceLock`. Check which parts of `once_cell` your code uses before removing it.
-Subrosa ships the replacement list with the executable. Updating the RustSec snapshot changes only advisory data.
-
-The comparison with cargo-deny 0.22.3 covered 39 pinned projects after two separate fuzz lock updates.
-The comparison used active exceptions. Subrosa found all the reference package findings and reported additional findings.
-Eight full-lock exit codes differed. Keep both Cargo checks in CI while your required rules differ.
-Cargo.lock lists dependencies without the features that activated each path. A development dependency can also have an optional runtime path.
-A full-lock check can report a license or duplicate on that path. An allowance that cargo-deny calls unused can apply there.
-For Agave, cargo-deny needed Cargo metadata with one additional forwarded feature. The package versions and dependency edges were identical.
-
-1. Import the policy. Review each reported input and set an expiry for each waiver.
-2. Run both checks against the same lock and advisory snapshot. Inspect the additional full-lock findings.
-3. Check the [exported policies](export.md#dependency-policy) with the original tools before changing CI.
-
-The full-lock policy can check executable files in build packages and their dependencies.
-Import preserves the cargo-deny `[bans.build]` settings in `cargo-policy`.
-Review the script extensions, interpreter level, archive selection and checksum exceptions before enabling reuse.
-Check an unmatched exception against the actual relative path. Update its checksum only after reviewing the changed file.
-
-Keep the original check for any setting that import reports with SR3003.
-Examples include unsupported glob syntax and private source prefixes that Subrosa cannot represent.
-Review SR3006 before approving an advisory publisher. A project cannot authorize its own publisher.
-Subrosa retains fractional ages in `maximum-db-staleness`. Both `P1.5D` and `P1DT12H` give 129600 seconds.
-Import maps `disable-yank-checking = true` to `yanked = "allow"`. This disables registry yank checks.
-An advisory ignore with a reason and an absolute expiry date includes that last day in cargo-deny.
-An individual date takes precedence over `ignore-expiry`. Import sets the native expiry to the next midnight UTC.
-An ignore without a reason or expiry requires review and stays inactive.
-
-For `.cargo/audit.toml`, check `advisories.ignore`, `target.os`, `target.arch`, `yanked.enabled` and `output.deny`.
-A target filter applies to cargo-audit's advisories. It cannot remove an independent cargo-deny finding.
-If you specify `[output]`, set `quiet` to `true` or `false`. A missing value stops the Cargo workspace audit with SR3003.
-Subrosa keeps the other supported settings when an exception needs review. The exception stays inactive and blocks checked export.
-Cargo's output preferences stay in the original file for export. Use `--format json` for Subrosa automation.
-Keep cargo-audit for consumers that require its exact JSON or SARIF output.
-Set a reason and expiry for each waiver that needs review. CI rejects expired waivers.
+[Review the imported rules](supply-chain/policy.md#import-a-cargo-policy) and [compare findings](supply-chain/comparison.md) before changing required jobs.
 
 ### Verify new packages against a witnessed checksum log
 
-Obtain the log URL, its verifier key, and the witness keys from your organization.
-A witness signs a checkpoint that states the size and root hash of the log.
-A database observation records the crates.io account ID when available. An API observation can also identify the provider, repository, build, and commit.
-Missing publisher evidence cannot confirm continuity with an earlier trusted publish.
-The quorum is the number of different witness signatures your policy requires.
-
-1. Set `registries.crates-io.log` to `<url> <log-key> <quorum> <witness-key> ...` in the machine configuration.
-2. Run `sr lock` to verify each new package version against the configured history.
-3. Run `sr lock --locked --offline` to replay the accepted lock from the populated store.
-
-SR7006 reports a missing witness signature, an invalid signature, or inconsistent history. A refusal preserves the previous lock.
-If a witness is unavailable, keep the accepted lock and restore access to a checkpoint with the required signatures.
-Then run `sr lock` again. [Diagnostic SR7006](reference/codes.md#sr7006-checksum-log-check-failed)
+[Configure the optional log](supply-chain/reviews.md#verify-new-packages-against-a-witnessed-checksum-log) when your organization supplies witnesses.
 
 ## Incremental state
 

@@ -178,9 +178,9 @@ A build script that runs Cargo can require extra configuration. [Nested builds](
 Import reads package, source, license, and advisory rules from `deny.toml` and `.cargo/audit.toml`.
 Import sets `scope = "full-lock"` and adds `supply-chain` to the required checks when it finds either file.
 Review each reported setting and each exception. Check [the exported policies](export.md#dependency-policy) before changing CI.
-For custom databases, [review each source and configure the verifier](ci.md#verify-a-signed-advisory-set).
+For custom databases, [review each source and configure the verifier](supply-chain/advisories.md#verify-a-signed-advisory-set).
 A detached lockfile audit skips that setting.
-Require `supply-chain` in the root policy and run `sr ci --locked` for your target and feature contexts. [Dependency policy](ci.md#check-dependency-policy)
+Require `supply-chain` in the root policy and run `sr ci --locked` for your target and feature contexts. [Dependency policy](supply-chain.md)
 
 An import preserves Cargo's `split-debuginfo` profile setting. Each compiler uses a layout that it supports for its target.
 For an older import, replace the generated `"-Csplit-debuginfo=unpacked"` entry in the profile's `rustflags` with `split-debuginfo = "unpacked"`.

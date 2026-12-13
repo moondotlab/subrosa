@@ -12,12 +12,12 @@ Use `sr import --check` for a preview. Apply an import only when the project own
 
 Run `sr audit --format json` at the workspace root. Read each `diagnostic` and check the exit status.
 A `supply-chain` record describes the evidence. A later diagnostic can still fail the check.
-Use [`--deny-exit-code`](ci.md#check-dependency-policy) for cargo-deny exit codes. Read each `SR6020` before decoding the exit status.
+Use [`--deny-exit-code`](supply-chain/comparison.md#migrate-automation) for cargo-deny exit codes. Read each `SR6020` before decoding the exit status.
 
 | Code | What the agent should do |
 | --- | --- |
 | `SR3003` | Report the unsupported setting and its file. Keep the existing policy check. |
-| `SR6019` | Check the pin and expiry. For missing or stale refresh data, use the [trusted refresh job](ci.md#refresh-rustsec-in-ci). |
+| `SR6019` | Check the pin and expiry. For missing or stale refresh data, use the [trusted refresh job](supply-chain/advisories.md#refresh-rustsec-in-ci). |
 | `SR6020` | Report the package, version, rule and proposed fix. Check the revised lock against the same policy. |
 | `SR6021` | Read the severity. An error stops the binary audit. A warning limits coverage to the embedded Rust inventory. |
 
@@ -32,7 +32,7 @@ $ sr audit --offline --file Cargo.lock --format json
 The command exited with status zero. The `snapshot` field identifies the archive by its SHA-256 digest.
 The `packages` field counts the 47 registry packages in this lock. Times in microseconds vary by run.
 Both `acquisition_us` and `parse_us` were zero because the store already held the index.
-See [dependency policy](ci.md#check-dependency-policy) for the scope of each audit.
+See [dependency policy](supply-chain.md) for the scope of each audit.
 
 ## Check a Cargo workspace before import
 

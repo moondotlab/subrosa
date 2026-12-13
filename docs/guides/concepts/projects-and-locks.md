@@ -46,7 +46,7 @@ release = "1.100.1"
 
 - A build locks a new dependency when it needs one and names each change. `sr lock` writes the lock.
 - `--locked` makes a command fail when the lock needs a change.
-- `sr update` takes newer versions. A resolve takes no version that is newer than `min-publish-age`.
+- `sr update` takes newer versions. The [cooldown](../supply-chain/policy.md#set-a-cooldown) limits new registry choices.
 - An independent validator checks each resolution.
 - `sr why package <name>` shows why the lock holds a package and its version.
 

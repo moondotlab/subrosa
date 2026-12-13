@@ -72,7 +72,7 @@ It builds six archives, verifies their checksums, and runs each executable on it
 Download the verified archives and installers from its `release-bundle` artifact.
 Rehearse on `main` before a production release. Keep the final link inputs on the trusted signing host.
 
-1. Create [signed receipts](docs/guides/ci.md#check-the-final-link) for the archived executable and each embedded tracer.
+1. Create [signed receipts](docs/guides/supply-chain/releases.md#check-the-final-link) for the archived executable and each embedded tracer.
    Use the SHA-256 digest of the pinned toolchain's `lib/rustlib/multirust-channel-manifest.toml`.
    Keep signing keys out of the rehearsal and verification jobs.
 2. Supply an Actions artifact named `release-links-<full commit>` in this repository.

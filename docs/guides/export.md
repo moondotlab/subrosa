@@ -22,7 +22,7 @@ When import converts all rules, `cargo-policy` in `[policy.supply-chain]` keeps 
 Review the stored text, including comments, before you commit it. Keep the original files when import reports SR3003.
 A native archive pin, its expiry and the machine trust settings apply only to Subrosa.
 Keep `supply-chain/config.toml`, `supply-chain/audits.toml` and `supply-chain/imports.lock` under version control.
-Export checks the [Cargo Vet history](ci.md#keep-a-cargo-vet-audit-history) in place.
+Export checks the [Cargo Vet history](supply-chain/reviews.md#keep-a-cargo-vet-audit-history) in place.
 
 1. Run `sr export` to restore missing policy files from `cargo-policy`.
 2. Run `sr export --check` to check the files and their rules.

@@ -26,8 +26,8 @@ export CARGO="$(command -v sr)"
 | Zed | Cargo export | Zed opened an exported Rust project. Its rust-analyzer returned E0308 for a type mismatch. |
 | Miri | Cargo export | The pinned nightly passed all 72 library tests on rscrypto. Cargo used the lock from the preceding semver check. |
 | cargo-semver-checks | Cargo export and the original checkout | Version 0.52.0 passed 208 checks on rscrypto and skipped 71. |
-| cargo-deny and cargo-audit | Native import | `sr import` converts supported rules and names each key that needs review. [Dependency policy](../ci.md#check-dependency-policy) |
-| Cargo Vet | Original files in `supply-chain/` | Keep the review history and locked imports together. [Cargo Vet coverage](../ci.md#keep-a-cargo-vet-audit-history) |
+| cargo-deny and cargo-audit | Native import | `sr import` converts supported rules and names each key that needs review. [Dependency policy](../supply-chain.md) |
+| Cargo Vet | Original files in `supply-chain/` | Keep the review history and locked imports together. [Cargo Vet coverage](../supply-chain/reviews.md#keep-a-cargo-vet-audit-history) |
 | OSV-Scanner and Trivy | CycloneDX or SPDX inventory | Both read the inventory. Compare the package versions with the lock when findings differ. |
 | Grype | CycloneDX or SPDX inventory | Grype can match a workspace package without a package URL to a package from another ecosystem. |
 | Dependabot alerts | Submitted native locks | Enable alerts and submit the dependency snapshot. [Dependency submission](../ci.md#dependency-submission) |

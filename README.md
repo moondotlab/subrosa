@@ -37,7 +37,7 @@ Subrosa 0.2.0 adds these features.
 
 - `sr test --since HEAD` can omit a verified, unchanged compile-fail case. It runs ordinary Rust tests when their runtime inputs are uncertain. [Affected tests](docs/guides/ci.md#affected-work)
 - Declare Rust tools in the root `subrosa.toml`. Commit `subrosa.lock` so developers and CI run the same versions. [Project tools](docs/guides/manifest.md#project-tools)
-- Configure a witnessed crates.io checksum log to check new dependencies. If verification fails, `sr lock` preserves the previous lock. [Checksum verification](docs/guides/ci.md#verify-new-packages-against-a-witnessed-checksum-log)
+- Configure a witnessed crates.io checksum log to check new dependencies. If verification fails, `sr lock` preserves the previous lock. [Checksum verification](docs/guides/supply-chain/reviews.md#verify-new-packages-against-a-witnessed-checksum-log)
 
 ### Try CI before import
 
@@ -102,6 +102,8 @@ Use Subrosa 0.2.0 or later for `sr skill install`. [Build from source](#try-it-o
 
 Watch the agent migrate ast-grep, from a clean clone through the final search. [Terminal walkthrough](assets/ast-grep-migration.mp4)
 
+[Check the supply chain](docs/guides/supply-chain.md) with the `sr` executable. The signed 0.2.0 release predates `sr audit`.
+A new registry selection has a [seven-day cooldown](docs/guides/supply-chain/policy.md#set-a-cooldown) by default.
 Run `sr audit` in a Cargo workspace to check locked dependencies without writing project files.
 Use `sr audit --file Cargo.lock` for registry advisories alone. This skips yanks and workspace policy.
 
@@ -114,7 +116,7 @@ Import a workspace when your team wants native CI policy or sharding.
 Package bans and feature restrictions can change which versions `sr lock` selects.
 Include `supply-chain` in `[policy] required` to check advisories, licenses, and sources for the configured targets and features.
 Native builds and `sr ci --locked` check the required policy before execution or reuse.
-Set `scope = "full-lock"` to include packages outside the selected plans. Keep separate checks for unsupported rules. [Dependency policy](docs/guides/ci.md#check-dependency-policy)
+Set `scope = "full-lock"` to include packages outside the selected plans. Keep separate checks for unsupported rules. [Dependency policy](docs/guides/supply-chain.md)
 
 To return to Cargo, run `sr export`. Review its warnings and run Cargo's locked build and tests.
 
