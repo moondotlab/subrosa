@@ -1352,7 +1352,8 @@ impl Exec<'_> {
             return Ok(());
         }
         self.facts = true;
-        if let Ok(facts) = cx.get::<view::Facts>(&self.project).await {
+        // Each Cargo query and served file records its own dependency through `view::Answer`.
+        if let Ok(facts) = cx.prepare::<view::Facts>(&self.project).await {
             self.served = Some(self.place_facts(cx, facts, &operation.reports()).await?);
         }
         Ok(())

@@ -622,7 +622,8 @@ fn record(store: &Store, done: &super::Done) -> store::Recorded {
 /// and a query between two builds keeps the outcome. `sr check` keeps only metadata. Catches warm builds that run
 /// rustc or write the store, and keys with machine paths. Catches incorrect record directories, trees, consumed
 /// artifacts, and incomplete library closures. Also catches writable outputs, incorrect sealed-directory times, lost
-/// warm warnings, and missing reuse marks. Catches a replay for people that names units, outcomes lost from query
+/// warm warnings, and missing reuse marks. An edit to unread workspace metadata must keep the saved build.
+/// Catches a replay for people that names units, outcomes lost from query
 /// state, and checks that link. Each executed action traces its full publication key and its matching attempt.
 /// Catches invocation digests reported as action keys, absent attempts, and executions reported for reuse.
 /// Oracle: the fixture has three crates and one warning.
@@ -725,6 +726,14 @@ fn a_warm_build_runs_nothing_and_a_second_worktree_reuses_each_result() {
     scratch.query(&one);
     let (after, processes) = scratch.run(&one, Mode::Build);
     assert_eq!((processes.len(), after.report.fresh), (0, false));
+
+    let manifest = one.join("subrosa.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(manifest, format!("{text}\n[workspace.metadata.fixture]\nlevel = 1\n")).unwrap();
+    let (after, processes) = scratch.run(&one, Mode::Build);
+    assert!(!after.report.fresh, "unread workspace metadata invalidated the build");
+    assert_eq!((processes, after.report.rendered), (Vec::new(), reused));
+    assert_eq!(*after.outcome.unwrap(), *cold);
 
     let two = scratch.workspace("two");
     scratch.plan(&two);
@@ -7435,7 +7444,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (411, "2eefcb2f18b6aea04e8b3b711901b01010f50325e376f719feee3c0942150b1f");
+    const PINNED: (u32, &str) = (412, "ff433b164d1b7310f8016d989c9977de56d965c45eb6abb7382032ebaeee0d0e");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

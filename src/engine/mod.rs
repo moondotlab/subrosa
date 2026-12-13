@@ -643,6 +643,14 @@ impl Cx<'_> {
         self.engine.fetch::<Q>(self.runtime, id, key).await
     }
 
+    /// Prepares a value for possible readers. Each reader must record the answer it uses through [`Cx::get`].
+    /// Keep a failed read as a dependency. Without the value, a reader can miss an answer.
+    pub(crate) async fn prepare<Q: Query>(&mut self, key: &Q::Key) -> Result<Value<Q::Value>, Failure> {
+        let value = self.get::<Q>(key).await?;
+        self.deps.pop();
+        Ok(value)
+    }
+
     /// The value of the input `Q` at `key`, read again now and recorded as a dependency: for an input that this
     /// computation changed. A value that this run read before the change is stale, and the next run must compare with
     /// the new one. The run wrote the path of the input itself, so a later change of it is no change of another writer.

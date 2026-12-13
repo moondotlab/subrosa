@@ -14,6 +14,10 @@ Subrosa keeps the description in the build inputs for Clippy, build scripts, pro
 A build script can depend on a workspace library. When `sr check` uses Clippy, it builds that library for the host.
 Clippy and rustc keep separate incremental files. A later `sr build` can still use the files from the previous rustc build.
 
+Changing `[workspace.metadata]` can leave the whole build reusable.
+If a script or procedural macro calls `$CARGO metadata`, Subrosa checks the answer it received.
+Subrosa can reuse only a result that matches the current answer.
+
 A build script can read more than it declares to Cargo. If the recorded value changes, Subrosa runs the script again.
 For example, a script that embeds the Git revision can rebuild after a commit that changes no Rust source.
 Use `sr why rebuild <crate>` in a trial or an imported project to see what changed.
