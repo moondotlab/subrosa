@@ -259,12 +259,7 @@ fn regular(path: &Path) -> io::Result<File> {
 }
 
 fn read_note(path: &Path) -> io::Result<String> {
-    let mut text = String::new();
-    regular(path)?.take(NOTE as u64 + 1).read_to_string(&mut text)?;
-    if text.len() > NOTE {
-        return Err(invalid());
-    }
-    Ok(text)
+    super::read_note(path, NOTE, invalid)
 }
 
 impl Backend for Team {
