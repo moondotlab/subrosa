@@ -122,6 +122,11 @@ impl Blocks {
             .checked_add(disk.resource)
             .filter(|&bytes| bytes <= allocated)
             .ok_or(io::ErrorKind::InvalidData)?;
+        // Inline compression stores the payload in an attribute. Darwin charges blocks to the inode
+        // but reports no fork allocation. Keep the inode charge and grant no credit for shared extents.
+        if compressed && forks == 0 {
+            return Ok(true);
+        }
         let (mut remaining, mut tail) = (FILE_EXTENTS, 0);
         if !compressed && disk.data != 0 {
             tail = self.map(&mut backing.ranges, &file, metadata.len(), disk.data, &mut remaining)?;
@@ -383,6 +388,24 @@ mod tests {
     };
 
     use super::Blocks;
+
+    /// A compressed file can store its bytes in an attribute. A clone must not make a store scan fail.
+    /// With no mapped fork, the scan charges each inode its reported allocation.
+    #[test]
+    fn inline_compressed_clones_have_no_shared_fork_to_map() {
+        use crate::store::{Store, compact, footprint};
+
+        let scratch = crate::scratch::Scratch::new("inline-clone").unwrap();
+        let store = Store::new(scratch.join("store"));
+        let operation = store.begin("compress").unwrap();
+        let (first, second) = (scratch.join("a.rmeta"), scratch.join("b.rmeta"));
+        fs::write(&first, (0..=255u8).cycle().take(8192).collect::<Vec<_>>()).unwrap();
+        let compressed = compact(&operation, &first, &fs::metadata(&first).unwrap()).unwrap();
+        operation.end(&store, Vec::new(), false).unwrap();
+        fs::copy(&first, &second).unwrap();
+        let expected = (compressed.blocks() + fs::metadata(&second).unwrap().blocks()) * 512;
+        assert_eq!(footprint(&[first, second]).unwrap().physical, expected);
+    }
 
     /// Contract: the block scan of macOS counts a file that left its path during the scan as removed (`NotFound`), and
     /// charges a file that changed in place its whole allocation, with no error. The flush of an ended operation removes

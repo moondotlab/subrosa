@@ -1628,10 +1628,20 @@ fn prefetch(
         "Cargo sources",
         &mut cargo_command(cargo, channel, trees[0], &trial.join("home"), &args),
     )?;
-    step(
-        "Subrosa sources",
-        &mut sr_command(sr, trees[1], (&trial.join("store"), compiler), &args),
-    )
+    let prepare = |args: &[&str]| sr_command(sr, trees[1], (&trial.join("store"), compiler), args);
+    step("Subrosa sources", &mut prepare(&args))?;
+    // A required policy needs advisory and registry evidence before either offline timer starts.
+    let required = crate::manifest::read(&trees[1].join("subrosa.toml"), |doc| {
+        use crate::manifest::{keyed, strings};
+        let Some(policy) = keyed(doc.table(doc.root(), "policy"), "policy")? else {
+            return Ok(false);
+        };
+        Ok(strings(doc, policy, "required")?.is_some_and(|checks| checks.iter().any(|s| s == "supply-chain")))
+    })?;
+    if required {
+        step("Subrosa supply-chain policy", &mut prepare(&["audit"]))?;
+    }
+    Ok(())
 }
 
 /// Check the ten cases of the pinned semver test harness, including the edited display assertion.

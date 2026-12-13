@@ -38,6 +38,34 @@ def pair(values, scale, places):
     return " / ".join("—" if n is None else f"{n / scale:.{places}f}" for n in values)
 
 
+def attempt(folder, run, inventory):
+    steps = list(lines(folder / "steps.jsonl"))
+    by_name = {s["step"]: s for s in steps}
+    require(len(by_name) == len(steps) and sorted(set(inventory) - by_name.keys()) == run["unreached"],
+            f"Duplicate or missing steps in {folder}")
+    passed = {cmd for cmd in inventory if cmd in by_name and by_name[cmd]["status"] == 0}
+    count = f"Completed {len(passed)} of {len(inventory)} commands."
+    require(count in (folder / "raw/report.md").read_text(encoding="utf-8"), f"Wrong completion count in {folder}")
+    raw, = (folder / "raw").glob("*/lab.jsonl")
+    trials = []
+    for row in lines(raw):
+        name = row["command"]
+        if name.startswith("lab fresh-tests --against ") and name.endswith(" uv"):
+            cmd = "fresh-uv"
+            row["command"] = "lab fresh-tests --against baseline-sr uv"
+        else:
+            require(name.startswith("lab quick "), f"Unexpected command in {folder}")
+            cmd = name.removeprefix("lab quick ")
+        require(cmd in passed and row["revision"] == run["driver"], f"Unexpected measurement in {folder}: {cmd}")
+        trials.append((cmd, row))
+    return by_name, passed, read(raw.parent / "host.json"), trials
+
+
+def save_run(path, run):
+    run.pop("scratch", None)
+    save(path, run)
+
+
 def collect(folder, dest, report, commands, previous, listing):
     run = read(folder / "host-run.json")
     sha = report["revision"]
@@ -51,44 +79,45 @@ def collect(folder, dest, report, commands, previous, listing):
                 f"Invalid {role} receipt in {folder}")
     require(run["baseline"] == previous and binaries["baseline"]["exe_sha256"] != binaries["candidate"]["exe_sha256"],
             f"Invalid baseline in {folder}")
-    raw, = (folder / "raw").glob("*/lab.jsonl")
-    host = read(raw.parent / "host.json")
+    inventory = [line.split(": ")[0] for line in listing.splitlines()] + ["fresh-uv"]
+    by_name, passed, host, trials = attempt(folder, run, inventory)
     key, name = HOSTS[host["os"], host["arch"]]
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(run["arch"].lower(), run["arch"].lower())
     require(host["arch"] == arch and (key != "macos" or "AC Power" in host["power"]), f"Wrong host for {name}")
     target = dest / key
     target.mkdir()
-    inventory = [line.split(": ")[0] for line in listing.splitlines()] + ["fresh-uv"]
-    steps = list(lines(folder / "steps.jsonl"))
-    by_name = {s["step"]: s for s in steps}
-    require(len(by_name) == len(steps) and sorted(set(inventory) - by_name.keys()) == run["unreached"],
-            f"Duplicate or missing steps on {name}")
-    passed = set()
+    finished = max(step["finished_utc"] for step in by_name.values())
+    for extra in sorted((folder / "recovered").glob("*")):
+        cmd = extra.name
+        retry = read(extra / "host-run.json")
+        require(cmd in inventory and cmd not in passed and retry["workload"] == cmd
+                and retry["source"] == sha and retry["baseline"] == previous
+                and re.fullmatch("[a-f0-9]{40}", retry["driver"]) and (extra / "workloads.log").read_text() == listing,
+                f"Unexpected recovery in {extra}")
+        receipts = read(extra / "binaries.json")
+        roles = ("candidate", "baseline") if cmd == "fresh-uv" else ("candidate",)
+        require(all(receipts[k] == binaries[k] for k in roles), f"Different executables in {extra}")
+        steps, accepted, machine, rows = attempt(extra, retry, [cmd])
+        require(machine == host and accepted == {cmd}, f"Invalid recovery in {extra}")
+        finished = max(finished, steps[cmd]["finished_utc"])
+        save_run(target / f"{cmd}-run.json", retry)
+        by_name[cmd] = steps[cmd]
+        passed.add(cmd)
+        trials.extend(rows)
     for cmd in inventory:
         step = by_name.get(cmd, {})
         state = "unreached" if not step else "failed" if step["status"] else "pass"
         commands.writerow([key, cmd, state, step.get("wall_seconds", ""), step.get("status", "")])
-        if state == "pass":
-            passed.add(cmd)
     count = f"{len(passed)}/{len(inventory)}"
-    require(f"Completed {count.replace('/', ' of ')} commands." in (folder / "raw/report.md").read_text(encoding="utf-8"),
-            f"Wrong completion count on {name}")
-    trials = list(lines(raw))
-    require(len({r["binaries_blake3"]["sr"] for r in trials}) == 1, f"Mixed binaries on {name}")
+    require(len({r["binaries_blake3"]["sr"] for _, r in trials}) == 1, f"Mixed binaries on {name}")
     platform = dict(name=name, samples=[], disk=[])
     seen, measured, retained, verdicts = set(), set(), set(), Counter()
-    for r in trials:
-        command = r["command"]
-        if command.startswith("lab fresh-tests --against ") and command.endswith(" uv"):
-            cmd = "fresh-uv"
+    for cmd, r in trials:
+        if cmd == "fresh-uv":
             require(r["versions"]["against"] == binaries["baseline"]["version"]
                     and r["binaries_blake3"]["against"] != r["binaries_blake3"]["sr"], "Invalid scheduling comparison")
-            # Keep local user paths out of the published records.
-            r["command"] = "lab fresh-tests --against baseline-sr uv"
-        else:
-            cmd = command.removeprefix("lab quick ")
         identity = (cmd, r["type"], r["measure"], r["base"])
-        require(r["revision"] == sha and r["resource_scope"] == "workload" and cmd in passed
+        require(r["resource_scope"] == "workload"
                 and r["versions"]["sr"] == binaries["candidate"]["version"] and identity not in seen,
                 f"Invalid or duplicate trial on {name}: {identity}")
         seen.add(identity)
@@ -121,12 +150,11 @@ def collect(folder, dest, report, commands, previous, listing):
     report["machines"].append([name, host["cpu"], host["cores"], f"{memory/2**30:.1f} GiB", scheduling])
     save(target / "host.json", host)
     save(target / "binaries.json", binaries)
-    run.pop("scratch", None)
-    save(target / "host-run.json", run)
+    save_run(target / "host-run.json", run)
     with (target / "lab.jsonl").open("w", encoding="utf-8") as stream:
-        for trial in trials:
+        for _, trial in trials:
             print(json.dumps(trial, separators=(",", ":"), ensure_ascii=False), file=stream)
-    return max(s["finished_utc"] for s in steps)
+    return finished
 
 
 def publish(args):

@@ -21,6 +21,9 @@ Use one host each for Linux x64, Linux ARM64, Windows x64 and macOS ARM64.
 | `fresh-uv` | Did test scheduling regress since the last release? | Compare cached and verified `uv-pep440` cases and a mixed five-worktree run. Require identical named outcomes. |
 | Nine `cold-*` commands | Does cold development build time depend on project size or workload? | Build the [same native products](#corpus) on each host. The first worktree supplies the tenth cold build. |
 
+The driver checks required supply-chain policies before it times either tool.
+A refused policy has a command result and no timing pair. The measured offline build still checks that policy.
+
 ### Run one native benchmark in CI
 
 1. Select a clean driver revision and a qualified candidate commit. Use the same pair on all hosts.
@@ -38,6 +41,8 @@ python3 .github/benchmark-host.py --sha "$(git rev-parse HEAD)" --workload all \
 
 6. Read `raw/report.md` and `host-run.json`. Keep the command logs, `steps.jsonl`, `binaries.json`, host settings and raw measurements together.
 7. Report each failed or unfinished command. Run only a missing command when its blocker clears. Keep all valid results.
+8. Keep a successful follow-up under `recovered/<command>/` in that host's original directory.
+   Use the same host, candidate and baseline. The collector checks the executable receipts and records the follow-up driver.
 
 The driver checks each release archive, executable digest and revision. The scheduling baseline defaults to `subrosa-v0.2.0`.
 Use a full commit ID for the optional `baseline` input. Only `fresh-uv` needs the earlier archive.
@@ -52,15 +57,16 @@ Generate a local report with `cargo xtask bench report [HOST...]`. Keep it besid
 ### Prepare the release report
 
 1. Download the three native benchmark artifacts. Keep each in a separate directory beside the Mac results.
-2. Run the collector from the driver checkout. Supply the four directories that contain `host-run.json`.
+2. Set `candidate` to the full measured commit ID and `results` to the parent directory.
+3. Run the collector from the driver checkout. Supply the four directories that contain `host-run.json`.
 
 ```sh
-python3 .github/benchmark-report.py --release v0.3.0 --sha "$(git rev-parse HEAD)" \
+python3 .github/benchmark-report.py --release v0.3.0 --sha "$candidate" \
   "$results/linux-x64" "$results/linux-arm64" "$results/windows" "$results/macos"
 ```
 
-3. Check `benchmarks/raw/v0.3/commands.csv` for failures. Review the measurements in `report.md`.
-4. Include the directory in the release commit or its documentation commit. The website reads `report.json` from that revision.
+4. Check `benchmarks/raw/v0.3/commands.csv` for failures. Review the measurements in `report.md`.
+5. Include the directory in the release commit or its documentation commit. The website reads `report.json` from that revision.
 
 The collector requires one full run per platform. It checks the driver, both executable receipts, and the command inventory.
 It preserves the original revisions of the separate resolution, compatibility and archive studies.
@@ -94,7 +100,7 @@ The sample supports claims about these projects and configurations. It gives no 
 
 The named packages exclude Bevy’s dynamic library, Iggy’s Kafka gateway and Wasmtime’s WebAssembly adapter.
 The [Windows investigation](../benchmarks/raw/2026-12-10/additional/follow-up.md#cold-builds-against-cargo) explains the upstream failures.
-Use hwloc 2.x on Linux. Windows uses the pinned vcpkg ports for hwloc and pkgconf.
+Use pkg-config and hwloc 2.x on Linux and macOS. Windows uses the pinned vcpkg ports for hwloc and pkgconf.
 
 The [hd-lang comparison](../xtask/src/lab/hd.rs) starts in ordinary Cargo checkouts. It uses Rust 1.100.1 and the default members.
 Both Windows builds enable `tokio/fs` because this revision uses that feature without enabling it.

@@ -69,12 +69,15 @@ def run_host(args):
         env.pop(inherited, None)
     windows = os.name == "nt"
     linux = platform.system() == "Linux"
-    short = tempfile.TemporaryDirectory(prefix="", dir="/tmp") if linux else None
-    if short:
+    short = tempfile.TemporaryDirectory(prefix="", dir="/tmp") if not windows else None
+    if linux:
         # Keep socket paths short and store build data on the checkout volume.
         temporary = Path(short.name) / "t"
         temporary.symlink_to(scratch, target_is_directory=True)
         env["TMPDIR"] = str(temporary)
+    elif short:
+        # Darwin otherwise puts every client's scratch data below one mutable, per-user directory.
+        env["TMPDIR"] = short.name
     suffix = ".exe" if windows else ""
     assets = Path(args.assets).resolve() if args.assets else (out if args.prepare else scratch)
     previous = assets / ("baseline-sr" + suffix)
