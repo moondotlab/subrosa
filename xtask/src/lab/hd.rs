@@ -15,31 +15,32 @@ use super::{
 
 struct Edit {
     file: &'static str,
-    before: &'static str,
-    after: &'static str,
+    changes: &'static [(&'static str, &'static str)],
 }
 
 impl Edit {
     fn apply(&self, tree: &Path) -> Result<(), String> {
         let path = tree.join("crates").join(self.file);
-        let text = read(&path)?;
-        if text.matches(self.before).count() != 1 {
-            return Err(format!("expected one edit site in {}", path.display()));
+        let mut text = read(&path)?;
+        for &(before, after) in self.changes {
+            if text.matches(before).count() != 1 {
+                return Err(format!("expected one edit site in {}", path.display()));
+            }
+            text = text.replace(before, after);
         }
-        write(path, text.replace(self.before, self.after))
+        write(path, text)
     }
 }
 
 const LEAF: Edit = Edit {
     file: "hd_command/src/lib.rs",
-    before: "error: {message}",
-    after: "error V: {message}",
+    changes: &[("error: {message}", "error V: {message}")],
 };
 
+const KEYWORD: &str = r#"Class::Keyword => "keyword","#;
 const SYNTAX: Edit = Edit {
     file: "hd_syntax/src/highlight.rs",
-    before: r#"Class::Keyword => "keyword","#,
-    after: r#"Class::Keyword => "keyword-v","#,
+    changes: &[(KEYWORD, r#"Class::Keyword => "keyword-v","#)],
 };
 
 /// Rustup can already have the pinned release under its stable channel.
@@ -264,7 +265,7 @@ const NORMALIZED: &str = "# invoice_report";
 const CASES: [Case; 4] = [
     Case {
         edit: Edit {
-            after: r#"Class::Keyword => { let bench_syntax = self; "keyword-v" },"#,
+            changes: &[(KEYWORD, r#"Class::Keyword => { let bench_syntax = self; "keyword-v" },"#)],
             ..SYNTAX
         },
         heading: "# invoice-report",
@@ -273,8 +274,7 @@ const CASES: [Case; 4] = [
     Case {
         edit: Edit {
             file: "hd_project/src/manifest.rs",
-            before: "n.clone_into(&mut m.name);",
-            after: r#"let bench_project = n; m.name = n.replace('-', "_");"#,
+            changes: &[("n.clone_into(&mut m.name);", r#"let bench_project = n; m.name = n.replace('-', "_");"#)],
         },
         heading: NORMALIZED,
         diagnostic: ORIGINAL,
@@ -282,8 +282,7 @@ const CASES: [Case; 4] = [
     Case {
         edit: Edit {
             file: "hd_diag/src/codes.rs",
-            before: r#"Self::UnknownName => "unknown-name","#,
-            after: r#"Self::UnknownName => { let bench_diag = self; "undefined-name" },"#,
+            changes: &[(r#"Self::UnknownName => "unknown-name","#, r#"Self::UnknownName => { let bench_diag = self; "undefined-name" },"#)],
         },
         heading: NORMALIZED,
         diagnostic: "error: src/main.hd:2:5: undefined-name: `missing` is not defined",
@@ -291,8 +290,7 @@ const CASES: [Case; 4] = [
     Case {
         edit: Edit {
             file: "hd_base/src/lines.rs",
-            before: "(multi(offset) - multi(start)) + 1;",
-            after: "(multi(offset) - multi(start)); let bench_base = column;",
+            changes: &[("(multi(offset) - multi(start)) + 1;", "(multi(offset) - multi(start)); let bench_base = column;")],
         },
         heading: NORMALIZED,
         diagnostic: "error: src/main.hd:2:4: undefined-name: `missing` is not defined",
