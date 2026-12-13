@@ -22,7 +22,7 @@ use crate::{
         TestSettings, between,
     },
     sys::fs::normal,
-    view::read::{Dep, Package, Target, View},
+    view::read::{Dep, Package, Target, View, cargo_fuzz},
 };
 
 /// The first line of each `Cargo.toml` and of `rust-toolchain.toml` of the export.
@@ -197,12 +197,14 @@ fn built(view: &View) -> Cow<'_, View> {
     // The package of cargo-fuzz that was the root of its own Cargo workspace: the import takes that workspace as a
     // domain of its own, and the package keeps `cargo-fuzz = true` of its `[package.metadata]`.
     let own = |package: &Package| {
-        package.cargo_fuzz()
+        cargo_fuzz(package.metadata.as_deref())
             && (view.members.iter()).any(|member| member.name == package.name && member.domain != "default")
     };
     let fuzzed = |package: &&Package| {
         package.member
-            && (own(package) || (!package.cargo_fuzz() && package.crates.iter().any(|krate| krate.kind == "fuzz")))
+            && (own(package)
+                || (!cargo_fuzz(package.metadata.as_deref())
+                    && package.crates.iter().any(|krate| krate.kind == "fuzz")))
     };
     if !view.packages.iter().any(|package| fuzzed(&package)) {
         return Cow::Borrowed(view);
@@ -215,7 +217,7 @@ fn built(view: &View) -> Cow<'_, View> {
             continue;
         }
         // A package of cargo-fuzz in the root workspace keeps each fuzz crate as the `[[bin]]` of cargo-fuzz.
-        if package.cargo_fuzz() {
+        if cargo_fuzz(package.metadata.as_deref()) {
             continue;
         }
         let fuzz: Vec<String> = (package.crates.iter())

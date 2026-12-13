@@ -213,24 +213,22 @@ pub(crate) struct Member {
     pub(crate) binds: Vec<Option<Bind>>,
 }
 
-impl Package {
-    /// Whether its `[package.metadata]` names it the package of cargo-fuzz: `cargo-fuzz = true`.
-    pub(crate) fn cargo_fuzz(&self) -> bool {
-        let mut fuzz = false;
-        let metadata = (self.metadata.as_deref()).and_then(|metadata| crate::format::json::object(metadata.as_bytes()));
-        if let Some(mut reader) = metadata {
-            // A metadata table that does not read names no cargo-fuzz.
-            object(&mut reader, |reader, key| {
-                match key {
-                    "cargo-fuzz" => fuzz = boolean(reader)?,
-                    _ => reader.skip_value().ok()?,
-                }
-                Some(())
-            })
-            .unwrap_or_default();
-        }
-        fuzz
+/// Whether its `[package.metadata]` names it the package of cargo-fuzz: `cargo-fuzz = true`.
+pub(crate) fn cargo_fuzz(metadata: Option<&str>) -> bool {
+    let mut fuzz = false;
+    let metadata = metadata.and_then(|metadata| crate::format::json::object(metadata.as_bytes()));
+    if let Some(mut reader) = metadata {
+        // A metadata table that does not read names no cargo-fuzz.
+        object(&mut reader, |reader, key| {
+            match key {
+                "cargo-fuzz" => fuzz = boolean(reader)?,
+                _ => reader.skip_value().ok()?,
+            }
+            Some(())
+        })
+        .unwrap_or_default();
     }
+    fuzz
 }
 
 /// The view of `text`, or `None` when a line is no record of the resolved view.
