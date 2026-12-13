@@ -39,6 +39,8 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                 ("advisories", "unmaintained", "unmaintained", "workspace"),
                 ("advisories", "unsound", "unsound", "workspace"),
                 ("bans", "multiple-versions", "duplicates", "warn"),
+                ("sources", "unused-allowed-source", "unused-allowed-source", "warn"),
+                ("sources", "unused-allowed-org", "unused-allowed-org", "warn"),
                 ("sources", "unknown-registry", "unknown-registries", "warn"),
                 ("sources", "unknown-git", "unknown-git", "warn"),
                 ("licenses", "unused-license-exception", "unused-licenses", "warn"),
@@ -90,11 +92,21 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                     (true, "advisories" | "licenses", "version") if matches!(value.value, Value::Integer(2)) => {
                         Some(())
                     }
-                    (true, "bans", "workspace-default-features" | "external-default-features")
-                        if field(&key.name) == Some("allow") =>
-                    {
-                        Some(())
-                    }
+                    (true, "graph", "features") => strings(&doc, value).map(|v| item(&mut text, "graph-features", &v)),
+                    (true, "sources", "required-git-spec") => field(&key.name)
+                        .filter(|v| crate::project::supply::GIT_SPECS.contains(v))
+                        .map(|v| writeln!(text, "required-git-spec = {}", quote(v)).unwrap_or_default()),
+                    (true, "sources", "private") => strings(&doc, value).map(|list| {
+                        let mut prefixes = Vec::new();
+                        for (i, url) in list.into_iter().enumerate() {
+                            if crate::sys::net::client::Url::parse(url).is_ok() && !url.contains(['?', '#']) {
+                                prefixes.push(url);
+                            } else {
+                                report.push(unconverted(file, &format!("{path}[{i}]")));
+                            }
+                        }
+                        item(&mut text, "private-sources", &prefixes);
+                    }),
                     (true, "output", "feature-depth") if matches!(value.value, Value::Integer(0..)) => Some(()),
                     (true, "bans", "allow-workspace") => match value.value {
                         Value::Boolean(b) => {
@@ -196,7 +208,16 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             report.push(unconverted(file, &path));
                             continue;
                         };
-                        more(&doc, t, &["ignore", "registries"], file, &path, &mut report);
+                        more(&doc, t, &["ignore", "registries", "ignore-sources"], file, &path, &mut report);
+                        if let Some(entry) = doc.get(t, "ignore-sources") {
+                            let key = format!("{path}.ignore-sources");
+                            if let Some(list) = strings(&doc, entry) {
+                                let converted = sources(list, false, file, &key, &mut report);
+                                item(&mut text, "private-license-sources", &converted);
+                            } else {
+                                report.push(unconverted(file, &key));
+                            }
+                        }
                         match doc.get(t, "ignore").map(|n| &n.value) {
                             Some(Value::Boolean(true)) => doc
                                 .get(t, "registries")
@@ -214,11 +235,13 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                     }),
                     (true, "advisories", "yanked" | "unused-ignored-advisory")
                     | (true, "licenses", "unused-license-exception" | "unused-allowed-license")
-                    | (true, "bans", "multiple-versions" | "wildcards") => {
+                    | (true, "sources", "unknown-registry" | "unknown-git" | "unused-allowed-org" | "unused-allowed-source")
+                    | (true, "bans", "multiple-versions" | "wildcards" | "workspace-default-features" | "external-default-features") => {
                         let native = match key.name.as_ref() {
                             "unused-ignored-advisory" => "unused-advisories",
                             "unused-license-exception" => "unused-licenses",
                             "unused-allowed-license" => "unused-allowed-licenses",
+                            "unknown-registry" => "unknown-registries",
                             "multiple-versions" => "duplicates",
                             other => other,
                         };
@@ -228,16 +251,6 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                                 writeln!(text, "{native} = {}", quote(level)).unwrap_or_default();
                             })
                     }
-                    (true, "sources", "unknown-registry" | "unknown-git") => field(&key.name)
-                        .filter(|v| matches!(*v, "deny" | "warn" | "allow"))
-                        .map(|level| {
-                            let native = if key.name == "unknown-registry" {
-                                "unknown-registries"
-                            } else {
-                                "unknown-git"
-                            };
-                            writeln!(text, "{native} = {}", quote(level)).unwrap_or_default();
-                        }),
                     (true, "sources", "allow-org") => {
                         let Value::Table(t) = &value.value else {
                             report.push(unconverted(file, &path));
@@ -267,7 +280,6 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         );
                         Some(())
                     }
-                    (true, "sources", "unused-allowed-org") if field(&key.name) == Some("allow") => Some(()),
                     (true, "advisories", "unmaintained" | "unsound") => field(&key.name)
                         .filter(|v| matches!(*v, "all" | "none" | "workspace" | "transitive"))
                         .map(|v| {
@@ -283,7 +295,8 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             let at = format!("{path}[{i}]");
                             let parsed = (|| {
                                 let Value::Table(t) = &n.value else { return None };
-                                let (package, None) = spec(&doc, n)? else { return None };
+                                let (package, version) = spec(&doc, n)?;
+                                let version = version.map(|v| format!(", version = {}", quote(&v))).unwrap_or_default();
                                 more(
                                     &doc,
                                     t,
@@ -294,35 +307,21 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                                 );
                                 let expr = doc.string(t, "expression").ok()??;
                                 let files = doc.array(t, "license-files").ok()??;
-                                let mut files = doc.items(files);
-                                let Value::Table(f) = &files.next()?.value else {
-                                    return None;
-                                };
-                                if files.next().is_some() {
-                                    return None;
+                                let mut rows = Vec::new();
+                                for (index, file_node) in doc.items(files).enumerate() {
+                                    let Value::Table(f) = &file_node.value else { return None };
+                                    more(&doc, f, &["path", "hash"], file, &format!("{at}.license-files[{index}]"), &mut report);
+                                    let path = doc.string(f, "path").ok()??;
+                                    let Value::Integer(hash) = doc.get(f, "hash")?.value else { return None };
+                                    rows.push(format!(
+                                        "{{ package = {}{version}, file = {}, xxh32 = {}, expression = {} }}",
+                                        quote(package), quote(path), u32::try_from(hash).ok()?, quote(expr)
+                                    ));
                                 }
-                                more(
-                                    &doc,
-                                    f,
-                                    &["path", "hash"],
-                                    file,
-                                    &format!("{at}.license-files[0]"),
-                                    &mut report,
-                                );
-                                let path = doc.string(f, "path").ok()??;
-                                let Value::Integer(hash) = doc.get(f, "hash")?.value else {
-                                    return None;
-                                };
-                                Some(format!(
-                                    "{{ package = {}, file = {}, xxh32 = {}, expression = {} }}",
-                                    quote(package),
-                                    quote(path),
-                                    u32::try_from(hash).ok()?,
-                                    quote(expr)
-                                ))
+                                (!rows.is_empty()).then_some(rows)
                             })();
-                            if let Some(row) = parsed {
-                                rules.push(row);
+                            if let Some(rows) = parsed {
+                                rules.extend(rows);
                             } else {
                                 unconverted_keys(&doc, n, file, &at, &mut report);
                             }

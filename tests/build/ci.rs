@@ -3085,3 +3085,26 @@ fn supply_chain_checks_the_requested_features() {
     assert_eq!(messages, ["package `util 1.0.0` violates `features`"], "{stdout}");
     assert!(records(&stdout, "event").is_empty(), "{stdout}");
 }
+
+/// The workspace graph can enable a feature that the ordinary build omits. Only a matching package version may allow its default.
+#[test]
+fn supply_chain_keeps_graph_features_and_versioned_defaults() {
+    let scratch = Scratch::new("audit-graph");
+    scratch.write("util/subrosa.toml", "[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[features]\ndefault=[]\nextra=[]\n");
+    fs::write(scratch.0.join("snapshot.gz"), include_bytes!("../fixtures/advisory/fixed.tar.gz")).unwrap();
+    let check = |version: &str, expected: &[&str]| {
+        scratch.root(&["util"], &format!(
+            "[policy.supply-chain]\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n\
+             graph-features=['extra']\nworkspace-default-features='deny'\n\
+             features=[{{package='util',version='{version}',allow=['default'],deny=['extra']}}]\n"
+        ));
+        assert_eq!(scratch.sr(&["lock"]).status.code(), Some(0));
+        let (code, out) = scratch.sr_in("policy", &["audit","--offline","--format","json"]);
+        let messages: Vec<_> = records(&out, "diagnostic").into_iter()
+            .map(|line| Json::parse(line).get("message").text().to_owned()).collect();
+        assert_eq!(code, Some(1), "{out}");
+        assert_eq!(messages,expected,"{out}");
+    };
+    check("=1.0.0", &["package `util 1.0.0` violates `features`"]);
+    check("=1.0.1", &["package `util 1.0.0` violates `workspace-default-features`"]);
+}

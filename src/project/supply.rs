@@ -20,6 +20,14 @@ pub struct Supply {
     pub(crate) registry_advisories_only: bool,
     pub(crate) unknown_registries: Option<String>,
     pub(crate) unknown_git: Option<String>,
+    pub(crate) unused_allowed_source: Option<String>,
+    pub(crate) unused_allowed_org: Option<String>,
+    pub(crate) workspace_defaults: Option<String>,
+    pub(crate) external_defaults: Option<String>,
+    pub(crate) graph_features: Vec<String>,
+    pub(crate) private_sources: Vec<String>,
+    pub(crate) license_sources: Vec<String>,
+    pub(crate) git_spec: Option<String>,
     pub(crate) orgs: Vec<String>,
     pub(crate) unmaintained: Option<String>,
     pub(crate) unsound: Option<String>,
@@ -68,13 +76,21 @@ persist!(Skip {
 /// A reviewed SPDX expression for one exact license file of one package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Clarification {
+    pub(crate) version: Option<VersionReq>,
     pub(crate) package: String,
     pub(crate) file: String,
     pub(crate) digest: Option<B3>,
     pub(crate) xxh32: Option<u32>,
     pub(crate) expression: String,
 }
+
+impl Clarification {
+    pub(crate) fn applies(&self, name: &str, package: &super::Package) -> bool {
+        self.package == name && self.version.as_ref().is_none_or(|req| package.version.as_ref().is_some_and(|v| req.matches(v)))
+    }
+}
 persist!(Clarification {
+    version,
     package,
     file,
     digest,
@@ -126,6 +142,14 @@ persist!(Supply {
     registry_advisories_only,
     unknown_registries,
     unknown_git,
+    unused_allowed_source,
+    unused_allowed_org,
+    workspace_defaults,
+    external_defaults,
+    graph_features,
+    private_sources,
+    license_sources,
+    git_spec,
     orgs,
     unmaintained,
     unsound,
@@ -180,6 +204,8 @@ persist!(Exception {
     expires
 });
 
+pub(crate) const GIT_SPECS: [&str; 4] = ["any", "branch", "tag", "rev"];
+
 /// The parser and the manifest reference use the same key tables.
 pub(super) const KEYS: &[ManifestKey] = &[
     key(
@@ -206,6 +232,14 @@ pub(super) const KEYS: &[ManifestKey] = &[
         "unknown-git",
         "The level for an unlisted Git source. Use `allow`, `warn`, or `deny` (the default).",
     ),
+    key("unused-allowed-source", "The level for an unused allowed source."),
+    key("unused-allowed-org", "The level for an unused Git organization."),
+    key("workspace-default-features", "The level for the enabled default feature of a member."),
+    key("external-default-features", "The level for the enabled default feature of a dependency outside the workspace."),
+    key("graph-features", "Features to include in an additional workspace plan for each target."),
+    key("private-sources", "Private registry or Git URL prefixes that can supply dependencies."),
+    key("private-license-sources", "Exact private sources exempt from license checks when private-licenses applies."),
+    key("required-git-spec", "The minimum Git reference. Use any, branch, tag or rev in increasing order."),
     key(
         "git-organizations",
         "Allowed Git organizations as a list of `host/owner` strings.",
@@ -357,6 +391,7 @@ pub(super) const EXCEPTIONS: &[ManifestKey] = &[
 ];
 pub(super) const CLARIFY: &[ManifestKey] = &[
     PACKAGE,
+    VERSION,
     key("file", "The license file path inside the package."),
     key(
         "blake3",
@@ -447,6 +482,18 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         },
         unknown_registries: level("unknown-registries")?,
         unknown_git: level("unknown-git")?,
+        unused_allowed_source: level("unused-allowed-source")?,
+        unused_allowed_org: level("unused-allowed-org")?,
+        workspace_defaults: level("workspace-default-features")?,
+        external_defaults: level("external-default-features")?,
+        graph_features: list(table, "graph-features")?.unwrap_or_default(),
+        private_sources: list(table, "private-sources")?.unwrap_or_default(),
+        license_sources: list(table, "private-license-sources")?.unwrap_or_default(),
+        git_spec: match doc.string(table, "required-git-spec") {
+            Ok(None) => None,
+            Ok(Some(value)) if GIT_SPECS.contains(&value) => Some(value.to_owned()),
+            _ => return Err("`required-git-spec` needs any, branch, tag or rev".into()),
+        },
         orgs: list(table, "git-organizations")?.unwrap_or_default(),
         unmaintained: scope("unmaintained")?,
         unsound: scope("unsound")?,
@@ -483,10 +530,15 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         targets: list(table, "targets")?.unwrap_or_default(),
         ..Supply::default()
     };
+    for url in &policy.private_sources {
+        if crate::sys::net::client::Url::parse(url).is_err() || url.contains(['?', '#']) {
+            return Err("`private-sources` needs HTTP or HTTPS URL prefixes without queries or fragments".into());
+        }
+    }
     for path in &policy.external_paths {
         if !path.starts_with("../") && path != ".."
             || path.contains(['\\', ':'])
-            || path.split('/').any(|p| matches!(p, "" | "."))
+            || path.split('/').skip_while(|p| *p == "..").any(|p| matches!(p, "" | "." | ".."))
         {
             return Err("`external-paths` needs relative paths that start with `..`".into());
         }
@@ -576,6 +628,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                         return Err("a clarification needs an SPDX expression".into());
                     }
                     policy.clarifications.push(Clarification {
+                        version: version()?,
                         package,
                         file,
                         digest,
