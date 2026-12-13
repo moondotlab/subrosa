@@ -8,6 +8,31 @@ A checkout with only Cargo manifests supports a trial. Run `sr --format json bui
 The checkout's build scripts and tests still execute. A command that requires a native manifest reports `SR1010`.
 Use `sr import --check` for a preview. Apply an import only when the project owner wants the Cargo files rewritten.
 
+## Check dependency policy without running project code
+
+Run `sr audit --format json` at the workspace root. Read each `diagnostic` and check the exit status.
+A `supply-chain` record describes the evidence. A later diagnostic can still fail the check.
+
+| Code | What the agent should do |
+| --- | --- |
+| `SR3003` | Report the unsupported setting and its file. Keep the existing policy check. |
+| `SR6019` | Check the pin and expiry. For missing or stale refresh data, use the [trusted refresh job](ci.md#refresh-rustsec-in-ci). |
+| `SR6020` | Report the package, version, rule and proposed fix. Check the revised lock against the same policy. |
+| `SR6021` | Read the severity. An error stops the binary audit. A warning limits coverage to the embedded Rust inventory. |
+
+Use `--file` only when the task requires registry advisories alone. It skips workspace policy and yanks.
+This example used a copy of Subrosa's Cargo lock and a store with the December 11, 2026 RustSec index.
+
+```console
+$ sr audit --offline --file Cargo.lock --format json
+{"type":"supply-chain","snapshot":"7dc458cfadfe71196a4d2fcbf2d8461a7e24a9bc2f4735f4f2a6cc892f357bc7","packages":47,"stored_bytes":169126,"acquisition_us":0,"parse_us":0,"check_us":363}
+```
+
+The command exited with status zero. The `snapshot` field identifies the archive by its SHA-256 digest.
+The `packages` field counts the 47 registry packages in this lock. Times in microseconds vary by run.
+Both `acquisition_us` and `parse_us` were zero because the store already held the index.
+See [dependency policy](ci.md#check-dependency-policy) for the scope of each audit.
+
 ## Check a Cargo workspace before import
 
 Run `sr --format json ci --locked` from the workspace root with a committed `Cargo.lock`.

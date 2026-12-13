@@ -101,7 +101,7 @@ Run `sr explain SR3003` for the explanation.
 
 1. Run `sr audit` alongside your existing checks on the same revision.
 2. Compare the packages, rules, exceptions, advisory dates, and failures. Keep each existing check until the same rules pass.
-3. Keep separate checks for compiled binaries, unsupported settings, and automation that requires the other tools' output formats.
+3. Keep separate checks for unsupported settings, missing binary evidence, and automation that requires the other tools' output formats.
 
 For automatic checks, add `supply-chain` to the required checks in the native root manifest. This policy permits two licenses.
 
@@ -136,6 +136,10 @@ The `packages` field counts only crates.io entries. The audit skips workspace ru
 
 ### Refresh RustSec in CI
 
+Use the workspace root and a store that the trusted job can write. Later jobs need access to the same evidence.
+A refresh in a disposable runner cannot update a developer's local store.
+If your policy uses custom databases, [keep the cargo-deny check](#keep-custom-advisory-databases).
+
 1. Schedule `sr audit --refresh` daily in a trusted job. Keep its store for later builds.
 2. Set `max-snapshot-age = 172800` in `[policy.supply-chain]` to require a refresh within two days.
 3. Run `sr audit --offline --format json` with the same store. Check the exit status and the `supply-chain` record.
@@ -166,6 +170,16 @@ The optional expiry takes effect at midnight UTC. Even `--refresh` keeps the pin
 The detached `--file` check reads no workspace policy. Use `sr audit --refresh --file Cargo.lock` to refresh the store for detached checks.
 
 RustSec publishes most records under CC0. Records adapted from GitHub use CC BY 4.0 and identify their source. [RustSec license](https://github.com/RustSec/advisory-db/blob/9af89d8dc6de67777f9d58b78106c8add835ea2b/LICENSE.txt)
+
+### Keep custom advisory databases
+
+Keep cargo-deny in CI if your `deny.toml` selects a private advisory database with `advisories.db-urls`.
+A workspace audit reports SR3003 for that key. A RustSec refresh covers only RustSec.
+The archive checksum identifies the bytes in the store. It cannot authenticate a private publisher.
+
+1. Keep the configured databases and their access controls in the existing job.
+2. Run `sr audit --file Cargo.lock --format json` against the same lock. Compare RustSec findings at the same revision.
+3. Report the scope of each result. A passing detached lock check leaves the private database unchecked.
 
 ### Review dependency rules
 

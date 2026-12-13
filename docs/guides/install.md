@@ -163,8 +163,8 @@ archive=subrosa-aarch64-apple-darwin.tar.gz
 )
 ```
 
-The signature check ends with the fingerprint above. Each public release also has SLSA provenance. To check it, log
-in to GitHub CLI and set `tag`, such as `subrosa-v0.1.0`:
+The signature check ends with the fingerprint above. Each public release also has SLSA provenance.
+Log in to GitHub CLI. Set `tag` to the release tag of the archive you downloaded.
 
 ```sh
 commit=$(gh api "repos/rebasedinc/subrosa/commits/$tag" --jq .sha)
@@ -172,6 +172,11 @@ gh attestation verify "$archive" --repo rebasedinc/subrosa \
   --signer-workflow rebasedinc/subrosa/.github/workflows/release.yml \
   --source-ref "refs/tags/$tag" --source-digest "$commit"
 ```
+
+Stop if either verification command fails. Check that the archive, tag and source revision belong to the same release.
+The attestation ties the archive to the release workflow and revision. It does not list every dependency that the linker included.
+For a separate check of embedded Rust dependencies, see [Check a binary](ci.md#check-a-binary).
+The Subrosa v0.2.0 executables lack that inventory. A binary audit of those files reports SR6021.
 
 ## Update and roll back
 

@@ -177,6 +177,8 @@ A build script that runs Cargo can require extra configuration. [Nested builds](
 
 Import reads package, source, license, and advisory rules from `deny.toml` and `.cargo/audit.toml`.
 Review each reported setting and each exception before retiring the corresponding Cargo check.
+If SR3003 names `advisories.db-urls`, [keep the custom database check](ci.md#keep-custom-advisory-databases).
+A detached lockfile audit skips that setting.
 Require `supply-chain` in the root policy and run `sr ci --locked` for your target and feature contexts. [Dependency policy](ci.md#check-dependency-policy)
 
 An import preserves Cargo's `split-debuginfo` profile setting. Each compiler uses a layout that it supports for its target.
