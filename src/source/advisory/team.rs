@@ -299,7 +299,7 @@ impl Trust {
             let expected = if publishing {
                 Expected::Staged(digest)
             } else {
-                Expected::Digest(digest)
+                Expected::Digest(digest, true)
             };
             let snapshot = load(runtime, net, store, &file, expected, &self.directory)
                 .await

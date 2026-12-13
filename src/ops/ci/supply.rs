@@ -376,6 +376,20 @@ async fn assess(
         Ok(snapshot) => snapshot,
         Err(error) => return Ok(Err(error)),
     };
+    let mut resolved;
+    let policy = if policy.exceptions.iter().any(|e| e.relative) {
+        resolved = policy.clone();
+        for exception in resolved.exceptions.iter_mut().filter(|e| e.relative) {
+            exception.expires = match snapshot.deadline(&exception.rule, exception.expires) {
+                Ok(deadline) => deadline,
+                Err(error) => return Ok(Err(error)),
+            };
+            exception.relative = false;
+        }
+        &resolved
+    } else {
+        policy
+    };
     let restored = if snapshot.parsed.is_zero() {
         acquired.elapsed()
     } else {

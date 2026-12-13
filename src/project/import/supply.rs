@@ -173,11 +173,11 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         }
                         _ => None,
                     },
-                    (true, "advisories", "maximum-db-staleness") => {
-                        field(&key.name).and_then(crate::project::supply::duration).map(|seconds| {
+                    (true, "advisories", "maximum-db-staleness") => field(&key.name)
+                        .and_then(crate::project::supply::duration)
+                        .map(|seconds| {
                             writeln!(text, "max-snapshot-age = {seconds}").unwrap_or_default();
-                        })
-                    }
+                        }),
                     (true, "advisories", "disable-yank-checking") if matches!(value.value, Value::Boolean(_)) => {
                         Some(())
                     }
@@ -973,6 +973,9 @@ fn review(file: &str, path: &str) -> Line {
 
 /// cargo-deny includes the last day of an ignore. Native exceptions end at the start of the following day.
 fn expiry_date(text: &str) -> Option<String> {
+    if crate::project::supply::duration(text).is_some() {
+        return Some(quote(text));
+    }
     let mut date = toml::Datetime::parse(text)?;
     if date.time.is_some() {
         return None;

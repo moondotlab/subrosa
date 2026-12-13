@@ -142,7 +142,9 @@ pub(crate) struct Exception {
     pub(crate) rule: String,
     pub(crate) via: Vec<String>,
     pub(crate) reason: String,
+    /// Absolute Unix seconds, or days after publication until the advisory set supplies the actual date.
     pub(crate) expires: i64,
+    pub(crate) relative: bool,
 }
 
 persist!(Supply {
@@ -219,7 +221,8 @@ persist!(Exception {
     rule,
     via,
     reason,
-    expires
+    expires,
+    relative
 });
 
 pub(crate) const GIT_SPECS: [&str; 4] = ["any", "branch", "tag", "rev"];
@@ -455,7 +458,10 @@ pub(super) const EXCEPTIONS: &[ManifestKey] = &[
     VIA,
     REASON,
     key("rule", "The rule or advisory identifier that the exception covers."),
-    key("expires", "The date on which the exception ends, such as `2027-01-01`."),
+    key(
+        "expires",
+        "The date the exception ends. Advisory exceptions also accept a duration such as `\"P30D\"` from publication.",
+    ),
 ];
 pub(super) const CLARIFY: &[ManifestKey] = &[
     PACKAGE,
@@ -800,13 +806,23 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                     {
                         return Err("a yanked exception needs an exact version and no `via`".into());
                     }
+                    let (expires, relative) = if let Some(day) = date(entry) {
+                        (day, false)
+                    } else if (rule.starts_with("RUSTSEC-") || rule.starts_with("CVE-"))
+                        && let Some(age) = doc.string(entry, "expires").ok().flatten().and_then(duration)
+                    {
+                        (age / 86_400, true)
+                    } else {
+                        return Err("a supply-chain exception needs an expiry date or an advisory duration".into());
+                    };
                     policy.exceptions.push(Exception {
                         version,
                         package,
                         rule,
                         via,
                         reason: string(entry, "reason")?,
-                        expires: date(entry).ok_or("a supply-chain exception needs an expiry date")?,
+                        expires,
+                        relative,
                     });
                 }
             }

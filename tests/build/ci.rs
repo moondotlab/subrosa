@@ -2314,6 +2314,16 @@ fn supply_chain_rechecks_the_archive_and_the_expiry() {
     let (code, _, reasons) = check("a.gz", A, &waiver("2000-01-01"));
     assert_eq!(code, Some(1));
     assert_eq!(reasons[0].0, "SR6020");
+    // The cached publication date is 2026-01-01. Importing a one-day waiver today cannot renew it.
+    assert_eq!(check("a.gz", A, &waiver("'P1000Y'")), pass);
+    let (code, _, expired) = check("a.gz", A, &waiver("'P1D'"));
+    assert_eq!(code, Some(1));
+    assert!(
+        expired
+            .iter()
+            .any(|(_, message)| message == "package `util` violates `expired-exception`"),
+        "{expired:?}"
+    );
     assert_eq!(check("b.gz", B, ""), pass);
     let (code, rows, reasons) = check("a.gz", &"0".repeat(64), "");
     assert_eq!(code, Some(1));

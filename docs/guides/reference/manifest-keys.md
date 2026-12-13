@@ -365,7 +365,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `via` | The direct dependents that restrict the scope of this entry. |
 | `reason` | Why the rule applies. |
 | `rule` | The rule or advisory identifier that the exception covers. |
-| `expires` | The date on which the exception ends, such as `2027-01-01`. |
+| `expires` | The date the exception ends. Advisory exceptions also accept a duration such as `"P30D"` from publication. |
 
 ## `[[policy.supply-chain.clarify]]`
 

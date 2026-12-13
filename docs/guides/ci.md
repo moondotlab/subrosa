@@ -241,6 +241,9 @@ Import preserves cargo-deny's defaults. It excludes development-only packages fr
 Use `git` for permitted repository URLs and `targets` for target triples. Use `features` to permit or deny package features.
 Give each exception a package, rule, reason, and expiry date. An optional `via` list restricts it to the named direct dependents.
 Use `version = "=1.2.3"` to limit an exception to one package version.
+For a time limit after publication, use `expires = "P30D"` on an advisory exception.
+The publication date plus 30 days is the last permitted UTC date. Reimporting cannot extend that period.
+Subrosa uses the earliest reported date. An older offline index needs the archive once to supply the dates.
 A `yanked` exception needs one exact version and no `via`. It cannot excuse a missing registry record.
 A nonempty `allow` list admits only matching packages. Set `allow-workspace = true` to include all workspace members.
 Use `external-paths = [".."]` only when the parent directory itself holds a reviewed package.

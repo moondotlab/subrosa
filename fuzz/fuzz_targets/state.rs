@@ -25,6 +25,10 @@ const BUILD: &str = "fuzz";
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().expect("fuzz runtime"));
 
 fn run(data: &[u8]) {
+    if let Some(index) = data.strip_prefix(b"rustsec-v4") {
+        drop(subrosa::source::advisory::Database::decode(index, true));
+        return;
+    }
     RUNTIME.run(async |runtime| {
         let load = async |bytes: Vec<u8>| {
             let size = bytes.len() as u64;

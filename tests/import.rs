@@ -6385,7 +6385,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         .replace("[graph]", "[graph]\nfeatures=['example/extra']")
         .replace("[sources]", "[sources]\nrequired-git-spec='tag'\nunused-allowed-org='deny'\nprivate=['https://example.org/team']")
         .replace("[licenses]", "[licenses]\nclarify=[{crate='legacy@1.2.0', expression='MIT', license-files=[{path='LICENSE',hash=1},{path='NOTICE',hash=2}]}]\nprivate={ignore=true,ignore-sources=['https://example.org/private']}")
-        .replace("[advisories]", "[advisories]\nmaximum-db-staleness='P1.5D'\ndisable-yank-checking=true\nignore-expiry='2027-12-31'\nignore=[{id='RUSTSEC-2026-0010',reason='unreachable',expiry='2028-02-29'},{id='RUSTSEC-2026-0011',reason='disabled'},{id='RUSTSEC-2026-0012',expiry='2029-01-01'},'legacy@1.0.1']")
+        .replace("[advisories]", "[advisories]\nmaximum-db-staleness='P1.5D'\ndisable-yank-checking=true\nignore-expiry='2027-12-31'\nignore=[{id='RUSTSEC-2026-0013',reason='timed',expiry='P30D'},{id='RUSTSEC-2026-0010',reason='unreachable',expiry='2028-02-29'},{id='RUSTSEC-2026-0011',reason='disabled'},{id='RUSTSEC-2026-0012',expiry='2029-01-01'},'legacy@1.0.1']")
         .replace("[bans]", "[bans]\nallow=['example@1.0.0']\nallow-workspace=true\nworkspace-default-features='warn'\nexternal-default-features='deny'")
         .replace("crate = \"rscrypto\"", "crate = 'rscrypto:>=0.1'")
         .replace("crate = \"cmake\"", "crate = 'cmake', use-instead='native'")
@@ -6443,6 +6443,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         "package = \"legacy\", version = \"=1.2.0\", file = \"NOTICE\", xxh32 = 2",
         "max-snapshot-age = 129600",
         "yanked = \"allow\"",
+        r#"rule = "RUSTSEC-2026-0013", reason = "timed", expires = "P30D""#,
         "rule = \"RUSTSEC-2026-0011\", reason = \"disabled\", expires = 2028-01-01",
         "rule = \"RUSTSEC-2026-0012\", reason = \"imported from .cargo/deny.toml. Review before use\", expires = 1970-01-01",
         "rule = \"RUSTSEC-2026-0010\", reason = \"unreachable\", expires = 2028-03-01",
