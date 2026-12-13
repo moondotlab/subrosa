@@ -147,9 +147,20 @@ A missing or invalid inventory fails with SR6021. A valid inventory gives an SR6
 The warning marks incomplete coverage. The inventory can omit native libraries and cannot prove which objects the linker included.
 The `packages` field counts only crates.io entries. The audit skips workspace rules and yanks. Vulnerabilities fail the check.
 
-### Check the final link on macOS
+### Check the final link
 
-Use a protected release job for one ARM64 or x86-64 Mach-O executable, library or bundle.
+Use a protected release job. Keep the original link map and each object until the signing step.
+The release check accepts 64-bit ARM and x86 images in the following formats.
+
+| Image | Evidence from the linker |
+| --- | --- |
+| Mach-O | Ask Apple's linker for a map with `-map`. Keep a separate map for each architecture. |
+| Linux ELF | Give LLD `-Map=release.note.map`. Preserve the archive and member names. |
+| Windows PE | Give LLD `/lldmap:release.note.map`. Use distinct object paths. |
+
+A Windows map can omit the archive name. Keep the external check when you cannot identify each member.
+An unsupported target or an incomplete inventory stops the check with SR6024.
+
 Keep the release signing key separate from the advisory and audit keys.
 A trusted signer must check the origin of the link map, package archives and license declarations.
 Subrosa verifies each object digest before signing. It cannot establish who ran the linker.
@@ -170,6 +181,8 @@ Use ASCII, a single space between fields and a final LF. Sort by input digest. T
 ```
 
 Hash the complete map object line without its line ending for `input`.
+For LLD, use the first input section line for each path. Omit `<internal>` rows.
+Keep the map bytes intact. Apple can write binary data in the symbol column.
 Hash the actual object or archive member bytes for `object`. Use the source archive digest for `archive`.
 Write all SHA-256 digests as 64 lowercase hexadecimal digits.
 Use `rust`, `native` or `system` for `kind`. Give bundled C code its own source and license.
@@ -177,10 +190,34 @@ Use padded base64 of UTF-8 for the origin, exact version and SPDX license expres
 SR6024 reports incomplete evidence, including `unknown` inputs and missing fields marked with `-`.
 The JSON summary reports the executable digest in `artifact` and the number of map inputs in `link_inputs`.
 
+For a universal Mac binary, sign each architecture against the final combined file.
+Use the configured target for `release.note`. Append the other target to name the second receipt, for example `release.note.x86_64-apple-darwin`.
+Put the second map at `release.note.x86_64-apple-darwin.map` and add the same target before the inventory and call suffixes.
+The verifier checks both receipts with the same key and toolchain digest.
+
+#### Add compiler evidence
+
 The optional `release.note.calls` file holds resolved compiler calls.
 Subrosa checks the artifact, target, toolchain, advisory set and retained release units before it uses those calls.
 A call from project code counts as direct. A call through a dependency counts as transitive.
 Missing compiler support leaves the finding unverified. A function check never removes a package finding.
+
+The Subrosa checkout includes `.github/collect-calls` for a release job without signing credentials.
+Use the pinned compiler with its driver libraries. Keep the validated build records in the same store.
+
+1. Build one executable with `sr build --release --target aarch64-apple-darwin`.
+2. Run the collector from the project root. Supply absolute paths and a new output directory.
+
+```sh
+"$SUBROSA/.github/collect-calls" --sr "$SR" --xtask "$XTASK" --sysroot "$SYSROOT" \
+  --target aarch64-apple-darwin --artifact "$APP" --output "$OUT"
+```
+
+3. Compare the map with the inventory of the release job. Keep the object files until signing finishes.
+4. Give the signing job the map, inventory, executable and call export.
+
+The collector requires one compiler action per unit, unique crate names and an identical executable after compilation.
+It cannot collect calls for every release. Keep the package finding when a macro, build script or unsupported linker prevents collection.
 
 ### Refresh RustSec in CI
 
@@ -259,12 +296,23 @@ Use Unix seconds for both times. Use lowercase hexadecimal digits for each Git r
 List each approved URL once in ascending byte order. Use ASCII, one space between fields and a final line feed.
 The signed note can contain up to 32 sources in 64 KiB. The combined indexes can use up to 64 MiB.
 
-The signer checks the staged archive bytes and contents. Your job establishes which revision produced those bytes.
+The Subrosa checkout includes a staging command for a protected Unix job.
+Set `MIRROR` to a trusted Git mirror. Keep the origin and approved commit outside the project.
+Use a separate process for signing. The staging command refuses the signing key.
+
+```sh
+"$SUBROSA/.github/stage-advisories" --xtask "$XTASK" --directory "$FEEDS" \
+  --publisher ci --sequence 1 --expires "$EXPIRES" --source "$URL" "$COMMIT" "$MIRROR"
+```
+
+Repeat `--source` for each approved origin. Add `--fetch` to fetch the approved commits over HTTPS.
+The command checks each origin and commit, verifies the Git objects and writes the archives before `proposal-1`.
+Give that proposal to the signing job in step 4. The signer checks the staged archive bytes and contents.
 A failed archive check leaves the previous publication in place. Increase the sequence each time the body changes.
 The verifier checks the signature, sources, times and sequence before reuse.
 The `signed_advisories` field identifies the publisher, sequence and SHA-256 digest of the proposal.
 RustSec remains independent. A team signature cannot remove a RustSec finding.
-The detached `--file` and `--binary` checks skip the project policy and team sources.
+The detached `--file` and inventory-only `--binary` checks skip project policy and team sources. A link receipt requires project policy.
 
 To rotate the key, keep the publisher name and set a floor above the last accepted sequence.
 Remove the verifier to revoke trust. SR6019 blocks required checks until trusted evidence returns.
@@ -279,6 +327,7 @@ Update the imported reviews in the trusted review job. The build checks the lock
 A delta records a review of the changes from one version to another.
 Each required criterion needs a path from an audit or exemption through every delta to the selected version.
 A publisher grant needs the matching publisher and publication date. A conflicting violation blocks the check.
+An excluded package in a locked import stops the check. Refresh the import lock with Cargo Vet.
 The audit reports an exemption separately. Use signed package reviews when you require proof of the reviewer's identity.
 
 ### Require signed package reviews
@@ -369,24 +418,24 @@ For Agave, cargo-deny needed Cargo metadata with one additional forwarded featur
 2. Run both checks against the same lock and advisory snapshot. Inspect the additional full-lock findings.
 3. Check the [exported policies](export.md#dependency-policy) with the original tools before changing CI.
 
-Keep an external check for these settings when your policy uses them.
+The full-lock policy can check executable files in build packages and their dependencies.
+Import preserves the cargo-deny `[bans.build]` settings in `cargo-policy`.
+Review the script extensions, interpreter level, archive selection and checksum exceptions before enabling reuse.
+Check an unmatched exception against the actual relative path. Update its checksum only after reviewing the changed file.
 
-| Policy | Settings that need cargo-deny |
-| --- | --- |
-| Graph | Package exclusions, per-target feature lists, `exclude-dev`, and `exclude-unpublished` |
-| Advisories | Custom databases and paths, Git fetch options, patch policy, subsecond durations and relative expiry dates |
-| Bans | Workspace dependency rules and dev-only duplicate settings |
-| Build scripts | Executable or interpreted-file detection, file globs, checksum bypasses, and scans of build dependencies |
-| Licenses | Build or dev filters |
-| Sources | Private source prefixes outside HTTP and HTTPS |
-
-Subrosa converts `maximum-db-staleness` to whole seconds. Both `P1.5D` and `P1DT12H` give 129600 seconds.
+Keep the original check for any setting that import reports with SR3003.
+Examples include unsupported glob syntax and private source prefixes that Subrosa cannot represent.
+Review SR3006 before approving an advisory publisher. A project cannot authorize its own publisher.
+Subrosa retains fractional ages in `maximum-db-staleness`. Both `P1.5D` and `P1DT12H` give 129600 seconds.
 Import maps `disable-yank-checking = true` to `yanked = "allow"`. This disables registry yank checks.
 An advisory ignore with a reason and an absolute expiry date includes that last day in cargo-deny.
 An individual date takes precedence over `ignore-expiry`. Import sets the native expiry to the next midnight UTC.
 An ignore without a reason or expiry requires review and stays inactive.
 
-For `.cargo/audit.toml`, import converts `advisories.ignore`. Review other cargo-audit settings when the importer reports them.
+For `.cargo/audit.toml`, check `advisories.ignore`, `target.os`, `target.arch`, `yanked.enabled` and `output.deny`.
+A target filter applies to cargo-audit's advisories. It cannot remove an independent cargo-deny finding.
+Cargo's output preferences stay in the original file for export. Use `--format json` for Subrosa automation.
+Keep cargo-audit for consumers that require its exact JSON or SARIF output.
 Set a reason and expiry for each waiver that needs review. CI rejects expired waivers.
 
 ### Verify new packages against a witnessed checksum log

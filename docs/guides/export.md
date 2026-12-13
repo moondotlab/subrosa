@@ -21,12 +21,15 @@ Check the policy files before removing the native manifests. Cargo does not run 
 When import converts all rules, `cargo-policy` in `[policy.supply-chain]` keeps each original file and its path.
 Review the stored text, including comments, before you commit it. Keep the original files when import reports SR3003.
 A native archive pin, its expiry and the machine trust settings apply only to Subrosa.
+Keep `supply-chain/config.toml`, `supply-chain/audits.toml` and `supply-chain/imports.lock` under version control.
+Export checks the [Cargo Vet history](ci.md#keep-a-cargo-vet-audit-history) in place.
 
 1. Run `sr export` to restore missing policy files from `cargo-policy`.
 2. Run `sr export --check` to check the files and their rules.
 3. Run `cargo deny check` with the same package selection and advisory data as before import.
 4. Run `cargo audit` with the same advisory data.
-5. Compare findings, exceptions, severity and exit status with the original checkout.
+5. Run `cargo vet --locked` if the project uses Cargo Vet.
+6. Compare findings, exceptions, severity and exit status with the original checkout.
 
 SR3014 stops export when the policies differ or another file takes precedence.
 Compare the native rules, the original text in `cargo-policy` and the current files. Resolve the difference before repeating the export.
