@@ -24,6 +24,13 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
             ));
             continue;
         };
+        let advisories = doc.table(doc.root(), "advisories").ok().flatten();
+        let disabled = advisories
+            .and_then(|t| doc.get(t, "disable-yank-checking"))
+            .is_some_and(|n| matches!(n.value, Value::Boolean(true)));
+        let default_expiry = advisories
+            .and_then(|t| doc.string(t, "ignore-expiry").ok().flatten())
+            .and_then(expiry_date);
         if file != AUDIT {
             text.push_str("skip-forwarded-duplicates = true\n");
             let supplied = |section, key| {
@@ -34,7 +41,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                     .is_some()
             };
             for (section, key, native, fallback) in [
-                ("advisories", "yanked", "yanked", "warn"),
+                ("advisories", "yanked", "yanked", if disabled { "allow" } else { "warn" }),
                 ("advisories", "unused-ignored-advisory", "unused-advisories", "warn"),
                 ("advisories", "unmaintained", "unmaintained", "workspace"),
                 ("advisories", "unsound", "unsound", "workspace"),
@@ -120,9 +127,8 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             writeln!(text, "max-snapshot-age = {seconds}").unwrap_or_default();
                         })
                     }
-                    (true, "advisories", "disable-yank-checking") if matches!(value.value, Value::Boolean(false)) => {
-                        Some(())
-                    }
+                    (true, "advisories", "disable-yank-checking") if matches!(value.value, Value::Boolean(_)) => Some(()),
+                    (true, "advisories", "ignore-expiry") if default_expiry.is_some() => Some(()),
                     (true, "bans", "skip" | "skip-tree" | "allow") => {
                         let Value::Array(arr) = &value.value else {
                             report.push(unconverted(file, &path));
@@ -263,6 +269,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         field(&key.name)
                             .filter(|s| matches!(*s, "allow" | "warn" | "deny"))
                             .map(|level| {
+                                let level = if native == "yanked" && disabled { "allow" } else { level };
                                 writeln!(text, "{native} = {}", quote(level)).unwrap_or_default();
                             })
                     }
@@ -415,7 +422,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         };
                         for (index, item) in doc.items(items).enumerate() {
                             let at = format!("{path}[{index}]");
-                            if let Some((row, needs_review)) = ignored(&doc, item, file) {
+                            if let Some((row, needs_review)) = ignored(&doc, item, file, default_expiry.as_deref()) {
                                 exceptions.push(row);
                                 if needs_review {
                                     report.push(review(file, &at));
@@ -446,31 +453,33 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
     (text, report)
 }
 
-/// Converts whole weeks, days, hours, minutes or seconds. Other durations need review.
+/// Read the whole units of cargo-deny 0.22.3 in order. It uses 365 days per year and 30.43 days per month.
 fn staleness(duration: &str) -> Option<i64> {
-    let value = duration.strip_prefix('P')?;
-    let (digits, unit) = if let Some(time) = value.strip_prefix('T') {
-        (
-            time.get(..time.len().checked_sub(1)?)?,
-            match time.as_bytes().last()? {
-                b'H' => 3600,
-                b'M' => 60,
-                b'S' => 1,
-                _ => return None,
-            },
-        )
-    } else {
-        (
-            value.get(..value.len().checked_sub(1)?)?,
-            match value.as_bytes().last()? {
-                b'W' => 604800,
-                b'D' => 86400,
-                _ => return None,
-            },
-        )
-    };
-    digits.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
-    digits.parse::<i64>().ok()?.checked_mul(unit).filter(|s| *s > 0)
+    let mut rest = duration.strip_prefix('P')?;
+    let mut seconds = 0_i64;
+    for (suffix, factor) in [
+        ('W', 604800), ('Y', 31536000), ('M', 2629152), ('D', 86400),
+        ('T', 0), ('H', 3600), ('M', 60), ('S', 1),
+    ] {
+        if suffix == 'T' {
+            let Some(time) = rest.strip_prefix('T') else { break };
+            if time.is_empty() {
+                return None;
+            }
+            rest = time;
+            continue;
+        }
+        let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if let Some(tail) = rest[n..].strip_prefix(suffix) {
+            let value = rest[..n].parse::<i64>().ok()?;
+            seconds = seconds.checked_add(value.checked_mul(factor)?)?;
+            rest = tail;
+            if suffix == 'W' {
+                break;
+            }
+        }
+    }
+    (rest.is_empty() && seconds > 0).then_some(seconds)
 }
 
 /// The native sources of the `allow-registry` or `allow-git` list `list`. Each spelling of crates.io becomes
@@ -730,7 +739,7 @@ fn expiry_date(text: &str) -> Option<String> {
     Some(date.to_string())
 }
 
-fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str) -> Option<(String, bool)> {
+fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str, default_expiry: Option<&str>) -> Option<(String, bool)> {
     let id = |s: &str| s.starts_with("RUSTSEC-") || s.starts_with("CVE-");
     match &item.value {
         Value::String(s) if id(s) => Some((exception(file, "*", None, s, None, None), true)),
@@ -747,7 +756,7 @@ fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str) -> Option<(String, b
             }
             let reason = doc.string(t, "reason").ok()?.filter(|s| !s.trim().is_empty());
             let expiry = match doc.string(t, "expiry").ok()? {
-                None => None,
+                None => default_expiry.map(str::to_owned),
                 Some(text) => Some(expiry_date(text)?),
             };
             Some((
@@ -787,7 +796,7 @@ fn exception(
     reason: Option<&str>,
     expires: Option<&str>,
 ) -> String {
-    let expires = expires.unwrap_or("1970-01-01");
+    let expires = reason.and(expires).unwrap_or("1970-01-01");
     let version = version.map(|v| format!(", version = {}", quote(v))).unwrap_or_default();
     let reason = reason.map_or_else(|| format!("imported from {file}. Review before use"), str::to_owned);
     format!(
