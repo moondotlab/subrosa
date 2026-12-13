@@ -41,7 +41,12 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                     .is_some()
             };
             for (section, key, native, fallback) in [
-                ("advisories", "yanked", "yanked", if disabled { "allow" } else { "warn" }),
+                (
+                    "advisories",
+                    "yanked",
+                    "yanked",
+                    if disabled { "allow" } else { "warn" },
+                ),
                 ("advisories", "unused-ignored-advisory", "unused-advisories", "warn"),
                 ("advisories", "unmaintained", "unmaintained", "workspace"),
                 ("advisories", "unsound", "unsound", "workspace"),
@@ -127,7 +132,9 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             writeln!(text, "max-snapshot-age = {seconds}").unwrap_or_default();
                         })
                     }
-                    (true, "advisories", "disable-yank-checking") if matches!(value.value, Value::Boolean(_)) => Some(()),
+                    (true, "advisories", "disable-yank-checking") if matches!(value.value, Value::Boolean(_)) => {
+                        Some(())
+                    }
                     (true, "advisories", "ignore-expiry") if default_expiry.is_some() => Some(()),
                     (true, "bans", "skip" | "skip-tree" | "allow") => {
                         let Value::Array(arr) = &value.value else {
@@ -384,7 +391,9 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         for (field, entry) in doc.entries(t) {
                             let at = format!("{path}.{}", field.name);
                             let key = field.name.as_ref();
-                            if key == "ignore" && let Value::Array(items) = &entry.value {
+                            if key == "ignore"
+                                && let Value::Array(items) = &entry.value
+                            {
                                 for (index, item) in doc.items(items).enumerate() {
                                     let at = format!("{at}[{index}]");
                                     let Some((name, version)) = spec(&doc, item) else {
@@ -397,16 +406,29 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                                     } else {
                                         None
                                     };
-                                    exceptions.push(exception(file, name, version.as_deref(), "std-replacements", reason, None));
+                                    exceptions.push(exception(
+                                        file,
+                                        name,
+                                        version.as_deref(),
+                                        "std-replacements",
+                                        reason,
+                                        None,
+                                    ));
                                     report.push(review(file, &at));
                                 }
                                 continue;
                             }
                             let native = match (key, doc.string(t, key).ok().flatten()) {
                                 ("level", Some(v @ ("allow" | "warn" | "deny"))) => Some(("std-replacements", v)),
-                                ("scope", Some(v @ ("all" | "none" | "workspace" | "transitive"))) => Some(("std-scope", v)),
-                                ("ignore-rust-version", Some(v @ ("all" | "none" | "workspace" | "transitive"))) => Some(("std-ignore-rust-version", v)),
-                                ("rust-version", Some(v)) if crate::project::read::rust_release(v).is_some() => Some(("std-rust-version", v)),
+                                ("scope", Some(v @ ("all" | "none" | "workspace" | "transitive"))) => {
+                                    Some(("std-scope", v))
+                                }
+                                ("ignore-rust-version", Some(v @ ("all" | "none" | "workspace" | "transitive"))) => {
+                                    Some(("std-ignore-rust-version", v))
+                                }
+                                ("rust-version", Some(v)) if crate::project::read::rust_release(v).is_some() => {
+                                    Some(("std-rust-version", v))
+                                }
                                 _ => None,
                             };
                             if let Some((name, v)) = native {
@@ -490,8 +512,14 @@ fn staleness(duration: &str) -> Option<i64> {
     let mut rest = duration.strip_prefix('P')?;
     let mut seconds = 0_i64;
     for (suffix, factor) in [
-        ('W', 604800), ('Y', 31536000), ('M', 2629152), ('D', 86400),
-        ('T', 0), ('H', 3600), ('M', 60), ('S', 1),
+        ('W', 604800),
+        ('Y', 31536000),
+        ('M', 2629152),
+        ('D', 86400),
+        ('T', 0),
+        ('H', 3600),
+        ('M', 60),
+        ('S', 1),
     ] {
         if suffix == 'T' {
             let Some(time) = rest.strip_prefix('T') else { break };
@@ -502,8 +530,9 @@ fn staleness(duration: &str) -> Option<i64> {
             continue;
         }
         let n = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if let Some(tail) = rest[n..].strip_prefix(suffix) {
-            let value = rest[..n].parse::<i64>().ok()?;
+        let (digits, unit) = rest.split_at_checked(n)?;
+        if let Some(tail) = unit.strip_prefix(suffix) {
+            let value = digits.parse::<i64>().ok()?;
             seconds = seconds.checked_add(value.checked_mul(factor)?)?;
             rest = tail;
             if suffix == 'W' {

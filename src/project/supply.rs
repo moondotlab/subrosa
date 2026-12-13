@@ -368,9 +368,18 @@ pub(super) const KEYS: &[ManifestKey] = &[
         "std-replacements",
         "The level for dependencies with a standard library replacement. Use `allow` (the default), `warn`, or `deny`.",
     ),
-    key("std-scope", "Check dependencies of workspace members (workspace), other packages (transitive), all packages (all) or none."),
-    key("std-ignore-rust-version", "Ignore the minimum Rust version for workspace, transitive, all or none of the dependents."),
-    key("std-rust-version", "The minimum Rust version for a dependent without a declared minimum."),
+    key(
+        "std-scope",
+        "Check dependencies of workspace members (workspace), other packages (transitive), all packages (all) or none.",
+    ),
+    key(
+        "std-ignore-rust-version",
+        "Ignore the minimum Rust version for workspace, transitive, all or none of the dependents.",
+    ),
+    key(
+        "std-rust-version",
+        "The minimum Rust version for a dependent without a declared minimum.",
+    ),
     key(
         "license-confidence",
         "The minimum score for identifying a license from its file. Give a decimal number from 0.0 to 1.0.",

@@ -2351,10 +2351,13 @@ fn full_lock_checks_an_unlinked_registry_version() {
         (Some(1), vec!["package `cfg-if 1.0.4` violates `denied-package`".into()])
     );
     let registry = scratch.0.join("registry");
-    let (url, log) = super::origin::origin(move |asked| match fs::read(registry.join(asked.path.trim_start_matches('/'))) {
-        Ok(bytes) => (200, Vec::new(), bytes),
-        Err(_) => (404, Vec::new(), Vec::new()),
-    });
+    let (url, log) =
+        super::origin::origin(
+            move |asked| match fs::read(registry.join(asked.path.trim_start_matches('/'))) {
+                Ok(bytes) => (200, Vec::new(), bytes),
+                Err(_) => (404, Vec::new(), Vec::new()),
+            },
+        );
     let audit = |refresh| {
         let setting = format!("index={url}");
         let mut args = vec!["audit", "--set", &setting, "--format", "json"];
@@ -2482,7 +2485,9 @@ fn a_shared_git_tree_keeps_each_linked_origin() {
         "package `github.com/unused` violates `unused-allowed-org`",
     ] {
         assert!(
-            diagnostics.iter().any(|r| Json::parse(r).get("message").text() == message),
+            diagnostics
+                .iter()
+                .any(|r| Json::parse(r).get("message").text() == message),
             "{stdout}"
         );
     }
