@@ -180,10 +180,11 @@ fn list(catalog: &Catalog<'_>, format: Format, stdout: &mut impl Write) {
 
 fn comparison(report: &Comparison) -> String {
     let mut text = format!(
-        "{} · {} · {}\nCandidate {NEGATIVE_FEATURE_NAMES} · project {} · effective {} · {}\n",
+        "{} · {} · {}\nCandidate {} · project {} · effective {} · {}\n",
         sanitize(&report.scope),
         sanitize(&report.source),
         rsc_lint::catalog::CHANNEL,
+        report.rule,
         report.project,
         report.effective,
         report.outcome,

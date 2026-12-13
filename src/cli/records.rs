@@ -1795,7 +1795,7 @@ pub(super) fn lint_comparison(report: &crate::project::lint::compare::Comparison
         w.key("toolchain");
         w.string(rsc_lint::catalog::CHANNEL);
         w.key("rule");
-        w.string(rsc_lint::clippy::NEGATIVE_FEATURE_NAMES);
+        w.string(report.rule);
         w.key("source");
         w.string(&report.source);
         w.key("project");

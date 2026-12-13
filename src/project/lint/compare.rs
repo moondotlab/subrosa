@@ -20,6 +20,7 @@ use crate::{
 };
 
 pub(crate) struct Comparison {
+    pub(crate) rule: &'static str,
     pub(crate) scope: String,
     pub(crate) source: String,
     pub(crate) primary: (String, Range<usize>),
@@ -120,6 +121,17 @@ fn decision_name(decision: &Decision) -> &'static str {
     }
 }
 
+fn outcome(decision: &Decision, empty: bool) -> &'static str {
+    match decision {
+        Decision::Expect(_) if empty => "unmatched",
+        Decision::Expect(_) => "matched",
+        Decision::Level(Level::Allow) => "allowed",
+        Decision::Level(_) if empty => "clean",
+        Decision::Level(Level::Warn) => "warning",
+        Decision::Level(Level::Deny | Level::Forbid) => "denied",
+    }
+}
+
 pub(crate) async fn workspace(cx: &mut impl Reads, root: &Root) -> Result<Vec<Comparison>, Failure> {
     let packages = cx.get::<Settings>(root).await?;
     let definitions = cx.read(&root.dir.join(DEFINITIONS)).await?;
@@ -187,14 +199,7 @@ pub(crate) async fn workspace(cx: &mut impl Reads, root: &Root) -> Result<Vec<Co
                     ))
                 })?;
             let decision = level.decision;
-            let outcome = match decision {
-                Decision::Expect(_) if findings.is_empty() => "unmatched",
-                Decision::Expect(_) => "matched",
-                Decision::Level(Level::Allow) => "allowed",
-                Decision::Level(_) if findings.is_empty() => "clean",
-                Decision::Level(Level::Warn) => "warning",
-                Decision::Level(Level::Deny | Level::Forbid) => "denied",
-            };
+            let outcome = outcome(&decision, findings.is_empty());
             let hits = if matches!(decision, Decision::Level(Level::Warn | Level::Deny | Level::Forbid)) {
                 Arc::clone(&findings)
             } else {
@@ -204,6 +209,7 @@ pub(crate) async fn workspace(cx: &mut impl Reads, root: &Root) -> Result<Vec<Co
                 .checked_sub(hits.len())
                 .ok_or_else(|| unavailable("the workspace exceeds the finding limit".to_owned()))?;
             reports.push(Comparison {
+                rule: entry.name,
                 scope: scope.name.to_owned(),
                 setting: scope.project(entry).map(|s| (s.0.clone(), s.2.clone())),
                 primary: (config.clone().unwrap_or_else(|| source.clone()), 0..0),
