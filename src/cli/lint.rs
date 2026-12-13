@@ -1,8 +1,8 @@
 //! The private structural check. Both output modes read the same ordered results.
 
-use std::{fmt::Write as _, io::Write};
+use std::{collections::BTreeSet, fmt::Write as _, io::Write};
 
-use rsc_lint::clippy::NEGATIVE_FEATURE_NAMES;
+use rsc_lint::clippy::{NEGATIVE_FEATURE_NAMES, REDUNDANT_FEATURE_NAMES};
 
 use super::{
     EXIT_FAILED, EXIT_USAGE, Environment, Failed, Format, args::Parsed, fail, query, records, render::sanitize,
@@ -49,21 +49,25 @@ pub(super) async fn run(
     let inputs = query::inputs(parsed)?;
     let file = parsed.args.first().map(String::as_str);
     let example = example(parsed)?;
-    if let Some(rule) = parsed.value("compare") {
+    if parsed.value("compare").is_some() {
         if file.is_some() || example.is_some() || parsed.flag("list") {
             return Err(fail(
                 Diagnostic::error("SR0004", "use `--compare` without a file, `--list` or `--example`"),
                 EXIT_USAGE,
             ));
         }
-        if rule != NEGATIVE_FEATURE_NAMES {
-            return Err(fail(
-                Diagnostic::error("SR8101", format!("no native comparison for `{rule}`")),
-                EXIT_FAILED,
-            ));
+        let mut rules = BTreeSet::new();
+        for rule in parsed.values("compare") {
+            if !matches!(rule, NEGATIVE_FEATURE_NAMES | REDUNDANT_FEATURE_NAMES) {
+                return Err(fail(
+                    Diagnostic::error("SR8101", format!("no native comparison for `{rule}`")),
+                    EXIT_FAILED,
+                ));
+            }
+            rules.insert(rule);
         }
         let operation = query::Operation::start("Comparing", format, environment, &inputs.counts);
-        let answer = lint::compare(runtime, &inputs.request()).await;
+        let answer = lint::compare(runtime, &inputs.request(), &rules).await;
         let (reports, _) = operation.answer(answer, (stdout, stderr))?;
         for report in reports {
             let text = if format == Format::Json {

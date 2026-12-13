@@ -1,10 +1,15 @@
-//! A private candidate for one package rule. Only the driver decides whether the project passes.
+//! Compare feature-name rules on one workspace graph. Only the driver decides whether the project passes.
 
-use std::{collections::BTreeMap, ops::Range, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    path::Path,
+    sync::Arc,
+};
 
 use rsc_lint::{
     Level, Limits,
-    clippy::{Decision, NEGATIVE_FEATURE_NAMES, workspace_features},
+    clippy::{Decision, NEGATIVE_FEATURE_NAMES, REDUNDANT_FEATURE_NAMES, workspace_features},
 };
 
 use super::{
@@ -48,17 +53,30 @@ async fn findings(
     cx: &mut impl Reads,
     root: &Root,
     members: Vec<(String, Vec<Sym>)>,
-) -> Result<Arc<[Finding]>, Failure> {
-    let mut hits = Vec::new();
+    rules: &BTreeSet<&str>,
+) -> Result<BTreeMap<&'static str, Arc<[Finding]>>, Failure> {
+    let mut hits = BTreeMap::<_, Vec<Finding>>::new();
+    let mut remaining = Limits::default().findings;
+    let selected = |name| {
+        if rules.contains(name) {
+            Level::Warn
+        } else {
+            Level::Allow
+        }
+    };
     {
         let names = cx.names().read();
         let keys = members.iter().flat_map(|(_, keys)| keys).map(|&key| names.text(key));
         // Each invoking crate decides whether to report these matches.
-        for issue in workspace_features(keys, Level::Warn, Level::Allow) {
-            if hits.len() == Limits::default().findings {
-                return Err(unavailable("the workspace exceeds the finding limit".to_owned()));
-            }
-            hits.push(Finding {
+        for issue in workspace_features(
+            keys,
+            selected(NEGATIVE_FEATURE_NAMES),
+            selected(REDUNDANT_FEATURE_NAMES),
+        ) {
+            remaining = remaining
+                .checked_sub(1)
+                .ok_or_else(|| unavailable("the workspace exceeds the finding limit".to_owned()))?;
+            hits.entry(issue.rule).or_default().push(Finding {
                 feature: issue.name.to_owned(),
                 message: issue.to_string(),
                 help: issue.help(),
@@ -66,10 +84,11 @@ async fn findings(
             });
         }
     }
-    let mut pending = hits
-        .iter_mut()
-        .map(|hit| (hit.feature.as_str(), &mut hit.manifest))
-        .collect::<BTreeMap<_, _>>();
+    // A prefix and a suffix can select the same key, even for different rules.
+    let mut pending = BTreeMap::<_, Vec<_>>::new();
+    for hit in hits.values_mut().flatten() {
+        pending.entry(hit.feature.as_str()).or_default().push(&mut hit.manifest);
+    }
     for (path, keys) in members {
         if pending.is_empty() {
             break;
@@ -92,14 +111,16 @@ async fn findings(
         for table in ["features", if root.trial.is_some() { "dependencies" } else { "deps" }] {
             if let Ok(Some(entries)) = doc.table(doc.root(), table) {
                 for (key, _) in doc.entries(entries) {
-                    if let Some(link) = links.remove(key.name.as_ref()) {
-                        *link = Some((path.clone(), key.span.range()));
+                    if let Some(targets) = links.remove(key.name.as_ref()) {
+                        for link in targets {
+                            *link = Some((path.clone(), key.span.range()));
+                        }
                     }
                 }
             }
         }
     }
-    Ok(hits.into())
+    Ok(hits.into_iter().map(|(name, hits)| (name, hits.into())).collect())
 }
 
 async fn configuration(cx: &mut impl Reads, root: &Root, dir: &Path) -> Result<Option<String>, Failure> {
@@ -132,12 +153,19 @@ fn outcome(decision: &Decision, empty: bool) -> &'static str {
     }
 }
 
-pub(crate) async fn workspace(cx: &mut impl Reads, root: &Root) -> Result<Vec<Comparison>, Failure> {
+pub(crate) async fn workspace(
+    cx: &mut impl Reads,
+    root: &Root,
+    rules: &BTreeSet<&str>,
+) -> Result<Vec<Comparison>, Failure> {
     let packages = cx.get::<Settings>(root).await?;
     let definitions = cx.read(&root.dir.join(DEFINITIONS)).await?;
     let bytes: &[u8] = definitions.as_deref().map_or(&[], |bytes| bytes);
     let catalog = Catalog::read(bytes, &packages)?;
-    let entry = rsc_lint::catalog::clippy(NEGATIVE_FEATURE_NAMES).expect("pinned comparison rule");
+    let entries = rules
+        .iter()
+        .map(|name| rsc_lint::catalog::clippy(name).expect("pinned comparison rule"))
+        .collect::<Vec<_>>();
     let trial = root.trial.is_some();
     let mut members = Vec::new();
     let mut work = Limits::default().work;
@@ -150,7 +178,10 @@ pub(crate) async fn workspace(cx: &mut impl Reads, root: &Root) -> Result<Vec<Co
         } else {
             cx.get::<Resolve>(&(root.clone(), dir.to_owned())).await?
         };
-        let policy = scope.policy(entry)?;
+        let policies = entries
+            .iter()
+            .map(|&entry| Ok((entry, scope.policy(entry)?)))
+            .collect::<Result<Vec<_>, Failure>>()?;
         let config = configuration(cx, root, dir).await?;
         let manifest = display(dir, if trial { "Cargo.toml" } else { crate::MANIFEST });
         work = work
@@ -175,14 +206,13 @@ pub(crate) async fn workspace(cx: &mut impl Reads, root: &Root) -> Result<Vec<Co
             return Err(unavailable(format!("no library or binary root in `{manifest}`")));
         }
         members.push((manifest, keys));
-        roots.push((scope, policy, config, sources));
+        roots.push((scope, policies, config, sources));
     }
 
-    let findings = findings(cx, root, members).await?;
+    let findings = findings(cx, root, members, rules).await?;
     let mut remaining = Limits::default().findings;
     let mut reports = Vec::new();
-    for (scope, policy, config, sources) in roots {
-        let project = decision_name(&policy.clone().decision().1);
+    for (scope, policies, config, sources) in roots {
         for (path, edition) in sources {
             let source = slashed(&path);
             let bytes = cx
@@ -190,36 +220,40 @@ pub(crate) async fn workspace(cx: &mut impl Reads, root: &Root) -> Result<Vec<Co
                 .await?
                 .ok_or_else(|| unavailable(format!("missing crate root `{source}`")))?;
             let tree = rsc_syntax::parse(&bytes, syntax(edition));
-            let level = policy
-                .unconditional_crate_level(&tree, Limits::default().work)
-                .map_err(|error| incomplete(&path, error))?
-                .ok_or_else(|| {
-                    unavailable(format!(
-                        "cannot resolve conditional or forbidden crate policy in `{source}`"
-                    ))
-                })?;
-            let decision = level.decision;
-            let outcome = outcome(&decision, findings.is_empty());
-            let hits = if matches!(decision, Decision::Level(Level::Warn | Level::Deny | Level::Forbid)) {
-                Arc::clone(&findings)
-            } else {
-                Arc::default()
-            };
-            remaining = remaining
-                .checked_sub(hits.len())
-                .ok_or_else(|| unavailable("the workspace exceeds the finding limit".to_owned()))?;
-            reports.push(Comparison {
-                rule: entry.name,
-                scope: scope.name.to_owned(),
-                setting: scope.project(entry).map(|s| (s.0.clone(), s.2.clone())),
-                primary: (config.clone().unwrap_or_else(|| source.clone()), 0..0),
-                source,
-                project,
-                directive: level.selector,
-                effective: decision_name(&decision),
-                outcome,
-                findings: hits,
-            });
+            for (entry, policy) in &policies {
+                let project = decision_name(&policy.clone().decision().1);
+                let level = policy
+                    .unconditional_crate_level(&tree, Limits::default().work)
+                    .map_err(|error| incomplete(&path, error))?
+                    .ok_or_else(|| {
+                        unavailable(format!(
+                            "cannot resolve conditional or forbidden crate policy in `{source}`"
+                        ))
+                    })?;
+                let decision = level.decision;
+                let candidates = findings.get(entry.name);
+                let outcome = outcome(&decision, candidates.is_none());
+                let hits = if matches!(decision, Decision::Level(Level::Warn | Level::Deny | Level::Forbid)) {
+                    candidates.cloned().unwrap_or_default()
+                } else {
+                    Arc::default()
+                };
+                remaining = remaining
+                    .checked_sub(hits.len())
+                    .ok_or_else(|| unavailable("the workspace exceeds the finding limit".to_owned()))?;
+                reports.push(Comparison {
+                    rule: entry.name,
+                    scope: scope.name.to_owned(),
+                    setting: scope.project(*entry).map(|s| (s.0.clone(), s.2.clone())),
+                    primary: (config.clone().unwrap_or_else(|| source.clone()), 0..0),
+                    source: source.clone(),
+                    project,
+                    directive: level.selector,
+                    effective: decision_name(&decision),
+                    outcome,
+                    findings: hits,
+                });
+            }
         }
     }
     Ok(reports)

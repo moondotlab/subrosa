@@ -1,6 +1,6 @@
 //! Native structural checks use project discovery and the workspace state without a build plan.
 
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use super::query::{Answer, Request, Session};
 use crate::{
@@ -53,7 +53,11 @@ pub(crate) async fn catalog(
     .await
 }
 
-pub(crate) async fn compare(runtime: &rt::Context, request: &Request<'_>) -> Answer<Vec<Comparison>> {
+pub(crate) async fn compare(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    rules: &BTreeSet<&str>,
+) -> Answer<Vec<Comparison>> {
     Session::found(runtime, request, async move |session, root| {
         compare::workspace(
             &mut At {
@@ -61,6 +65,7 @@ pub(crate) async fn compare(runtime: &rt::Context, request: &Request<'_>) -> Ans
                 runtime,
             },
             root,
+            rules,
         )
         .await
     })

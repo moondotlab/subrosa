@@ -515,3 +515,86 @@ fn native_lint_comparison_uses_resolved_keys() {
     scratch.write("a/Cargo.toml", &format!("{app}alloc=['dep:no-heap']\n"));
     assert_eq!(read(), ["no-std a/Cargo.toml", "not_b b/Cargo.toml"]);
 }
+
+/// Each selected rule keeps the crate policy. Two affixes on one key must keep both links to its first definition.
+#[test]
+fn native_lint_comparison_shares_feature_links() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-affixes").unwrap());
+    scratch.write("Cargo.toml", "[workspace]\nmembers=['a','b']\nresolver='3'\n");
+    let app = "[package]\nname='a'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std-support=[]\nwith-x-support=[]\n[lints.clippy]\nnegative_feature_names='deny'\nredundant_feature_names='warn'\n";
+    scratch.write("a/Cargo.toml", app);
+    scratch.write("a/src/lib.rs", "");
+    scratch.write(
+        "b/Cargo.toml",
+        "[package]\nname='b'\nversion='1.0.0'\nedition='2024'\n[features]\nwith-x-support=[]\n",
+    );
+    scratch.write("b/src/lib.rs", "#![expect(clippy::cargo)]");
+    let negative = "clippy::negative_feature_names";
+    let redundant = "clippy::redundant_feature_names";
+    let run = |last| {
+        scratch.sr_in(
+            "native",
+            &[
+                "lint",
+                "--compare",
+                redundant,
+                "--compare",
+                negative,
+                "--compare",
+                last,
+                "--offline",
+                "--format",
+                "json",
+            ],
+        )
+    };
+    let (code, out) = run(negative);
+    assert_eq!(code, Some(0), "{out}");
+    let reports = records(&out, "lint-comparison")
+        .into_iter()
+        .map(Json::parse)
+        .collect::<Vec<_>>();
+    let order = reports
+        .iter()
+        .map(|r| (r.get("scope").text(), r.get("rule").text(), r.get("outcome").text()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        order,
+        [
+            ("a", negative, "denied"),
+            ("a", redundant, "warning"),
+            ("b", negative, "matched"),
+            ("b", redundant, "matched")
+        ]
+    );
+    let [prefix] = reports[0].get("findings").items() else {
+        panic!("{out}")
+    };
+    let [suffix, first, last] = reports[1].get("findings").items() else {
+        panic!("{out}")
+    };
+    let link = |key: &str| {
+        let start = app.find(key).unwrap();
+        Json::parse(&format!(
+            r#"{{"path":"a/Cargo.toml","start":{start},"end":{}}}"#,
+            start + key.len()
+        ))
+    };
+    for finding in [prefix, suffix] {
+        assert_eq!(finding.get("manifest"), &link("no-std-support"));
+    }
+    for finding in [first, last] {
+        assert_eq!(finding.get("manifest"), &link("with-x-support"));
+    }
+    assert_eq!(
+        first.get("help").text(),
+        r#"consider renaming the feature to "x-support""#
+    );
+    assert_eq!(last.get("help").text(), r#"consider renaming the feature to "with-x""#);
+    let (code, out) = run("clippy::unknown");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("SR8101") && records(&out, "lint-comparison").is_empty(),
+        "{out}"
+    );
+}
