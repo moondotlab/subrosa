@@ -3557,6 +3557,13 @@ fn cargo_vet_requires_an_unbroken_chain_for_each_criterion() {
     };
     check(config, delta, base, 0, r#""packages":2"#);
     check(
+        &format!("{config}exclude=['cfg-if']\n"),
+        delta,
+        base,
+        1,
+        "Cargo Vet import `team` still includes excluded package `cfg-if`",
+    );
+    check(
         config,
         &delta.replace("deploy", "run"),
         base,

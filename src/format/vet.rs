@@ -448,23 +448,42 @@ impl Audits {
         audits.policies(&config)?;
         audits.locked(&lock)?;
         audits.evidence(&local, local.root(), true)?;
-        let mut imports = BTreeSet::new();
+        let mut imports = BTreeMap::new();
         for (name, node) in entries(&config, config.root(), "imports")? {
             let row = table(node)?;
             keys(&config, row, &["url", "criteria-map", "exclude", "notes"])?;
             if config.get(row, "url").is_none() {
                 return Err(format!("missing Cargo Vet import URL for `{name}`"));
             }
-            imports.insert(name);
+            imports.insert(name, row);
         }
         // Cargo Vet has already translated imported criteria in imports.lock.
         for (name, node) in entries(&lock, lock.root(), "audits")? {
-            if !imports.remove(name) {
+            let Some(source) = imports.remove(name) else {
                 return Err(format!("unconfigured Cargo Vet import `{name}`"));
+            };
+            let imported = table(node)?;
+            if let Some(list) = config.array(source, "exclude").map_err(|e| e.to_string())? {
+                for item in config.items(list) {
+                    let Value::String(package) = &item.value else {
+                        return Err(format!("expected a package name in `imports.{name}.exclude`"));
+                    };
+                    for section in ["audits", "wildcard-audits"] {
+                        if lock
+                            .table(imported, section)
+                            .map_err(|e| e.to_string())?
+                            .is_some_and(|t| lock.get(t, package).is_some())
+                        {
+                            return Err(format!(
+                                "Cargo Vet import `{name}` still includes excluded package `{package}`"
+                            ));
+                        }
+                    }
+                }
             }
-            audits.evidence(&lock, table(node)?, false)?;
+            audits.evidence(&lock, imported, false)?;
         }
-        if let Some(name) = imports.first() {
+        if let Some(name) = imports.keys().next() {
             return Err(format!("missing locked Cargo Vet import `{name}`"));
         }
         for (name, package) in &mut audits.packages {
