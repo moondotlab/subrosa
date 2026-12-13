@@ -350,6 +350,20 @@ pub(in crate::ops) async fn admit(
     }
 }
 
+fn resolve_expiries<'a>(
+    policy: &'a Supply,
+    snapshot: &advisory::Snapshot,
+) -> Result<std::borrow::Cow<'a, Supply>, Diagnostic> {
+    let mut resolved = std::borrow::Cow::Borrowed(policy);
+    if policy.exceptions.iter().any(|e| e.relative) {
+        for exception in resolved.to_mut().exceptions.iter_mut().filter(|e| e.relative) {
+            exception.expires = snapshot.deadline(&exception.rule, exception.expires)?;
+            exception.relative = false;
+        }
+    }
+    Ok(resolved)
+}
+
 async fn assess(
     session: &mut Session,
     runtime: &rt::Context,
@@ -378,20 +392,11 @@ async fn assess(
         Ok(snapshot) => snapshot,
         Err(error) => return Ok(Err(error)),
     };
-    let mut resolved;
-    let policy = if policy.exceptions.iter().any(|e| e.relative) {
-        resolved = policy.clone();
-        for exception in resolved.exceptions.iter_mut().filter(|e| e.relative) {
-            exception.expires = match snapshot.deadline(&exception.rule, exception.expires) {
-                Ok(deadline) => deadline,
-                Err(error) => return Ok(Err(error)),
-            };
-            exception.relative = false;
-        }
-        &resolved
-    } else {
-        policy
+    let resolved = match resolve_expiries(policy, &snapshot) {
+        Ok(policy) => policy,
+        Err(error) => return Ok(Err(error)),
     };
+    let policy = resolved.as_ref();
     let restored = if snapshot.parsed.is_zero() {
         acquired.elapsed()
     } else {
@@ -1198,6 +1203,11 @@ impl Check<'_> {
                 "supply a verified license expression or a recognizable license file".into(),
             );
         }
+        self.expression(license);
+    }
+
+    fn expression(&mut self, license: Option<&str>) {
+        let policy = self.policy;
         let allowed = |id: &str| {
             self.except(&format!("license:{id}"))
                 || policy.licenses.as_ref().map_or_else(
