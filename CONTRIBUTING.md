@@ -172,8 +172,9 @@ The native CI lanes replay the committed fuzz inputs. Run the long checks on the
    Setup, testing, and uploads share a 60-minute job limit. The test step has a 50-minute limit.
    It runs `cargo xtask fuzz --all --runs push --seed 1`. Each target runs 20,000 inputs, except `nextest`, which runs 256 workspace imports.
    The job checks the count, seed, exit status, and findings for every target in the manifest.
-2. Dispatch `gh workflow run fuzz.yml --ref main -f suite=mutation` for the leaf count and hash audit.
-   One worker runs `cargo xtask mutants leaves` in a disposable clone. The leaf test must catch each selected mutation.
+2. Dispatch `gh workflow run fuzz.yml --ref main -f suite=mutation` for the release mutation audit.
+   One worker runs `cargo xtask mutants release` in a disposable clone. Preview the selection with `--list`.
+   The tests must catch every selected change to hashing, version selection, signed reviews and advisory indexes.
    For a broader audit, use the previous qualified commit for later releases.
    For the first release, list the selection with the command below.
    Remove `--list` to run it. Keep the selection and outcomes. Investigate survivors, timeouts, and missing outcomes.

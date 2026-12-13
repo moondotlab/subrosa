@@ -1,0 +1,7 @@
+‚[advisories]
+ignore = ["RUSTSEC-2026-9999"]
+[yanked]
+enabled = true
+[output]
+quiet = false
+deny = ["yanked"]

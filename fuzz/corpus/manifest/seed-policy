@@ -1,0 +1,9 @@
+[workspace]
+members = []
+[policy]
+required = ["check", "test", "supply-chain"]
+min-publish-age = "7 days"
+[policy.supply-chain]
+scope = "full-lock"
+licenses = ["MIT"]
+deny = [{ package = "old", version = "<1", reason = "Requires a newer version" }]

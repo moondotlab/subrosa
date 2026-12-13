@@ -58,6 +58,7 @@ Commands
                             and --project NAME one project of it; --plan-only compares the plans and builds nothing,
                             and --large takes the large projects)
   mutants leaves            Check the leaf count and hash with their behavioral test
+  mutants release [--list]  Check hashing, version selection, signed reviews and advisory indexes
   mutants --since REV       Mutation audit since REV (--jobs N, repeat --file GLOB to select files, --filter REGEX, --shard I/N, --list)
   compat list [--count N]   Write the N crates of crates.io with the most downloads (1000) to benches/compat/crates.txt
   compat run [--count N] [--jobs J] [--seconds S] [--work DIR] [NAME...]

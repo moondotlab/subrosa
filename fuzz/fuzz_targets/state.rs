@@ -35,7 +35,13 @@ fn run(data: &[u8]) {
             b'4' => IndexKind::Dates,
             _ => IndexKind::Packages,
         };
-        drop(Database::decode(index, kind, kind));
+        // A package check can discard function data. It must still reject a damaged table.
+        let valid = Database::decode(index, kind, kind).is_some();
+        if kind == IndexKind::Functions {
+            assert_eq!(Database::decode(index, kind, IndexKind::Packages).is_some(), valid);
+        } else {
+            assert!(Database::decode(index, kind, IndexKind::Functions).is_none());
+        }
         return;
     }
     RUNTIME.run(async |runtime| {

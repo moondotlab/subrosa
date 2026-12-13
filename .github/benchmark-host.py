@@ -269,7 +269,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
     parser.add_argument("--sha", required=True)
-    baseline = "c2aeb142d5381054eb7516235b3125552165c550"  # subrosa-v0.1.0
+    baseline = "02146cb950750e4c58e775708b0b5304ec02d020"  # subrosa-v0.2.0
     parser.add_argument("--baseline", default=os.environ.get("SUBROSA_BENCH_BASELINE") or baseline)
     parser.add_argument("--out", required=True)
     parser.add_argument("--minutes", type=int, required=True)

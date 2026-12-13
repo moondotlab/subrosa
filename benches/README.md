@@ -39,7 +39,7 @@ python3 .github/benchmark-host.py --sha "$(git rev-parse HEAD)" --workload all \
 6. Read `raw/report.md` and `host-run.json`. Keep the command logs, `steps.jsonl`, `binaries.json`, host settings and raw measurements together.
 7. Report each failed or unfinished command. Run only a missing command when its blocker clears. Keep all valid results.
 
-The driver checks each release archive, executable digest and revision. The scheduling baseline defaults to `subrosa-v0.1.0`.
+The driver checks each release archive, executable digest and revision. The scheduling baseline defaults to `subrosa-v0.2.0`.
 Use a full commit ID for the optional `baseline` input. Only `fresh-uv` needs the earlier archive.
 Its mixed phase runs two builds, two checks and one test verification. One build and one check receive the same change.
 The two single-client test phases use one job. The mixed phase uses the default job count.
@@ -48,6 +48,23 @@ To investigate one case locally, use `cargo xtask lab quick hd-lang` or another 
 Use `cargo xtask lab fresh-tests --against /path/to/previous/sr uv` for scheduling.
 Set `SUBROSA_BENCH_SR` to select the release binary. Set `SUBROSA_BENCH_BASELINES` to a new output directory.
 Generate a local report with `cargo xtask bench report [HOST...]`. Keep it beside the host directories.
+
+### Prepare the release report
+
+1. Download the three native benchmark artifacts. Keep each in a separate directory beside the Mac results.
+2. Run the collector from the driver checkout. Supply the four directories that contain `host-run.json`.
+
+```sh
+python3 .github/benchmark-report.py --release v0.3.0 --sha "$(git rev-parse HEAD)" \
+  "$results/linux-x64" "$results/linux-arm64" "$results/windows" "$results/macos"
+```
+
+3. Check `benchmarks/raw/v0.3/commands.csv` for failures. Review the measurements in `report.md`.
+4. Include the directory in the release commit or its documentation commit. The website reads `report.json` from that revision.
+
+The collector requires one full run per platform. It checks the driver, both executable receipts, and the command inventory.
+It preserves the original revisions of the separate resolution, compatibility and archive studies.
+It refuses to replace a report. Keep the original artifacts outside the checkout.
 
 ## Reference hardware
 

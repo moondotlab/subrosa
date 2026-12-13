@@ -1,10 +1,9 @@
 //! Manifest fuzz target. The first byte decides the input's role. Below 0x80, the byte modulo 3 selects a native
 //! manifest role. Zero selects a lone package root. One selects a workspace root. Two selects its one member. The
 //! input stays whole. Each seed starts with a TOML byte: a tab for 0, `[` or a newline for 1, and `#` for 2. The
-//! engine loads the project, and the input reaches the `Manifest` query as production gives it: as a file. From 0x80,
-//! the rest of the input is the root `Cargo.toml` of a new workspace, which `sr import` translates and loads. A
-//! `Cargo.toml` of a registry package is untrusted input. Neither path panics. Each diagnostic labels only spans
-//! inside the source it carries, on character boundaries.
+//! engine loads each file through the production manifest query. A high bit selects Cargo import.
+//! Tags 0x81 and 0x82 select deny.toml and .cargo/audit.toml. Other Cargo tags select Cargo.toml.
+//! Each diagnostic labels only spans inside its source, on character boundaries.
 
 #![no_main]
 
@@ -32,7 +31,7 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().expect("fuzz
 
 fn run(data: &[u8]) {
     let diagnostics = match data.first() {
-        Some(&byte) if byte >= 0x80 => cargo(&data[1..]),
+        Some(&byte) if byte >= 0x80 => cargo(byte, &data[1..]),
         first => native(first.map_or(0, |byte| byte % 3), data),
     };
     for diagnostic in &diagnostics {
@@ -73,9 +72,22 @@ fn native(role: u8, data: &[u8]) -> Vec<Diagnostic> {
     result.err().unwrap_or_default()
 }
 
-fn cargo(data: &[u8]) -> Vec<Diagnostic> {
+fn cargo(role: u8, data: &[u8]) -> Vec<Diagnostic> {
     let dir = scratch("cargo");
-    fs::write(dir.join("Cargo.toml"), data).expect("writable scratch");
+    let manifest = if matches!(role, 0x81 | 0x82) {
+        let policy = if role == 0x81 {
+            "deny.toml"
+        } else {
+            fs::create_dir(dir.join(".cargo")).expect("scratch directory");
+            ".cargo/audit.toml"
+        };
+        fs::write(dir.join(policy), data).expect("writable scratch");
+        fs::write(dir.join("lib.rs"), []).expect("writable scratch");
+        b"[package]\nname='app'\nversion='1.0.0'\nedition='2021'\n[lib]\npath='lib.rs'\n"
+    } else {
+        data
+    };
+    fs::write(dir.join("Cargo.toml"), manifest).expect("writable scratch");
     let set = [("index", ""), ("dist", ""), ("offline", "true")].map(|(key, value)| (key.to_owned(), value.to_owned()));
     let result = RUNTIME.run(async |context| import(context, &dir, &Default::default(), &set).await);
     fs::remove_dir_all(&dir).expect("removable scratch");

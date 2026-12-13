@@ -1,4 +1,5 @@
 //! `cargo xtask mutants --since <rev> [--jobs N] [--out DIR] [--file GLOB]... [--filter REGEX] [--shard I/N] [--list]`: a focused mutation audit.
+//! The release audit also checks resolution, review criteria, expiry and the RustSec index.
 //! cargo-mutants mutates changed code in `src/`. Nextest runs each mutant's tests, three mutants at a time by default.
 //! Each audit requires the pinned cargo-mutants release.
 //! `cargo xtask mutants leaves` checks the leaf count and hash against their behavioral test.
@@ -24,17 +25,51 @@ pub(crate) const VERSION: &str = "27.1.0";
 /// The outcomes of cargo-mutants, by the name of the file that lists them.
 const OUTCOMES: [&str; 4] = ["caught", "missed", "timeout", "unviable"];
 
+/// Each literal selects a reviewed operation. Both compiler compatibility and cooldown use a strict upper bound.
+/// Version 27.1.0 also deletes struct fields outside its filter. Count the intended deletion and reject any extra.
+const RELEASE: &[(&str, usize)] = &[
+    ("Leaves::count", 2),
+    ("Leaves::hash", 2),
+    (
+        "delete field kept from struct Filtered expression in ResolveRequest::filter",
+        1,
+    ),
+    ("replace > with >= in ResolveRequest::filter", 2),
+    ("replace <= with > in Review", 1),
+    ("replace >= with < in criteria", 1),
+    ("replace != with == in Database::decode", 2),
+    ("replace == with != in Database::decode", 2),
+];
+
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
-    let usage = "usage: cargo xtask mutants leaves | --since <rev> [--jobs N] [--out DIR] [--file GLOB]... [--filter REGEX] [--shard I/N] [--list]";
+    let usage = "usage: cargo xtask mutants leaves | release [--list] | --since <rev> [--jobs N] [--out DIR] [--file GLOB]... [--filter REGEX] [--shard I/N] [--list]";
     let leaves = args == ["leaves"];
+    let release = args == ["release"] || args == ["release", "--list"];
+    let focused = leaves || release;
     let (mut since, mut jobs, mut out) = (None, "3", root().join("target/mutants"));
     let (mut filter, mut shard, mut list) = (None, None, false);
     let mut files = Vec::new();
-    let args = if leaves {
+    let selection;
+    let args = if focused {
         since = Some("initial");
         jobs = "1";
         files.push("src/digest.rs");
-        filter = Some("Leaves::(count|hash)");
+        filter = Some(if release {
+            list = args.len() == 2;
+            files.extend([
+                "src/resolve/policy.rs",
+                "src/format/log/review.rs",
+                "src/source/advisory.rs",
+            ]);
+            selection = RELEASE
+                .iter()
+                .map(|(pattern, _)| *pattern)
+                .collect::<Vec<_>>()
+                .join("|");
+            &selection
+        } else {
+            "Leaves::(count|hash)"
+        });
         &[][..]
     } else {
         args
@@ -96,7 +131,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             &format!("{since}^{{commit}}"),
         ]))?
     };
-    let diff = run::output(run::git(&tree).args(["diff", &base, "HEAD", "--", "src"]))?;
+    let paths: &[&str] = if focused { &files } else { &["src"] };
+    let diff = run::output(run::git(&tree).args(["diff", &base, "HEAD", "--"]).args(paths))?;
     let patch = out.join("since.diff");
     write(&patch, format!("{diff}\n"))?;
     let patch = patch.display().to_string();
@@ -127,11 +163,17 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     } else {
         args.extend(["--jobs", jobs, "--copy-target", "true"]);
     }
-    if leaves {
-        args.extend([
-            "--cargo-arg=--lib",
-            "--cargo-test-arg=--filterset=test(=digest::tests::leaves_hash_to_the_digest_of_the_whole_input)",
-        ]);
+    if focused {
+        args.push("--cargo-arg=--lib");
+        args.push(if release {
+            "--cargo-test-arg=--filterset=test(=digest::tests::leaves_hash_to_the_digest_of_the_whole_input) | \
+             test(=resolve::tests::filters_remove_what_the_policy_forbids) | \
+             test(=format::log::tests::version_review_binds_one_archive_and_canonical_criteria) | \
+             test(=source::advisory::tests::rustsec_waiver_dates_are_bound_to_the_sorted_index) | \
+             test(=source::advisory::tests::sparse_functions_need_a_real_row_and_a_complete_range)"
+        } else {
+            "--cargo-test-arg=--filterset=test(=digest::tests::leaves_hash_to_the_digest_of_the_whole_input)"
+        });
     }
     for file in files {
         args.extend(["--file", file]);
@@ -155,8 +197,18 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     {
         return Err("the leaf audit requires mutations of both operations and at most six mutations".to_owned());
     }
-    // Version 27.1.0 bypasses regex filters when it creates struct-field deletions.
-    if filter.is_some() && selected.lines().any(|name| name.contains(": delete field ")) {
+    if release {
+        for &(pattern, count) in RELEASE {
+            if selected.lines().filter(|line| line.contains(pattern)).count() != count {
+                return Err(format!(
+                    "expected {count} mutations matching {pattern}. Inspect selected.txt."
+                ));
+            }
+        }
+        if selected.lines().count() != RELEASE.iter().map(|(_, count)| count).sum::<usize>() {
+            return Err("unexpected release mutation. Inspect selected.txt.".to_owned());
+        }
+    } else if filter.is_some() && selected.lines().any(|name| name.contains(": delete field ")) {
         return Err(
             "cargo-mutants cannot filter struct-field deletions by name. Select owner paths with --file.".to_owned(),
         );
@@ -181,7 +233,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if !matches!(status.code(), Some(0 | 2 | 3)) {
         return Err(format!("cargo-mutants failed ({status})"));
     }
-    let required = if leaves {
+    let required = if focused {
         selected.lines().count()
     } else {
         usize::from(shard.is_none())
@@ -234,7 +286,7 @@ fn completed(text: &str, expected: [usize; 2]) -> Result<(), String> {
     let invalid = || "mutation run is incomplete or has an infrastructure failure. Inspect its logs.".to_owned();
     let json_error = |error: subrosa::format::json::Error| error.message();
     let mut reader = Reader::new(text.as_bytes()).map_err(json_error)?;
-    let (mut phase, mut ended, mut counts) = (None, false, [0; 2]);
+    let (mut phase, mut ended, mut counts, mut failures) = (None, false, [0; 2], [0; 2]);
     while let Some(event) = reader.next_event().map_err(json_error)? {
         let Event::Key(key) = event else { continue };
         if key.is("end_time") {
@@ -255,6 +307,7 @@ fn completed(text: &str, expected: [usize; 2]) -> Result<(), String> {
             match reader.next_event().map_err(json_error)? {
                 Some(Event::Str(status)) if status.is("Success") => {}
                 Some(Event::ObjectStart) => {
+                    failures[phase] += 1;
                     if !matches!(reader.next_event().map_err(json_error)?, Some(Event::Key(key)) if key.is("Failure"))
                         || reader.next_u64() != Some([101, 100][phase])
                         || !matches!(reader.next_event().map_err(json_error)?, Some(Event::ObjectEnd))
@@ -267,7 +320,12 @@ fn completed(text: &str, expected: [usize; 2]) -> Result<(), String> {
             counts[phase] += 1;
         }
     }
-    if !ended || phase.is_some() || counts != expected {
+    // Each failed build is unviable. Each failed test catches a mutation. Only the baseline passes both phases.
+    if !ended
+        || phase.is_some()
+        || counts != expected
+        || failures != [counts[0].saturating_sub(counts[1]), counts[1].saturating_sub(1)]
+    {
         return Err(invalid());
     }
     Ok(())
@@ -352,6 +410,7 @@ mod tests {
         for text in [
             "{}".to_owned(),
             native_outcomes(&[]),
+            native_outcomes(&["\"Success\""]),
             native_outcomes(&["{\"Failure\":100}"]).replace("\"done\"", "null"),
         ] {
             assert_eq!(

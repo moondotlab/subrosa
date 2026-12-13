@@ -8,12 +8,21 @@ use subrosa::{
     digest::Sha256,
     format::{
         base64,
-        log::{Checkpoint, Entry, Key, Tile, Tree, WIDTH, leaf, lookup},
+        log::{AdvisorySet, Checkpoint, Entry, Key, Tile, Tree, WIDTH, leaf, lookup, review::Review},
     },
 };
 
 /// The key of `example.com/log` of the conformance test, which Go made from 32 bytes of 1.
 const LOG: &str = "example.com/log+9be5d3c6+AYqI4910CfGV/VLbLTy6XXLKZwm/HZQSG/N0iAG0D29c";
+
+/// A signed body has one header and no blank rows. Its parser must consume the final newline.
+fn signed(body: &str, accepts: impl Fn(&str) -> bool) {
+    if accepts(body) {
+        assert!(!accepts(body.strip_suffix('\n').expect("missing final newline")));
+        assert!(!accepts(&format!("{body}\n")));
+        assert!(!accepts(&body.repeat(2)));
+    }
+}
 
 fn run(data: &[u8]) {
     let Some((&choice, rest)) = data.split_first() else {
@@ -24,8 +33,8 @@ fn run(data: &[u8]) {
         drop(apple_map(rest, "aarch64-apple-darwin"));
         let _image = architectures(&mut std::io::Cursor::new(rest), rest.len() as u64);
         if let Ok(text) = std::str::from_utf8(rest) {
-            drop(Link::parse(text));
-            drop(Calls::parse(text));
+            signed(text, |s| Link::parse(s).is_ok());
+            signed(text, |s| Calls::parse(s).is_ok());
             drop(inventory(text));
             for windows in [false, true] {
                 drop(lld_map(text, windows));
@@ -35,13 +44,13 @@ fn run(data: &[u8]) {
     }
     if choice == b'R' {
         if let Ok(body) = std::str::from_utf8(rest) {
-            drop(subrosa::format::log::review::Review::parse(body));
+            signed(body, |s| Review::parse(s).is_ok());
         }
         return;
     }
     if choice == b'A' {
         if let Ok(body) = std::str::from_utf8(rest) {
-            drop(subrosa::format::log::AdvisorySet::parse(body));
+            signed(body, |s| AdvisorySet::parse(s).is_ok());
         }
         return;
     }
