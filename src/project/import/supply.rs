@@ -1,7 +1,10 @@
 //! Migrates supply-chain policy from cargo-deny and cargo-audit into the native root policy.
 
 use super::{Line, line};
-use crate::format::toml::{self, Document, Node, Table, Value, quote};
+use crate::{
+    engine::Failure,
+    format::toml::{self, Document, Node, Table, Value, quote},
+};
 use std::fmt::Write as _;
 
 pub(super) const DENY: [&str; 4] = ["deny.toml", ".deny.toml", ".cargo/deny.toml", ".config/deny.toml"];
@@ -791,6 +794,17 @@ fn unconverted_keys(doc: &Document<'_>, node: &Node<'_>, file: &str, path: &str,
         }
         _ => report.push(unconverted(file, path)),
     }
+}
+
+pub(super) fn refuse(lines: Vec<Line>) -> Failure {
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut error = line.diagnostic;
+            error.severity = crate::diagnostic::Severity::Error;
+            error
+        })
+        .collect()
 }
 
 fn unconverted(file: &str, path: &str) -> Line {

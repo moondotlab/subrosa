@@ -1108,14 +1108,7 @@ pub(crate) async fn audit_policy(r: &mut impl Reads, root: &Path) -> Result<(), 
     if let Some((_, lines)) = supply_policy(r, root).await?
         && !lines.is_empty()
     {
-        return Err(lines
-            .into_iter()
-            .map(|line| {
-                let mut error = line.diagnostic;
-                error.severity = crate::diagnostic::Severity::Error;
-                error
-            })
-            .collect());
+        return Err(supply::refuse(lines));
     }
     Ok(())
 }
