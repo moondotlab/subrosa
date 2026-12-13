@@ -98,6 +98,106 @@ fn native_lint_links_module_expectations() {
     );
 }
 
+/// A path edit moves the expectation to the selected file. The old file must regain its finding on a warm check.
+#[test]
+fn native_lint_follows_module_path_edits() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-path").unwrap());
+    scratch.write("subrosa.toml", "[package]\nname='fixture'\n");
+    scratch.write(
+        "subrosa.rules",
+        "v1 workspace::a attribute allow => Use an expectation.\n",
+    );
+    scratch.write(
+        "src/lib.rs",
+        "#[cfg_attr(any(), expect(workspace::a, reason = \"case\"))]\nmod parent;\n",
+    );
+    for name in ["left", "right"] {
+        scratch.write(&format!("src/parts/{name}.rs"), "#[allow(dead_code)] fn f() {}");
+    }
+    let args = ["lint", "--offline", "--format", "json"];
+    for (name, visible) in [("left", "src/parts/right.rs"), ("right", "src/parts/left.rs")] {
+        scratch.write(
+            "src/parent.rs",
+            &format!(
+                "#[path = \"parts\"] mod inline {{ #[path /* source */ = r#\"{name}.rs\"#] pub(crate) mod r#type; }}"
+            ),
+        );
+        let (code, out) = scratch.sr_in("native", &args);
+        assert_eq!(code, Some(0), "{out}");
+        let result = Json::parse(&out);
+        let findings: Vec<_> = result
+            .get("files")
+            .items()
+            .iter()
+            .filter(|file| !file.get("findings").items().is_empty())
+            .map(|file| (file.get("path").text(), file.get("findings")))
+            .collect();
+        assert_eq!(
+            findings,
+            [(
+                visible,
+                &Json::parse(r#"[{"rule":"workspace::a","level":"warn","start":0,"end":19}]"#)
+            )],
+            "{out}"
+        );
+    }
+    assert_eq!(scratch.sr_in("native", &args), scratch.sr_in("clean", &args));
+    scratch.write("src/parent.rs", "#[path = \"missing.rs\"] mod child;");
+    scratch.write("src/parent/child.rs", "#[allow(dead_code)] fn f() {}");
+    let (code, out) = scratch.sr_in("native", &args);
+    assert_eq!(code, Some(1), "{out}");
+    let errors = records(&out, "diagnostic");
+    let [error] = errors.as_slice() else { panic!("{out}") };
+    let error = Json::parse(error);
+    assert_eq!(error.get("code").text(), "SR8102");
+    assert_eq!(
+        error.get("message").text(),
+        "cannot check `src/parent.rs` (`src/missing.rs` is not a package source)"
+    );
+}
+
+/// An inline module in a flat source adds two directories. A new sibling file makes the child ambiguous.
+#[test]
+fn native_lint_tracks_both_inline_module_paths() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-inline").unwrap());
+    scratch.write("subrosa.toml", "[package]\nname='fixture'\n");
+    scratch.write(
+        "subrosa.rules",
+        "v1 workspace::path attribute allow => Use an expectation.\n",
+    );
+    scratch.write("src/lib.rs", "mod parent;");
+    scratch.write(
+        "src/parent.rs",
+        "mod inline { #[cfg_attr(any(), expect(workspace::path, reason = \"case\"))] mod child; }",
+    );
+    scratch.write("src/parent/inline/child/mod.rs", "#[allow(dead_code)] fn f() {}");
+    let args = ["lint", "--offline", "--format", "json"];
+    let (code, out) = scratch.sr_in("native", &args);
+    assert_eq!(code, Some(0), "{out}");
+    let result = Json::parse(&out);
+    let files: Vec<_> = result
+        .get("files")
+        .items()
+        .iter()
+        .map(|file| {
+            assert_eq!(file.get("findings"), &Json::Array(vec![]), "{out}");
+            file.get("path").text()
+        })
+        .collect();
+    assert_eq!(files, ["src/lib.rs", "src/parent/inline/child/mod.rs", "src/parent.rs"]);
+    scratch.write("src/parent/inline/child.rs", "fn other() {}");
+    let (code, out) = scratch.sr_in("native", &args);
+    assert_eq!(code, Some(1), "{out}");
+    let errors = records(&out, "diagnostic");
+    let [error] = errors.as_slice() else { panic!("{out}") };
+    let error = Json::parse(error);
+    assert_eq!(error.get("code").text(), "SR8102");
+    assert_eq!(
+        error.get("message").text(),
+        "cannot check `src/parent.rs` (expected exactly one of `src/parent/inline/child.rs` and `src/parent/inline/child/mod.rs`)"
+    );
+}
+
 /// Cargo trials must check source without probing rustc. A second process must reuse the completed check.
 #[test]
 fn native_lint_trial_never_selects_a_build_toolchain() {

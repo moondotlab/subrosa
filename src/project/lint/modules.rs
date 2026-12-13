@@ -1,5 +1,5 @@
 //! A native expectation on a module declaration can cover a child file.
-//! Only an active expectation requires this traversal. Capture both possible names before selecting a child.
+//! Only an active expectation requires this traversal. Select each child from the captured package sources.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -7,44 +7,136 @@ use std::{
 };
 
 use rsc_lint::{Limits, ModuleError};
-use rsc_syntax::{Element, Kind, NodeKind, SyntaxTree};
+use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
-use super::{File, Policy};
+use super::{File, Policy, RustSources};
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    engine::{Cx, Failure, inputs::FileDigest},
+    engine::{Cx, Failure},
+    sys::fs::{normal, slashed},
 };
 
-/// Find direct module declarations. The evaluator rejects a missing link, including one inside
-/// unsupported syntax. Never guess which source a path attribute selects.
-fn children(tree: &SyntaxTree<'_>, base: &Path) -> Vec<(usize, PathBuf)> {
-    let mut children = Vec::new();
-    for item in tree
-        .root()
-        .child_nodes()
-        .filter(|item| item.kind() == NodeKind::Item && item.text().ends_with(b";"))
-    {
-        let mut words = item.children().filter_map(|element| match element {
-            Element::Token(Kind::Keyword | Kind::Ident | Kind::RawIdent, range) => Some(&tree.source()[range]),
-            _ => None,
-        });
-        if words.find(|word| *word != b"unsafe") != Some(b"mod") {
-            continue;
+fn failure(path: &Path, message: impl std::fmt::Display) -> Failure {
+    vec![Diagnostic::error(
+        "SR8102",
+        format!("cannot check `{}` ({message})", slashed(path)),
+    )]
+}
+
+/// Only a single literal can select a file without expansion. The parser already checked the delimiters.
+fn location<'a>(item: SyntaxNode<'a>, source: &[u8], file: &Path) -> Result<Option<&'a Path>, Failure> {
+    let mut path = None;
+    for attr in item.child_nodes().filter(|node| node.kind() == NodeKind::Attribute) {
+        let mut parts = attr.child_nodes();
+        let Some(name) = parts.next() else { continue };
+        let invalid = || failure(file, format!("cannot determine the module path at {:?}", attr.range()));
+        match name.text() {
+            b"cfg_attr" | b"r#cfg_attr" => {
+                // A conditional attribute starts after a comma. A qualified rule can also end in `path`.
+                let mut after_comma = false;
+                for (kind, range) in attr.tokens() {
+                    if matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)) {
+                        continue;
+                    }
+                    if after_comma && matches!(&source[range], b"path" | b"r#path") {
+                        return Err(invalid());
+                    }
+                    after_comma = kind == Kind::Punct(b',');
+                }
+            }
+            b"path" | b"r#path" => {
+                let Some(value) = parts.next().filter(|node| node.kind() == NodeKind::Literal) else {
+                    return Err(invalid());
+                };
+                let text = str::from_utf8(value.text()).map_err(|_| invalid())?;
+                let name = if let Some(raw) = text.strip_prefix('r') {
+                    let (hashes, tail) = raw.split_once('"').ok_or_else(invalid)?;
+                    tail.strip_suffix(hashes).and_then(|s| s.strip_suffix('"'))
+                } else {
+                    text.strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .filter(|s| !s.contains('\\'))
+                };
+                let name = name
+                    .map(Path::new)
+                    .filter(|p| p.is_relative() && !p.as_os_str().is_empty())
+                    .ok_or_else(invalid)?;
+                if path.replace(name).is_some() {
+                    return Err(invalid());
+                }
+            }
+            _ => {}
         }
-        let Some(name) = words.next().and_then(|bytes| str::from_utf8(bytes).ok()) else {
-            continue;
-        };
-        if item
-            .child_nodes()
-            .filter(|node| node.kind() == NodeKind::Attribute)
-            .any(|attr| attr.tokens().any(|(_, range)| &tree.source()[range] == b"path"))
-        {
-            continue;
-        }
-        children.push((item.range().start, base.join(name.strip_prefix("r#").unwrap_or(name))));
     }
-    children
+    Ok(path)
+}
+
+/// In a flat module file, ordinary children use the module directory. A path attribute uses the file directory.
+/// Inside an inline module both use the directory selected by that module.
+fn children(
+    tree: &SyntaxTree<'_>,
+    file: &Path,
+    base: PathBuf,
+    contains: &impl Fn(&Path) -> bool,
+) -> Result<Vec<(usize, PathBuf, PathBuf)>, Failure> {
+    let mut children = Vec::new();
+    let mut bodies = vec![(tree.root(), base)];
+    // Each inline body occurs once in the bounded syntax tree.
+    while let Some((body, dir)) = bodies.pop() {
+        let relative = if body.kind() == NodeKind::File {
+            file.parent().unwrap_or_else(|| Path::new(""))
+        } else {
+            &dir
+        };
+        for item in body.child_nodes().filter(|node| node.kind() == NodeKind::Item) {
+            let mut words = item.children().filter_map(|element| match element {
+                Element::Token(Kind::Keyword | Kind::Ident | Kind::RawIdent, range) => Some(&tree.source()[range]),
+                _ => None,
+            });
+            if words.find(|word| *word != b"unsafe") != Some(b"mod") {
+                continue;
+            }
+            let Some(name) = words.next().and_then(|bytes| str::from_utf8(bytes).ok()) else {
+                continue;
+            };
+            let explicit = location(item, tree.source(), file)?;
+            let child = match explicit {
+                Some(path) => normal(&relative.join(path)),
+                None => dir.join(name.strip_prefix("r#").unwrap_or(name)),
+            };
+            if !item.text().ends_with(b";") {
+                bodies.push((item, child));
+                continue;
+            }
+            let (path, base) = if explicit.is_some() {
+                if !contains(&child) {
+                    return Err(failure(file, format!("`{}` is not a package source", slashed(&child))));
+                }
+                let base = child.parent().unwrap_or_else(|| Path::new("")).to_owned();
+                (child, base)
+            } else {
+                let flat = child.with_extension("rs");
+                let nested = child.join("mod.rs");
+                match (contains(&flat), contains(&nested)) {
+                    (true, false) => (flat, child),
+                    (false, true) => (nested, child),
+                    _ => {
+                        return Err(failure(
+                            file,
+                            format!(
+                                "expected exactly one of `{}` and `{}`",
+                                slashed(&flat),
+                                slashed(&nested)
+                            ),
+                        ));
+                    }
+                }
+            };
+            children.push((item.range().start, path, base));
+        }
+    }
+    Ok(children)
 }
 
 impl Policy<'_> {
@@ -52,16 +144,16 @@ impl Policy<'_> {
         &self,
         cx: &mut Cx<'_>,
         root: &Path,
-        file: &Path,
+        (dir, file): (&Path, &Path),
         digest: B3,
         tree: &SyntaxTree<'_>,
         crate_root: bool,
     ) -> Result<Vec<File>, Failure> {
-        let failure = |path: &Path, message: String| {
-            vec![Diagnostic::error(
-                "SR8102",
-                format!("cannot check `{}` ({message})", path.display()),
-            )]
+        let sources = cx.get::<RustSources>(&root.join(dir)).await?;
+        let contains = |path: &Path| {
+            let Ok(name) = path.strip_prefix(dir) else { return false };
+            let name = slashed(name);
+            sources.binary_search_by(|(source, _)| source.cmp(&name)).is_ok()
         };
         let prepare = |path: &Path, tree: &SyntaxTree<'_>| {
             self.rules
@@ -77,39 +169,20 @@ impl Policy<'_> {
         } else {
             file.with_extension("")
         };
-        let mut pending = vec![(0, children(tree, &base))];
+        let mut pending = vec![(0, children(tree, file, base, &contains)?)];
         // Each new file consumes a slot in the bounded module set. The evaluator also bounds traversal work.
         while let Some((parent, declarations)) = pending.pop() {
-            for (start, child) in declarations {
-                let flat = child.with_extension("rs");
-                let nested = child.join("mod.rs");
-                let path = match (
-                    cx.get::<FileDigest>(&root.join(&flat)).await?.is_some(),
-                    cx.get::<FileDigest>(&root.join(&nested)).await?.is_some(),
-                ) {
-                    (true, false) => flat,
-                    (false, true) => nested,
-                    _ => {
-                        return Err(failure(
-                            &files[parent].0,
-                            format!(
-                                "expected exactly one of `{}` and `{}`",
-                                flat.display(),
-                                nested.display()
-                            ),
-                        ));
-                    }
-                };
+            for (start, path, base) in declarations {
                 if !seen.insert(path.clone()) || seen.len() > Limits::default().findings {
-                    return Err(failure(&path, "repeated module or module limit".to_owned()));
+                    return Err(failure(&path, "repeated module or module limit"));
                 }
                 let Some((digest, source)) = cx.take_hashed(&root.join(&path)).await? else {
-                    return Err(failure(&path, "missing module source".to_owned()));
+                    return Err(failure(&path, "missing module source"));
                 };
                 let child_tree = rsc_syntax::parse(&source, tree.edition());
                 let id = modules.len();
                 modules.push(prepare(&path, &child_tree)?);
-                pending.push((id, children(&child_tree, &child)));
+                pending.push((id, children(&child_tree, &path, base, &contains)?));
                 files.push((path, digest, Vec::new()));
                 links.insert((parent, start), id);
             }
@@ -124,7 +197,7 @@ impl Policy<'_> {
                 ModuleError::Link { parent, range, .. } => {
                     failure(&files[parent].0, format!("cannot resolve the declaration at {range:?}"))
                 }
-                ModuleError::Unprepared(_) => failure(file, "missing module inputs".to_owned()),
+                ModuleError::Unprepared(_) => failure(file, "missing module inputs"),
             })?;
         for (&id, findings) in checked.findings() {
             files[id].2.extend(findings.iter().map(|finding| self.hit(finding)));

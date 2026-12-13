@@ -354,7 +354,7 @@ impl<'a> Policy<'a> {
         }
         let files = match self.rules.check(&tree, Limits::default()) {
             Ok(hits) => vec![(file.to_owned(), digest, hits.iter().map(|hit| self.hit(hit)).collect())],
-            Err(CheckError::ExternalModule(_)) => self.linked(cx, root, file, digest, &tree, crate_root).await?,
+            Err(CheckError::ExternalModule(_)) => self.linked(cx, root, (dir, file), digest, &tree, crate_root).await?,
             Err(error) => return Err(failure(error)),
         };
         cx.remember::<CheckedSource>(key, files.clone(), since).await?;
