@@ -940,7 +940,7 @@ impl Candidate {
     }
 }
 
-type NativeReply = (<NativeMetadata as Query>::Key, Option<B3>);
+pub(super) type NativeReply = (<NativeMetadata as Query>::Key, Option<B3>);
 
 /// The native replies for one read of an ordered path set. Dropping the batch releases unused replies and their capacity.
 #[derive(Debug)]
@@ -958,7 +958,7 @@ impl NativeBatch {
     ) -> Option<Self> {
         let mut unread = lookups
             .take(rt::STAT_INPUT_BATCH)
-            .filter(|(_, key)| !cx.engine.natives.contains_key(key) && cx.engine.unread::<NativeMetadata>(key))
+            .filter(|(_, key)| cx.engine.unread::<NativeMetadata>(key))
             .peekable();
         unread.peek()?;
         let count = unread.size_hint().1.unwrap_or(rt::STAT_INPUT_BATCH);
@@ -1025,7 +1025,7 @@ impl Query for NativeMetadata {
     type Value = Option<B3>;
 
     async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<Option<B3>, Failure> {
-        let reply = match cx.native_ahead(key) {
+        let reply = match cx.native_ahead() {
             Some(reply) => reply,
             None => {
                 let (path, call) = key.clone();

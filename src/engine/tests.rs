@@ -1064,6 +1064,24 @@ impl Query for Natives {
     }
 }
 
+/// A drift check keeps each native reply with its exact path. A trailing slash requires a directory on Unix.
+/// A map keyed by `PathBuf` confused the two replies and reported a change to an unchanged file.
+#[cfg(unix)]
+#[test]
+fn native_verification_preserves_a_trailing_slash() {
+    let scratch = crate::scratch::Scratch::new("native-slash").unwrap();
+    let file = scratch.join("file");
+    std::fs::write(&file, "f").unwrap();
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let mut engine = Engine::new(runtime, Default::default());
+        let paths = vec![file.clone(), scratch.join("file/")];
+        engine.get::<Natives>(runtime, &paths).await.unwrap();
+        assert_eq!(engine.drifted(runtime).await.unwrap(), None);
+        std::fs::write(&file, "longer").unwrap();
+        assert_eq!(engine.drifted(runtime).await.unwrap(), Some(file));
+    });
+}
+
 /// A first read and each verification batch native lookups. A changed file supplies its new reply.
 /// Distinct worktrees used to dispatch one job for each of thousands of compiler header lookups.
 /// Both reads must use native batches. The filesystem supplies the expected reply after an edit.

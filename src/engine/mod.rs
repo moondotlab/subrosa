@@ -517,8 +517,8 @@ pub struct Engine {
     /// A path that the run writes or links leaves it.
     taken: FastMap<PathBuf, io::Result<Metadata>>,
     taken_capacity: Vec<rt::Reservation>,
-    /// The reply of each native lookup that [`Engine::stat_ahead`] made for the next verification of its input.
-    natives: FastMap<(PathBuf, crate::format::trace::Call), Option<B3>>,
+    /// A node identifies the exact path bytes and call. `PathBuf` equality drops a trailing slash.
+    natives: FastMap<NodeId, Option<B3>>,
     work: Work,
     /// What the operation of this run lends its computations: the report of a build. No value depends on it.
     lent: Vec<Box<dyn Any + Send>>,
@@ -655,9 +655,7 @@ impl Cx<'_> {
         }
         if Q::INPUT && self.engine.records[id].verified_at == self.engine.revision {
             // A reply taken ahead of the change is stale.
-            if let Some(lookup) = Q::native(key) {
-                self.engine.natives.remove(&lookup);
-            }
+            self.engine.natives.remove(&id);
             let read = self.engine.records[id].fingerprint;
             execute::<Q>(self.engine, self.runtime, id, Some(key)).await?;
             if read.is_none() || self.engine.records[id].fingerprint != read {
@@ -801,10 +799,9 @@ impl Cx<'_> {
         Ok(Prefetch { files, dirs })
     }
 
-    /// The reply of the native lookup `lookup` that verification made ahead ([`Query::native`]), which only its input
-    /// takes, once.
-    pub(crate) fn native_ahead(&mut self, lookup: &(PathBuf, crate::format::trace::Call)) -> Option<Option<B3>> {
-        self.engine.natives.remove(lookup)
+    /// Take the native reply for this input once ([`Query::native`]).
+    pub(crate) fn native_ahead(&mut self) -> Option<Option<B3>> {
+        self.engine.natives.remove(&self.node)
     }
 
     /// Keeps the results of `prefetch` for readers, and drops unconsumed results of earlier prefetches.
@@ -1474,7 +1471,7 @@ impl Engine {
             let record = &self.records[node];
             let kind = self.kinds[usize::from(record.kind)];
             if kind.verify_value {
-                natives.extend((kind.native)(self.keys.resolve(record.key)));
+                natives.push(node);
                 continue;
             }
             let (Some(path), Some(row)) = ((kind.watched)(self.keys.resolve(record.key)), record.stamp) else {
@@ -1508,19 +1505,25 @@ impl Engine {
             }
         }
         // A pass whose lookups find no capacity makes none of them, and each input looks itself up.
-        let Ok(_natives) = runtime
-            .graph()
-            .reserve(natives.len() * (size_of::<((PathBuf, crate::format::trace::Call), Option<B3>)>() + longest))
-        else {
+        let batch = natives.len().min(rt::STAT_INPUT_BATCH);
+        let Ok(_natives) = runtime.graph().reserve(
+            natives.len() * 4 * size_of::<(NodeId, Option<B3>)>()
+                + batch * (3 * size_of::<inputs::NativeReply>() + size_of::<NodeId>() + longest),
+        ) else {
             return;
         };
-        let mut natives = natives.into_iter();
-        loop {
-            let replies = runtime.observed_many(&mut natives).await;
-            if replies.is_empty() {
-                break;
-            }
-            self.natives.extend(replies);
+        // Decode at most one batch of paths. The runtime returns replies in request order.
+        let mut nodes = Vec::with_capacity(batch);
+        for chunk in natives.chunks(rt::STAT_INPUT_BATCH) {
+            let mut lookups = chunk.iter().filter_map(|&node| {
+                let record = &self.records[node];
+                let key = (self.kinds[usize::from(record.kind)].native)(self.keys.resolve(record.key))?;
+                nodes.push(node);
+                Some(key)
+            });
+            let replies = runtime.observed_many(&mut lookups).await;
+            self.natives
+                .extend(nodes.drain(..).zip(replies.into_iter().map(|(_, reply)| reply)));
         }
     }
 
@@ -2121,6 +2124,25 @@ impl Engine {
         };
     }
 
+    /// Compare the full native reply before decoding the key again or hashing either value.
+    /// A draft can also read the saved path. Only its computation can check that dependency.
+    fn native_unchanged(&self, id: NodeId) -> bool {
+        let record = &self.records[id];
+        let Some(&reply) = self.natives.get(&id) else {
+            return false;
+        };
+        if self.candidate.is_some() || record.deps.len != 0 {
+            return false;
+        }
+        if let Slot::Live(value, _) = &record.value {
+            return (&**value as &dyn Any)
+                .downcast_ref::<Held<Option<B3>>>()
+                .is_some_and(|held| held.value == reply);
+        }
+        let mut d = Decoder::new(self.value_bytes(id));
+        Option::<B3>::decode(&mut d) == Some(reply) && d.rest().is_empty()
+    }
+
     /// Verifies `id` at the current revision, recomputing it if it is red. A reader that holds the typed key passes
     /// it, so the computation needs no decoded key.
     async fn verify(&mut self, runtime: &rt::Context, id: NodeId, key: Option<&dyn Any>) -> Result<(), Failure> {
@@ -2141,7 +2163,7 @@ impl Engine {
         let kind = self.kinds[usize::from(record.kind)];
         let green = match &record.value {
             Slot::Empty | Slot::Failed(_) => false,
-            _ if kind.verify_value => false,
+            _ if kind.verify_value => kind.name == inputs::NativeMetadata::NAME && self.native_unchanged(id),
             // A stat taken ahead counts there ([`Engine::stat_ahead`]).
             _ if kind.input => match self.records[id].stamp {
                 None => false,
@@ -2162,6 +2184,10 @@ impl Engine {
             _ => Box::pin(self.deps_unchanged(runtime, id)).await,
         };
         if green {
+            if kind.verify_value {
+                // The native lookup read this input. Keep it in the explanation even when its value stayed equal.
+                self.work.computed.push(id);
+            }
             self.records[id].verified_at = self.revision;
             Ok(())
         } else {
