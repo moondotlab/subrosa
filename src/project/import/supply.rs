@@ -174,7 +174,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         _ => None,
                     },
                     (true, "advisories", "maximum-db-staleness") => {
-                        field(&key.name).and_then(staleness).map(|seconds| {
+                        field(&key.name).and_then(crate::project::supply::duration).map(|seconds| {
                             writeln!(text, "max-snapshot-age = {seconds}").unwrap_or_default();
                         })
                     }
@@ -705,32 +705,6 @@ pub(crate) async fn export_policy(
         files.push((path.to_owned(), text.to_owned()));
     }
     Ok(files)
-}
-
-/// Cargo-deny uses 365 days per year and 30.43 days per month. The native clock counts whole seconds.
-fn staleness(duration: &str) -> Option<i64> {
-    let mut rest = duration.strip_prefix('P')?;
-    let mut seconds = 0.0;
-    let mut units = |rest: &mut &str, factors: &[(char, f64)]| -> Option<()> {
-        for &(suffix, factor) in factors {
-            let n = rest.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
-            let (digits, unit) = rest.split_at_checked(n)?;
-            if let Some(tail) = unit.strip_prefix(suffix) {
-                seconds += digits.parse::<f64>().ok()? * factor;
-                *rest = tail;
-            }
-        }
-        Some(())
-    };
-    units(&mut rest, &[('Y', 31536000.0), ('M', 2629152.0), ('D', 86400.0)])?;
-    if let Some(time) = rest.strip_prefix('T') {
-        rest = time;
-        units(&mut rest, &[('H', 3600.0), ('M', 60.0), ('S', 1.0)])?;
-    }
-    units(&mut rest, &[('W', 604800.0)])?;
-    let duration = std::time::Duration::try_from_secs_f64(seconds).ok()?;
-    let whole = i64::try_from(duration.as_secs()).ok()?;
-    (rest.is_empty() && whole > 0 && duration.subsec_nanos() == 0).then_some(whole)
 }
 
 /// The native sources of the `allow-registry` or `allow-git` list `list`. Each spelling of crates.io becomes

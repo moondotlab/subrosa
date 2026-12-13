@@ -779,9 +779,10 @@ fn report(
             "unused-licenses" => policy.unused_licenses.as_deref().unwrap_or("allow"),
             _ if detached
                 && snapshot
+                    .database
                     .records
                     .binary_search_by(|a| (&a.package, &a.id).cmp(&(&name, &rule)))
-                    .is_ok_and(|i| snapshot.records[i].informational.is_some()) =>
+                    .is_ok_and(|i| snapshot.database.records[i].informational.is_some()) =>
             {
                 "warn"
             }

@@ -1175,7 +1175,7 @@ impl Session {
             snapshot.waited += feed.waited;
             snapshot.parsed += feed.parsed;
             snapshot.stored += feed.stored;
-            snapshot.feeds.push((sources, feed.records));
+            snapshot.feeds.push((sources, feed.database));
         }
         Ok(snapshot)
     }

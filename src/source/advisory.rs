@@ -222,12 +222,16 @@ pub fn parse(bytes: &[u8]) -> Result<Option<Advisory>, &'static str> {
     }))
 }
 
+pub(crate) struct Database {
+    pub(crate) records: Vec<Advisory>,
+}
+
 /// The time spent waiting for the archive and decoding it. A cache hit reports its retained bytes.
 pub(crate) struct Snapshot {
     pub(crate) hash: Sha256,
-    pub(crate) records: Vec<Advisory>,
+    pub(crate) database: Database,
     pub(crate) team: Option<String>,
-    pub(crate) feeds: Vec<(Vec<String>, Vec<Advisory>)>,
+    pub(crate) feeds: Vec<(Vec<String>, Database)>,
     pub(crate) waited: Duration,
     pub(crate) parsed: Duration,
     pub(crate) stored: usize,
@@ -236,10 +240,10 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     /// Each source has its own sorted, digest-keyed index. Never copy a combined database on a warm check.
     pub(crate) fn indexes(&self) -> impl Iterator<Item = (&str, &[Advisory])> {
-        std::iter::once(("RustSec", self.records.as_slice())).chain(
+        std::iter::once(("RustSec", self.database.records.as_slice())).chain(
             self.feeds
                 .iter()
-                .flat_map(|(sources, records)| sources.iter().map(|source| (source.as_str(), records.as_slice()))),
+                .flat_map(|(sources, db)| sources.iter().map(|source| (source.as_str(), db.records.as_slice()))),
         )
     }
 
@@ -515,7 +519,7 @@ async fn load(
             team: None,
             feeds: Vec::new(),
             hash,
-            records,
+            database: Database { records },
             stored,
             waited: Duration::ZERO,
             parsed: Duration::ZERO,
@@ -581,7 +585,7 @@ async fn load(
         team: None,
         feeds: Vec::new(),
         hash,
-        records,
+        database: Database { records },
         stored,
         waited: opened + flow.waited,
         parsed: flow.decoding,
