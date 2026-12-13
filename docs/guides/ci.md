@@ -97,7 +97,8 @@ A version match leaves function reachability unverified. It cannot show whether 
 Use `sr audit --deny-exit-code` if automation reads cargo-deny exit codes.
 Add 1 for advisory errors, 2 for bans, 4 for licenses and 8 for sources. Count each category once.
 For example, errors in bans, licenses and sources give 14. Warnings add nothing.
-The option keeps Subrosa diagnostics. Check for input errors before you interpret the sum.
+Check for input errors before you interpret the sum.
+The sum covers every policy failure in scope. Extra full-lock findings can set more bits than cargo-deny sets.
 
 Import preserves Cargo's database paths and Git client options for export. Subrosa uses its own store and the approved advisory publisher.
 A checkout cannot change the machine's advisory directory.
@@ -157,6 +158,10 @@ The release check accepts 64-bit ARM and x86 images in the following formats.
 | Mach-O | Ask Apple's linker for a map with `-map`. Keep a separate map for each architecture. |
 | Linux ELF | Give LLD `-Map=release.note.map`. Preserve the archive and member names. |
 | Windows PE | Give LLD `/lldmap:release.note.map`. Use distinct object paths. |
+
+For Linux, select the exact GNU or musl triple. The ELF header identifies the CPU. Check the runtime dependencies separately.
+An executable embedded as bytes has its own link map. Verify its own signed receipt and match the bytes inside the outer executable.
+Keep the full package check when link-time optimization combines code from several packages in one object.
 
 A Windows map can omit the archive name. Keep the external check when you cannot identify each member.
 An unsupported target or an incomplete inventory stops the check with SR6024.
@@ -409,9 +414,11 @@ Set `std-ignore-rust-version` to `workspace`, `transitive`, or `all` to ignore t
 For example, Rust 1.70 added `std::sync::OnceLock`. Check which parts of `once_cell` your code uses before removing it.
 Subrosa ships the replacement list with the executable. Updating the RustSec snapshot changes only advisory data.
 
-The full-lock check covered all 39 pinned projects in the comparison with cargo-deny 0.22.3.
-It found each package warning and error that cargo-deny reported. A full lock can expose additional findings in optional and target-specific dependencies.
-An allowance that cargo-deny calls unused can apply to one of those packages.
+The comparison with cargo-deny 0.22.3 covered 39 pinned projects after two separate fuzz lock updates.
+The comparison used active exceptions. Subrosa found all the reference package findings and reported additional findings.
+Eight full-lock exit codes differed. Keep both Cargo checks in CI while your required rules differ.
+Cargo.lock lists dependencies without the features that activated each path. A development dependency can also have an optional runtime path.
+A full-lock check can report a license or duplicate on that path. An allowance that cargo-deny calls unused can apply there.
 For Agave, cargo-deny needed Cargo metadata with one additional forwarded feature. The package versions and dependency edges were identical.
 
 1. Import the policy. Review each reported input and set an expiry for each waiver.
@@ -434,6 +441,8 @@ An ignore without a reason or expiry requires review and stays inactive.
 
 For `.cargo/audit.toml`, check `advisories.ignore`, `target.os`, `target.arch`, `yanked.enabled` and `output.deny`.
 A target filter applies to cargo-audit's advisories. It cannot remove an independent cargo-deny finding.
+If you specify `[output]`, set `quiet` to `true` or `false`. A missing value stops the Cargo workspace audit with SR3003.
+Subrosa keeps the other supported settings when an exception needs review. The exception stays inactive and blocks checked export.
 Cargo's output preferences stay in the original file for export. Use `--format json` for Subrosa automation.
 Keep cargo-audit for consumers that require its exact JSON or SARIF output.
 Set a reason and expiry for each waiver that needs review. CI rejects expired waivers.
