@@ -624,16 +624,10 @@ pub async fn publish_team(runtime: &rt::Context, request: &Request<'_>) -> Answe
             None,
             std::sync::Arc::new(crate::sys::net::client::Net::new(machine.net)),
         )?;
-        let seed = team_seed()?;
+        let seed = crate::store::team::seed("SUBROSA_REMOTE_SIGNING_KEY")?;
         remote.publish(runtime, Path::new(stage), seed).await
     };
     Answer::done(push.await.map_err(|e| vec![Diagnostic::error("SR5080", e.to_string())]))
-}
-
-fn team_seed() -> io::Result<rscrypto::Ed25519SecretKey> {
-    let secret = std::env::var("SUBROSA_REMOTE_SIGNING_KEY")
-        .map_err(|_| io::Error::other("the signing job needs SUBROSA_REMOTE_SIGNING_KEY"))?;
-    crate::digest::signing_key(&secret).ok_or_else(|| io::Error::other("the signing seed needs 64 hexadecimal digits"))
 }
 
 /// Gives the public verifier of the signing job without opening a project or a network connection.
@@ -642,15 +636,9 @@ fn team_seed() -> io::Result<rscrypto::Ed25519SecretKey> {
 ///
 /// SR5080 identifies an invalid namespace or signing seed.
 pub fn team_verifier(namespace: &str) -> Result<String, Diagnostic> {
-    let key = (|| {
-        if !crate::format::team::namespace_name(namespace) {
-            return Err(crate::format::team::invalid());
-        }
-        let public = crate::digest::Ed25519::from_bytes(team_seed()?.public_key().to_bytes());
-        crate::format::log::Key::of(namespace, public).map_err(|_| crate::format::team::invalid())
-    })()
-    .map_err(|e| Diagnostic::error("SR5080", e.to_string()))?;
-    Ok(key.to_string())
+    crate::store::team::verifier("SUBROSA_REMOTE_SIGNING_KEY", namespace)
+        .map(|key| key.to_string())
+        .map_err(|e| Diagnostic::error("SR5080", e.to_string()))
 }
 
 /// The saved compiler queries name both borrowed installations and managed component sets.

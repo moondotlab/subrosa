@@ -296,21 +296,21 @@ pub(super) fn remote(usage: &crate::store::team::Measurement) -> String {
     })
 }
 
-pub(super) fn remote_verifier(key: &str) -> String {
+pub(super) fn verifier(kind: &str, key: &str) -> String {
     record(|w| {
         w.key("type");
-        w.string("remote-verifier");
+        w.string(kind);
         w.key("verifier");
         w.string(key);
     })
 }
 
 /// The number of signed records in a protected job's handoff.
-pub(super) fn remote_published(count: usize) -> String {
+pub(super) fn published(kind: &str, field: &str, count: usize) -> String {
     record(|w| {
         w.key("type");
-        w.string("remote-published");
-        w.key("records");
+        w.string(kind);
+        w.key(field);
         w.u64(count as u64);
     })
 }

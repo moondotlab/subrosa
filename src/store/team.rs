@@ -27,6 +27,21 @@ use std::{
     time::Instant,
 };
 
+pub(crate) fn seed(variable: &str) -> io::Result<rscrypto::Ed25519SecretKey> {
+    let secret = std::env::var(variable)
+        .map_err(|_| io::Error::other(format!("the signing job needs {variable}")))?;
+    crate::digest::signing_key(&secret).ok_or_else(|| io::Error::other("the signing seed needs 64 hexadecimal digits"))
+}
+
+/// Each signing job reads its own seed. Only the verifier leaves the job.
+pub(crate) fn verifier(variable: &str, namespace: &str) -> io::Result<Key> {
+    if !crate::format::team::namespace_name(namespace) {
+        return Err(invalid());
+    }
+    let public = Ed25519::from_bytes(seed(variable)?.public_key().to_bytes());
+    Key::of(namespace, public).map_err(|_| invalid())
+}
+
 pub(crate) struct Team {
     records: objects::Objects,
     blobs: Option<objects::Objects>,

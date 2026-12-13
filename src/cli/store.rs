@@ -187,7 +187,7 @@ pub(super) async fn publish(
         let key = store::team_verifier(namespace).map_err(|e| super::fail(e, super::EXIT_FAILED))?;
         match format {
             Format::Human => writeln!(stdout, "{key}").unwrap_or_default(),
-            Format::Json => super::emit(stdout, records::remote_verifier(&key).as_bytes()),
+            Format::Json => super::emit(stdout, records::verifier("remote-verifier", &key).as_bytes()),
         }
         return Ok(());
     }
@@ -196,7 +196,7 @@ pub(super) async fn publish(
     let (published, _) = op.answer(store::publish_team(runtime, &inputs.request()).await, (stdout, stderr))?;
     match format {
         Format::Human => writeln!(stderr, "Published {published} team build records").unwrap_or_default(),
-        Format::Json => super::emit(stdout, records::remote_published(published).as_bytes()),
+        Format::Json => super::emit(stdout, records::published("remote-published", "records", published).as_bytes()),
     }
     Ok(())
 }
