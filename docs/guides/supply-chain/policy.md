@@ -16,7 +16,10 @@ An audit alone does not enable that protection. A package ban or a feature rule 
 | Minimum age for a new registry version | `[policy] min-publish-age` | Seven days |
 | Automatic checks | `[policy] required` | CI runs `check` and `test` |
 | Packages to check | `[policy.supply-chain] scope` | The selected plans for a new native policy |
-| License list, permitted sources and bans | `[policy.supply-chain]` | No team license list or package ban |
+| Permitted licenses | `[policy.supply-chain] licenses` | MIT and Apache-2.0 |
+| Registry and Git sources | `[policy.supply-chain] registries` and `git` | crates.io and no Git origins |
+| Yanked versions | `[policy.supply-chain] yanked` | Deny for a new native policy |
+| Banned packages | `[policy.supply-chain] deny` | No team bans |
 | Maximum age of refreshed RustSec data | `[policy.supply-chain] max-snapshot-age` | No refresh deadline |
 | Who can publish trusted evidence | [Machine configuration](../reference/configuration.md) | The project cannot authorize its own signing key |
 
@@ -78,6 +81,19 @@ An SPDX license expression with `OR` needs one permitted choice. An expression w
 A full lock cannot identify every enabled feature. Use the selected plans to verify feature rules.
 Set `workspace-duplicates` or `workspace-unused` for shared dependencies in a full lock.
 Use `patched = "deny"` to flag an ignored advisory when a compatible fix exists. A yanked version cannot supply the fix.
+
+## Check a private application
+
+A missing license can fail the default check, including for a workspace member.
+If the team exempts unpublished packages, use both settings below.
+
+1. Set `publish = false` in the application's `[package]` table.
+2. Set `private-licenses = []` in the root `[policy.supply-chain]` table.
+3. Run `sr audit` to check the result.
+
+This exemption covers every package that cannot publish. Review that scope before you enable it.
+A local check used an unpublished application with no declared license and a published dependency.
+The application passed. A rule that rejected the dependency's license still blocked the audit.
 
 ## Review exceptions and sources
 

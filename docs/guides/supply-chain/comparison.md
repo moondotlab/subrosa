@@ -80,6 +80,71 @@ Retaining all 48 pending exception reviews changed one more full-lock exit code 
 A separate registry comparison matched Cargo Audit on 692 errors and 463 warnings across 39 locks.
 That comparison excluded yanks. Keep any check that covers an unsupported rule, database or required output format.
 
+## What the checks cost on one Mac
+
+This sample compares a policy check before every build. It excludes installation, import and online updates.
+The example program counted string matches with `aho-corasick 1.1.5` and its dependency `memchr 2.8.3`.
+Both projects used identical Rust source, version checksums, features, license rules, registry rules and a seven-day cooldown.
+The RustSec data came from December 11, 2026. Both checks accepted the projects.
+
+The host was an Apple M1 Pro with 16 GiB of memory and macOS 27.2.1.
+Both workflows used Rust 1.102.0-nightly from the December 5 toolchain.
+The [raw records](../../../benchmarks/raw/2026-12-13/supply-chain.jsonl) identify the Subrosa source, RustSec revision, commands and individual process measurements.
+
+| Workflow | Commands in order |
+| --- | --- |
+| Cargo tools | Cargo Audit 0.23.0, Cargo Deny 0.22.3 with all checks, then Cargo 1.102.0-nightly with `build --frozen` |
+| Subrosa | Release build of `sr` with the imported full-lock policy and `sr build --locked --offline` |
+
+Cargo Deny handled yanks. Cargo Audit skipped a second yank check. The policy-only comparison omitted compilation and used `sr audit --offline`.
+Both projects used local package and advisory inputs. The sandbox blocked outbound IP connections.
+Cargo had unpacked sources. Subrosa populated a fresh store from local archives.
+
+| Job | Tool | Elapsed ms | CPU ms | Peak MiB | Disk MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First build | Cargo tools | 1610.0 | 2350.1 | 251.3 | 12.9 |
+| First build | Subrosa | 1375.9 | 2082.0 | 249.1 | 8.8 |
+| One source edit | Cargo tools | 404.3 | 650.1 | 200.0 | 12.8 |
+| One source edit | Subrosa | 208.4 | 311.8 | 191.8 | 10.7 |
+| Unchanged build | Cargo tools | 255.4 | 393.2 | 109.6 | 12.8 |
+| Unchanged build | Subrosa | 13.6 | 13.2 | 16.7 | 10.7 |
+| Policy only | Cargo tools | 233.5 | 376.1 | 110.9 | 12.8 |
+| Policy only | Subrosa | 12.5 | 10.8 | 15.3 | 10.7 |
+
+The largest difference came on the unchanged build. Subrosa started no child process.
+The separate Cargo tools started processes to examine the dependency graph.
+The warm Subrosa audit reused the verified RustSec index. It recorded zero acquisition and parsing time.
+
+Each case has one sample. Other development work ran on the host. Treat differences within 10% as ties.
+Peak memory was effectively tied during compilation.
+The first build compiled three units. The edit changed one string and compiled only the application.
+The unchanged build compiled nothing. Both executables printed the expected counts before and after the edit.
+
+Elapsed and CPU times sum the commands in each workflow. Peak memory is the largest sampled sum of resident process memory.
+Sampling can miss short peaks and count shared pages twice.
+Disk counts allocated file blocks in the target directory and the Subrosa store, with hard links counted once.
+It excludes installed tools, preloaded Cargo sources, the registry mirror and input advisory databases.
+
+A team that runs Cargo checks only in CI pays a different local cost.
+Cargo build alone took 967.5 ms on first use, 164.8 ms after the edit and 22.2 ms on the unchanged build.
+It finished the first two builds sooner than the protected Subrosa command. The separate policy checks account for the difference in workflow cost.
+The application files differed in size by less than 1%.
+These measurements describe development work on one small project. They cannot predict a production application's running time or memory use.
+
+## Check a larger lock
+
+The same Mac checked a pinned Wasmtime lock with 581 entries. This separate comparison covered registry advisories only.
+Cargo Audit and `sr audit --file` matched on all 20 errors and 23 warnings by package, version, advisory ID and severity.
+The tools used the same local RustSec data. This one sample excluded yanks, builds and workspace policy.
+
+| Command | Elapsed ms | CPU ms | Peak MiB |
+| --- | ---: | ---: | ---: |
+| Cargo Audit | 78.8 | 76.4 | 19.2 |
+| Subrosa with a verified index | 12.2 | 10.9 | 12.0 |
+
+The [raw records](../../../benchmarks/raw/2026-12-13/supply-chain.jsonl) include the Wasmtime revision, lock digest and process measurements.
+Run both workflows on your own lock before estimating CI savings.
+
 ## Migrate automation
 
 1. Run `sr audit --format json` on the same revision as the Cargo jobs.

@@ -43,7 +43,8 @@ RustSec publishes most records under CC0. Records adapted from GitHub use CC BY 
 
 Import preserves HTTPS sources from `advisories.db-urls` and `database.url` in `[policy.supply-chain] advisory-sources`.
 SR3006 asks you to review each source. A project cannot approve a key.
-Keep your existing checks until the decisions and scope match. Resolve each SR3003 before removing a check.
+Keep a check for each required rule or source that Subrosa cannot verify.
+Resolve each SR3003 and [explain changed decisions](comparison.md#migrate-automation) before removing a check.
 
 ### Set up the signing job
 

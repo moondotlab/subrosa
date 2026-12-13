@@ -25,7 +25,8 @@ For a workspace with the default checks, use the following policy.
 required = ["check", "test", "supply-chain"]
 ```
 
-Keep other required checks. Use [project rules](supply-chain/policy.md) to add license, source or feature restrictions.
+Keep other required checks. The default policy permits MIT and Apache-2.0. It permits crates.io and rejects unapproved Git sources.
+Review [private packages](supply-chain/policy.md#check-a-private-application) if your application has no public license.
 Run `sr ci --locked` to verify the committed lock. Developers can continue to use `sr build`, `sr check` and `sr test`.
 
 | When | What changes for the team |
@@ -36,7 +37,8 @@ Run `sr ci --locked` to verify the committed lock. Developers can continue to us
 | Updating the evidence | A [trusted refresh](supply-chain/advisories.md) updates the store. Other stores need their own refresh or a verified copy. |
 | Shipping | [Check the actual release](supply-chain/releases.md). A lock alone cannot identify the linked objects or prove which functions a program calls. |
 
-In a local trial, the team first built a program with an MIT dependency. Then it allowed only Apache-2.0.
+In a local check, the application depended on `aho-corasick 1.1.5`. Its license expression was `Unlicense OR MIT`.
+The first build passed. We then changed only the permitted licenses to Apache-2.0.
 The next locked build stopped before any action ran. The source and the lock stayed unchanged.
 A previously successful build cannot override a new license rule.
 
