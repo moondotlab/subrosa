@@ -5,10 +5,11 @@ use std::{path::Path, sync::Arc};
 use super::query::{Answer, Request, Session};
 use crate::{
     diagnostic::Diagnostic,
-    engine::Value,
+    engine::{At, Value},
     project::lint::{
         Check, DEFINITIONS, Example, Report,
         catalog::{Packages, Settings},
+        compare::{self, Comparison},
     },
     sys::{fs::normal, rt},
 };
@@ -48,6 +49,20 @@ pub(crate) async fn catalog(
         let packages = session.engine.get::<Settings>(runtime, root).await?;
         let definitions = session.engine.read(runtime, &root.dir.join(DEFINITIONS)).await?;
         Ok((packages, definitions))
+    })
+    .await
+}
+
+pub(crate) async fn compare(runtime: &rt::Context, request: &Request<'_>) -> Answer<Vec<Comparison>> {
+    Session::found(runtime, request, async move |session, root| {
+        compare::workspace(
+            &mut At {
+                engine: &mut session.engine,
+                runtime,
+            },
+            root,
+        )
+        .await
     })
     .await
 }

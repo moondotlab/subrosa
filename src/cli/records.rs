@@ -1773,6 +1773,75 @@ pub(super) fn lint_catalog<'a>(
     })
 }
 
+/// A private prediction. A manifest range supports navigation only.
+#[cfg(feature = "toolchain")]
+pub(super) fn lint_comparison(report: &crate::project::lint::compare::Comparison) -> String {
+    fn location(w: &mut Writer, file: &str, range: &std::ops::Range<usize>) {
+        w.object_start();
+        w.key("path");
+        w.string(file);
+        w.key("start");
+        w.u64(range.start as u64);
+        w.key("end");
+        w.u64(range.end as u64);
+        w.object_end();
+    }
+
+    record(|w| {
+        w.key("type");
+        w.string("lint-comparison");
+        w.key("scope");
+        w.string(&report.scope);
+        w.key("toolchain");
+        w.string(rsc_lint::catalog::CHANNEL);
+        w.key("rule");
+        w.string(rsc_lint::clippy::NEGATIVE_FEATURE_NAMES);
+        w.key("source");
+        w.string(&report.source);
+        w.key("project");
+        w.string(report.project);
+        w.key("setting");
+        match &report.setting {
+            Some((name, _)) => w.string(name),
+            None => w.null(),
+        }
+        w.key("origin");
+        match &report.setting {
+            Some((_, file)) => w.string(file),
+            None => w.null(),
+        }
+        w.key("effective");
+        w.string(report.effective);
+        w.key("directive");
+        match &report.directive {
+            Some(range) => location(w, &report.source, range),
+            None => w.null(),
+        }
+        w.key("outcome");
+        w.string(report.outcome);
+        w.key("findings");
+        w.array_start();
+        for hit in report.findings.iter() {
+            w.object_start();
+            w.key("feature");
+            w.string(&hit.feature);
+            w.key("message");
+            w.string(&hit.message);
+            w.key("help");
+            w.string(&hit.help);
+            w.key("primary");
+            location(w, &report.primary.0, &report.primary.1);
+            w.key("manifest");
+            match &hit.manifest {
+                Some((file, range)) => location(w, file, range),
+                None => w.null(),
+            }
+            w.object_end();
+        }
+        w.array_end();
+    })
+}
+
 /// One private result per package. An incomplete selection gives no usable revision or partial findings.
 #[cfg(feature = "toolchain")]
 pub(super) fn lint(scope: &str, report: Option<&crate::project::lint::Report>) -> String {

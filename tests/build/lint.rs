@@ -406,3 +406,112 @@ fn native_lint_catalog_keeps_forbidden_groups() {
         ]
     );
 }
+
+const COMPARE: [&str; 6] = [
+    "lint",
+    "--compare",
+    "clippy::negative_feature_names",
+    "--offline",
+    "--format",
+    "json",
+];
+
+/// A candidate denial must keep the command successful. The manifest key cannot replace the primary range or become an edit.
+#[test]
+fn native_lint_comparison_keeps_the_reference_location() {
+    let scratch = Scratch::new("lint-compare");
+    let manifest = "[package]\nname='fixture'\n[features]\n'no-std'=[]\n[lints.clippy]\ncargo='deny'\n";
+    scratch.write("subrosa.toml", manifest);
+    scratch.write("src/lib.rs", "#[allow(clippy::cargo)] pub fn first() {}");
+    let read = || {
+        let (code, out) = scratch.sr_in("native", &COMPARE);
+        assert_eq!(code, Some(0), "{out}");
+        let lines = records(&out, "lint-comparison");
+        let [line] = lines.as_slice() else { panic!("{out}") };
+        Json::parse(line)
+    };
+    let first = read();
+    assert_eq!(
+        first,
+        Json::parse(
+            r#"{"type":"lint-comparison","scope":".","toolchain":"nightly-2026-12-05","rule":"clippy::negative_feature_names","source":"src/lib.rs","project":"deny","setting":"clippy::cargo","origin":"subrosa.toml","effective":"deny","directive":null,"outcome":"denied","findings":[{"feature":"no-std","message":"the \"no-\" prefix in the feature name \"no-std\" is negative","help":"consider renaming the feature to \"std\", but make sure the feature adds functionality","primary":{"path":"src/lib.rs","start":0,"end":0},"manifest":{"path":"subrosa.toml","start":36,"end":44}}]}"#
+        )
+    );
+    scratch.write("clippy.toml", "disallowed-names = ['foo']\n");
+    let configured = read();
+    assert_eq!(
+        configured.get("findings").items()[0].get("primary"),
+        &Json::parse(r#"{"path":"clippy.toml","start":0,"end":0}"#)
+    );
+    scratch.write("src/lib.rs", "#![allow(clippy::negative_feature_names)]");
+    let allowed = read();
+    assert_eq!(allowed.get("outcome").text(), "allowed");
+    assert_eq!(
+        allowed.get("directive"),
+        &Json::parse(r#"{"path":"src/lib.rs","start":9,"end":39}"#)
+    );
+    assert_eq!(allowed.get("findings"), &Json::parse("[]"));
+    scratch.write("src/lib.rs", "#![expect(clippy::negative_feature_names)]");
+    assert_eq!(read().get("outcome").text(), "matched");
+    scratch.write("subrosa.toml", &manifest.replace("no-std", "std"));
+    assert_eq!(read().get("outcome").text(), "unmatched");
+    scratch.write("src/lib.rs", "#![cfg_attr(test, allow(clippy::cargo))]");
+    let (code, out) = scratch.sr_in("native", &COMPARE);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("SR8102") && records(&out, "lint-comparison").is_empty(),
+        "{out}"
+    );
+}
+
+/// A workspace comparison uses each invoking crate's policy. Duplicate keys must keep the first link.
+/// An implicit feature disappears as soon as a `dep:` entry hides it.
+#[test]
+fn native_lint_comparison_uses_resolved_keys() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-keys").unwrap());
+    scratch.write("Cargo.toml", "[workspace]\nmembers=['a','b']\nresolver='3'\n");
+    let app = "[package]\nname='a'\nversion='1.0.0'\nedition='2024'\n[lints.clippy]\ncargo='warn'\n[dependencies]\nno-heap={path='../b',optional=true}\n[features]\nno-std=[]\n";
+    scratch.write("a/Cargo.toml", app);
+    scratch.write("a/src/lib.rs", "#![deny(warnings)]");
+    scratch.write(
+        "b/Cargo.toml",
+        "[package]\nname='no-heap'\nversion='1.0.0'\nedition='2024'\n[features]\nnot_b=[]\nno-std=[]\n",
+    );
+    scratch.write("b/src/lib.rs", "");
+    let read = || {
+        let (code, out) = scratch.sr_in("native", &COMPARE);
+        assert_eq!(code, Some(0), "{out}");
+        let reports = records(&out, "lint-comparison")
+            .into_iter()
+            .map(Json::parse)
+            .collect::<Vec<_>>();
+        let [a, b] = reports.as_slice() else { panic!("{out}") };
+        assert_eq!(
+            (
+                a.get("scope").text(),
+                a.get("project").text(),
+                a.get("effective").text()
+            ),
+            ("a", "warn", "deny")
+        );
+        assert_eq!((b.get("scope").text(), b.get("outcome").text()), ("b", "allowed"));
+        assert_eq!(b.get("findings"), &Json::parse("[]"));
+        a.get("findings")
+            .items()
+            .iter()
+            .map(|hit| {
+                format!(
+                    "{} {}",
+                    hit.get("feature").text(),
+                    hit.get("manifest").get("path").text()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        read(),
+        ["no-heap a/Cargo.toml", "no-std a/Cargo.toml", "not_b b/Cargo.toml"]
+    );
+    scratch.write("a/Cargo.toml", &format!("{app}alloc=['dep:no-heap']\n"));
+    assert_eq!(read(), ["no-std a/Cargo.toml", "not_b b/Cargo.toml"]);
+}

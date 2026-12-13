@@ -2,13 +2,15 @@
 
 use std::{fmt::Write as _, io::Write};
 
+use rsc_lint::clippy::NEGATIVE_FEATURE_NAMES;
+
 use super::{
     EXIT_FAILED, EXIT_USAGE, Environment, Failed, Format, args::Parsed, fail, query, records, render::sanitize,
 };
 use crate::{
     diagnostic::Diagnostic,
     ops::lint,
-    project::lint::{Example, catalog::Catalog},
+    project::lint::{Example, catalog::Catalog, compare::Comparison},
     sys::{fs::slashed, rt},
 };
 
@@ -47,6 +49,32 @@ pub(super) async fn run(
     let inputs = query::inputs(parsed)?;
     let file = parsed.args.first().map(String::as_str);
     let example = example(parsed)?;
+    if let Some(rule) = parsed.value("compare") {
+        if file.is_some() || example.is_some() || parsed.flag("list") {
+            return Err(fail(
+                Diagnostic::error("SR0004", "use `--compare` without a file, `--list` or `--example`"),
+                EXIT_USAGE,
+            ));
+        }
+        if rule != NEGATIVE_FEATURE_NAMES {
+            return Err(fail(
+                Diagnostic::error("SR8101", format!("no native comparison for `{rule}`")),
+                EXIT_FAILED,
+            ));
+        }
+        let operation = query::Operation::start("Comparing", format, environment, &inputs.counts);
+        let answer = lint::compare(runtime, &inputs.request()).await;
+        let (reports, _) = operation.answer(answer, (stdout, stderr))?;
+        for report in reports {
+            let text = if format == Format::Json {
+                records::lint_comparison(&report)
+            } else {
+                comparison(&report)
+            };
+            super::emit(stdout, text.as_bytes());
+        }
+        return Ok(());
+    }
     if parsed.flag("list") {
         if file.is_some() || example.is_some() {
             return Err(fail(
@@ -148,4 +176,31 @@ fn list(catalog: &Catalog<'_>, format: Format, stdout: &mut impl Write) {
         }
         super::emit(stdout, text.as_bytes());
     }
+}
+
+fn comparison(report: &Comparison) -> String {
+    let mut text = format!(
+        "{} · {} · {}\nCandidate {NEGATIVE_FEATURE_NAMES} · project {} · effective {} · {}\n",
+        sanitize(&report.scope),
+        sanitize(&report.source),
+        rsc_lint::catalog::CHANNEL,
+        report.project,
+        report.effective,
+        report.outcome,
+    );
+    if let Some((name, file)) = &report.setting {
+        writeln!(text, "  Project setting {} in {}", sanitize(name), sanitize(file)).unwrap_or_default();
+    }
+    if let Some(range) = &report.directive {
+        writeln!(text, "  Source setting at {}:{range:?}", sanitize(&report.source)).unwrap_or_default();
+    }
+    let (path, range) = &report.primary;
+    for hit in report.findings.iter() {
+        writeln!(text, "  {}:{range:?}  {}", sanitize(path), sanitize(&hit.message)).unwrap_or_default();
+        writeln!(text, "  {}", sanitize(&hit.help)).unwrap_or_default();
+        if let Some((file, key)) = &hit.manifest {
+            writeln!(text, "  Manifest key at {}:{key:?}", sanitize(file)).unwrap_or_default();
+        }
+    }
+    text
 }

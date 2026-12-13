@@ -141,6 +141,21 @@ pub(crate) struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
+    /// Keep `warnings` separate. A crate directive can change whether that group applies.
+    pub(super) fn policy(&self, entry: Entry<'static>) -> Result<rsc_lint::clippy::RulePolicy<'static>, Failure> {
+        let level = self.selected(entry).map_or(Ok(entry.default), |s| super::level(&s.1))?;
+        let warnings = self
+            .settings
+            .get("warnings")
+            .map_or(Ok(rsc_lint::Level::Warn), |(_, s)| super::level(&s.1))?;
+        Ok(rsc_lint::clippy::RulePolicy::new(
+            entry.name,
+            entry.groups,
+            level,
+            warnings,
+        ))
+    }
+
     /// A forbidden rule keeps its level. Otherwise the last applicable flag wins.
     /// Only Clippy warnings take the separate rustc warnings level.
     pub(super) fn project(&self, entry: Entry<'_>) -> Option<&'a Setting> {

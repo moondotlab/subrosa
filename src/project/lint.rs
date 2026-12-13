@@ -2,6 +2,7 @@
 //! The outer query owns the policy. A source check depends only on its edition and the rules that can change a match.
 
 pub(crate) mod catalog;
+pub(crate) mod compare;
 mod modules;
 
 pub(super) use modules::ModuleScopes;

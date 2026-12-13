@@ -2479,6 +2479,14 @@ pub(in crate::cli) const LINT: Command = Command {
     hidden: true,
     options: &[
         Opt {
+            long: "compare",
+            short: None,
+            value: Some("rule"),
+            values: &[],
+            repeatable: false,
+            summary: "Report the native candidate for clippy::negative_feature_names without changing the project verdict",
+        },
+        Opt {
             long: "list",
             short: None,
             value: None,
