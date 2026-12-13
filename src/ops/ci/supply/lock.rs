@@ -22,6 +22,7 @@ pub(super) struct Entry {
     pub(super) parents: Vec<String>,
     pub(super) wildcards: Vec<String>,
     pub(super) member: bool,
+    pub(super) vet: Option<(bool, String)>,
     pub(super) skip_license: bool,
     pub(super) skip_duplicates: bool,
 }
@@ -35,6 +36,7 @@ persist!(Entry {
     parents,
     wildcards,
     member,
+    vet,
     skip_license,
     skip_duplicates
 });
@@ -90,6 +92,7 @@ impl Graph {
                         parents: Vec::new(),
                         wildcards: Vec::new(),
                         member: false,
+                        vet: None,
                         skip_license: false,
                         skip_duplicates: false,
                     },
@@ -280,6 +283,82 @@ impl Graph {
         }
     }
 
+    fn vet(&mut self, edges: &[Vec<(usize, DepClass)>], audits: &crate::format::vet::Audits) -> Result<(), Failure> {
+        use crate::format::vet::{DEPLOY, RUN};
+        let mut roots = vec![true; self.items.len()];
+        let mut required = vec![None; self.items.len()];
+        let mut pending = BTreeSet::new();
+        let policies: Vec<_> = self
+            .items
+            .iter()
+            .map(|i| audits.policy(&i.entry.name, &i.entry.version))
+            .collect();
+        for (id, children) in edges.iter().enumerate() {
+            for &(child, role) in children {
+                if role != DepClass::Test || self.items[id].entry.member {
+                    roots[child] = false;
+                }
+            }
+        }
+        // Seed the roots and all workspace dev edges. A package can gain at most 64 criteria.
+        for (i, item) in self.items.iter().enumerate() {
+            if roots[i] || item.entry.member {
+                pending.insert(i);
+            }
+            if roots[i] {
+                required[i] = Some(DEPLOY)
+            }
+        }
+        while let Some(id) = pending.pop_first() {
+            let policy = policies[id];
+            for &(child, role) in &edges[id] {
+                let criteria = if role == DepClass::Test {
+                    if !self.items[id].entry.member {
+                        continue;
+                    }
+                    policy.and_then(|p| p.dev).unwrap_or(RUN)
+                } else if let Some(mask) = policy.and_then(|p| p.criteria).or(required[id]) {
+                    mask
+                } else {
+                    continue;
+                };
+                let next = policy
+                    .and_then(|p| p.overrides.get(&self.items[child].entry.name))
+                    .copied()
+                    .unwrap_or(criteria);
+                if required[child].is_none_or(|held| next & !held != 0) {
+                    required[child] = Some(required[child].unwrap_or_default() | next);
+                    pending.insert(child);
+                }
+            }
+        }
+        for (i, item) in self.items.iter_mut().enumerate() {
+            let entry = &mut item.entry;
+            let local = match &entry.source {
+                Source::Path(_) if !policies[i].is_some_and(|p| p.registry) => continue,
+                Source::Path(_) => true,
+                Source::Registry(name) if name.as_ref() == source::CRATES_IO => false,
+                _ => {
+                    entry.vet = Some((false, "Cargo Vet has no verified review for this origin".into()));
+                    continue;
+                }
+            };
+            if !local && policies[i].is_some_and(|p| p.criteria.is_some() || p.dev.is_some()) {
+                return Err(vec![Diagnostic::error(
+                    "SR6023",
+                    format!("set criteria for `{}` on its parent", entry.name),
+                )]);
+            }
+            let mask = required[i].unwrap_or(DEPLOY);
+            entry.vet = match audits.check(&entry.name, &entry.version, local, mask) {
+                Ok(false) => None,
+                Ok(true) => Some((true, "a Cargo Vet exemption supplies missing audit coverage".into())),
+                Err(why) => Some((false, why)),
+            };
+        }
+        Ok(())
+    }
+
     async fn finish(
         mut self,
         cx: &mut Cx<'_>,
@@ -300,7 +379,10 @@ impl Graph {
             .iter()
             .any(|rule| rule.depth.is_some_and(|d| d > 1));
         let wildcards = policy.wildcards.as_deref().is_some_and(|level| level != "allow");
-        let filter = policy.license_exclude_dev || policy.duplicates_exclude_dev || policy.license_exclude_build;
+        let filter = policy.cargo_vet
+            || policy.license_exclude_dev
+            || policy.duplicates_exclude_dev
+            || policy.license_exclude_build;
         if filter || wildcards || (trees && !policy.targets.is_empty()) {
             let mut edges = if filter {
                 vec![Vec::new(); self.items.len()]
@@ -371,7 +453,13 @@ impl Graph {
                 }
                 self.items[i].children = admitted.into_iter().collect();
             }
-            if filter {
+            if policy.cargo_vet {
+                let audits = project::import::vet(cx, &root.dir)
+                    .await?
+                    .map_err(|why| vec![Diagnostic::error("SR6023", why)])?;
+                self.vet(&edges, &audits)?;
+            }
+            if policy.license_exclude_dev || policy.duplicates_exclude_dev || policy.license_exclude_build {
                 self.filter(&edges, policy);
             }
         }

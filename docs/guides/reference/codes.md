@@ -818,6 +818,10 @@ Supply a binary with one cargo-auditable inventory. The audit checks crates.io e
 
 Set `review-trust` and `review-dir` outside the checkout. Check the auditor key, archive checksum, criteria and expiry. Keep the signing seed in the review job.
 
+## SR6023: cannot apply the Cargo Vet policy
+
+Check the config, audits and locked imports in `supply-chain/`. Resolve each conflict with the source of the review before using the package.
+
 ## SR7001: no trusted roots
 
 subrosa checks the certificate of each origin against the roots of the host: Security.framework on macOS, the store of Windows, and on Linux the files that `SSL_CERT_FILE` and `SSL_CERT_DIR` name, else the bundle of the distribution. The host has none of them, or the PEM bundle of the key `tls-roots` cannot be read. subrosa ships no roots. Install the root certificates of the host, as the package `ca-certificates`, or name a PEM bundle in `tls-roots`.

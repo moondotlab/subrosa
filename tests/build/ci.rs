@@ -3459,3 +3459,54 @@ fn signed_reviews_recheck_warm_archive_identity_and_trust() {
     fs::remove_file(&path).unwrap();
     assert!(check(KEY, 1).contains("violates `signed-review`"));
 }
+
+/// A locked import can cover the start of a delta. Weakening the delta or deleting that import must invalidate a warm audit.
+#[test]
+fn cargo_vet_requires_an_unbroken_chain_for_each_criterion() {
+    let scratch = locked_archive("vet-criteria", super::sources::CFG_IF);
+    scratch.root(&["util"], concat!(
+        "[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='full-lock'\ncargo-vet=true\n",
+        "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n"
+    ));
+    let config = "[imports.team]\nurl='https://team.example/audits.toml'\n";
+    let base = "[[audits.team.audits.cfg-if]]\nversion='1.0.3'\ncriteria='safe-to-deploy'\n";
+    let delta = "[[audits.cfg-if]]\ndelta='1.0.3 -> 1.0.4'\ncriteria='safe-to-deploy'\n";
+    let check = |config: &str, audits: &str, lock: &str, status, expected: &str| {
+        scratch.write("supply-chain/config.toml", config);
+        scratch.write("supply-chain/audits.toml", audits);
+        scratch.write("supply-chain/imports.lock", lock);
+        let result = scratch.sr(&[
+            "audit",
+            "--format",
+            "json",
+            "--set",
+            &format!("index={}", scratch.0.join("registry").display()),
+        ]);
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(status), "{output}");
+        assert!(output.contains(expected), "{output}");
+    };
+    check(config, delta, base, 0, r#""packages":2"#);
+    check(
+        config,
+        &delta.replace("deploy", "run"),
+        base,
+        1,
+        "missing Cargo Vet coverage for `cfg-if 1.0.4` under safe-to-deploy",
+    );
+    check(config, delta, "", 1, "missing locked Cargo Vet import `team`");
+    check(
+        config,
+        &format!("{delta}[[audits.cfg-if]]\nviolation='=1.0.3'\ncriteria='safe-to-run'\n"),
+        base,
+        1,
+        "a Cargo Vet violation conflicts",
+    );
+    check(
+        "[[exemptions.cfg-if]]\nversion='1.0.3'\ncriteria='safe-to-deploy'\n",
+        delta,
+        "",
+        0,
+        "uses a Cargo Vet exemption",
+    );
+}

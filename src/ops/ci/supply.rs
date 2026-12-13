@@ -639,6 +639,9 @@ async fn assess(
                 findings: &mut findings,
                 used: &used,
             };
+            if let Some((exempt, why)) = &entry.vet {
+                check.require(if *exempt { "cargo-vet-exemption" } else { "cargo-vet" }, why.clone());
+            }
             if let Some(reason) = reviews.rejected.remove(&id) {
                 check.require("signed-review", reason);
             }
@@ -790,6 +793,7 @@ fn report(
     let mut deny_exit = 0;
     for ((name, version, rule, fix), Finding { contexts, sources }) in findings {
         let level = match rule.as_str() {
+            "cargo-vet-exemption" => "warn",
             "unused-allowed-source" => policy.unused_allowed_source.as_deref().unwrap_or("allow"),
             "unused-allowed-org" => policy.unused_allowed_org.as_deref().unwrap_or("allow"),
             "workspace-default-features" => policy.workspace_defaults.as_deref().unwrap_or("allow"),
@@ -831,7 +835,11 @@ fn report(
         };
         let expired = rule.strip_prefix("expired-exception:");
         let label = if expired.is_some() { "expired-exception" } else { &rule };
-        let message = format!("package `{subject}` violates `{label}`");
+        let message = if label == "cargo-vet-exemption" {
+            format!("package `{subject}` uses a Cargo Vet exemption")
+        } else {
+            format!("package `{subject}` violates `{label}`")
+        };
         let (mut error, out) = match level {
             "allow" => continue,
             "warn" => (Diagnostic::warning("SR6020", message), &mut warnings),

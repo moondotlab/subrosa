@@ -6,6 +6,13 @@
 use subrosa::format::toml::{self, Document, Node, Span, Table, Value};
 
 fn run(data: &[u8]) {
+    if let Some(set) = data.strip_prefix(b"vet\0") {
+        let mut parts = set.splitn(3, |b| *b == 0);
+        drop(subrosa::format::vet::Audits::parse(std::array::from_fn(|_| {
+            parts.next().unwrap_or_default()
+        })));
+        return;
+    }
     let _ = subrosa::source::advisory::parse(data);
     if let Ok(text) = std::str::from_utf8(data) {
         let _ = subrosa::project::supply::licensed(text, |id| id == "MIT");

@@ -14,6 +14,7 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Supply {
     pub(crate) snapshot: Option<(String, Sha256)>,
+    pub(crate) cargo_vet: bool,
     pub(crate) require_reviews: Vec<String>,
     pub(crate) advisory_sources: Vec<String>,
     pub(crate) max_snapshot_age: Option<i64>,
@@ -150,6 +151,7 @@ pub(crate) struct Exception {
 
 persist!(Supply {
     snapshot,
+    cargo_vet,
     require_reviews,
     advisory_sources,
     max_snapshot_age,
@@ -238,6 +240,10 @@ pub(super) const KEYS: &[ManifestKey] = &[
     key(
         "snapshot",
         "Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data.",
+    ),
+    key(
+        "cargo-vet",
+        "Apply the local Cargo Vet policy, audit history and locked imports to the full lock.",
     ),
     key(
         "require-reviews",
@@ -594,6 +600,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         );
     }
     let mut policy = Supply {
+        cargo_vet: flag(table, "cargo-vet")?,
         require_reviews: list(table, "require-reviews")?.unwrap_or_default(),
         advisory_sources,
         max_snapshot_age: match doc.get(table, "max-snapshot-age").map(|node| &node.value) {
@@ -661,6 +668,9 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         targets: list(table, "targets")?.unwrap_or_default(),
         ..Supply::default()
     };
+    if policy.cargo_vet && !policy.full_lock {
+        return Err("`cargo-vet` requires full-lock scope".into());
+    }
     if !policy.require_reviews.is_empty() {
         policy.require_reviews.sort_unstable();
         if !policy.full_lock

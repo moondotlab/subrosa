@@ -36,6 +36,7 @@ pub mod tar;
 pub mod team;
 pub mod toml;
 pub mod trace;
+pub mod vet;
 pub mod xz;
 pub mod zip;
 

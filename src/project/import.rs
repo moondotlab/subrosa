@@ -1094,13 +1094,21 @@ async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<Option<(String
         }
     }
     let audit = r.read(&root.join(supply::AUDIT)).await?;
-    if deny.is_none() && audit.is_none() {
+    let vet = r.read(&root.join(crate::format::vet::FILES[0])).await?.is_some();
+    if !vet && deny.is_none() && audit.is_none() {
         return Ok(None);
     }
-    Ok(Some(supply::convert([
+    let (mut policy, mut lines) = supply::convert([
         deny.as_ref().map(|(path, bytes)| (*path, &bytes[..])),
         audit.as_deref().map(|bytes| (supply::AUDIT, &bytes[..])),
-    ])))
+    ]);
+    if vet {
+        policy.push_str("cargo-vet = true\n");
+        if let Err(why) = supply::vet(r, root).await? {
+            lines.push(line("SR3003", "supply-chain/", "the Cargo Vet policy".into(), &why));
+        }
+    }
+    Ok(Some((policy, lines)))
 }
 
 /// An audit must refuse a policy that needs review before the trial selects a compiler.
@@ -1332,7 +1340,7 @@ pub(crate) async fn plan(
 
 mod nextest;
 pub(super) mod supply;
-pub(crate) use supply::export_policy;
+pub(crate) use supply::{export_policy, vet};
 pub(crate) mod table;
 #[cfg(test)]
 mod tests;

@@ -231,6 +231,18 @@ The detached `--file` and `--binary` checks skip the project policy and team sou
 To rotate the key, keep the publisher name and set a floor above the last accepted sequence.
 Remove the verifier to revoke trust. SR6019 blocks required checks until trusted evidence returns.
 
+### Keep a Cargo Vet audit history
+
+`sr import` detects `supply-chain/config.toml` and sets `cargo-vet = true` in the full-lock policy.
+Commit that file, `supply-chain/audits.toml` and `supply-chain/imports.lock` together.
+Subrosa reads the original files in place. An export leaves the history, reviewer names, notes and imported decisions unchanged.
+Update the imported reviews in the trusted review job. The build checks the locked copies offline.
+
+A delta records a review of the changes from one version to another.
+Each required criterion needs a path from an audit or exemption through every delta to the selected version.
+A publisher grant needs the matching publisher and publication date. A conflicting violation blocks the check.
+The audit reports an exemption separately. Use signed package reviews when you require proof of the reviewer's identity.
+
 ### Require signed package reviews
 
 Set `scope = "full-lock"` and `require-reviews = ["deploy"]` in `[policy.supply-chain]`.

@@ -579,7 +579,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
         writeln!(text, "advisory-sources = {}", toml::string_array(advisory_sources)).unwrap_or_default();
     }
     // Never copy a rejected URL or an unknown setting into the native manifest.
-    if report.iter().all(|line| line.diagnostic.code == "SR3006") {
+    if inputs.iter().any(Option::is_some) && report.iter().all(|line| line.diagnostic.code == "SR3006") {
         let files = inputs
             .into_iter()
             .flatten()
@@ -640,6 +640,26 @@ pub(super) fn refuse(lines: Vec<Line>) -> Failure {
         .collect()
 }
 
+/// Keep the original audit history in place. Each read joins the engine ledger for the current check.
+pub(crate) async fn vet(
+    reads: &mut impl Reads,
+    root: &std::path::Path,
+) -> Result<Result<crate::format::vet::Audits, String>, Failure> {
+    use crate::format::vet::{Audits, FILES};
+    let mut inputs = [None, None, None];
+    for (slot, path) in inputs.iter_mut().zip(FILES) {
+        *slot = reads.read(&root.join(path)).await?;
+        if slot.is_none() {
+            return Ok(Err(format!("missing Cargo Vet input `{path}`")));
+        }
+    }
+    Ok(Audits::parse(
+        inputs
+            .each_ref()
+            .map(|file| file.as_deref().map_or(&[][..], |b| &b[..])),
+    ))
+}
+
 /// Compare the rules after translating the original files again. Independent edits must never overwrite each other.
 pub(crate) async fn export_policy(
     reads: &mut impl Reads,
@@ -656,6 +676,9 @@ pub(crate) async fn export_policy(
                 .help("reconcile the Cargo policy files and `[policy.supply-chain]` before export"),
         ]
     };
+    if native.cargo_vet {
+        vet(reads, &root.dir).await?.map_err(refused)?;
+    }
     let bytes = reads
         .read(&root.native().join(crate::MANIFEST))
         .await?
@@ -677,6 +700,8 @@ pub(crate) async fn export_policy(
     // An independent Subrosa archive pin and its expiry have no Cargo equivalent.
     expected.snapshot.clone_from(&native.snapshot);
     expected.snapshot_expires = native.snapshot_expires;
+    expected.cargo_vet = native.cargo_vet;
+    expected.require_reviews.clone_from(&native.require_reviews);
     if &expected != native || !settings.required.contains(&"supply-chain") {
         return Err(refused(
             "the imported Cargo policy and the native supply-chain rules differ".into(),

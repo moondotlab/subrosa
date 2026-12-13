@@ -1770,6 +1770,11 @@ pub(super) const CODES: &[Code] = &[
         explanation: "Set `review-trust` and `review-dir` outside the checkout. Check the auditor key, archive checksum, criteria and expiry. Keep the signing seed in the review job.",
     },
     Code {
+        code: "SR6023",
+        summary: "cannot apply the Cargo Vet policy",
+        explanation: "Check the config, audits and locked imports in `supply-chain/`. Resolve each conflict with the source of the review before using the package.",
+    },
+    Code {
         code: "SR7001",
         summary: "no trusted roots",
         explanation: "subrosa checks the certificate of each origin against the roots of the host: Security.framework \

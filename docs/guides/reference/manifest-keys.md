@@ -277,6 +277,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | --- | --- |
 | `cargo-policy` | Keep the original Cargo policy files for export. Export checks the rules and refuses independent edits. |
 | `snapshot` | Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data. |
+| `cargo-vet` | Apply the local Cargo Vet policy, audit history and locked imports to the full lock. |
 | `require-reviews` | Require these signed review criteria for each registry archive in the full lock. |
 | `advisory-sources` | Require these HTTPS origins in a signed team snapshot. Machine settings approve the sources and publisher. |
 | `max-snapshot-age` | Require a RustSec refresh within this many seconds. For a pin, use `snapshot.expires` instead. |
