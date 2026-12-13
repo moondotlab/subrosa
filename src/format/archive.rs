@@ -40,10 +40,10 @@ pub fn stabilize<F: Read + Write + Seek>(file: &mut F) -> io::Result<()> {
 
 /// One member of an archive but its indexes and its name table: its name, the offset of that name, its data, and the
 /// first eight bytes of its data, which give its format.
-struct Member {
-    name: Vec<u8>,
+pub(crate) struct Member {
+    pub(crate) name: Vec<u8>,
     at: usize,
-    body: Range<usize>,
+    pub(crate) body: Range<usize>,
     head: Vec<u8>,
 }
 
@@ -116,7 +116,7 @@ fn patches<F: Read + Seek>(file: &mut F) -> io::Result<Vec<(usize, Vec<u8>)>> {
 /// Each member of the archive `file` but its indexes and its name table, and that table. A name is a BSD name
 /// (`#1/<length>`) before the data of its member, with NUL bytes after it, a GNU or COFF name before its `/`, or a long
 /// name in the table, which ends with NUL in COFF and with `/\n` in GNU.
-fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, Table)> {
+pub(crate) fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, Table)> {
     let len = usize::try_from(file.seek(SeekFrom::End(0))?).map_err(io::Error::other)?;
     file.rewind()?;
     let mut reader = BufReader::new(&mut *file);
@@ -171,6 +171,8 @@ fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, Table)> {
         }
         at = end + (length & 1);
     }
+    // The same offset may occur more than once. Bound the expanded names by the size of the archive.
+    let mut remaining = len;
     for (index, offset) in long {
         let (start, names) = table.as_ref().ok_or_else(invalid)?;
         let name = names.get(offset..).ok_or_else(invalid)?;
@@ -182,6 +184,7 @@ fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, Table)> {
             b'\n' => name[..end].strip_suffix(b"/").ok_or_else(invalid)?,
             _ => &name[..end],
         };
+        remaining = remaining.checked_sub(name.len()).ok_or_else(invalid)?;
         members[index].name = name.to_vec();
         members[index].at = start + offset;
     }

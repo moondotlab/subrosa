@@ -124,3 +124,14 @@ fn each_object_format_gives_one_archive_for_each_compile() {
     let old = include_bytes!("../../../tests/fixtures/archive/elf-1.78.rlib");
     assert_eq!(stable(old), old);
 }
+
+/// Repeated offsets in an ar name table must not expand one long name past the archive size.
+#[test]
+fn repeated_name_offsets_cannot_amplify_the_archive() {
+    let header = |name: &str, size: usize| format!("{name:<16}{:32}{size:<10}`\n", "");
+    let mut archive = format!("!<arch>\n{}{}/\n", header("//", 1026), "a".repeat(1024));
+    archive.push_str(&header("/0", 0));
+    assert_eq!(stabilize(&mut archive.clone().into_bytes()), Ok(()));
+    archive.push_str(&header("/0", 0));
+    assert_eq!(stabilize(&mut archive.into_bytes()), Err(INVALID.to_owned()));
+}
