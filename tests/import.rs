@@ -6481,7 +6481,7 @@ fn workspace_check_reports_errors_in_every_cargo_member_pattern() {
     }
 }
 
-/// A read-only Cargo audit must refuse policy gaps by name before using the registry. An empty store
+/// A read-only Cargo audit must name each gap once, including the implicit executable scan. An empty store
 /// exposes an attempted fetch. The complete tree catches generated manifests under target or beside Cargo.toml.
 #[test]
 fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
@@ -6500,7 +6500,10 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
                 "build.rs",
                 "compile_error!(\"the audit must never compile this script\");\n",
             ),
-            ("deny.toml", "[graph]\nexclude-dev=true\n"),
+            (
+                "deny.toml",
+                "[graph]\nexclude-dev=true\n[bans.build]\ninterpreted='deny'\ninclude-dependencies=true\n",
+            ),
             (".cargo/audit.toml", "[database]\nstale=true\n"),
         ],
     );
@@ -6532,6 +6535,9 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
         messages,
         [
             ".cargo/audit.toml: database.stale is not imported as written",
+            "deny.toml: bans.build.executables is not imported as written",
+            "deny.toml: bans.build.include-dependencies is not imported as written",
+            "deny.toml: bans.build.interpreted is not imported as written",
             "deny.toml: graph.exclude-dev is not imported as written",
         ]
     );

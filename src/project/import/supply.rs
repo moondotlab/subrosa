@@ -195,14 +195,22 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             report.push(unconverted(file, &path));
                             continue;
                         };
-                        more(
-                            &doc,
-                            t,
-                            &["allow-build-scripts", "include-workspace"],
-                            file,
-                            &path,
-                            &mut report,
-                        );
+                        // A build table enables cargo-deny's executable scan unless it explicitly allows executables.
+                        if doc.get(t, "executables").is_none() {
+                            report.push(unconverted(file, "bans.build.executables"));
+                        }
+                        for (field, entry) in doc.entries(t) {
+                            let key = field.name.as_ref();
+                            match (key, &entry.value) {
+                                ("allow-build-scripts" | "include-workspace", _) => {}
+                                ("executables" | "interpreted", Value::String(s)) if s == "allow" => {}
+                                (
+                                    "enable-builtin-globs" | "include-dependencies" | "include-archives",
+                                    Value::Boolean(false),
+                                ) => {}
+                                _ => unconverted_keys(&doc, entry, file, &format!("{path}.{key}"), &mut report),
+                            }
+                        }
                         let workspace = match doc.get(t, "include-workspace").map(|n| &n.value) {
                             Some(Value::Boolean(b)) => *b,
                             None => false,
@@ -212,9 +220,26 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             }
                         };
                         writeln!(text, "build-scripts-workspace = {workspace}").unwrap_or_default();
-                        doc.get(t, "allow-build-scripts")
-                            .and_then(|list| strings(&doc, list))
-                            .map(|list| item(&mut text, "build-scripts", &list))
+                        if let Some(node) = doc.get(t, "allow-build-scripts") {
+                            let key = format!("{path}.allow-build-scripts");
+                            let Value::Array(scripts) = &node.value else {
+                                report.push(unconverted(file, &key));
+                                continue;
+                            };
+                            let mut names = Vec::new();
+                            for (i, script) in doc.items(scripts).enumerate() {
+                                if let Some((package, None)) = spec(&doc, script) {
+                                    if let Value::Table(t) = &script.value {
+                                        more(&doc, t, &["name", "crate"], file, &format!("{key}[{i}]"), &mut report);
+                                    }
+                                    names.push(package);
+                                } else {
+                                    unconverted_keys(&doc, script, file, &format!("{key}[{i}]"), &mut report);
+                                }
+                            }
+                            item(&mut text, "build-scripts", &names);
+                        }
+                        Some(())
                     }
                     (true, "licenses", "private") => {
                         let Value::Table(t) = &value.value else {
