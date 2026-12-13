@@ -6602,6 +6602,37 @@ fn audit_refuses_unconverted_rules_without_changing_the_checkout() {
     assert_eq!(tree(&ws), before);
 }
 
+/// An ignore that needs review must not drop the other Cargo Audit settings or grant a waiver.
+#[test]
+fn pending_advisory_review_preserves_the_yank_policy() {
+    let dir = scratch::Scratch::new("pending-advisory").unwrap();
+    let ws = dir.join("ws");
+    write_files(
+        &ws,
+        &[
+            ("Cargo.toml", "[package]\nname='app'\nversion='1.0.0'\nedition='2024'\n"),
+            ("src/lib.rs", ""),
+            (
+                ".cargo/audit.toml",
+                "[advisories]\nignore=['RUSTSEC-2026-9997']\n[yanked]\nenabled=false\n",
+            ),
+        ],
+    );
+    let (code, out, err) = native(&dir, &["import"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    let text = fs::read_to_string(ws.join("subrosa.toml")).unwrap();
+    assert!(text.contains(r#"rule = "RUSTSEC-2026-9997", reason = "imported from .cargo/audit.toml. Review before use", expires = 1970-01-01"#), "{text}");
+    assert!(
+        text.contains(
+            r#"".cargo/audit.toml" = "[advisories]\nignore=['RUSTSEC-2026-9997']\n[yanked]\nenabled=false\n""#
+        ),
+        "{text}"
+    );
+    let (code, out, err) = native(&dir, &["export", "--check"]);
+    assert_eq!(code, Some(1), "{out} {err}");
+    assert!(err.contains(".cargo/audit.toml: advisories.ignore[0]"), "{err}");
+}
+
 /// Export must restore both imported policies exactly. A shadow file or an edit on either side must stop export.
 #[test]
 fn cargo_policy_round_trip_refuses_drift() {

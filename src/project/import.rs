@@ -1098,10 +1098,11 @@ async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<Option<(String
     if !vet && deny.is_none() && audit.is_none() {
         return Ok(None);
     }
-    let (mut policy, mut lines) = supply::convert([
+    let (mut policy, mut lines, reviews) = supply::convert([
         deny.as_ref().map(|(path, bytes)| (*path, &bytes[..])),
         audit.as_deref().map(|bytes| (supply::AUDIT, &bytes[..])),
     ]);
+    lines.extend(reviews);
     if vet {
         policy.push_str("cargo-vet = true\n");
         if let Err(why) = supply::vet(r, root).await? {

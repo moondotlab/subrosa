@@ -12,8 +12,8 @@ use std::fmt::Write as _;
 pub(super) const DENY: [&str; 4] = ["deny.toml", ".deny.toml", ".cargo/deny.toml", ".config/deny.toml"];
 pub(super) const AUDIT: &str = ".cargo/audit.toml";
 
-/// The converted policy and each source key that still needs a decision.
-pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>) {
+/// Return the converted policy, unsupported keys and exceptions that still need review.
+pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>, Vec<Line>) {
     let mut text = String::from("\n[policy.supply-chain]\nscope = \"full-lock\"\nregistry-advisories-only = true\n");
     if inputs[1].is_some() {
         text.push_str("audit-full-lock = true\n");
@@ -21,6 +21,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
     let mut report = Vec::new();
     let mut audit = crate::project::supply::Audit::default();
     let mut exceptions = Vec::new();
+    let mut reviews = Vec::new();
     let mut skipped = Vec::new();
     let mut advisory_sources = std::collections::BTreeSet::new();
     let mut allowed = Vec::new();
@@ -576,7 +577,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                                         reason,
                                         None,
                                     ));
-                                    report.push(review(file, &at));
+                                    reviews.push(review(file, &at));
                                 }
                                 continue;
                             }
@@ -617,8 +618,12 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         for (i, entry) in doc.items(list).enumerate() {
                             let at = format!("{path}[{i}]");
                             let converted = match key.name.as_ref() {
-                                "exceptions" => license_exceptions(&doc, entry, file, &at, &mut report)
-                                    .map(|imported| exceptions.extend(imported)),
+                                "exceptions" => {
+                                    license_exceptions(&doc, entry, file, &at, &mut report).map(|imported| {
+                                        reviews.push(review(file, &at));
+                                        exceptions.extend(imported);
+                                    })
+                                }
                                 "deny" => denied_package(&doc, entry, file, &at, &mut report).map(|row| rows.push(row)),
                                 _ => feature_rule(&doc, entry, file, &at, &mut report).map(|row| rows.push(row)),
                             };
@@ -641,7 +646,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                             if let Some((row, needs_review)) = ignored(&doc, item, file, default_expiry.as_deref()) {
                                 exceptions.push(row);
                                 if needs_review {
-                                    report.push(review(file, &at));
+                                    reviews.push(review(file, &at));
                                 }
                             } else {
                                 unconverted_keys(&doc, item, file, &at, &mut report);
@@ -681,7 +686,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
             .collect::<Vec<_>>();
         writeln!(text, "cargo-policy = {{ {} }}", files.join(", ")).unwrap_or_default();
     }
-    (text, report)
+    (text, report, reviews)
 }
 
 /// Cargo Audit defaults the whole output section, but requires `quiet` in an explicit section.
@@ -942,8 +947,12 @@ pub(crate) async fn export_policy(
     if original == [None, None] {
         return Ok(Vec::new());
     }
-    let (text, mut lines) = convert(original.map(|f| f.map(|(path, text)| (path, text.as_bytes()))));
+    let (text, mut lines, reviews) = convert(original.map(|f| f.map(|(path, text)| (path, text.as_bytes()))));
     lines.retain(|line| line.diagnostic.code != "SR3006");
+    // Import renders the original files. A checked export must also enforce the review requirement.
+    if check {
+        lines.extend(reviews);
+    }
     if !lines.is_empty() {
         return Err(refuse(lines));
     }
@@ -1030,7 +1039,6 @@ fn license_exceptions(
         report,
     );
     let allow = strings(doc, doc.get(table, "allow")?)?;
-    report.push(review(file, at));
     let reason = doc.string(table, "reason").ok().flatten();
     let rule = |id| exception(file, name, version.as_deref(), &format!("license:{id}"), reason, None);
     Some(allow.into_iter().map(rule).collect())
