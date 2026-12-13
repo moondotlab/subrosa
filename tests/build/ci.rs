@@ -3600,3 +3600,52 @@ fn the_link_receipt_covers_the_actual_native_member() {
     fs::write(binary, bytes).unwrap();
     assert!(check().contains("differs from the receipt"));
 }
+
+/// A waived advisory warrants an update only when a parent permits an available, non-yanked fix.
+#[test]
+fn an_ignored_advisory_needs_an_installable_patch() {
+    let version = super::sources::CFG_IF;
+    let fixed = version.replace("1.0.4", "1.0.5");
+    let scratch = locked_archive("patchable", &format!("{version}{fixed}"));
+    fs::write(
+        scratch.0.join("snapshot.gz"),
+        include_bytes!("../fixtures/advisory/patched.tar.gz"),
+    )
+    .unwrap();
+    let lock = fs::read_to_string(scratch.0.join("Cargo.lock")).unwrap();
+    scratch.write(
+        "Cargo.lock",
+        &format!("{lock}[[package]]\nname='util'\nversion='1.0.0'\ndependencies=['cfg-if']\n"),
+    );
+    scratch.root(&["util"],concat!(
+        "[policy.supply-chain]\nscope='full-lock'\npatched='deny'\n",
+        "snapshot={source='snapshot.gz',sha256='6cd6a746a296d59077a7220753a8b20383b87bc26c95bc500890f4e62ec68722'}\n",
+        "exceptions=[{package='cfg-if',rule='RUSTSEC-2026-9998',reason='pending review',expires=2999-01-01}]\n"
+    ));
+    let check = |req: &str, code| {
+        scratch.write(
+            "util/subrosa.toml",
+            &format!("[package]\nname='util'\nversion='1.0.0'\nlicense='MIT'\n[deps]\ncfg-if='{req}'\n"),
+        );
+        let result = scratch.sr(&[
+            "audit",
+            "--deny-exit-code",
+            "--format",
+            "json",
+            "--set",
+            &format!("index={}", scratch.0.join("registry").display()),
+        ]);
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(code), "{text}");
+        text
+    };
+    assert!(!check("=1.0.4", 0).contains("violates `patched`"));
+    let advice = check("^1.0.4", 1);
+    assert!(
+        advice.contains("update `cfg-if` to 1.0.5") && advice.contains("RUSTSEC-2026-9998"),
+        "{advice}"
+    );
+    let yanked = fixed.replace("\"yanked\":false", "\"yanked\":true");
+    scratch.write("registry/cf/g-/cfg-if", &format!("{version}{yanked}"));
+    assert!(!check("^1.0.4", 0).contains("violates `patched`"));
+}

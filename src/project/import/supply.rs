@@ -56,6 +56,12 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                     "yanked",
                     if disabled { "allow" } else { "warn" },
                 ),
+                (
+                    "advisories",
+                    "patched",
+                    "patched",
+                    if disabled { "allow" } else { "warn" },
+                ),
                 ("advisories", "unused-ignored-advisory", "unused-advisories", "warn"),
                 ("advisories", "unmaintained", "unmaintained", "workspace"),
                 ("advisories", "unsound", "unsound", "workspace"),
@@ -93,6 +99,15 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                 let path = format!("{}.{}", section.name, key.name);
                 let field = |key: &str| doc.string(table, key).ok().flatten();
                 let converted = match (file != AUDIT, section.name.as_ref(), key.name.as_ref()) {
+                    // Preserve Cargo's checkout options in the original file. A project cannot select a native cache or transport.
+                    (true, "advisories", "db-path") | (false, "database", "path") => field(&key.name)
+                        .filter(|s| !s.is_empty() && !s.contains('\0'))
+                        .map(|_| ()),
+                    (true, "advisories", "git-fetch-with-cli") | (false, "database", "git-fetch-with-cli")
+                        if matches!(value.value, Value::Boolean(_)) =>
+                    {
+                        Some(())
+                    }
                     (true, "advisories", "db-urls") => {
                         strings(&doc, value).filter(|urls| !urls.is_empty()).map(|urls| {
                             for (index, url) in urls.into_iter().enumerate() {
@@ -183,7 +198,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                     (true, "sources", "private") => strings(&doc, value).map(|list| {
                         let mut prefixes = Vec::new();
                         for (i, url) in list.into_iter().enumerate() {
-                            if crate::sys::net::client::Url::parse(url).is_ok() && !url.contains(['?', '#']) {
+                            if crate::project::supply::private_source(url).is_some() {
                                 prefixes.push(url);
                             } else {
                                 report.push(unconverted(file, &format!("{path}[{i}]")));
@@ -199,15 +214,45 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         }
                         _ => None,
                     },
-                    (true, "advisories", "maximum-db-staleness") => field(&key.name)
-                        .and_then(crate::project::supply::duration)
-                        .map(|seconds| {
-                            writeln!(text, "max-snapshot-age = {seconds}").unwrap_or_default();
-                        }),
+                    (true, "advisories", "maximum-db-staleness") => field(&key.name).and_then(|value| {
+                        let (seconds, nanos) = crate::project::supply::duration(value)?;
+                        let age = if nanos == 0 { seconds.to_string() } else { quote(value) };
+                        writeln!(text, "max-snapshot-age = {age}").unwrap_or_default();
+                        Some(())
+                    }),
                     (true, "advisories", "disable-yank-checking") if matches!(value.value, Value::Boolean(_)) => {
                         Some(())
                     }
                     (true, "advisories", "ignore-expiry") if default_expiry.is_some() => Some(()),
+                    (true, "bans", "workspace-dependencies") => {
+                        let Value::Table(t) = &value.value else {
+                            report.push(unconverted(file, &path));
+                            continue;
+                        };
+                        more(
+                            &doc,
+                            t,
+                            &["duplicates", "unused", "include-path-dependencies"],
+                            file,
+                            &path,
+                            &mut report,
+                        );
+                        for name in ["duplicates", "unused"] {
+                            match doc.string(t, name) {
+                                Ok(None) => writeln!(text, "workspace-{name} = \"deny\"").unwrap_or_default(),
+                                Ok(Some(level @ ("allow" | "warn" | "deny"))) => {
+                                    writeln!(text, "workspace-{name} = {}", quote(level)).unwrap_or_default()
+                                }
+                                _ => report.push(unconverted(file, &format!("{path}.{name}"))),
+                            }
+                        }
+                        match doc.get(t, "include-path-dependencies").map(|n| &n.value) {
+                            Some(Value::Boolean(false)) => text.push_str("workspace-skip-paths = true\n"),
+                            None | Some(Value::Boolean(true)) => {}
+                            _ => report.push(unconverted(file, &format!("{path}.include-path-dependencies"))),
+                        }
+                        Some(())
+                    }
                     (true, "bans", "skip" | "skip-tree" | "allow") => {
                         let Value::Array(arr) = &value.value else {
                             report.push(unconverted(file, &path));
@@ -350,7 +395,7 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         let converted = sources(list, git, file, &path, &mut report);
                         item(&mut text, if git { "git" } else { "registries" }, &converted);
                     }),
-                    (true, "advisories", "yanked" | "unused-ignored-advisory")
+                    (true, "advisories", "yanked" | "patched" | "unused-ignored-advisory")
                     | (true, "licenses", "unused-license-exception" | "unused-allowed-license")
                     | (
                         true,
@@ -373,7 +418,11 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>)
                         field(&key.name)
                             .filter(|s| matches!(*s, "allow" | "warn" | "deny"))
                             .map(|level| {
-                                let level = if native == "yanked" && disabled { "allow" } else { level };
+                                let level = if matches!(native, "patched" | "yanked") && disabled {
+                                    "allow"
+                                } else {
+                                    level
+                                };
                                 writeln!(text, "{native} = {}", quote(level)).unwrap_or_default();
                             })
                     }

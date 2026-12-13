@@ -280,7 +280,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `cargo-vet` | Apply the local Cargo Vet policy, audit history and locked imports to the full lock. |
 | `require-reviews` | Require these signed review criteria for each registry archive in the full lock. |
 | `advisory-sources` | Require these HTTPS origins in a signed team snapshot. Machine settings approve the sources and publisher. |
-| `max-snapshot-age` | Require a RustSec refresh within this many seconds. For a pin, use `snapshot.expires` instead. |
+| `max-snapshot-age` | Set the maximum snapshot age in seconds or as an ISO 8601 duration. For a pin, use `snapshot.expires`. |
 | `exclude-dev` | Exclude development dependencies from the cargo-deny graph. |
 | `exclude-unpublished` | Skip unpublished workspace members as roots. Keep reachable dependencies. |
 | `audit-full-lock` | Check registry advisories across the full Cargo lock even when cargo-deny filters its graph. |
@@ -321,7 +321,11 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `deny` | Package restrictions by name, version range, and direct dependent. |
 | `features` | Allowed or denied features for a package. |
 | `exceptions` | Exceptions by package and rule. Each entry needs a reason and an expiry date. |
+| `patched` | Set the level for an ignored advisory when a compatible fix is available. |
 | `yanked` | The level for a yanked package. Use `allow`, `warn`, or `deny` (the default). |
+| `workspace-duplicates` | Set the level for repeated workspace dependencies without a shared declaration. |
+| `workspace-unused` | Set the level for shared dependency declarations that no package uses. |
+| `workspace-skip-paths` | Exclude path dependencies from the workspace duplicate check. |
 | `duplicates` | The level for duplicate packages. Use `allow` (the default), `warn`, or `deny`. |
 | `wildcards` | The level for wildcard dependency requirements. Use `allow` (the default), `warn`, or `deny`. |
 | `wildcard-paths` | Set to true to permit wildcard requirements on private path dependencies. |

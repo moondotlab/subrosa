@@ -110,7 +110,7 @@ impl Trust {
             .map_err(|_| refused("the advisory signature does not match the trusted publisher"))
     }
 
-    fn check(&self, set: &AdvisorySet<'_>, age: Option<i64>) -> Result<(), Diagnostic> {
+    fn check(&self, set: &AdvisorySet<'_>, age: Option<(i64, u32)>) -> Result<(), Diagnostic> {
         if set.publisher != self.key.name()
             || self
                 .sources
@@ -123,11 +123,7 @@ impl Trust {
             ));
         }
         let now = crate::resolve::instant();
-        if set.sequence < self.floor
-            || set.observed > now
-            || now >= set.expires
-            || age.is_some_and(|age| now.saturating_sub(set.observed) >= age)
-        {
+        if set.sequence < self.floor || set.observed > now || now >= set.expires || super::expired(set.observed, age) {
             return Err(refused(
                 "the signed advisory set is stale, in the future or below the trusted sequence",
             ));

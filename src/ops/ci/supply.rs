@@ -611,7 +611,10 @@ async fn assess(
             wildcard(&planned, &manifests, policy, &label, &mut findings);
         }
     }
-    if let Some(closure) = coverage {
+    if let Some(closure) = &coverage {
+        if policy.workspace_duplicates.is_some() || policy.workspace_unused.is_some() {
+            workspace_dependencies(&project, closure, policy, &mut findings)?;
+        }
         let mut versions = Versions::new();
         let members: BTreeSet<_> = closure.iter().filter(|e| e.member).map(|e| e.name.as_str()).collect();
         for (id, entry) in closure.iter().enumerate() {
@@ -722,12 +725,63 @@ async fn assess(
         }
         duplicates(versions, policy, "full lock", &mut findings);
     }
-    if !selected.is_empty() && policy.yanked.as_deref() != Some("allow") {
+    let check_yanks = policy.yanked.as_deref() != Some("allow");
+    let waived = used.waived.take();
+    if !selected.is_empty() && (check_yanks || !waived.is_empty()) {
         let selected: Vec<_> = selected.into_iter().collect();
         for batch in selected.chunks(crate::resolve::YankStatus::BATCH) {
-            let key = (root.clone(), batch.to_vec(), refresh && !session.client.offline());
+            let ignored = |(registry, name, version): &(String, String, crate::format::semver::Version)| {
+                if waived.is_empty() {
+                    return None;
+                }
+                let source = project::registry(&project.settings.registries, registry);
+                waived.get(&(name.clone(), version.to_string(), source.to_owned()))
+            };
+            let patches = batch
+                .iter()
+                .enumerate()
+                .fold(0_u64, |bits, (i, p)| bits | (u64::from(ignored(p).is_some()) << i));
+            if !check_yanks && patches == 0 {
+                continue;
+            }
+            let key = (
+                root.clone(),
+                batch.to_vec(),
+                (refresh && !session.client.offline(), patches),
+            );
             let statuses = session.engine.get::<crate::resolve::YankStatus>(runtime, &key).await?;
-            for ((registry, name, version), status) in key.1.iter().zip(statuses.iter()) {
+            for (package, (status, available)) in key.1.iter().zip(statuses.iter()) {
+                let (registry, name, version) = package;
+                if let Some(ids) = ignored(package) {
+                    let constraints = coverage
+                        .iter()
+                        .flat_map(|list| list.iter())
+                        .find(|e| {
+                            e.name == *name
+                                && e.version == *version
+                                && matches!(&e.source,project::Source::Registry(r) if r.as_ref()==registry)
+                        })
+                        .map_or(&[][..], |entry| entry.constraints.as_slice());
+                    for (_, issue, _) in snapshot.matching(name).filter(|(_, a, _)| ids.contains(&a.id)) {
+                        if let Some(fix) = available
+                            .iter()
+                            .filter(|v| !issue.affects(v, None, None) && constraints.iter().all(|r| r.matches(v)))
+                            .min()
+                        {
+                            findings
+                                .entry((
+                                    name.clone(),
+                                    version.to_string(),
+                                    "patched".into(),
+                                    format!("update `{name}` to {fix} and remove the exception for `{}`", issue.id),
+                                ))
+                                .or_default();
+                        }
+                    }
+                }
+                if !check_yanks {
+                    continue;
+                }
                 if *status == Some(true)
                     && let Some(index) = policy.exceptions.iter().position(|e| {
                         e.rule == "yanked"
@@ -864,6 +918,9 @@ fn report(
             "unknown-registry" => policy.unknown_registries.as_deref().unwrap_or("deny"),
             "unknown-git" => policy.unknown_git.as_deref().unwrap_or("deny"),
             "yanked" => policy.yanked.as_deref().unwrap_or("deny"),
+            "patched" => policy.patched.as_deref().unwrap_or("allow"),
+            "workspace-duplicates" => policy.workspace_duplicates.as_deref().unwrap_or("allow"),
+            "workspace-unused" => policy.workspace_unused.as_deref().unwrap_or("allow"),
             "duplicates" => policy.duplicates.as_deref().unwrap_or("allow"),
             "wildcards" => policy.wildcards.as_deref().unwrap_or("allow"),
             "std-replacements" => policy.std_replacements.as_deref().unwrap_or("allow"),
@@ -898,7 +955,7 @@ fn report(
             _ => {
                 // cargo-deny assigns one bit to each failed check. Warnings never set a bit.
                 deny_exit |= match expired.unwrap_or(&rule) {
-                    "yanked" | "unused-advisories" => 1,
+                    "yanked" | "patched" | "unused-advisories" => 1,
                     id if id.starts_with("RUSTSEC-") || id.starts_with("CVE-") => 1,
                     id if id.starts_with("license:") => 4,
                     "license" | "unused-licenses" | "unused-allowed-licenses" => 4,
@@ -975,6 +1032,7 @@ struct Usage {
     exceptions: std::cell::RefCell<BTreeSet<usize>>,
     licenses: std::cell::RefCell<BTreeSet<usize>>,
     scripts: std::cell::RefCell<BTreeSet<String>>,
+    waived: std::cell::RefCell<BTreeMap<Package, BTreeSet<String>>>,
 }
 
 impl Usage {
@@ -993,16 +1051,13 @@ impl Usage {
             .flatten()
             .find(|id| id.strip_prefix("sparse+").unwrap_or(id).trim_end_matches('/') == origin)
             .or_else(|| {
+                if policy.private_sources.is_empty() {
+                    return None;
+                }
+                let (host, path) = project::supply::private_source(source)?;
                 policy.private_sources.iter().find(|prefix| {
-                    let Ok(url) = crate::sys::net::client::Url::parse(origin) else {
-                        return false;
-                    };
-                    crate::sys::net::client::Url::parse(prefix).is_ok_and(|p| {
-                        p.https() == url.https()
-                            && p.host() == url.host()
-                            && p.port() == url.port()
-                            && url.path().starts_with(p.path().trim_end_matches('/'))
-                    })
+                    project::supply::private_source(prefix)
+                        .is_some_and(|(key, base)| host == key && path.starts_with(base))
                 })
             })
             .or_else(|| {
@@ -1186,7 +1241,22 @@ impl Check<'_> {
             {
                 continue;
             }
-            if version.is_none_or(|v| advisory.affects(v, os, arch)) && !self.except(&advisory.id) {
+            if version.is_none_or(|v| advisory.affects(v, os, arch)) {
+                if self.except(&advisory.id) {
+                    if self.registry
+                        && !advisory.patched.is_empty()
+                        && policy.check_patches()
+                        && let Some(version) = version
+                    {
+                        self.used
+                            .waived
+                            .borrow_mut()
+                            .entry((name.to_owned(), version.to_string(), source.to_owned()))
+                            .or_default()
+                            .insert(advisory.id.clone());
+                    }
+                    continue;
+                }
                 let direct = calls.zip(paths).zip(version).and_then(|((calls, paths), version)| {
                     paths
                         .iter()
@@ -1542,6 +1612,88 @@ fn allowed_path(policy: &Supply, source: &str) -> bool {
         || std::path::Path::new(source)
             .components()
             .all(|p| matches!(p, std::path::Component::Normal(_) | std::path::Component::CurDir))
+}
+
+// Resolve each declaration against the same locked identities as the other workspace rules.
+fn workspace_dependencies(
+    project: &project::Project,
+    entries: &[lock::Entry],
+    policy: &Supply,
+    findings: &mut Findings,
+) -> Result<(), Vec<Diagnostic>> {
+    use project::{Source, Target};
+    let mut versions: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+    for e in entries {
+        versions.entry(&e.name).or_default().push((e, 0_usize, BTreeSet::new()));
+    }
+    for package in &project.packages {
+        let member = package.decode()?;
+        let names = project.names.read();
+        let parent = names.text(member.name);
+        if versions
+            .get(parent)
+            .is_none_or(|v| v.iter().all(|(e, _, _)| !e.member || e.excluded))
+        {
+            continue;
+        }
+        for dep in &member.deps {
+            let (name, req) = match &dep.target {
+                Target::Member(id) => (names.text(*id), None),
+                Target::External(req) => (names.text(req.name), Some(req)),
+                Target::Crate(_) => continue,
+            };
+            let Some(candidates) = versions.get_mut(name) else {
+                continue;
+            };
+            for (entry, count, unshared) in candidates {
+                if entry.excluded
+                    || (policy.workspace_skip_paths && matches!(entry.source, Source::Path(_)))
+                    || !entry.parents.iter().any(|p| p == parent)
+                    || req.is_some_and(|r| {
+                        r.source != entry.source || r.version.as_ref().is_some_and(|v| !v.matches(&entry.version))
+                    })
+                {
+                    continue;
+                }
+                *count += 1;
+                if names.text(dep.name) == name && !req.is_some_and(|r| r.shared) {
+                    unshared.insert(parent.to_owned());
+                }
+            }
+        }
+    }
+    let names = project.names.read();
+    for req in project.domains.iter().flat_map(|domain| &domain.requirements) {
+        let name = names.text(req.name);
+        if !versions.get(name).is_some_and(|rows| {
+            rows.iter()
+                .any(|(e, _, _)| req.source == e.source && req.version.as_ref().is_none_or(|v| v.matches(&e.version)))
+        }) {
+            findings
+                .entry((
+                    name.to_owned(),
+                    String::new(),
+                    "workspace-unused".into(),
+                    "remove the unused workspace dependency or use it in a member".into(),
+                ))
+                .or_default();
+        }
+    }
+    for (entry, count, unshared) in versions.into_values().flatten() {
+        if count > 1 && !unshared.is_empty() {
+            findings
+                .entry((
+                    entry.name.clone(),
+                    entry.version.to_string(),
+                    "workspace-duplicates".into(),
+                    "share the dependency in the workspace root".into(),
+                ))
+                .or_default()
+                .contexts
+                .extend(unshared);
+        }
+    }
+    Ok(())
 }
 
 /// cargo-deny excludes a compatibility crate when every dependent has the same name.

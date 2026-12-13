@@ -21,6 +21,7 @@ pub(super) struct Entry {
     pub(super) dir: String,
     pub(super) parents: Vec<String>,
     pub(super) wildcards: Vec<String>,
+    pub(super) constraints: Vec<crate::format::semver::VersionReq>,
     pub(super) member: bool,
     pub(super) vet: Option<(bool, String)>,
     pub(super) excluded: bool,
@@ -36,6 +37,7 @@ persist!(Entry {
     dir,
     parents,
     wildcards,
+    constraints,
     member,
     vet,
     excluded,
@@ -100,6 +102,7 @@ impl Graph {
                         revision,
                         parents: Vec::new(),
                         wildcards: Vec::new(),
+                        constraints: Vec::new(),
                         member: false,
                         vet: None,
                         excluded: false,
@@ -421,7 +424,8 @@ impl Graph {
             || policy.license_exclude_dev
             || policy.duplicates_exclude_dev
             || policy.license_exclude_build;
-        if filter || wildcards || (trees && !policy.targets.is_empty()) {
+        let patches = policy.check_patches();
+        if filter || patches || wildcards || (trees && !policy.targets.is_empty()) {
             let mut edges = if filter {
                 vec![Vec::new(); self.items.len()]
             } else {
@@ -521,6 +525,16 @@ impl Graph {
                                 });
                             }
                             if selected {
+                                if patches
+                                    && let Some(req) = req
+                                    && matches!(e.source, Source::Registry(_))
+                                    && policy
+                                        .exceptions
+                                        .iter()
+                                        .any(|ex| ex.package == "*" || ex.package == name)
+                                {
+                                    self.items[child].entry.constraints.push(req.clone());
+                                }
                                 admitted.insert(child);
                                 linked = true;
                             }

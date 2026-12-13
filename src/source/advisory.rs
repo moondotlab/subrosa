@@ -542,6 +542,14 @@ fn stale(why: impl Into<String>) -> Diagnostic {
     Diagnostic::error("SR6019", why.into()).help("run `sr audit --refresh` with network access in the same store")
 }
 
+fn expired(observed: i64, limit: Option<(i64, u32)>) -> bool {
+    limit.is_some_and(|(seconds, nanos)| {
+        let now = crate::sys::fs::nanos(std::time::SystemTime::now());
+        let elapsed = (now / 1_000_000_000).saturating_sub(observed);
+        (elapsed, now % 1_000_000_000) >= (seconds, i64::from(nanos))
+    })
+}
+
 impl Current {
     fn read(store: &Store) -> Result<Option<Self>, Diagnostic> {
         let Some(bytes) = store
@@ -557,8 +565,8 @@ impl Current {
             .ok_or_else(|| stale("the RustSec refresh record is invalid"))
     }
 
-    fn check(&self, now: i64, limit: Option<i64>) -> Result<(), Diagnostic> {
-        if now < self.fetched || limit.is_some_and(|seconds| now.saturating_sub(self.fetched) >= seconds) {
+    fn check(&self, now: i64, limit: Option<(i64, u32)>) -> Result<(), Diagnostic> {
+        if now < self.fetched || expired(self.fetched, limit) {
             return Err(stale(format!(
                 "the RustSec refresh for {} is expired or in the future",
                 self.revision

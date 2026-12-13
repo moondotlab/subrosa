@@ -99,6 +99,8 @@ Add 1 for advisory errors, 2 for bans, 4 for licenses and 8 for sources. Count e
 For example, errors in bans, licenses and sources give 14. Warnings add nothing.
 The option keeps Subrosa diagnostics. Check for input errors before you interpret the sum.
 
+Import preserves Cargo's database paths and Git client options for export. Subrosa uses its own store and the approved advisory publisher.
+A checkout cannot change the machine's advisory directory.
 A cargo-deny graph can exclude packages, development dependencies or unpublished roots.
 A dependency still needs a check if another retained root reaches it.
 Target features in the graph select platform conditions for that target.
@@ -127,6 +129,10 @@ SR6020 names the package, the rule, and the fix.
 The check uses the sources, versions, features, and dependent packages that the build plan selects.
 A package ban or feature restriction can change which version `sr lock` selects. If no permitted version fits, resolution reports the conflict.
 A package can satisfy an SPDX `OR` expression with either license. It must satisfy both licenses in an `AND` expression.
+
+For a full lock, set `workspace-duplicates` and `workspace-unused` to check shared dependencies.
+Set `patched` to `warn` or `deny` to report an ignored advisory when an available fix satisfies the recorded requirements.
+A yanked version cannot supply the fix. Remove the exception after updating.
 
 ### Check a binary
 

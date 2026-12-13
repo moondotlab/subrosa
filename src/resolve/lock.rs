@@ -1692,15 +1692,18 @@ pub(crate) struct YankStatus;
 
 impl YankStatus {
     /// The maximum number of registry versions in one query key and one metadata request.
-    pub(crate) const BATCH: usize = 64;
+    pub(crate) const BATCH: usize = u64::BITS as usize;
 }
 
 impl Query for YankStatus {
     const NAME: &'static str = "YankStatus";
-    type Key = (Root, Vec<(String, String, Version)>, bool);
-    type Value = Vec<Option<bool>>;
+    type Key = (Root, Vec<(String, String, Version)>, (bool, u64));
+    type Value = Vec<(Option<bool>, Vec<Version>)>;
 
-    async fn compute(cx: &mut Cx<'_>, (root, selected, refresh): &Self::Key) -> Result<Self::Value, Failure> {
+    async fn compute(
+        cx: &mut Cx<'_>,
+        (root, selected, (refresh, patches)): &Self::Key,
+    ) -> Result<Self::Value, Failure> {
         use super::Index as _;
         cx.get::<Drift>(&root.native().join("subrosa.toml")).await?;
         let manifest = cx.get::<project::Load>(root).await?;
@@ -1712,6 +1715,9 @@ impl Query for YankStatus {
             })
             .collect::<Result<Vec<_>, Failure>>()?;
         let (mut metadata, _) = service(cx, root, &manifest.packages, &manifest.settings.registries);
+        // One bit per package requests available versions for an ignored advisory.
+        assert!(selected.len() <= Self::BATCH);
+        let patches = *patches;
         let runtime = cx.runtime();
         if !refresh {
             metadata.reuse_yanks(runtime, &selected).await;
@@ -1725,17 +1731,22 @@ impl Query for YankStatus {
                     for (registry, name, _) in &selected {
                         index.request_registry(registry, *name);
                     }
-                    for (registry, name, version) in &selected {
+                    for (i, (registry, name, version)) in selected.iter().enumerate() {
                         let records = index
                             .versions(&project::Source::Registry(registry.as_str().into()), *name)
                             .map_err(|error| vec![error])?;
-                        state.push(
-                            records
-                                .candidates()
+                        let candidates = records.candidates();
+                        let status = candidates.iter().find(|c| c.version == *version).map(|c| c.yanked);
+                        let available = if patches & (1u64 << i) != 0 {
+                            candidates
                                 .iter()
-                                .find(|candidate| candidate.version == *version)
-                                .map(|candidate| candidate.yanked),
-                        );
+                                .filter(|c| !c.yanked)
+                                .map(|c| c.version.clone())
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        state.push((status, available));
                     }
                     Ok(state)
                 },

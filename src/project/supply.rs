@@ -17,7 +17,7 @@ pub struct Supply {
     pub(crate) cargo_vet: bool,
     pub(crate) require_reviews: Vec<String>,
     pub(crate) advisory_sources: Vec<String>,
-    pub(crate) max_snapshot_age: Option<i64>,
+    pub(crate) max_snapshot_age: Option<(i64, u32)>,
     pub(crate) snapshot_expires: Option<i64>,
     pub(crate) exclude_dev: bool,
     pub(crate) exclude_unpublished: bool,
@@ -55,6 +55,10 @@ pub struct Supply {
     pub(crate) external_paths: Vec<String>,
     pub(crate) targets: Vec<String>,
     pub(crate) yanked: Option<String>,
+    pub(crate) patched: Option<String>,
+    pub(crate) workspace_duplicates: Option<String>,
+    pub(crate) workspace_unused: Option<String>,
+    pub(crate) workspace_skip_paths: bool,
     pub(crate) duplicates: Option<String>,
     pub(crate) wildcards: Option<String>,
     pub(crate) wildcard_paths: bool,
@@ -197,6 +201,10 @@ persist!(Supply {
     external_paths,
     targets,
     yanked,
+    patched,
+    workspace_duplicates,
+    workspace_unused,
+    workspace_skip_paths,
     duplicates,
     wildcards,
     wildcard_paths,
@@ -265,7 +273,7 @@ pub(super) const KEYS: &[ManifestKey] = &[
     ),
     key(
         "max-snapshot-age",
-        "Require a RustSec refresh within this many seconds. For a pin, use `snapshot.expires` instead.",
+        "Set the maximum snapshot age in seconds or as an ISO 8601 duration. For a pin, use `snapshot.expires`.",
     ),
     key(
         "exclude-dev",
@@ -410,8 +418,24 @@ pub(super) const KEYS: &[ManifestKey] = &[
         "Exceptions by package and rule. Each entry needs a reason and an expiry date.",
     ),
     key(
+        "patched",
+        "Set the level for an ignored advisory when a compatible fix is available.",
+    ),
+    key(
         "yanked",
         "The level for a yanked package. Use `allow`, `warn`, or `deny` (the default).",
+    ),
+    key(
+        "workspace-duplicates",
+        "Set the level for repeated workspace dependencies without a shared declaration.",
+    ),
+    key(
+        "workspace-unused",
+        "Set the level for shared dependency declarations that no package uses.",
+    ),
+    key(
+        "workspace-skip-paths",
+        "Exclude path dependencies from the workspace duplicate check.",
     ),
     key(
         "duplicates",
@@ -532,6 +556,14 @@ pub(super) const SKIP: &[ManifestKey] = &[
 ];
 
 impl Supply {
+    pub(crate) fn check_patches(&self) -> bool {
+        self.patched.as_deref().is_some_and(|s| s != "allow")
+            && self
+                .exceptions
+                .iter()
+                .any(|e| e.rule.starts_with("RUSTSEC-") || e.rule.starts_with("CVE-"))
+    }
+
     pub(crate) fn graph_filter(&self) -> bool {
         self.exclude_dev
             || self.exclude_unpublished
@@ -569,8 +601,45 @@ pub(super) fn exclusion(spec: &str) -> Option<Exclusion> {
     super::read::is_name(name).then(|| (name.to_owned(), version, origin))
 }
 
-/// Cargo-deny uses 365 days per year and 30.43 days per month. The native clock counts whole seconds.
-pub(super) fn duration(duration: &str) -> Option<i64> {
+/// Keep the transport and authority separate from the path. A final slash limits a grant to that subtree.
+pub(crate) fn private_source(source: &str) -> Option<(String, &str)> {
+    let source = source
+        .strip_prefix("git+")
+        .or_else(|| source.strip_prefix("sparse+"))
+        .or_else(|| source.strip_prefix("registry+"))
+        .unwrap_or(source);
+    if source.contains(['?', '#']) {
+        return None;
+    }
+    let (scheme, rest) = source.split_once("://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if path.split('/').any(|part| matches!(part, "." | "..")) {
+        return None;
+    }
+    let key = if scheme.eq_ignore_ascii_case("ssh") {
+        if authority
+            .split_once('@')
+            .is_some_and(|(user, host)| user.contains(':') || host.contains('@'))
+        {
+            return None;
+        }
+        let git = crate::vcs::Origin::parse(source, crate::vcs::Author::User).ok()?;
+        let host = git.canonical().strip_prefix("ssh://")?.split('/').next()?;
+        format!("ssh://{}", host.rsplit('@').next()?)
+    } else {
+        let url = crate::sys::net::client::Url::parse(source).ok()?;
+        format!(
+            "{}://{}:{}",
+            if url.https() { "https" } else { "http" },
+            url.host(),
+            url.port()
+        )
+    };
+    Some((key, path))
+}
+
+/// Cargo-deny uses 365 days per year and 30.43 days per month. Retain the fractional second for freshness checks.
+pub(super) fn duration(duration: &str) -> Option<(i64, u32)> {
     let mut rest = duration.strip_prefix('P')?;
     let mut seconds = 0.0;
     let mut units = |rest: &mut &str, factors: &[(char, f64)]| -> Option<()> {
@@ -592,7 +661,7 @@ pub(super) fn duration(duration: &str) -> Option<i64> {
     units(&mut rest, &[('W', 604800.0)])?;
     let duration = std::time::Duration::try_from_secs_f64(seconds).ok()?;
     let whole = i64::try_from(duration.as_secs()).ok()?;
-    (rest.is_empty() && whole > 0 && duration.subsec_nanos() == 0).then_some(whole)
+    (rest.is_empty() && !duration.is_zero()).then_some((whole, duration.subsec_nanos()))
 }
 
 /// Reads each policy key once. An unknown key cannot silently turn off a check.
@@ -673,7 +742,8 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
         advisory_sources,
         max_snapshot_age: match doc.get(table, "max-snapshot-age").map(|node| &node.value) {
             None => None,
-            Some(Value::Integer(seconds @ 1..)) => Some(*seconds),
+            Some(Value::Integer(seconds @ 1..)) => Some((*seconds, 0)),
+            Some(Value::String(s)) => Some(duration(s).ok_or("`max-snapshot-age` needs a positive duration")?),
             _ => return Err("`max-snapshot-age` needs a positive number of seconds".into()),
         },
         unknown_registries: level("unknown-registries")?,
@@ -723,6 +793,10 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             _ => return Err("`license-confidence` needs a number between zero and one".into()),
         },
         yanked: level("yanked")?,
+        patched: level("patched")?,
+        workspace_duplicates: level("workspace-duplicates")?,
+        workspace_unused: level("workspace-unused")?,
+        workspace_skip_paths: flag(table, "workspace-skip-paths")?,
         duplicates: level("duplicates")?,
         wildcards: level("wildcards")?,
         unused_advisories: level("unused-advisories")?,
@@ -776,14 +850,20 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
             return Err("`require-reviews` needs full-lock scope and up to 64 distinct criterion names".into());
         }
     }
+    if !policy.full_lock && (policy.workspace_duplicates.is_some() || policy.workspace_unused.is_some()) {
+        return Err("workspace dependency checks require full-lock scope".into());
+    }
     if !policy.full_lock
         && (policy.license_exclude_dev || policy.license_exclude_build || policy.duplicates_exclude_dev)
     {
         return Err("dependency class filters require `scope = \"full-lock\"`".into());
     }
     for url in &policy.private_sources {
-        if crate::sys::net::client::Url::parse(url).is_err() || url.contains(['?', '#']) {
-            return Err("`private-sources` needs HTTP or HTTPS URL prefixes without queries or fragments".into());
+        if private_source(url).is_none() {
+            return Err(
+                "`private-sources` needs HTTP, HTTPS or SSH URL prefixes without credentials, queries or fragments"
+                    .into(),
+            );
         }
     }
     for path in &policy.external_paths {
@@ -933,7 +1013,7 @@ pub(super) fn read(doc: &Document<'_>, table: &Table<'_>) -> Result<Supply, Stri
                     } else if (rule.starts_with("RUSTSEC-") || rule.starts_with("CVE-"))
                         && let Some(age) = doc.string(entry, "expires").ok().flatten().and_then(duration)
                     {
-                        (age / 86_400, true)
+                        (age.0 / 86_400, true)
                     } else {
                         return Err("a supply-chain exception needs an expiry date or an advisory duration".into());
                     };

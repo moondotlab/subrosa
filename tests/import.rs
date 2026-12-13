@@ -6385,7 +6385,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         .replace("[graph]", "[graph]\nfeatures=['example/extra']\nexclude-dev=true\nexclude-unpublished=true\nexclude=['other@1.0.0']")
         .replace("[sources]", "[sources]\nrequired-git-spec='tag'\nunused-allowed-org='deny'\nprivate=['https://example.org/team']")
         .replace("[licenses]", "[licenses]\nclarify=[{crate='legacy@1.2.0', expression='MIT', license-files=[{path='LICENSE',hash=1},{path='NOTICE',hash=2}]}]\nprivate={ignore=true,ignore-sources=['https://example.org/private']}")
-        .replace("[advisories]", "[advisories]\nmaximum-db-staleness='P1.5D'\ndisable-yank-checking=true\nignore-expiry='2027-12-31'\nignore=[{id='RUSTSEC-2026-0013',reason='timed',expiry='P30D'},{id='RUSTSEC-2026-0010',reason='unreachable',expiry='2028-02-29'},{id='RUSTSEC-2026-0011',reason='disabled'},{id='RUSTSEC-2026-0012',expiry='2029-01-01'},'legacy@1.0.1']")
+        .replace("[advisories]", "[advisories]\nmaximum-db-staleness='PT129600.25S'\ndisable-yank-checking=true\nignore-expiry='2027-12-31'\nignore=[{id='RUSTSEC-2026-0013',reason='timed',expiry='P30D'},{id='RUSTSEC-2026-0010',reason='unreachable',expiry='2028-02-29'},{id='RUSTSEC-2026-0011',reason='disabled'},{id='RUSTSEC-2026-0012',expiry='2029-01-01'},'legacy@1.0.1']")
         .replace("[bans]", "[bans]\nallow=['example@1.0.0']\nallow-workspace=true\nworkspace-default-features='warn'\nexternal-default-features='deny'")
         .replace("crate = \"rscrypto\"", "crate = 'rscrypto:>=0.1'")
         .replace("crate = \"cmake\"", "crate = 'cmake', use-instead='native'")
@@ -6445,7 +6445,7 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
         "external-default-features = \"deny\"",
         "package = \"legacy\", version = \"=1.2.0\", file = \"LICENSE\", xxh32 = 1",
         "package = \"legacy\", version = \"=1.2.0\", file = \"NOTICE\", xxh32 = 2",
-        "max-snapshot-age = 129600",
+        r#"max-snapshot-age = "PT129600.25S""#,
         "yanked = \"allow\"",
         r#"rule = "RUSTSEC-2026-0013", reason = "timed", expires = "P30D""#,
         "rule = \"RUSTSEC-2026-0011\", reason = \"disabled\", expires = 2028-01-01",
@@ -6611,7 +6611,7 @@ fn cargo_policy_round_trip_refuses_drift() {
     let policies = [
         (
             ".cargo/deny.toml",
-            "# reviewed\r\n[licenses]\r\nallow=['MIT']\r\n[bans]\r\nwildcards='deny'\r\n",
+            "# reviewed\r\n[advisories]\r\ndb-path='/tmp/team'\r\ngit-fetch-with-cli=true\r\n[licenses]\r\nallow=['MIT']\r\n[bans]\r\nwildcards='deny'\r\n",
         ),
         (".cargo/audit.toml", "[advisories]\nignore=[] # no exceptions\n"),
     ];
