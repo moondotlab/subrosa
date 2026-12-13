@@ -1355,16 +1355,8 @@ impl Check<'_> {
         }
     }
 
-    fn package(
-        &mut self,
-        advisories: &advisory::Snapshot,
-        (os, arch): (Option<&str>, Option<&str>),
-        source: &str,
-        allowed_source: bool,
-        manifest: &project::Package,
-    ) {
-        let (name, version, policy) = (self.name, self.version, self.policy);
-        self.advisories(advisories, (os, arch), source, None);
+    fn script(&mut self, manifest: &project::Package) {
+        let (policy, name) = (self.policy, self.name);
         if let Some(list) = &policy.build_scripts
             && manifest.crates.iter().any(|c| c.kind == project::CrateKind::Build)
         {
@@ -1377,6 +1369,19 @@ impl Check<'_> {
                 );
             }
         }
+    }
+
+    fn package(
+        &mut self,
+        advisories: &advisory::Snapshot,
+        (os, arch): (Option<&str>, Option<&str>),
+        source: &str,
+        allowed_source: bool,
+        manifest: &project::Package,
+    ) {
+        let (name, version, policy) = (self.name, self.version, self.policy);
+        self.advisories(advisories, (os, arch), source, None);
+        self.script(manifest);
         if !allowed_source {
             let rule = if self.source_git && self.policy.unknown_git.is_some() {
                 "unknown-git"
