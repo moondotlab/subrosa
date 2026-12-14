@@ -1067,7 +1067,7 @@ const MSBUILD_ENV: [(&str, &str); 2] = [("MSBUILDDISABLENODEREUSE", "1"), ("COMP
 pub(crate) async fn replay(
     engine: &mut Engine,
     runtime: &rt::Context,
-    (root, store): (&Root, &Path),
+    (root, store, _request): (&Root, &Path, &Request),
     outcome: &Outcome,
     report: &mut Report,
 ) -> Result<(), Failure> {
@@ -1118,7 +1118,9 @@ pub(crate) async fn replay(
             && recorded.diagnostics.iter().any(project::lint::edits::required)
         {
             let mut reader = crate::engine::At { runtime, engine };
-            let checked = project::lint::edits::check(&mut reader, &root.dir, named, done.unit, done.invocation).await;
+            let context = project::lint::edits::Context::Replay(root, _request, index);
+            let checked =
+                project::lint::edits::check(&mut reader, &root.dir, named, done.unit, done.invocation, context).await;
             report.method_edits.insert(index, checked);
         }
         let sources = report.needs_sources().then(|| sources(&recorded.observed)).flatten();
@@ -1259,6 +1261,7 @@ impl Exec<'_> {
             &self.named(index),
             self.identity(index).0,
             self.invocation(index),
+            project::lint::edits::Context::Live(self.units, index),
         )
         .await;
         report(cx, |r| {

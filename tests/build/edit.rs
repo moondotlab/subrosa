@@ -2741,3 +2741,61 @@ pub fn pick(s: &mut [i32; 2]) -> Option<&mut i32> { s[1..].iter_mut().next() }
         );
     }
 }
+
+/// A feature can change an unchanged caller through a nested reexport. Each check and replay must
+/// select its own method. Only the second call has the same replacement in both required contexts.
+#[cfg(feature = "toolchain")]
+#[test]
+fn sr_fix_requires_agreement_on_conditional_imports() {
+    let scratch = Scratch::new("fix-conditional");
+    scratch.root(&["sample"], "\n[lints.clippy]\nget_first = 'warn'\n");
+    scratch.write(
+        "sample/subrosa.toml",
+        "[package]\nname = 'sample'\n\n[features]\nqueue = []\n\n[policy]\nfeatures = 'each'\n",
+    );
+    scratch.write("sample/src/lib.rs", "pub mod api { pub mod storage; }\npub mod read;\n");
+    scratch.write(
+        "sample/src/api/storage.rs",
+        r#"#[cfg(feature = "queue")] pub use std::collections::VecDeque as Items;
+#[cfg(not(feature = "queue"))] pub use std::vec::Vec as Items;
+pub use std::vec::Vec as Array;
+"#,
+    );
+    let path = "sample/src/read.rs";
+    let source = "use crate::api::storage::{Items as Vec, Array};
+pub fn first(s: &Vec<i32>) -> Option<&i32> { s.get(0) }
+pub fn other(t: &Array<i32>) -> Option<&i32> { t.get(0) }
+";
+    scratch.write(path, source);
+    for (queue, expected) in [(false, "s.first()"), (true, "s.front()")] {
+        let mut args = vec!["check", "-p", "sample", "--format", "json"];
+        if queue {
+            args.extend(["--features", "queue"]);
+        }
+        for reused in [false, true] {
+            let output = scratch.sr(&args);
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(0), "{stdout}");
+            let messages: Vec<_> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
+            let edits = messages
+                .iter()
+                .filter(|r| r.get("message").get("code").get("code").text() == "clippy::get_first")
+                .flat_map(|r| {
+                    assert_eq!(r.get("reused"), &Json::Bool(reused), "{stdout}");
+                    r.get("suggestions").items()
+                })
+                .flat_map(|group| group.get("edits").items())
+                .map(|edit| edit.get("replacement").text())
+                .collect::<Vec<_>>();
+            assert_eq!(edits, [expected, "t.first()"], "{stdout}");
+        }
+    }
+    let output = scratch.sr(&["fix", "--format", "json"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert_eq!(
+        fs::read_to_string(scratch.0.join(path)).unwrap(),
+        source.replace("t.get(0)", "t.first()"),
+        "{stdout}"
+    );
+}

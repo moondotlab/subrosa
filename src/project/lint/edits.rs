@@ -11,7 +11,9 @@ use crate::{
     digest::B3,
     engine::Reads,
     exec::Named,
-    format::rustc::Reported,
+    format::{cfg::Condition, rustc::Reported},
+    plan::{self, Plan, Request, Units},
+    project::Root,
     sys::fs::{normal, slashed},
 };
 use rsc_lint::{
@@ -19,6 +21,7 @@ use rsc_lint::{
     analysis::{Analysis, Input, Module},
     clippy::{GET_FIRST, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, MethodEdit, method_edit},
 };
+use rsc_syntax::{NodeKind, SyntaxNode};
 
 /// One entry per affected compilation. An absent proof cannot authorize an edit.
 pub(crate) type Checked = BTreeMap<usize, Option<Edits>>;
@@ -76,6 +79,70 @@ pub(crate) fn risk(code: &str) -> Option<&'static str> {
     })
 }
 
+/// Decode the plan on replay only when an import can depend on it.
+pub(crate) enum Context<'a> {
+    Live(&'a Units, usize),
+    Replay(&'a Root, &'a Request, usize),
+}
+
+struct Settings {
+    features: BTreeSet<String>,
+    harness: bool,
+}
+
+impl Context<'_> {
+    async fn settings(self, reader: &mut impl Reads, id: B3) -> Option<Settings> {
+        let saved;
+        let (units, index) = match self {
+            Self::Live(units, index) => (units, index),
+            Self::Replay(root, request, index) => {
+                saved = reader.get::<Plan>(&Plan::key(root, request)).await.ok()?;
+                (&*saved, index)
+            }
+        };
+        // Lowering emits the features and --test of this unit. A script or extra flag can add more cfg values.
+        let unit = units.units.get(index)?;
+        if unit.id != id
+            || !unit.cfg.is_empty()
+            || !units.codegen.get(unit.codegen.index())?.rustflags.is_empty()
+            || unit.inputs.iter().any(|input| matches!(input, plan::Input::Run(_)))
+        {
+            return None;
+        }
+        let names = reader.names().read();
+        Some(Settings {
+            features: unit
+                .features
+                .iter()
+                .map(|&(name, _)| names.text(name).to_owned())
+                .collect(),
+            harness: unit.harness,
+        })
+    }
+}
+
+impl Settings {
+    fn active(&self, attr: SyntaxNode<'_>) -> Option<bool> {
+        // The Cargo grammar reads a quoted value literally. Rust can decode escapes and raw identifiers.
+        let text = str::from_utf8(attr.text())
+            .ok()?
+            .strip_prefix("#[")?
+            .strip_suffix(']')?
+            .trim();
+        if text.contains(['\\', '\r']) || text.contains("r#") {
+            return None;
+        }
+        let condition @ Condition::Cfg(_) = Condition::parse(text).ok()? else {
+            return None;
+        };
+        condition.holds("", &|name, value| match (name, value) {
+            ("feature", Some(name)) => Some(self.features.contains(name)),
+            ("test", None) => Some(self.harness),
+            _ => None,
+        })
+    }
+}
+
 /// Check only authored calls in one complete crate. A missing or ambiguous module leaves all proposals for review.
 pub(crate) async fn check(
     reader: &mut impl Reads,
@@ -83,6 +150,7 @@ pub(crate) async fn check(
     named: &Named,
     unit: B3,
     invocation: B3,
+    context: Context<'_>,
 ) -> Option<Edits> {
     if named.source.is_some() {
         return None;
@@ -104,7 +172,7 @@ pub(crate) async fn check(
     let mut children = Vec::new();
     // A single-file crate needs no package listing. Each retained tree borrows one stable slot.
     if tree.root().descendants().any(|node| {
-        node.kind() == rsc_syntax::NodeKind::Item && node.text().ends_with(b";") && modules::module_name(node).is_some()
+        node.kind() == NodeKind::Item && node.text().ends_with(b";") && modules::module_name(node).is_some()
     }) {
         let sources = reader.get::<RustSources>(&root.join(&dir)).await.ok()?;
         let mut links = modules::Links::new(&dir, &sources);
@@ -133,8 +201,24 @@ pub(crate) async fn check(
             tree,
         })
         .collect::<Vec<_>>();
+    let conditional = std::iter::once(&tree)
+        .chain(modules.iter().map(|m| m.tree))
+        .any(|file| {
+            file.root().descendants().any(|node| {
+                node.kind() == NodeKind::Attribute
+                    && node
+                        .child_nodes()
+                        .any(|n| n.kind() == NodeKind::Path && n.text() == b"cfg")
+            })
+        });
+    let settings = if conditional {
+        context.settings(reader, unit).await
+    } else {
+        None
+    };
+    let active = |attr| settings.as_ref().and_then(|s| s.active(attr));
     let mut files = BTreeMap::new();
-    Analysis::linked(input, &modules, |id, node, methods| {
+    Analysis::linked(input, &modules, active, |id, node, methods| {
         let mut replacements = BTreeMap::new();
         for call in node.descendants() {
             if let Ok(Some(edit)) = method_edit(call, methods) {
