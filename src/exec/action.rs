@@ -225,6 +225,7 @@ pub(super) async fn observed_paths(
 ) -> Result<Observed, Failure> {
     let mut paths = Vec::with_capacity(set.paths.len());
     for chunk in set.paths.chunks(rt::STAT_INPUT_BATCH) {
+        cx.stat_observed(chunk, |name| trace::path(real, name)).await;
         let lookups = chunk.iter().enumerate().filter_map(|(at, (name, look))| match look {
             Look::Metadata(call) if *call != crate::format::trace::Call::Listing => {
                 Some((at, (trace::path(real, name), *call)))

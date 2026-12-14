@@ -89,7 +89,7 @@ const COMPUTE_WORKERS: usize = 1;
 /// passes (the nix oracle). The stack of the root does not grow with the depth of a graph.
 const ROOT_STACK: usize = 8 * 1024 * 1024;
 /// Maximum inputs in one worker job.
-const BATCH: usize = 64;
+pub(crate) const BATCH: usize = 64;
 /// Maximum inputs in one admitted batch.
 pub const INPUT_BATCH: usize = WORKERS * BATCH;
 /// Maximum stats in one worker job. A stat holds no buffer, and one job round trip costs more than 64 stats.

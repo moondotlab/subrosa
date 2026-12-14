@@ -105,6 +105,73 @@ fn diagnostic_sources_keep_relative_content_digests() {
     );
 }
 
+/// A read-only action lookup checks saved file stamps together and consumes them in record order.
+/// Catch one job per input, a stale digest and a missing path that appeared.
+#[test]
+fn a_saved_path_set_batches_file_and_kind_checks_in_record_order() {
+    use crate::{
+        engine::{Cx, Engine, Failure, Query},
+        project::Root,
+    };
+
+    struct Paths;
+
+    impl Query for Paths {
+        const NAME: &'static str = "test-Paths";
+        type Key = (Root, store::PathSet);
+        type Value = store::Observed;
+
+        async fn compute(cx: &mut Cx<'_>, (root, set): &Self::Key) -> Result<Self::Value, Failure> {
+            super::action::observed_paths(cx, (&root.dir, root), set).await
+        }
+    }
+
+    let dir = crate::scratch::Scratch::new("saved-paths").unwrap();
+    let root = Root {
+        dir: Arc::from(dir.as_path()),
+        workspace: false,
+        trial: None,
+        deps: false,
+    };
+    let mut expected = store::Observed::default();
+    for n in 0..64 {
+        let file = format!("f{n}.rs");
+        let text = format!("// file {n}");
+        fs::write(dir.join(&file), &text).unwrap();
+        expected
+            .paths
+            .push((file.into(), Look::Content, Some(B3::of(text.as_bytes()))));
+        expected.paths.push((format!("f{n}/mod.rs").into(), Look::Kind, None));
+    }
+    age(&dir);
+    let trace = dir.join("trace.json");
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let mut engine = Engine::new(runtime, Default::default());
+        // A different order gives each request a new key with no saved dependencies.
+        let key = |observed: &store::Observed| (root.clone(), observed.path_set());
+        assert_eq!(*engine.get::<Paths>(runtime, &key(&expected)).await.unwrap(), expected);
+        expected.paths.reverse();
+        engine.next_revision();
+        runtime.start_trace(&trace).unwrap();
+        assert_eq!(*engine.get::<Paths>(runtime, &key(&expected)).await.unwrap(), expected);
+        assert!(runtime.end_trace().is_none());
+
+        fs::write(dir.join("f0.rs"), "changed").unwrap();
+        fs::create_dir(dir.join("f0")).unwrap();
+        fs::write(dir.join("f0/mod.rs"), "").unwrap();
+        expected.paths[127].2 = Some(B3::of(b"changed"));
+        expected.paths[126].2 = Some(B3::of(&0_u32.to_le_bytes()));
+        expected.paths.swap(0, 1);
+        engine.next_revision();
+        assert_eq!(*engine.get::<Paths>(runtime, &key(&expected)).await.unwrap(), expected);
+    });
+    let spans = rt::tests::spans(&fs::read(trace).unwrap());
+    let stats = spans
+        .iter()
+        .filter(|span| span.category == "job" && span.name == "stat");
+    assert_eq!(stats.count(), 2, "one batch for 64 files and 64 absent modules");
+}
+
 /// A workspace: a library `util` with one warning, a library `mid` that re-exports it, and a binary `app` that calls
 /// it through `mid`. Thus the compile of `app` reads `util` only through the `-L` closure.
 const FILES: &[(&str, &str)] = &[
@@ -7589,7 +7656,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (420, "2418a0b09ec2e4da79a0bb3450e4bddf0b84ae87a564afacfd9ea0db0effd289");
+    const PINNED: (u32, &str) = (421, "17035909a6b23f0d7fed64b8892011005c960cdda00a1d6a60509a38dbec815d");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

@@ -1472,6 +1472,36 @@ async fn probing(runtime: &rt::Context, store: &Path, (program, args): (&Path, &
 }
 
 impl Cx<'_> {
+    /// Prepare missing stamps for one batch of saved paths. The reader still records each input in order.
+    pub(crate) async fn stat_observed(
+        &mut self,
+        paths: &[(OsString, crate::store::Look)],
+        resolve: impl Fn(&OsStr) -> PathBuf,
+    ) {
+        use crate::store::Look;
+
+        // The first revision has no earlier stamps. Short batches can already run inline.
+        if self.engine.revision == 1 || paths.len() <= rt::BATCH {
+            return;
+        }
+        let Ok(mut jobs) = self.runtime.graph().vec(paths.len()) else {
+            return;
+        };
+        for (name, look) in paths {
+            let id = match look {
+                Look::Content | Look::Loader => self.engine.find::<Digest>(&resolve(name)),
+                Look::Kind => self.engine.find::<PathKind>(&resolve(name)),
+                _ => continue,
+            };
+            if let Some(id) = id
+                && self.engine.needs_stat(id)
+            {
+                jobs.push(id);
+            }
+        }
+        self.engine.stat_batch(self.runtime, jobs).await;
+    }
+
     /// Checks a file that this request can acquire later. A successful prefetch supplies the content input.
     /// A missing file contributes only its kind, so a later acquisition can read the new bytes.
     pub(crate) async fn available_file(&mut self, path: &PathBuf) -> Result<bool, Failure> {
