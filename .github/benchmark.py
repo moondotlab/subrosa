@@ -345,6 +345,20 @@ def coverage(out, project, baseline="cargo"):
     return complete
 
 
+def discard(path):
+    # TemporaryDirectory restores permissions on read-only cache directories during cleanup.
+    with tempfile.TemporaryDirectory(dir=path.parent) as trash:
+        path.rename(Path(trash) / path.name)
+
+
+def snapshot(source, dest):
+    def streams(folder, entries):
+        # Process communication belongs to the live service. Only durable state survives a restart.
+        with os.scandir(folder) as files:
+            return {f.name for f in files if not (f.is_symlink() or f.is_file() or f.is_dir())}
+    shutil.copytree(source, dest, symlinks=True, ignore=streams)
+
+
 def failure(exc):
     if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
         return {"status": "unfinished", "reason": str(exc)}
@@ -693,7 +707,7 @@ class Project:
                 if name == "tree-8":
                     self.close_services()
                     if (group / arm).exists():
-                        shutil.rmtree(group / arm)
+                        discard(group / arm)
         different = False
         if resolution:
             different = outputs["cargo"] != outputs["sr"]
@@ -754,7 +768,8 @@ class Project:
         # A restart must reconstruct the same edits even when only one comparator is missing.
         path = self.out / "edits.json"
         if not path.exists():
-            save(path, {s["comparison"]: time.time_ns() + i for i, s in enumerate(steps)})
+            seed = time.time_ns()
+            save(path, {s["comparison"]: seed + i for i, s in enumerate(steps)})
         nonces = read(path)
         for selected in roots.values():
             with tempfile.TemporaryDirectory(dir=self.work, prefix="w") as trial, contextlib.ExitStack() as services:
@@ -772,25 +787,27 @@ class Project:
                         for dep in step["prerequisites"]:
                             if dep in failed:
                                 raise RuntimeError(f"Prerequisite {dep} failed. {failed[dep]}")
-                        snapshot = group / "snapshot"
-                        if phase == "tree-2" and snapshot.exists():
+                        saved = group / "snapshot"
+                        if phase == "tree-2" and saved.exists():
                             self.close_services()
-                            for home in snapshot.iterdir():
+                            for home in saved.iterdir():
                                 target = group / home.name / "home"
-                                shutil.rmtree(target)
+                                discard(target)
                                 home.rename(target)
                         self.phase(step, folder, group, nonces[phase])
-                        if phase == "build" and "leaf" in selected and "tree-2" in selected:
-                            self.close_services()
-                            for arm, work in self.jobs_by_tool.items():
-                                if "tree-2" in work and (arm, phase) not in self.failed:
-                                    shutil.copytree(group / arm / "home", snapshot / arm, symlinks=True)
                     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                         issue = failure(exc)
                         failed[phase] = str(exc)
                         print(f"{phase} {issue['status']}. {exc}", file=sys.stderr)
                         if phase not in self.ready:
                             save(folder / "result.json", dict(issue, step=step))
+                    else:
+                        # A failed preparation cannot invalidate a result that already passed verification.
+                        if phase == "build" and "leaf" in selected and "tree-2" in selected:
+                            self.close_services()
+                            for arm, work in self.jobs_by_tool.items():
+                                if "tree-2" in work and (arm, phase) not in self.failed:
+                                    snapshot(group / arm / "home", saved / arm)
                     if time.monotonic() >= self.host.deadline:
                         raise TimeoutError("Host deadline reached")
         return self.ready
