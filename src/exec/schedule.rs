@@ -1740,9 +1740,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             match message {
                 Message::Diagnostic(text) => {
                     #[cfg(feature = "toolchain")]
-                    self.exec
-                        .check_edits(self.cx, index, std::slice::from_ref(&text))
-                        .await;
+                    self.exec.check_edits(self.cx, index, std::slice::from_ref(&text)).await;
                     self.exec.rendered(self.cx, index, std::slice::from_ref(&text), None);
                     if let Some((_, emitted)) = running {
                         emitted.rendered.push(text);
