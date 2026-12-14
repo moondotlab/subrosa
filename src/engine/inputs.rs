@@ -123,12 +123,15 @@ impl Stamp {
         !self.racy() && self.matches(observed)
     }
 
-    /// A direct save can give both file times the same tick. If that tick precedes this revision,
-    /// a second write must change the tuple. Keep the usual stamp rule for an earlier revision or a restored time.
+    /// A direct save can give both file times the same tick. If that tick precedes the read, a later write must change it.
+    fn direct_save(&self) -> bool {
+        matches!(self.observed, Observation::Stat { modified, changed, .. }
+            if modified == changed && before(changed, self.taken))
+    }
+
+    /// Keep the usual stamp rule for an earlier revision or a restored time.
     fn unchanged_since_read(&self, stat: Metadata, start: i64) -> bool {
-        let (.., modified, changed, _) = stat.tuple;
-        self.matches(&Ok(stat))
-            && (!self.racy() || (self.taken == start && modified == changed && before(changed, start)))
+        self.matches(&Ok(stat)) && (!self.racy() || (self.taken == start && self.direct_save()))
     }
 
     /// Whether the revision that started at `start` took this stamp, and its entry changed at or after `start`.
