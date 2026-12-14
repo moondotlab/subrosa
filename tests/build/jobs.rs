@@ -541,6 +541,25 @@ fn outcome(records: &[(String, String)], name: &str) -> Vec<String> {
         .collect()
 }
 
+/// Gets the only claim that a running compile holds at the gate.
+fn held_claim(scratch: &Scratch) -> PathBuf {
+    let held: Vec<PathBuf> = fs::read_dir(scratch.0.join("store/locks-v1"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("claim-"))
+        .filter(|path| {
+            let probe = fs::File::options().read(true).write(true).open(path).unwrap();
+            match probe.try_lock() {
+                Ok(()) => false,
+                Err(fs::TryLockError::WouldBlock) => true,
+                Err(error) => panic!("cannot probe {}: {error}", path.display()),
+            }
+        })
+        .collect();
+    let [claim] = held.try_into().expect("the running util holds one claim");
+    claim
+}
+
 /// Contract: builds of equal inputs share one compile through publication. A release compile, which takes no
 /// incremental slot, claims its invocation. A `dev` compile, which takes a slot, claims its prediction. A failed or
 /// killed holder leaves no reusable result. Catches duplicate compilation, also of a unit with a slot, and a claim
@@ -568,20 +587,7 @@ fn compiles_of_equal_inputs_share_success_and_retry_a_failed_holder() {
             scratch.command(args).stdout(piped()).stderr(piped()).spawn().unwrap(),
         ));
         gate.reached();
-        let held: Vec<PathBuf> = fs::read_dir(scratch.0.join("store/locks-v1"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("claim-"))
-            .filter(|path| {
-                let probe = fs::File::options().read(true).write(true).open(path).unwrap();
-                match probe.try_lock() {
-                    Ok(()) => false,
-                    Err(fs::TryLockError::WouldBlock) => true,
-                    Err(error) => panic!("cannot probe {}: {error}", path.display()),
-                }
-            })
-            .collect();
-        assert_eq!(held.len(), 1, "the running util retains its claim: {held:?}");
+        held_claim(&scratch);
         let second = Waiting::start(scratch.command(args));
         if killed {
             first.0.as_mut().unwrap().kill().unwrap();
