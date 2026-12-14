@@ -2178,6 +2178,20 @@ impl Engine {
         d.rest().is_empty().then_some(reply)
     }
 
+    /// Check one stamp. Take the stat here when the batch did not supply it.
+    async fn verify_stamp(&mut self, runtime: &rt::Context, id: NodeId, row: Id<Stamp>) -> bool {
+        let mut reply = self.ahead.get_mut(row.index()).map_or(Ahead::Unknown, std::mem::take);
+        if matches!(reply, Ahead::Unknown | Ahead::Next(_)) {
+            let Some(path) = self.path_of(&self.records[id]) else {
+                return false;
+            };
+            Counts::add(&self.work.counts.statted, 1);
+            let metadata = runtime.metadata(path).await.1;
+            reply = Ahead::of(self.stamps[row], &metadata);
+        }
+        matches!(reply, Ahead::Same)
+    }
+
     /// Verifies `id` at the current revision, recomputing it if it is red. A reader that holds the typed key passes
     /// it, so the computation needs no decoded key.
     async fn verify(&mut self, runtime: &rt::Context, id: NodeId, key: Option<&dyn Any>) -> Result<(), Failure> {
@@ -2199,22 +2213,9 @@ impl Engine {
         let green = match &record.value {
             Slot::Empty | Slot::Failed(_) => false,
             _ if kind.verify_value => self.native_same.contains(id),
-            // A stat taken ahead counts there ([`Engine::stat_ahead`]).
-            _ if kind.input => match self.records[id].stamp {
+            _ if kind.input => match record.stamp {
+                Some(row) => self.verify_stamp(runtime, id, row).await,
                 None => false,
-                Some(row) => match self.ahead.get_mut(row.index()).map_or(Ahead::Unknown, std::mem::take) {
-                    Ahead::Same => true,
-                    Ahead::Changed => false,
-                    Ahead::Unknown | Ahead::Next(_) => match (kind.watched)(self.keys.resolve(self.records[id].key)) {
-                        Some(path) => {
-                            Counts::add(&self.work.counts.statted, 1);
-                            let old = self.stamps[row];
-                            let metadata = runtime.metadata(path).await.1;
-                            old.unchanged(&metadata)
-                        }
-                        None => false,
-                    },
-                },
             },
             _ => Box::pin(self.deps_unchanged(runtime, id)).await,
         };
