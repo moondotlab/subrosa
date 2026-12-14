@@ -428,7 +428,9 @@ mod tests {
         let operation = store.begin("compress").unwrap();
         let (first, second) = (scratch.join("a.rmeta"), scratch.join("b.rmeta"));
         fs::write(&first, (0..=255u8).cycle().take(8192).collect::<Vec<_>>()).unwrap();
-        let compressed = compact(&operation, &first, &fs::metadata(&first).unwrap()).unwrap();
+        let compressed = crate::sys::rt::Runtime::new()
+            .unwrap()
+            .run(async |cx| compact(&operation, &first, &fs::metadata(&first).unwrap(), cx.buffers()).unwrap());
         operation.end(&store, Vec::new(), false).unwrap();
         fs::copy(&first, &second).unwrap();
         let expected = (compressed.blocks() + fs::metadata(&second).unwrap().blocks()) * 512;

@@ -1468,6 +1468,8 @@ impl Operation {
         #[cfg(not(target_os = "macos"))]
         let aside: Option<PathBuf> = None;
         let top = Top {
+            #[cfg(target_os = "macos")]
+            budget,
             files: &mut files,
             listed: &mut listed,
         };
@@ -1967,6 +1969,8 @@ const DIRECTORY: u8 = 3;
 
 /// What a seal keeps of the top of its directory: each file with its digest, and each entry with its type.
 struct Top<'t> {
+    #[cfg(target_os = "macos")]
+    budget: &'t Budget,
     files: &'t mut Vec<(String, B3)>,
     listed: &'t mut Vec<(OsString, fs::FileType)>,
 }
@@ -2006,9 +2010,9 @@ fn walk(
         } else {
             let released = known.filter(|(file, _)| name == file.as_str());
             #[cfg(target_os = "macos")]
-            let metadata = match seal {
-                Some((operation, _, false)) if top.is_some() && released.is_none() => {
-                    objects::compact(operation, &path, &metadata).unwrap_or(metadata)
+            let metadata = match (seal, &top, released) {
+                (Some((operation, _, false)), Some(top), None) => {
+                    objects::compact(operation, &path, &metadata, top.budget).unwrap_or(metadata)
                 }
                 _ => metadata,
             };

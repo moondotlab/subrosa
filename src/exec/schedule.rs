@@ -2717,11 +2717,14 @@ fn digest(
     Box::pin(async move {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let file = name.clone();
+        #[cfg(target_os = "macos")]
+        let budget = runtime.buffers().clone();
         let digest = runtime
             .blocking(usize::MAX, move || {
                 let metadata = std::fs::metadata(&path)?;
                 #[cfg(target_os = "macos")]
-                let metadata = store::compact(shared.operation()?.as_ref(), &path, &metadata).unwrap_or(metadata);
+                let metadata =
+                    store::compact(shared.operation()?.as_ref(), &path, &metadata, &budget).unwrap_or(metadata);
                 crate::sys::fs::protect(&path, &metadata, false)?;
                 let digest = crate::sys::fs::digest(&path)?;
                 if let Some(publisher) = publisher.upgrade() {

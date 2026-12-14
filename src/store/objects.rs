@@ -334,7 +334,12 @@ fn attributes(file: &File) -> Option<(u64, [u8; 128], u64, u64)> {
 
 /// Compresses a private Rust library, its metadata, or a build-script executable before its first reader.
 /// A shared extent or an extra hard link keeps the compiler's original file.
-pub(crate) fn compact(operation: &Operation, path: &Path, metadata: &fs::Metadata) -> Option<fs::Metadata> {
+pub(crate) fn compact(
+    operation: &Operation,
+    path: &Path,
+    metadata: &fs::Metadata,
+    budget: &Budget,
+) -> Option<fs::Metadata> {
     let selected = matches!(path.extension().and_then(|name| name.to_str()), Some("rlib" | "rmeta"))
         || path.file_name().is_some_and(|name| name == "build_script_build");
     if !selected
@@ -351,7 +356,7 @@ pub(crate) fn compact(operation: &Operation, path: &Path, metadata: &fs::Metadat
     }
     let temporary = operation.file("compressed");
     let installed = (|| {
-        archive::write(&mut source, &temporary, &original)?;
+        compression::write(&mut source, &temporary, original.len(), budget)?;
         let (copy, stat) = plain(&temporary)?;
         if stat.st_flags() != libc::UF_COMPRESSED
             || stat.blocks() >= original.blocks()
@@ -377,4 +382,4 @@ pub(crate) fn compact(operation: &Operation, path: &Path, metadata: &fs::Metadat
     installed
 }
 
-mod archive;
+mod compression;
