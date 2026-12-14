@@ -66,6 +66,7 @@ Commands
                             with those under Cargo, and give the share that builds as under Cargo
   lab run PROJECTS COMPARISONS HOSTS [--plan] [--local]
                       Compare Cargo and Subrosa. Use comma-separated names, groups or all.
+  lab report --release VERSION --sha COMMIT HOST_DIR...   Collect the verified comparisons
   lab deep hd-lang [--from CRATE]   Check four successive edits
   lab fresh-tests --against SR PROJECT   Compare test scheduling with a previous release
   lab observer PROJECT              Measure the cost of collecting counters

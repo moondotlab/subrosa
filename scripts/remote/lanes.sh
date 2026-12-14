@@ -7,30 +7,26 @@ rev=$1 dest=$2
 shift 2
 if [ "$#" = 0 ]; then set -- linux windows; fi
 if [ "${1:-}" = lab ]; then
-  [ "$#" = 5 ] || exit 2
+  [ "$#" = 7 ] || exit 2
   [ "$(git rev-parse HEAD)" = "$rev" ] && [ -z "$(git status --porcelain)" ] || exit 2
   inputs=${DEV_REPO_ROOT:-$PWD}
   if [ "$(git -C "$inputs" rev-parse HEAD)" != "$rev" ] || [ -n "$(git -C "$inputs" status --porcelain)" ]; then
     echo "Use a clean installer checkout of $rev in DEV_REPO_ROOT" >&2
     exit 2
   fi
-  host=$2 projects=$3 phases=$4 minutes=$5
-  case $host in
-    linux-x64) target=${LINUX_X64_TARGET:-aws-linux-x64} ;;
-    linux-arm64) target=${LINUX_TARGET:-aws-linux-arm64} ;;
-    windows-x64) target=${WINDOWS_TARGET:-aws-windows-x64} ;;
-    macos-arm64) target=${SUBROSA_BENCH_MAC:?set a Mac target} ;;
-    *) exit 2 ;;
-  esac
+  host=$2 projects=$3 phases=$4 minutes=$5 target=$6 resume=$7
   mkdir -p "$dest" || exit 1
   export DEV_MACHINE_RUN_ID="lab-$(date -u +%Y%m%dT%H%M%S)-${rev:0:9}-$host"
   export DEV_MACHINE_MAX_LEASE_MINUTES=$((minutes+3))
   dm=$HOME/dev-machines/dev-machine
   trap '"$dm" status subrosa > "$dest/resources" && cat "$dest/resources" || exit 1' EXIT
-  set -- python3 .github/benchmark-host.py --guest "$projects" "$phases" "$host" "$minutes"
+  python=python3
+  if [[ $host == windows-* ]]; then python=python; fi
+  set -- "$python" .github/benchmark-host.py --guest "$projects" "$phases" "$host" "$minutes" "$resume"
   if [[ $host == linux-* ]]; then
     set -- bash .github/run-with-memory --benchmark "$@"
   fi
+  if [ -e "$dest/lane.log" ]; then mv "$dest/lane.log" "$dest/$DEV_MACHINE_RUN_ID.previous.log" || exit 1; fi
   "$dm" run subrosa "$target" --ephemeral --execute "$@" > "$dest/lane.log" 2>&1
   result=$?
   python3 .github/benchmark-host.py --receive "$dest" || exit 1

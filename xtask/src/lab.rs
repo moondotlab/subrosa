@@ -36,6 +36,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match (verb.as_str(), words.as_slice()) {
         ("run", _) => return plan::run(args),
+        ("report", _) => return plan::report(args),
         ("footprint", [_, ..]) => {
             println!("{}", sample::footprint(args)?);
             return Ok(());

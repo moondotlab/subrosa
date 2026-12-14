@@ -16,7 +16,8 @@ import tempfile
 import zipfile
 
 sys.dont_write_bytecode = True
-from benchmark import EXE, ROOT, Host, Project, Refusal, bind, coverage, read, require, save
+from benchmark import (EXE, ROOT, STREAMED, Host, Project, Refusal, bind, coverage, read, require, save,
+                       stop, transfer)
 
 
 def machine():
@@ -149,6 +150,7 @@ def native(host, plan, driver, candidate):
              jobs=host.jobs, minutes_budget=host.minutes, driver_sha256=host.digest(host.xtask)[0],
              candidate=read(out / "binaries.json")["candidate"]))
         observe(host)
+        (out / "failure.json").unlink(missing_ok=True)
         failed = len(accepted) != len(plan["projects"])
         for p, libraries in accepted:
             dest = out / p["project"]
@@ -157,16 +159,53 @@ def native(host, plan, driver, candidate):
                 with tempfile.TemporaryDirectory(dir=host.temp) as scratch:
                     project = Project(host, p, Path(scratch))
                     project.libraries = libraries
-                    project.execute()
+                    prior = host.resume.get(p["project"])
+                    ready = project.execute(prior)
                 failure.unlink(missing_ok=True)
                 expected = {s["comparison"] for s in p["steps"] if s["score"]}
-                failed |= coverage(dest, p) != expected
+                failed |= (coverage(dest, p) | ready) != expected
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 failed = True
                 print(f"{p['project']} blocked. {error}", file=sys.stderr)
                 save(failure, {"status": "policy" if isinstance(error, Refusal) else "setup", "reason": str(error)})
         if failed:
             raise RuntimeError(f"Incomplete coverage. See {out}")
+
+
+def native_targets(names):
+    defaults = {
+        "linux-x64": os.getenv("LINUX_X64_TARGET", "aws-linux-x64"),
+        "linux-arm64": os.getenv("LINUX_TARGET", "aws-linux-arm64"),
+        "windows-x64": os.getenv("WINDOWS_TARGET", "aws-windows-x64"),
+        "macos-arm64": os.getenv("SUBROSA_BENCH_MAC"),
+    }
+    machine_tool = Path.home() / "dev-machines/dev-machine"
+    listing = subprocess.check_output([machine_tool, "list", "subrosa"], text=True, timeout=30)
+    available = {parts[0]: "-".join(parts[2:4]) for line in listing.splitlines() if len(parts := line.split()) >= 4}
+    missing = [name for name in sorted(names) if available.get(defaults[name]) != name]
+    require(not missing, f"Missing native hosts before launch: {', '.join(missing)}")
+    return defaults
+
+
+def previous(host, plan, driver, minutes):
+    # Only send accepted identities and receipt digests to a new machine. Never put private logs on a command line.
+    out = host.out
+    if (out / "plan.json").exists():
+        require(read(out / "plan.json") == plan, f"Different selection in {out}")
+    saved = {}
+    if (out / "host-run.json").exists():
+        run = read(out / "host-run.json")
+        require(run["driver"] == driver == run["source"] and run["minutes_budget"] == minutes,
+                f"Different revisions or limits in {out}")
+        for project in plan["projects"]:
+            dest = out / project["project"]
+            done = coverage(dest, project)
+            if done:
+                saved[project["project"]] = [host.digest(dest / "receipt.json")[0], sorted(done)]
+    if sum(len(done) for _, done in saved.values()) == sum(
+            step["score"] for p in plan["projects"] for step in p["steps"]):
+        return None
+    return base64.b64encode(json.dumps(saved).encode()).decode()
 
 
 def main(args):
@@ -190,6 +229,7 @@ def main(args):
         require(lanes.is_file() and (Path.home() / "dev-machines/dev-machine").is_file(),
                 "Remote hosts require the native lanes launcher and dev-machine")
         require(candidate == driver, "Remote native builds use a single clean candidate and driver revision")
+        configured = native_targets(remote)
     failures = []
     for name, entry in targets.items():
         minutes = int(os.getenv("SUBROSA_BENCH_MINUTES", entry["deadline_minutes"]))
@@ -197,12 +237,16 @@ def main(args):
         out = base / name
         print(f"{name} results in {out}", flush=True)
         try:
+            host = Host(args.xtask, out, minutes)
             if name in remote:
-                subprocess.run([lanes, driver, out, "lab", name, args.projects, args.comparisons, str(minutes)],
+                checkpoint = previous(host, entry, driver, minutes)
+                if checkpoint is None:
+                    continue
+                subprocess.run([lanes, driver, out, "lab", name, args.projects, args.comparisons, str(minutes),
+                                configured[name], checkpoint],
                                timeout=minutes * 60 + 600, check=True)
             else:
-                host = Host(args.xtask, out, minutes)
-                host.minutes = minutes
+                host.resume = json.loads(base64.b64decode(os.getenv("SUBROSA_BENCH_RESUME", "e30="), validate=True))
                 native(host, entry, driver, candidate)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as failure:
             failures.append(f"{name} {failure}")
@@ -218,30 +262,53 @@ def main(args):
         raise RuntimeError("\n".join(failures))
 
 
-def guest(projects, phases, host, minutes):
+def guest(projects, phases, host, minutes, checkpoint):
     # Windows ephemeral sessions do not export the Linux archive. Stream the same evidence on every host.
     base = ROOT / "benchmark_results/lab"
-    env = dict(os.environ, SUBROSA_BENCH_BASELINES=str(base), SUBROSA_BENCH_MINUTES=minutes)
+    env = dict(os.environ, SUBROSA_BENCH_BASELINES=str(base), SUBROSA_BENCH_MINUTES=minutes,
+               SUBROSA_BENCH_RESUME=checkpoint, SUBROSA_BENCH_STREAM=str(base / host))
+    command = ["cargo", "xtask", "lab", "run", projects, phases, host, "--local"]
     try:
-        return subprocess.call(["cargo", "xtask", "lab", "run", projects, phases, host, "--local"], env=env,
-                               timeout=int(minutes) * 60)
+        with subprocess.Popen(command, env=env, start_new_session=os.name != "nt") as proc:
+            try:
+                return proc.wait(timeout=int(minutes) * 60)
+            except BaseException:
+                stop(proc)
+                raise
     finally:
         folder = base / host
         for file in folder.rglob("*.json"):
-            print("LAB", file.relative_to(folder).as_posix(), base64.b64encode(file.read_bytes()).decode(), flush=True)
+            if file.name in STREAMED:
+                continue
+            measured = file.name in ("measurement.json", "allocation.json")
+            if not measured or not (file.parent.parent / "result.json").exists():
+                transfer(folder, file)
 
 
 def receive(folder):
-    with (folder / "lane.log").open(encoding="utf-8", errors="replace") as log:
-        for line in log:
-            if line.startswith("LAB "):
-                _, path, payload = line.split()
-                require(re.fullmatch(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*[.]json", path), "Bad evidence path")
-                bind(folder / path, json.loads(base64.b64decode(payload, validate=True)))
-    require((folder / "plan.json").is_file(), "No native receipt. See " + str(folder / "lane.log"))
+    # Validate the host and project receipts before installing any resumed measurements.
+    with tempfile.TemporaryDirectory(dir=folder) as stage:
+        temp = Path(stage)
+        with (folder / "lane.log").open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                if line.startswith("LAB "):
+                    _, path, payload = line.split()
+                    require(re.fullmatch(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*[.]json", path), "Bad evidence path")
+                    bind(temp / path, json.loads(base64.b64decode(payload, validate=True)))
+        require((temp / "plan.json").is_file(), "No native receipt. See " + str(folder / "lane.log"))
+        files = list(temp.rglob("*.json"))
+        for file in files:
+            dest = folder / file.relative_to(temp)
+            if dest.exists() and file.name in STREAMED and file.name != "result.json":
+                require(read(dest) == read(file), f"Changed conditions in {dest}. Use a separate directory.")
+        for file in sorted(files, key=lambda f: f.name == "result.json"):
+            dest = folder / file.relative_to(temp)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            file.replace(dest)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     if sys.argv[1:2] == ["--guest"]:
         sys.exit(guest(*sys.argv[2:]))
     if sys.argv[1:2] == ["--receive"]:
@@ -255,7 +322,6 @@ if __name__ == "__main__":
     parser.add_argument("comparisons")
     parser.add_argument("hosts")
     parser.add_argument("--local", action="store_true")
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         main(parser.parse_args())
     except KeyboardInterrupt:

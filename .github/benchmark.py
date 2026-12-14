@@ -1,4 +1,5 @@
 """Run one native project from the Rust lab plan. Only the lab starts timed clients."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,13 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+STREAMED = {"plan.json", "host.json", "host-run.json", "binaries.json", "receipt.json", "result.json"}
+
+
+def transfer(folder, file):
+    print("LAB", file.relative_to(folder).as_posix(), base64.b64encode(file.read_bytes()).decode(), flush=True)
+
+
 def save(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as stream:
@@ -27,6 +35,15 @@ def save(path, data):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(stream.name, path)
+    if stream_root := os.getenv("SUBROSA_BENCH_STREAM"):
+        root = Path(stream_root)
+        if path.is_relative_to(root):
+            if path.name == "result.json":
+                for file in path.parent.glob("*/*.json"):
+                    if file.name in ("measurement.json", "allocation.json"):
+                        transfer(root, file)
+            if path.name in STREAMED:
+                transfer(root, path)
 
 
 def bind(path, receipt):
@@ -40,10 +57,26 @@ class Refusal(RuntimeError):
     """The project policy stops work before compilation."""
 
 
+def stop(proc):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/pid", str(proc.pid), "/t", "/f"], timeout=15, check=False)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.wait(timeout=15)
+
+
 class Host:
     def __init__(self, xtask, out, minutes):
         self.xtask = xtask
         self.out = out
+        self.minutes = minutes
+        self.resume = {}
         self.deadline = time.monotonic() + 60 * minutes
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("SUBROSA_", "RUST", "CARGO_", "DM_SOURCE_", "GIT_"))
@@ -64,17 +97,7 @@ class Host:
             try:
                 stdout, stderr = proc.communicate(timeout=seconds)
             except BaseException:
-                if os.name == "nt":
-                    subprocess.run(["taskkill", "/pid", str(proc.pid), "/t", "/f"], timeout=15, check=False)
-                else:
-                    try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                proc.wait(timeout=15)
+                stop(proc)
                 raise
         if log:
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -521,12 +544,16 @@ class Project:
             row["status"] = "different graphs" if different else "missing counters" if missing else "pass"
             save(folder / "result.json", row)
 
-    def execute(self):
+    def execute(self, prior):
         ready = coverage(self.out, self.p)
+        if prior:
+            ready.update(prior[1])
         todo = pending(self.p["steps"], ready)
-        if not todo:
-            return
+        if not todo and not prior:
+            return ready
         self.prepare()
+        if prior:
+            require(self.host.digest(self.out / "receipt.json") == [prior[0]], "Different inputs on the new host")
         # Keep each cold root until its last dependent. A new root never sees another root's compiled files.
         roots = {}
         for phase, step in todo.items():
@@ -563,3 +590,4 @@ class Project:
                         save(folder / "result.json", dict(step=step, status=status, reason=str(exc)))
                     if time.monotonic() >= self.host.deadline:
                         raise TimeoutError("Host deadline reached")
+        return ready

@@ -89,7 +89,7 @@ The report requires 760 verified pairs with complete counters for full coverage.
 2. Use the full candidate commit and the intended release version.
 
    ```sh
-   python3 .github/benchmark-report.py --release v0.3.0 --sha "$COMMIT" "$SUBROSA_BENCH_BASELINES"/*
+   cargo xtask lab report --release v0.3.0 --sha "$COMMIT" "$SUBROSA_BENCH_BASELINES"/*
    ```
 
 3. Review `benchmarks/raw/v0.3/report.md` and `commands.csv`. Check `report.json` with the `subrosa-web` release importer.

@@ -216,16 +216,29 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
-    command
-        .current_dir(root())
-        .arg(".github/benchmark-host.py")
-        .arg(executable)
-        .args([projects, phases, hosts]);
+    let mut command = python(".github/benchmark-host.py");
+    command.arg(executable).args([projects, phases, hosts]);
     if local {
         command.arg("--local");
     }
+    // The caller must not return on interruption until the driver releases its children and host lock.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(command.exec().to_string())
+    }
+    #[cfg(not(unix))]
     run::step("native comparisons", &mut command)
+}
+
+fn python(script: &str) -> Command {
+    let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
+    command.current_dir(root()).arg(script);
+    command
+}
+
+pub(super) fn report(args: &[String]) -> Result<(), String> {
+    run::step("comparison report", python(".github/benchmark-report.py").args(args))
 }
 
 #[cfg(test)]
