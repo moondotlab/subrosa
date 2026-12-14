@@ -1499,6 +1499,79 @@ impl Session {
         Arc::clone((self.shared).get_or_insert_with(|| Arc::new(crate::exec::Shared::new(store.clone()))))
     }
 
+    /// Saves the state of this workspace unless this run changed nothing or another writer won.
+    async fn save_state(&mut self, runtime: &rt::Context, root: &Root) -> Option<Diagnostic> {
+        let dir = self.storage.dir.as_ref()?;
+        let path = state_path(dir, &root.dir, &self.storage.build);
+        let seen = self.storage.seen(&path);
+        // A run that changed nothing has nothing new to keep.
+        let unchanged =
+            !self.engine.work().changed && matches!(&self.state, State::Loaded(loaded) if *loaded == path);
+        if !unchanged {
+            let superseded = crate::exec::superseded(&mut self.engine, runtime).await;
+            self.engine.forget(&superseded);
+        }
+        if !unchanged
+            && let Some(next) = seen.map_or(0, |seen| seen.generation).checked_add(1)
+            && let Ok(bytes) = self
+                .engine
+                .save(runtime, &self.storage.build, next, project::QUERIES)
+                .await
+        {
+            // The state of a former root that this root holds now is obsolete. The state of a workspace around
+            // this one is not.
+            let obsolete = match &self.state {
+                State::Loaded(loaded) if *loaded != path && self.storage.inside(loaded, &root.dir) => {
+                    Some((loaded.clone(), self.storage.seen(loaded)))
+                }
+                _ => None,
+            };
+            let store = self.storage.store.clone().unwrap_or_default();
+            // The `root` file names the root of the workspace, so a sweep finds its state. The `out` file of a
+            // trial names its output directory, which a demotion takes in place of `target/`.
+            let (named, file) = (root.dir.to_str().map(str::to_owned), path.with_file_name("root"));
+            let out = (path.with_file_name(crate::store::TRIAL_OUT), root.trial.clone());
+            let state = path.parent().expect("a state file is below its workspace directory");
+            let held = self.hold_state(runtime, state).await;
+            let saved = runtime
+                .blocking(bytes.len(), move || {
+                    match held
+                        .map_err(|error| (error, None))
+                        .and_then(|()| save(&bytes, &path, seen))
+                    {
+                        Ok(saved) => {
+                            // A store with no cache directory tag costs only its copy in a backup.
+                            crate::sys::fs::tag(&store).unwrap_or_default();
+                            if let Some(named) = named.filter(|_| !file.exists()) {
+                                drop(crate::sys::fs::replace(&file, named.as_bytes()));
+                            }
+                            // A failed write of the `out` file leaves the demotion of the trial to the next save.
+                            match out {
+                                (file, Some(dir)) => {
+                                    if let Some(dir) = dir.to_str()
+                                        && fs::read(&file).ok().as_deref() != Some(dir.as_bytes())
+                                    {
+                                        drop(crate::sys::fs::replace(&file, dir.as_bytes()));
+                                    }
+                                }
+                                (file, None) => drop(fs::remove_file(file)),
+                            }
+                            if saved && let Some((loaded, seen)) = obsolete {
+                                discard(&loaded, seen);
+                            }
+                            None
+                        }
+                        // A busy writer skips its save.
+                        Err((error, _)) if error.kind() == io::ErrorKind::WouldBlock => None,
+                        Err((error, remains)) => Some(unsaved(&path, &error, remains.as_deref())),
+                    }
+                })
+                .await;
+            return saved;
+        }
+        None
+    }
+
     /// Saves the state for `root` and reports what the run did, with what the recovery at the start found, and SR0014
     /// when the save fails. Then it ends the store operation of the command, whose errors it gives. A held session
     /// gives no warning: it keeps each for [`Held::close`].
@@ -1515,74 +1588,8 @@ impl Session {
             return (run, Vec::new(), Ok(()));
         }
         let mut warnings: Vec<Diagnostic> = self.recovered.take().into_iter().collect();
-        if let (Some(dir), Some(root)) = (&self.storage.dir, root) {
-            let path = state_path(dir, &root.dir, &self.storage.build);
-            let seen = self.storage.seen(&path);
-            // A run that changed nothing has nothing new to keep.
-            let unchanged =
-                !self.engine.work().changed && matches!(&self.state, State::Loaded(loaded) if *loaded == path);
-            if !unchanged {
-                let superseded = crate::exec::superseded(&mut self.engine, runtime).await;
-                self.engine.forget(&superseded);
-            }
-            if !unchanged
-                && let Some(next) = seen.map_or(0, |seen| seen.generation).checked_add(1)
-                && let Ok(bytes) = self
-                    .engine
-                    .save(runtime, &self.storage.build, next, project::QUERIES)
-                    .await
-            {
-                // The state of a former root that this root holds now is obsolete. The state of a workspace around
-                // this one is not.
-                let obsolete = match &self.state {
-                    State::Loaded(loaded) if *loaded != path && self.storage.inside(loaded, &root.dir) => {
-                        Some((loaded.clone(), self.storage.seen(loaded)))
-                    }
-                    _ => None,
-                };
-                let store = self.storage.store.clone().unwrap_or_default();
-                // The `root` file names the root of the workspace, so a sweep finds its state. The `out` file of a
-                // trial names its output directory, which a demotion takes in place of `target/`.
-                let (named, file) = (root.dir.to_str().map(str::to_owned), path.with_file_name("root"));
-                let out = (path.with_file_name(crate::store::TRIAL_OUT), root.trial.clone());
-                let state = path.parent().expect("a state file is below its workspace directory");
-                let held = self.hold_state(runtime, state).await;
-                let saved = runtime
-                    .blocking(bytes.len(), move || {
-                        match held
-                            .map_err(|error| (error, None))
-                            .and_then(|()| save(&bytes, &path, seen))
-                        {
-                            Ok(saved) => {
-                                // A store with no cache directory tag costs only its copy in a backup.
-                                crate::sys::fs::tag(&store).unwrap_or_default();
-                                if let Some(named) = named.filter(|_| !file.exists()) {
-                                    drop(crate::sys::fs::replace(&file, named.as_bytes()));
-                                }
-                                // A failed write of the `out` file leaves the demotion of the trial to the next save.
-                                match out {
-                                    (file, Some(dir)) => {
-                                        if let Some(dir) = dir.to_str()
-                                            && fs::read(&file).ok().as_deref() != Some(dir.as_bytes())
-                                        {
-                                            drop(crate::sys::fs::replace(&file, dir.as_bytes()));
-                                        }
-                                    }
-                                    (file, None) => drop(fs::remove_file(file)),
-                                }
-                                if saved && let Some((loaded, seen)) = obsolete {
-                                    discard(&loaded, seen);
-                                }
-                                None
-                            }
-                            // A busy writer skips its save.
-                            Err((error, _)) if error.kind() == io::ErrorKind::WouldBlock => None,
-                            Err((error, remains)) => Some(unsaved(&path, &error, remains.as_deref())),
-                        }
-                    })
-                    .await;
-                warnings.extend(saved);
-            }
+        if let Some(root) = root {
+            warnings.extend(self.save_state(runtime, root).await);
         }
         // The flush of the operation then covers each file that the command wrote.
         let ended = match self.shared.take() {
