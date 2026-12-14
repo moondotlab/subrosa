@@ -404,7 +404,8 @@ class Project:
             require((tree / "Cargo.lock").read_bytes() == self.original, "Setup changed Cargo.lock")
         self.inputs["sources"] = self.host.digest(self.stock / p["leaf"], self.stock / p["deep"],
                                                   self.native / "subrosa.toml", self.native / "subrosa.lock")
-        indexes = (f for pattern in ("cargo/cargo/registry/index/*/.cache/**/*", "sr/store/index-v*/*")
+        # Fetch notes bind registry URLs to source digests. Parsed caches can differ for identical inputs.
+        indexes = (f for pattern in ("cargo/cargo/registry/index/*/.cache/**/*", "sr/store/fetches-v*/*")
                    for f in self.seed.glob(pattern) if f.is_file())
         manifest = self.work / "index.json"
         save(manifest, self.host.inventory(self.seed, indexes))
