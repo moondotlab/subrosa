@@ -1767,13 +1767,12 @@ fn suggestions(store: &Path, root: &Path, outcomes: &[CheckedContext]) -> (Vec<S
         let normal = crate::sys::fs::normal(Path::new(file));
         matches!(normal.components().next(), Some(std::path::Component::Normal(_)))
     };
-    let (mut confirmed, mut skipped) = (Vec::new(), Vec::new());
+    let (mut confirmed, mut skipped, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
     for (_, files, given) in &compiles {
         for (edits, code, message) in given {
             let file = slashed(Path::new(&edits[0].span.file));
             let one = (edits.iter()).all(|edit| slashed(Path::new(&edit.span.file)) == file);
-            let known = (confirmed.iter().any(|known: &Suggested| known.edits == *edits))
-                || skipped.iter().any(|(known, _)| known == edits);
+            let known = confirmed.iter().any(|known: &Suggested| known.edits == *edits) || skipped.contains(&edits);
             let read = files.iter().find(|(name, _)| *name == file);
             let Some(&(_, base)) = read.filter(|_| one && !known && below(&file)) else {
                 continue;
@@ -1796,14 +1795,15 @@ fn suggestions(store: &Path, root: &Path, outcomes: &[CheckedContext]) -> (Vec<S
                     change,
                 }),
                 Some((label, cause)) => {
+                    skipped.push(edits);
                     let message = format!("subrosa fixes no `{code}` at `{file}:{}`", span.line);
                     let warning = Diagnostic::warning("SR1031", message).note(format!("context `{label}` {cause}"));
-                    skipped.push((edits.clone(), warning.help("make the change by hand")));
+                    warnings.push(warning.help("make the change by hand"));
                 }
             }
         }
     }
-    (confirmed, skipped.into_iter().map(|(_, warning)| warning).collect())
+    (confirmed, warnings)
 }
 
 /// The fixes of `required` in the project at `root`: one edit of each manifest that a fix changes, and of each file
