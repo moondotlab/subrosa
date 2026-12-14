@@ -30,7 +30,9 @@ pub(crate) const BUILD: Duration = Duration::from_secs(2 * 60 * 60);
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let Some((verb, args)) = args.split_first() else {
-        return Err("usage: cargo xtask lab run PROJECTS COMPARISONS HOSTS [--plan] [--local]".into());
+        return Err(
+            "usage: cargo xtask lab run PROJECTS COMPARISONS HOSTS [--plan] [--local] [--against TOOLS]".into(),
+        );
     };
     let mut summary = Summary::default();
     let words: Vec<_> = args.iter().map(String::as_str).collect();

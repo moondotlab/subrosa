@@ -16,6 +16,7 @@ import tempfile
 import zipfile
 
 sys.dont_write_bytecode = True
+from benchmark_tools import identify
 from benchmark import (EXE, ROOT, STREAMED, Host, Project, Refusal, bind, coverage, read, require, save,
                        stop, transfer)
 
@@ -91,9 +92,19 @@ def requirements(host, p):
     host.run([cargo, "-V"])
     if p["project"] == "bun" and "SUBROSA_BENCH_BUN" not in os.environ:
         raise RuntimeError("Bun needs its pinned vendor and codegen directory in SUBROSA_BENCH_BUN")
-    if p["project"] == "hd-lang":
+    if p["project"] == "hd-lang" or any(step["comparison"] == "clippy" for step in p["steps"]):
         host.run(["rustup", "which", "--toolchain", p["compiler"], "clippy-driver"])
     native = {}
+    groups = {step["group"] for step in p["steps"]}
+    if "team" in groups:
+        team = os.getenv("SUBROSA_BENCH_TEAM", "")
+        store, _, verifier = team.partition(" ")
+        path = Path(store.removeprefix("dir:"))
+        if not (store.startswith("dir:") and path.is_absolute() and (path / "team-v1").is_dir() and verifier):
+            raise RuntimeError("Set SUBROSA_BENCH_TEAM to a signed directory store and its public verifier")
+        native["team"] = team
+    if "native" in groups:
+        native["cc"] = host.run(["cl"] if os.name == "nt" else ["cc", "--version"], error=os.name == "nt")
     if sys.platform == "linux":
         for library in {"bevy": ["alsa", "libudev", "wayland-client"], "zed": ["xkbcommon", "fontconfig", "openssl"]}.get(p["project"], []):
             native[library] = host.run(["pkg-config", "--modversion", library]).strip()
@@ -135,6 +146,10 @@ def native(host, plan, driver, candidate):
     with exclusive(), tempfile.TemporaryDirectory(prefix="sr-", dir=ROOT.anchor if os.name == "nt" else "/tmp") as tmp:
         host.temp = Path(tmp)
         info = preflight(host, plan)
+        host.tools = identify(host, plan.get("against", []))
+        if host.tools:
+            info["rustc_wrapper"] = "Private wrappers for Cargo + sccache and Cargo + Kache only"
+            info["comparators"] = host.tools
         bind(out / "host.json", info)
         accepted = []
         for p in plan["projects"]:
@@ -164,6 +179,8 @@ def native(host, plan, driver, candidate):
                 failure.unlink(missing_ok=True)
                 expected = {s["comparison"] for s in p["steps"] if s["score"]}
                 failed |= (coverage(dest, p) | ready) != expected
+                for tool in host.tools:
+                    failed |= coverage(dest, p, tool) != expected
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 failed = True
                 print(f"{p['project']} blocked. {error}", file=sys.stderr)
@@ -216,12 +233,15 @@ def main(args):
     require(re.fullmatch("[0-9a-f]{40}", candidate), "Use a full candidate commit")
     subprocess.run(["git", "merge-base", "--is-ancestor", candidate, driver], check=True, timeout=10)
     selection = [args.projects, args.comparisons, args.hosts]
+    if args.against:
+        selection.extend(["--against", args.against])
     plan = json.loads(subprocess.check_output([args.xtask, "lab", "run", *selection, "--plan"], timeout=30))
     base = Path(os.getenv("SUBROSA_BENCH_BASELINES", Path.home() / ".local/state/subrosa/qualification" / f"lab-{driver}")).resolve()
     targets = {p["host"]: p for p in plan["hosts"]}
     local = machine() if args.local or args.hosts == "macos-arm64" and machine() == args.hosts else None
     remote = set(targets) - {local}
     require(not args.local or local in targets, "The requested local platform does not match this machine")
+    require(not any(targets[h].get("local") for h in remote), "Additional workflows require the local host. Use --local.")
     if "macos-arm64" in remote and not os.getenv("SUBROSA_BENCH_MAC"):
         raise RuntimeError("No configured macOS host. Include --local on an Arm64 Mac or set SUBROSA_BENCH_MAC.")
     if remote:
@@ -322,6 +342,7 @@ if __name__ == "__main__":
     parser.add_argument("comparisons")
     parser.add_argument("hosts")
     parser.add_argument("--local", action="store_true")
+    parser.add_argument("--against")
     try:
         main(parser.parse_args())
     except KeyboardInterrupt:

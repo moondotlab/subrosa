@@ -119,6 +119,56 @@ def cases(project, edit=""):
     return sorted((package, harness, name, "passed") for name in names)
 
 
+def workspace_cases(sr, events, text):
+    if sr:
+        observed = [(r["package"], r["kind"], "lib" if r["kind"] == "lib" else r["crate"], r["name"], r["outcome"])
+                    for r in events if r.get("type") == "case"]
+        require(any(r.get("type") == "tests" and not r["filtered"] and not r["unstarted"] for r in events),
+                "Incomplete workspace test run")
+    else:
+        # Join each libtest block to the exact artifact that Cargo reports on its Running line.
+        owners = {}
+        for r in events:
+            if r.get("reason") != "compiler-artifact":
+                continue
+            target = r["target"]
+            path, _, spec = r["package_id"].rpartition("#")
+            package = spec.split("@")[0] if "@" in spec else path.split("/")[-1]
+            kind = target["kind"][0]
+            if kind in ("lib", "proc-macro"):
+                owners[target["name"]] = (package, "lib", "lib")
+            if r["executable"] and r["profile"]["test"]:
+                owners[Path(r["executable"]).name] = (package, kind, "lib" if kind == "lib" else target["name"])
+        runs = re.findall(r"^ +(?:Running .*? \((.+)\)|Doc-tests (\S+))$", text, re.M)
+        blocks = re.split(r"^running \d+ tests?$", text, flags=re.M)[1:]
+        observed = []
+        for (binary, doc), block in zip(runs, blocks, strict=True):
+            key = Path(binary).name if binary else doc
+            require(key in owners, f"Unidentified test harness {key}")
+            cases = re.findall(r"^test (.+?) \.\.\. (ok|ignored)(?:, .*)?$", block, re.M)
+            total = re.search(r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; .*?; 0 filtered out;", block, re.M)
+            require(total and sum(map(int, total.groups())) == len(cases), f"Incomplete test inventory for {key}")
+            observed.extend((*owners[key], name.removesuffix(" - should panic"), "passed" if status == "ok" else "ignored")
+                            for name, status in cases)
+    require(observed and all(case[-1] in ("passed", "ignored") for case in observed),
+            "Missing tests or unexpected workspace test outcome")
+    return sorted(observed)
+
+
+def prepare_tests(tree):
+    # The pinned ripgrep tests assume that every integration binary lives directly below target/debug.
+    source = tree / "tests/util.rs"
+    replace(source, "    /// The directory in which this test executable is running.\n    root: PathBuf,\n", "")
+    replace(source, """        let root = env::current_exe()
+            .unwrap()
+            .parent()
+            .expect("executable's directory")
+            .to_path_buf();
+""", "")
+    replace(source, "Dir { root, dir, pcre2: false }", "Dir { dir, pcre2: false }")
+    replace(source, 'self.root.join(format!("../rg{}", env::consts::EXE_SUFFIX))', 'env!("CARGO_BIN_EXE_rg")')
+
+
 def check_cases(project, sr, events, text, edit):
     package, harness, _ = project["test"]
     if sr:
@@ -154,12 +204,20 @@ def apply(p, tree, phase, token):
         case = cases(p)[0][2].split("::")[-1]
         needle = f"rgtest!({case}," if name == "ripgrep" else f"fn {case}("
         replace(tree / TEST_FILES[name], needle, needle.replace(case, case + "_" + token))
+        if name == "ripgrep":
+            file = tree / TEST_FILES[name]
+            body = file.read_text(encoding="utf-8").split("rgtest!(f1_sjis_" + token, 1)[1].split("\n});", 1)[0]
+            require(body.count("foo") == 2, "The SJIS input and expected filename changed")
+            replace(file, body, body.replace("foo", token))
         return TEST_FILES[name]
     path = p["deep" if phase == "deep" else "leaf"]
     source = tree / path
-    if phase == "edit-check":
+    if phase in ("edit-check", "edit-clippy", "fix-check"):
         with source.open("a", encoding="utf-8") as stream:
             stream.write(f'\n#[deprecated(note = "{token}")]\nconst WORKLOAD: () = ();\nconst _: () = WORKLOAD;\n')
+    elif phase == "fail-check":
+        with source.open("a", encoding="utf-8") as stream:
+            stream.write(f'\ncompile_error!("{token}");\n')
     elif phase == "deep":
         if name == "hd-lang":
             replace(source, 'Class::Keyword => "keyword",', f'Class::Keyword => "keyword-{token}",')

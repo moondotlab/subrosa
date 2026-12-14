@@ -4,6 +4,7 @@ from collections import Counter
 import csv
 from datetime import datetime, timezone
 import json
+from html import escape
 from pathlib import Path
 import re
 import subprocess
@@ -11,13 +12,14 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from benchmark import ROOT, coverage, read, require, save
+from benchmark import ROOT, comparison, coverage, read, require, save
 
 LABELS = {"linux-x64": "Linux x64", "linux-arm64": "Linux Arm64",
           "windows-x64": "Windows x64", "macos-arm64": "macOS Arm64"}
 METRICS = ("wall_ns", "cpu_ns", "peak_bytes", "read_bytes", "write_bytes",
            "initial_bytes", "workspace_peak_bytes", "retained_bytes", "growth_bytes")
-ORDER = ("cold", "edits", "trees", "resolve", "warm")
+ORDER = ("cold", "edits", "trees", "resolve", "warm", "session", "agents", "feedback", "workspace", "deps", "native", "team")
+NAMES = {"cargo": "Cargo", "sccache": "Cargo + sccache", "kache": "Cargo + Kache", "mbx": "MBX", "mitts": "Mitts"}
 VALID = ("pass", "missing counters")
 
 
@@ -32,7 +34,11 @@ def target(phase, a, b):
 
 
 def difference(row, metric):
-    a, b = (row[side].get(metric) for side in ("cargo", "sr"))
+    def value(side):
+        if metric.startswith("client_"):
+            return row[side]["client_ns"][int(metric.split("_")[1]) - 1]
+        return row[side].get(metric)
+    a, b = value(row.get("baseline", "cargo")), value("sr")
     if a is None or b is None:
         return a, b, None, None
     return a, b, b - a, 100 * (b - a) / a if a > 0 else None
@@ -53,43 +59,188 @@ def collect(folder):
                 and f"({run['source']})" in run["candidate"]["version"]
                 and all(re.fullmatch("sha256:[0-9a-f]{64}", run["candidate"][key])
                         for key in ("exe_sha256", "archive_sha256")), f"Mismatched {host} receipt")
+    tools = ["cargo", *plan.get("against", [])]
+    if run:
+        require(set(tools[1:]) == set(run["machine"].get("comparators", {})), "Wrong comparison tools")
     for p in plan["projects"]:
         out = folder / p["project"]
-        complete = coverage(out, p)
-        require(run or not complete, f"No host receipt for {out}")
+        complete = {tool: coverage(out, p, tool) for tool in tools}
+        require(run or not any(complete.values()), f"No host receipt for {out}")
+        setup = read(out / "setup-ns.json") if (out / "setup-ns.json").exists() else {}
         for step in p["steps"]:
             if not step["score"]:
                 continue
             name = step["comparison"]
             result = out / name / "result.json"
             if result.exists():
-                row = read(result)
-                require(row["step"] == step, f"Wrong inventory in {result}")
+                source = read(result)
+                require(source["step"] == step, f"Wrong inventory in {result}")
             elif (out / "failure.json").exists():
-                row = read(out / "failure.json")
+                source = read(out / "failure.json")
             elif (folder / "failure.json").exists() and not run:
-                row = read(folder / "failure.json")
+                source = read(folder / "failure.json")
             else:
-                row = {"status": "unfinished"}
-            row.update(host=host, project=p["project"], step=step)
-            if row["status"] in VALID:
-                a, b = row["cargo"], row["sr"]
-                require(name in complete, f"No accepted measurements for {name}")
-                for method, value in (("cpu_counter", "cpu_ns"), ("memory", "peak_bytes"),
-                                      ("io_method", "read_bytes"), ("disk_interval_ns", "workspace_peak_bytes"),
-                                      ("sample_interval_ns", "peak_bytes")):
-                    if None not in (a[value], b[value]):
-                        require(a.get(method) == b.get(method), f"Mixed {method} for {name}")
-                row["verdict"] = verdict(a["wall_ns"], b["wall_ns"])
-                row["target"] = target(name, a["wall_ns"], b["wall_ns"])
-            rows.append(row)
+                source = {"status": "unfinished"}
+            for tool in tools:
+                row = comparison(result.parent, source, tool) if result.exists() else source.copy()
+                row.update(host=host, project=p["project"], step=step, baseline=tool, setup=setup,
+                           local=plan.get("local", False))
+                if row["status"] in VALID:
+                    a, b = row[tool], row["sr"]
+                    require(name in complete[tool], f"No accepted measurements for {tool} {name}")
+                    for method, value in (("cpu_counter", "cpu_ns"), ("memory", "peak_bytes"),
+                                          ("io_method", "read_bytes"), ("disk_interval_ns", "workspace_peak_bytes"),
+                                          ("sample_interval_ns", "peak_bytes")):
+                        if None not in (a[value], b[value]):
+                            require(a.get(method) == b.get(method), f"Mixed {method} for {name}")
+                    row["verdict"] = verdict(a["wall_ns"], b["wall_ns"])
+                    row["target"] = target(name, a["wall_ns"], b["wall_ns"]) if tool == "cargo" else ""
+                rows.append(row)
     return run, rows
 
 
+def metrics(row):
+    yield from METRICS
+    if row["step"]["comparison"] == "fail-check":
+        yield "diagnostic_ns"
+    if row["step"]["comparison"] == "tree-8":
+        for i in range(8):
+            yield f"client_{i+1}_ns"
+
+
+def exports(dest, rows):
+    with (dest / "commands.csv").open("w", newline="", encoding="utf-8") as commands, \
+            (dest / "metrics.csv").open("w", newline="", encoding="utf-8") as data:
+        command, values = csv.writer(commands), csv.writer(data)
+        keys = ["host", "project", "group", "comparison", "baseline", "status"]
+        command.writerow([*keys, "reason", "reproduce"])
+        values.writerow([*keys, "metric", "baseline_value", "subrosa_value", "delta", "change_pct",
+                         "candidate", "driver", "compiler", "jobs", "baseline_version", "reproduce"])
+        for r in rows:
+            s, tool = r["step"], r["baseline"]
+            identity = [r["host"], r["project"], s["group"], s["comparison"], tool, r["status"]]
+            command.writerow([*identity, r.get("reason", ", ".join(r.get("missing", []))), s["reproduce"]])
+            if r["status"] not in VALID:
+                continue
+            receipt = r["receipt"]
+            run = receipt["host"]
+            version = receipt["cargo"].strip() if tool == "cargo" else run["machine"]["comparators"][tool]["version"]
+            for metric in metrics(r):
+                values.writerow([*identity, metric, *difference(r, metric), run["source"], run["driver"],
+                                 receipt["scope"]["compiler"], receipt["jobs"], version, s["reproduce"]])
+
+
+def display(value, key):
+    if value is None:
+        return "—"
+    if key.endswith("_ns"):
+        return f"{value/1e9:,.3f} s" if abs(value) >= 1e9 else f"{value/1e6:,.3f} ms"
+    return f"{value/2**20:,.2f} MiB" if abs(value) >= 2**20 else f"{value:,} B"
+
+
+def page(dest, rows, summary):
+    """One offline file for sharing. Include no environment, absolute paths, logs or raw error messages."""
+    def table(row, key):
+        a, b, change, rate = difference(row, key)
+        percent = "" if rate is None else f" ({rate:+.1f}%)"
+        sign = "+" if change and change > 0 else ""
+        color = "loss" if change and change > 0 else "gain" if change else ""
+        return (f'<td>{display(a, key)}<td>{display(b, key)}<td class="{color}">'
+                f'{sign}{display(change, key)}{percent}')
+
+    with (dest / "report.html").open("w", encoding="utf-8") as stream:
+        def line(content):
+            print(content, file=stream)
+        line("""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Subrosa benchmark results</title><style>
+body{font:15px/1.5 system-ui;color:#182825;background:#f8faf8;margin:4vw auto;padding:0 3vw;max-width:1150px}
+h1{font-size:2.2rem;margin:0}h2{margin-top:2rem}b,summary{font-weight:600}table{border-collapse:collapse;width:100%}
+th,td{padding:10px 12px;border-bottom:1px solid #dbe2de;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th{background:#203731;color:white}td:first-child,th:first-child{text-align:left}details table{font-size:13px}
+.loss{color:#a23c1f}.gain{color:#026746}summary{cursor:pointer}code{user-select:all}details{max-width:520px}
+div{overflow:auto}small{display:block;color:#48615b}input{font:inherit;padding:.55em;border:1px solid #708780;border-radius:4px}
+@media print{input,label{display:none}body{font-size:10px}div{overflow:visible}}
+</style><main><small>SUBROSA / LOCAL LAB</small><h1>Build and test times</h1>""")
+        line(f"<p><b>{summary}</b></p>")
+        line("<p>Each comparison measures each tool once. A positive change means Subrosa used more. "
+             "Differences through 10% count as ties. A dash marks unavailable data.</p>")
+        line("<p>Cold commands start with sources ready. Expand a row for resources and the reproduction command.</p>")
+        if any(r["baseline"] in ("sccache", "kache") for r in rows):
+            line("<p>The private cache services run outside the client process tree. "
+                 "Their comparisons omit CPU, memory and disk traffic. Shared Subrosa times appear once per baseline.</p>")
+        facts = {}
+        for r in rows:
+            if r["status"] in VALID:
+                rec = r["receipt"]
+                host = rec["host"]
+                tools = host["machine"].get("comparators", {})
+                facts[r["host"], r["project"]] = (f"{host['machine']['cpu']} · {rec['jobs']} jobs · "
+                    f"{rec['scope']['compiler']} · {rec['scope']['revision'][:12]} · Subrosa {host['source'][:12]} · "
+                    f"driver {host['driver'][:12]} · {rec['cargo'].strip()}" +
+                    "".join(f" · {v['version']}" for v in tools.values()))
+        for (host, project), fact in facts.items():
+            line(f"<p><b>{escape(project)} / {LABELS[host]}</b><small>{escape(fact)}</small></p>")
+        line('<label>Filter results <input type=search placeholder="Project, tool or comparison"></label>')
+        for group in ORDER:
+            subset = [r for r in rows if r["step"]["group"] == group]
+            if not subset:
+                continue
+            line(f"<section><h2>{group.capitalize()}</h2><div><table><thead><tr><th>Project / comparison"
+                 "<th>Baseline<th>Baseline time<th>Subrosa<th>Change<th>Result</tr></thead><tbody>")
+            for r in sorted(subset, key=loss, reverse=True):
+                s, tool = r["step"], r["baseline"]
+                title = f"{r['project']} · {s['comparison']}"
+                line(f'<tr class="sample"><td><details><summary>{escape(title)}</summary>'
+                     f'<small>{LABELS[r["host"]]} · {escape(r["status"])}</small><code>{escape(s["reproduce"])}</code>')
+                valid = r["status"] in VALID
+                if valid:
+                    line("<table><tr><th>Resource<th>Baseline<th>Subrosa<th>Change")
+                    for key in metrics(r):
+                        if key != "wall_ns":
+                            line(f"<tr><td>{key}{table(r,key)}")
+                    a, b = r[tool], r["sr"]
+                    line(f"</table><small>Memory {escape(b['memory'])} · I/O {escape(b['io_method'])} · "
+                         f"Workspace sample every {b['disk_interval_ns']/1e9:g} s</small>")
+                line(f"</details><small>{LABELS[r['host']]}</small><td>{NAMES[tool]}")
+                if valid:
+                    line(table(r, "wall_ns") + f"<td>{r['verdict']}<small>{r['target']}</small>")
+                else:
+                    line(f'<td colspan=3>—<td>{escape(r["status"])}')
+            line("</tbody></table></div></section>")
+        line("<h2>Setup outside the timer</h2>")
+        for label, text in setup_costs(rows).items():
+            line(f"<p>{escape(label)} · {escape(text)}</p>")
+        line("""</main><script>
+document.querySelector('input').oninput = event => {
+  const words = event.target.value.toLowerCase().trim().split(/\\s+/)
+  for (const section of document.querySelectorAll('section')) {
+    for (const row of section.querySelectorAll('.sample')) {
+      const text = row.innerText.toLowerCase()
+      row.hidden = !words.every(word => text.includes(word))
+    }
+    section.hidden = !section.querySelector('.sample:not([hidden])')
+  }
+}
+</script></html>""")
+
+
+def setup_costs(rows):
+    return {f"{r['host']} / {r['project']}": " · ".join(f"{k} {display(v, 'wall_ns')}" for k, v in r["setup"].items())
+            for r in rows if r["setup"]}
+
+
+def loss(row):
+    return difference(row, "wall_ns")[2] if row["status"] in VALID else float("-inf")
+
+
 def tables(dest, rows):
-    keys = {(r["host"], r["project"], r["step"]["comparison"]) for r in rows}
-    require(len(keys) == len(rows) <= 760, "Duplicate or excess benchmark pairs")
-    if len(keys) == 760:
+    identities = {(r["host"], r["project"], r["step"]["comparison"], r["baseline"]) for r in rows}
+    require(len(identities) == len(rows), "Duplicate benchmark pairs")
+    local = any(r["local"] for r in rows)
+    if not local:
+        require(len(identities) <= 760, "Excess release pairs")
+    if not local and len(identities) == 760:
+        keys = {(host, project, name) for host, project, name, _ in identities}
         plan = json.loads(subprocess.check_output(
             ["cargo", "xtask", "lab", "run", "all", "all", "all", "--plan"], cwd=ROOT, timeout=180))
         expected = {(h["host"], p["project"], s["comparison"]) for h in plan["hosts"]
@@ -97,54 +248,57 @@ def tables(dest, rows):
         require(keys == expected, "The release inventory differs from the full plan")
     valid = [r for r in rows if r["status"] in VALID]
     complete = sum(r["status"] == "pass" for r in rows)
-    with (dest / "commands.csv").open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.writer(stream)
-        writer.writerow(["host", "project", "group", "comparison", "status", "reason", "reproduce"])
-        for r in rows:
-            s = r["step"]
-            writer.writerow([r["host"], r["project"], s["group"], s["comparison"], r["status"],
-                             r.get("reason", ", ".join(r.get("missing", []))), s["reproduce"]])
+    summary = (f"{len(valid)}/{len(rows)} requested pairs passed verification. "
+               f"{complete}/{len(rows)} have all counters. ")
+    summary += ("Local study." if local else "Full release coverage." if complete == len(rows) == 760
+                else f"Partial release coverage ({complete}/760).")
+    exports(dest, rows)
+    page(dest, rows, summary)
     with (dest / "report.md").open("w", encoding="utf-8") as stream:
         def line(text=""):
             print(text, file=stream)
 
         line("# Coverage\n")
-        line(f"{len(valid)}/{len(rows)} requested pairs passed verification. "
-             f"{complete}/760 have all counters. " +
-             ("Full coverage." if complete == len(rows) == 760 else "Coverage is partial."))
-        line("\nEach pair gives one observation. It gives no estimate of variation. Cold commands start with sources ready.")
-        line("Each cell shows Cargo, Subrosa, the absolute change and the percentage change from Cargo.")
-        line("The units are nanoseconds and bytes. A dash means unavailable. A tie includes both 10% boundaries.")
-        line("\n[Command status and reasons](commands.csv)\n")
-        line("The build comparisons measure the build command. The hd-lang workflow targets include additional commands.")
-        line("Bun covers only the Rust workspace libraries. See each measurement for its native counter methods.\n")
+        line(summary)
+        line("\nEach pair gives one observation. Cold commands start with sources ready.")
+        line("Each cell shows baseline, Subrosa, absolute change and percentage change from the baseline.")
+        line("Time uses nanoseconds. Storage uses bytes. A dash means unavailable. Ties include both 10% boundaries.")
+        line("\n[Browse](report.html) · [Command status and reasons](commands.csv) · [Raw metrics](metrics.csv)\n")
+        line("Build times exclude the extra commands of the hd-lang workflow. Bun covers only Rust libraries.")
+        if any(r["baseline"] in ("sccache", "kache") for r in rows):
+            line("Services outside the client process tree exclude CPU, memory and disk traffic from those comparisons.")
+        line()
         for group in ORDER:
             subset = [r for r in rows if r["step"]["group"] == group]
             if not subset:
                 continue
             line(f"## {group}\n")
-            line("| Host | Project | Comparison | Status | Elapsed | Result | Target | Reproduce |")
-            line("|---|---|---|---|---|---|---|---|")
-            for row in subset:
+            line("| Host | Project | Comparison | Baseline | Status | Elapsed | Result | Target | Reproduce |")
+            line("|---|---|---|---|---|---|---|---|---|")
+            for row in sorted(subset, key=loss, reverse=True):
                 s = row["step"]
                 values = delta(row, "wall_ns") if row["status"] in VALID else "—"
-                line(f"| {row['host']} | {row['project']} | {s['comparison']} | {row['status']} | {values} | "
+                line(f"| {row['host']} | {row['project']} | {s['comparison']} | {NAMES[row['baseline']]} | {row['status']} | {values} | "
                      f"{row.get('verdict','—')} | {row.get('target','')} | `{s['reproduce']}` |")
             line()
             samples = [r for r in subset if r["status"] in VALID]
             if not samples:
                 continue
-            for metric in METRICS:
+            for metric in dict.fromkeys(key for r in samples for key in metrics(r)):
+                measured = [r for r in samples if metric in metrics(r)]
                 line(f"### {metric}\n")
-                line("| Host | Project | Comparison | Cargo / Subrosa / change / % | Extra seconds | Reproduce |")
-                line("|---|---|---|---|---|---|")
-                for r in sorted(samples, key=lambda r: difference(r, metric)[2] or 0, reverse=True):
+                line("| Host | Project | Comparison | Baseline | Baseline / Subrosa / change / % | Extra seconds | Reproduce |")
+                line("|---|---|---|---|---|---|---|")
+                for r in sorted(measured, key=lambda r: difference(r, metric)[2] or 0, reverse=True):
                     s = r["step"]
                     extra = difference(r, "wall_ns")[2] / 1e9
-                    line(f"| {r['host']} | {r['project']} | {s['comparison']} | {delta(r, metric)} | {extra:+.9f} | "
+                    line(f"| {r['host']} | {r['project']} | {s['comparison']} | {NAMES[r['baseline']]} | {delta(r, metric)} | {extra:+.9f} | "
                          f"`{s['reproduce']}` |")
                 line()
-    print(f"{len(valid)}/{len(rows)} verified pairs, {complete}/760 with complete counters. {dest / 'report.md'}")
+        line("## Setup outside the timer\n")
+        for label, text in setup_costs(rows).items():
+            line(f"- {label} · {text}")
+    print(f"{summary} {dest / 'report.html'}")
 
 
 def delta(row, metric):
@@ -212,6 +366,7 @@ def publish(args):
                     (not driver or run["driver"] == driver), f"Mixed revisions or duplicate host in {folder}")
             driver = run["driver"]
             hosts.add(run["host"])
+            require(not any(r["local"] for r in data), "Keep local comparisons separate from release evidence")
             website(report, run, data)
             rows.extend(data)
             output = dest / run["host"]

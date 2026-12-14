@@ -33,76 +33,90 @@ pub struct Measurement {
 }
 
 /// Run all clients concurrently. With `collect` off, keep elapsed time and passive CPU accounting for the observer control.
-/// Client limits, cache state, and product instrumentation come from the same commands in both modes.
 ///
 /// # Errors
 ///
 /// A workload requires 1 to 4096 clients with deadlines. A failure to launch, supervise, or clean up returns an error.
 pub fn measure(specs: &[ProcessSpec], collect: bool) -> io::Result<Measurement> {
-    if !(1..=4096).contains(&specs.len()) || specs.iter().any(|spec| spec.deadline.is_none()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a workload requires 1 to 4096 clients with deadlines",
-        ));
-    }
-    Runtime::new()?.run(async |context| {
-        // This private runtime has no machine account. Its local token lets all clients start on the same turn.
-        let token = context.tokens().acquire().await?;
-        let workload = Workload::new(collect, specs.len())?;
-        let clients = specs
-            .iter()
-            .map(|spec| async {
-                let child = start_for(
-                    context,
-                    spec,
-                    &token,
-                    std::future::pending(),
-                    |_| {},
-                    (false, None, Some(&workload)),
-                    #[cfg(windows)]
-                    None,
-                )
-                .await?;
-                let pid = child
-                    .supervisor
-                    .id
-                    .ok_or_else(|| io::Error::other("client lacks a process ID"))?;
-                let result = child.end().await?;
-                let end = workload
-                    .exits
-                    .borrow_mut()
-                    .remove(&pid)
-                    .ok_or_else(|| io::Error::other("missing client exit"))?;
-                Ok((result, end))
+    Measurement::observe(specs, collect, |_, _| {})
+}
+
+impl Measurement {
+    /// Run a workload. Give the observer each standard error line and the common start time. Keep the full capture.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`measure`].
+    pub fn observe(
+        specs: &[ProcessSpec],
+        collect: bool,
+        stderr: impl Fn(&[u8], Instant) + Sync,
+    ) -> io::Result<Measurement> {
+        if !(1..=4096).contains(&specs.len()) || specs.iter().any(|spec| spec.deadline.is_none()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a workload requires 1 to 4096 clients with deadlines",
+            ));
+        }
+        Runtime::new()?.run(async |context| {
+            // This private runtime has no machine account. Its local token lets all clients start on the same turn.
+            let token = context.tokens().acquire().await?;
+            let workload = Workload::new(collect, specs.len())?;
+            let started = Instant::now();
+            let clients = specs
+                .iter()
+                .map(|spec| async {
+                    let child = start_for(
+                        context,
+                        spec,
+                        &token,
+                        std::future::pending(),
+                        |line| stderr(line, started),
+                        (false, None, Some(&workload)),
+                        #[cfg(windows)]
+                        None,
+                    )
+                    .await?;
+                    let pid = child
+                        .supervisor
+                        .id
+                        .ok_or_else(|| io::Error::other("client lacks a process ID"))?;
+                    let result = child.end().await?;
+                    let end = workload
+                        .exits
+                        .borrow_mut()
+                        .remove(&pid)
+                        .ok_or_else(|| io::Error::other("missing client exit"))?;
+                    Ok((result, end))
+                })
+                .collect();
+            let (results, exits): (Vec<_>, Vec<_>) = all(clients)
+                .await
+                .into_iter()
+                .collect::<io::Result<Vec<_>>>()?
+                .into_iter()
+                .map(|(result, end)| (result, end.duration_since(started)))
+                .unzip();
+            let ended = workload
+                .ended
+                .get()
+                .ok_or_else(|| io::Error::other("no client exit in the timed workload"))?;
+            #[cfg(target_os = "macos")]
+            let io_bytes = workload.family.borrow().traffic();
+            #[cfg(not(target_os = "macos"))]
+            let io_bytes = workload.io_bytes.get();
+            let (cpu, cpu_counter, memory) = workload.finish(started, specs)?;
+            Ok(Self {
+                exits,
+                io_bytes,
+                wall: ended.duration_since(started),
+                cpu,
+                cpu_counter,
+                memory,
+                results,
             })
-            .collect();
-        let started = Instant::now();
-        let (results, exits): (Vec<_>, Vec<_>) = all(clients)
-            .await
-            .into_iter()
-            .collect::<io::Result<Vec<_>>>()?
-            .into_iter()
-            .map(|(result, end)| (result, end.duration_since(started)))
-            .unzip();
-        let ended = workload
-            .ended
-            .get()
-            .ok_or_else(|| io::Error::other("no client exit in the timed workload"))?;
-        #[cfg(target_os = "macos")]
-        let io_bytes = workload.family.borrow().traffic();
-        #[cfg(not(target_os = "macos"))]
-        let io_bytes = workload.io_bytes.get();
-        let (cpu, cpu_counter, memory) = workload.finish(started, specs)?;
-        Ok(Measurement {
-            exits,
-            io_bytes,
-            wall: ended.duration_since(started),
-            cpu,
-            cpu_counter,
-            memory,
-            results,
         })
-    })
+    }
 }
 
 pub(super) struct Workload {

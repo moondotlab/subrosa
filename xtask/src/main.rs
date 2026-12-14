@@ -64,7 +64,7 @@ Commands
   compat run [--count N] [--jobs J] [--seconds S] [--work DIR] [NAME...]
                             The compatibility gate: compare the build and the tests of each crate of the list under subrosa
                             with those under Cargo, and give the share that builds as under Cargo
-  lab run PROJECTS COMPARISONS HOSTS [--plan] [--local]
+  lab run PROJECTS COMPARISONS HOSTS [--plan] [--local] [--against TOOLS]
                       Compare Cargo and Subrosa. Use comma-separated names, groups or all.
   lab report --release VERSION --sha COMMIT HOST_DIR...   Collect the verified comparisons
   lab deep hd-lang [--from CRATE]   Check four successive edits

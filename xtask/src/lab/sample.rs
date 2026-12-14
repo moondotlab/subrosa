@@ -5,7 +5,10 @@ use std::{
     fs::File,
     path::Path,
     process::Command,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        OnceLock,
+        mpsc::{self, RecvTimeoutError},
+    },
     time::Duration,
 };
 
@@ -31,12 +34,23 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         .ok()
         .filter(|n| (1..=86400).contains(n))
         .ok_or("invalid workload deadline")?;
+    let (diagnostic, rest) = match (mode.as_str(), rest) {
+        ("diagnostic", [code, message, tail @ ..]) => {
+            let code = code.parse::<i32>().map_err(|e| e.to_string())?;
+            if !matches!(code, 1 | 101) || message.is_empty() {
+                return Err("invalid expected diagnostic".into());
+            }
+            (Some((code, message.as_bytes())), tail)
+        }
+        ("on" | "off", _) => (None, rest),
+        _ => return Err("invalid sampling mode".into()),
+    };
     let (paths, rest) = split(rest)?;
     let (trees, argv) = split(rest)?;
     let [program, arguments @ ..] = argv else {
         return Err("missing workload command".into());
     };
-    if !matches!(trees.len(), 1 | 8) || !matches!(mode.as_str(), "on" | "off") || paths.is_empty() {
+    if !matches!(trees.len(), 1 | 8) || diagnostic.is_some() && trees.len() != 1 || paths.is_empty() {
         return Err("invalid workload scope".into());
     }
     let out = Path::new(out);
@@ -48,7 +62,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             ..spec(Command::new(program).args(arguments).current_dir(tree))
         })
         .collect();
-    let collect = mode == "on";
+    let collect = mode != "off";
     std::thread::scope(|scope| {
         let (done, stop) = mpsc::sync_channel::<()>(0);
         let sampler = scope.spawn(move || {
@@ -69,11 +83,23 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             }
             peak
         });
-        let trial = process::measure(&specs, collect).map_err(named(program))?;
+        let first = OnceLock::new();
+        let trial = process::Measurement::observe(&specs, collect, |line, start| {
+            if let Some((_, expected)) = diagnostic
+                && line.trim_ascii() == expected
+            {
+                first.get_or_init(|| start.elapsed());
+            }
+        })
+        .map_err(named(program))?;
         drop(done);
         let mut w = Writer::new();
         w.object_start();
         Cost::from_trial(&trial).write_fields(&mut w);
+        if let Some(delay) = first.get() {
+            w.key("diagnostic_ns");
+            w.u64(u64::try_from(delay.as_nanos()).map_err(|e| e.to_string())?);
+        }
         w.key("client_ns");
         w.array_start();
         for exit in &trial.exits {
@@ -101,6 +127,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         for result in &trial.results {
             w.string(if result.leaked || !result.cleaned {
                 "unclean exit"
+            } else if let Some((code, _)) = diagnostic {
+                if result.status == Status::Exited(code) && first.get().is_some() {
+                    "expected error"
+                } else {
+                    "failed"
+                }
             } else if result.status == Status::Exited(0) {
                 "ok"
             } else {
