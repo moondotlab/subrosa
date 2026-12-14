@@ -1496,7 +1496,7 @@ impl Engine {
                 continue;
             };
             if let Some(metadata) = self.taken.get(&path) {
-                self.ahead[row.index()] = Ahead::of(self.stamps[row], metadata);
+                self.ahead[row.index()] = Ahead::of(self.stamps[row], metadata, self.started);
             } else if let Some(previous) = paths.insert(path, row) {
                 self.ahead[row.index()] = Ahead::Next(previous);
             }
@@ -1517,7 +1517,7 @@ impl Engine {
             for (watch, metadata) in stamps {
                 let mut row = watch.row;
                 loop {
-                    let reply = Ahead::of(self.stamps[row], &metadata);
+                    let reply = Ahead::of(self.stamps[row], &metadata, self.started);
                     let Ahead::Next(next) = std::mem::replace(&mut self.ahead[row.index()], reply) else {
                         break;
                     };
@@ -2187,9 +2187,42 @@ impl Engine {
             };
             Counts::add(&self.work.counts.statted, 1);
             let metadata = runtime.metadata(path).await.1;
-            reply = Ahead::of(self.stamps[row], &metadata);
+            reply = Ahead::of(self.stamps[row], &metadata, self.started);
         }
-        matches!(reply, Ahead::Same)
+        match reply {
+            Ahead::Same => true,
+            Ahead::Recent => self.verify_saved_file(runtime, id, row).await,
+            _ => false,
+        }
+    }
+
+    /// Only the previous revision can vouch for the boot of a recent file digest.
+    /// A command can save older records from another boot without checking them.
+    async fn verify_saved_file(&mut self, runtime: &rt::Context, id: NodeId, row: Id<Stamp>) -> bool {
+        let record = &self.records[id];
+        let Slot::Stored(range) = &record.value else {
+            return false;
+        };
+        if self.kinds[usize::from(record.kind)].name != inputs::FileDigest::NAME
+            || record.verified_at.checked_add(1) != Some(self.revision)
+            || self.candidate.is_some()
+            || Some(self.boot()) != crate::sys::fs::boot()
+        {
+            return false;
+        }
+        let Some(path) = self.path_of(record) else {
+            return false;
+        };
+        if self.linked.contains(&path) || self.own(&path) {
+            return false;
+        }
+        // The compiler input checks need this revision's stamp and its decoded digest.
+        let Some(digest) = self.held::<Option<B3>>(runtime, id).await else {
+            return false;
+        };
+        self.records[id].value = Slot::Live(digest.0, Encoding::Stored(range.clone()));
+        self.stamps[row] = self.stamps[row].at(self.started);
+        true
     }
 
     /// Verifies `id` at the current revision, recomputing it if it is red. A reader that holds the typed key passes
@@ -2396,8 +2429,7 @@ async fn publish<T: Persist + Send + Sync + 'static>(
     };
     // An input without a stamp runs on each run, and so does one that verifies its value. When it gives its old
     // value, the state keeps nothing new. A stamped input runs only when its stamp moved or was racy, and a derived
-    // fact only after such an input. A new stamp that is still racy keeps nothing either: the next run reads the
-    // input again in any case.
+    // fact only after such an input. A new racy stamp alone does not justify writing the state.
     let trusted = stamp.is_some_and(|stamp| !verify_value && !stamp.racy());
     engine.work.changed |= old.is_none() || old != fingerprint || trusted;
     // A stamp takes its input's row, or a new row before publication.
@@ -2525,15 +2557,19 @@ enum Ahead {
     Next(Id<Stamp>),
     /// The stat matches the stamp, which is not racy.
     Same,
-    /// The stat differs or failed, or the stamp is racy.
+    /// The stat matches a direct save before both revisions. The engine still has to verify the source of the digest.
+    Recent,
+    /// The stat differs or failed, or the file clock cannot exclude a second edit.
     Changed,
 }
 
 impl Ahead {
     /// What the stat `metadata` shows of the input whose stamp is `stamp`.
-    fn of(stamp: Stamp, metadata: &io::Result<Metadata>) -> Self {
+    fn of(stamp: Stamp, metadata: &io::Result<Metadata>, start: i64) -> Self {
         if stamp.unchanged(metadata) {
             Self::Same
+        } else if stamp.saved_file(start, metadata) {
+            Self::Recent
         } else {
             Self::Changed
         }

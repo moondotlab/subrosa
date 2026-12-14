@@ -4,7 +4,7 @@
 //! Inputs that permit stamp verification trust a matching stamp without a second read.
 //! Stamp verification follows the racy-index rule of git.
 //! If timestamp granularity can hide an edit, verification reads the content again.
-//! Within a revision, the compiler input checks can also verify the time of a direct save against the file clock.
+//! The next command on this boot and the compiler input checks can verify a direct save against the file clock.
 //! [`RealPath`] verifies its canonical name instead. Metadata cannot prove that name.
 //! Paths are native byte strings. Lookups follow symlinks. The mode is part of the stamp.
 
@@ -127,6 +127,14 @@ impl Stamp {
     fn direct_save(&self) -> bool {
         matches!(self.observed, Observation::Stat { modified, changed, .. }
             if modified == changed && before(changed, self.taken))
+    }
+
+    /// Verify the previous read against this revision's file clock and stat.
+    pub(super) fn saved_file(&self, start: i64, observed: &io::Result<Metadata>) -> bool {
+        self.taken <= start
+            && self.direct_save()
+            && observed.as_ref().is_ok_and(|stat| stat.kind == EntryKind::File)
+            && self.matches(observed)
     }
 
     /// Keep the usual stamp rule for an earlier revision or a restored time.
