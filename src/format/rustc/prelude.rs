@@ -500,21 +500,18 @@ pub fn tokens(source: &str) -> Option<Vec<(Token<'_>, usize)>> {
     Some(tokens)
 }
 
-/// Check gaps between tokens. A quoted comment delimiter belongs to its literal.
-pub(super) fn comment_free(source: &str) -> bool {
+/// Compare comment groups in order. A quoted comment delimiter belongs to its literal.
+pub(super) fn keeps_comments(source: &str, replacement: &str) -> bool {
     if !source.contains("//") && !source.contains("/*") {
         return true;
     }
-    let mut scan = Scan { source, at: 0 };
+    let mut before = Scan { source, at: 0 };
+    let mut after = Scan { source: replacement, at: 0 };
     loop {
-        let before = scan.at;
-        let Some(token) = scan.token() else { return false };
-        let end = token.map_or(scan.at, |(_, start)| start);
-        if source[before..end].contains('/') {
-            return false;
-        }
-        if token.is_none() {
-            return true;
+        match (before.comment_group(), after.comment_group()) {
+            (Some(None), Some(None)) => return true,
+            (Some(Some(left)), Some(Some(right))) if left == right => {}
+            _ => return false,
         }
     }
 }
@@ -607,6 +604,22 @@ impl<'a> Scan<'a> {
             }
         };
         Some(Some((token, start)))
+    }
+
+    /// Each step consumes a token or ends the scan. The outer option reports lexical failure.
+    fn comment_group(&mut self) -> Option<Option<&'a str>> {
+        loop {
+            let before = self.at;
+            let token = self.token()?;
+            let end = token.map_or(self.at, |(_, start)| start);
+            let gap = self.source.get(before..end)?.trim();
+            if !gap.is_empty() {
+                return Some(Some(gap));
+            }
+            if token.is_none() {
+                return Some(None);
+            }
+        }
     }
 
     /// Moves past white space and comments. `false` at a block comment with no end.

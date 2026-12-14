@@ -1929,7 +1929,9 @@ fn spelled_root(dir: &Path) -> PathBuf {
 fn sr_fix_keeps_comments_in_attributes_and_expressions() {
     let scratch = Scratch::new("fix-comments");
     scratch.root(&["sample"], "");
-    scratch.write("sample/subrosa.toml", r#"[package]
+    scratch.write(
+        "sample/subrosa.toml",
+        r#"[package]
 name = "sample"
 
 [lints.clippy]
@@ -1938,12 +1940,13 @@ deprecated_cfg_attr = "warn"
 deprecated_clippy_cfg_attr = "warn"
 double_parens = "warn"
 let_with_type_underscore = "warn"
-"#);
+"#,
+    );
     let source = r#"#![expect(unused_parens, reason = "compare the Clippy suggestions")]
-#[cfg_attr(clippy, warn(clippy::unwrap_used))] // keep this
+#[cfg_attr(clippy, warn(clippy::unwrap_used /* inside */))] // keep this
 pub fn plain() {}
 #[cfg_attr(clippy,
-    /* rationale */ warn(clippy::unwrap_used)
+    /* rationale */ warn(clippy::unwrap_used /* inside */)
 )]
 pub fn documented() {}
 #[cfg_attr(rustfmt, /* format */ rustfmt_skip)]
@@ -1965,19 +1968,39 @@ pub fn f(x: u32) -> u32 {
     assert_eq!(output.status.code(), Some(0), "{stdout}");
     assert_eq!(
         fs::read_to_string(scratch.0.join(file)).unwrap(),
-        source.replace("#[cfg_attr(clippy, warn(clippy::unwrap_used))]", "#[warn(clippy::unwrap_used)]")
+        source
+            .replace(
+                "#[cfg_attr(clippy, warn(clippy::unwrap_used /* inside */))]",
+                "#[warn(clippy::unwrap_used /* inside */)]"
+            )
             .replace("(\"https://example.com\")", "\"https://example.com\"")
             .replace("let y: _", "let y"),
         "{stdout}"
     );
-    let records = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect::<Vec<_>>();
-    for rule in ["unnecessary_clippy_cfg", "deprecated_cfg_attr", "deprecated_clippy_cfg_attr", "double_parens", "let_with_type_underscore"] {
+    let records = records(&stdout, "diagnostic")
+        .into_iter()
+        .map(Json::parse)
+        .collect::<Vec<_>>();
+    for rule in [
+        "unnecessary_clippy_cfg",
+        "deprecated_cfg_attr",
+        "deprecated_clippy_cfg_attr",
+        "double_parens",
+        "let_with_type_underscore",
+    ] {
         let code = format!("clippy::{rule}");
-        let row = records.iter().find(|row| row.get("message").get("code").get("code").text() == code)
+        let row = records
+            .iter()
+            .find(|row| row.get("message").get("code").get("code").text() == code)
             .unwrap_or_else(|| panic!("missing {code}: {stdout}"));
         assert_eq!(row.get("suggestions"), &Json::Null, "{code}");
         let advice = format!("review `{code}` at `{file}:");
-        assert!(records.iter().any(|row| row.get("code").text() == "SR1031" && row.get("message").text().starts_with(&advice)), "{code}: {stdout}");
+        assert!(
+            records
+                .iter()
+                .any(|row| row.get("code").text() == "SR1031" && row.get("message").text().starts_with(&advice)),
+            "{code}: {stdout}"
+        );
     }
 }
 

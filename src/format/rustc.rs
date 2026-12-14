@@ -457,7 +457,12 @@ impl Reported {
             | "clippy::let_with_type_underscore" => {
                 let mut risk = None;
                 self.collect_proposals(&mut |read| {
-                    if risk.is_none() && !read.original(self.json()).is_some_and(|s| prelude::comment_free(&s)) {
+                    if risk.is_none()
+                        && !read
+                            .original(self.json())
+                            .zip(read.replacement.as_deref())
+                            .is_some_and(|(source, edit)| prelude::keeps_comments(&source, edit))
+                    {
                         risk = Some(read.span.clone());
                     }
                 });
@@ -594,15 +599,18 @@ fn edits(reader: &mut Reader<'_>, inspect: &mut impl FnMut(&Spanned)) -> Option<
     if spans.windows(2).any(|pair| pair[0].span.overlaps(&pair[1].span)) {
         return Some(Vec::new());
     }
-    Some(spans.into_iter()
-        .inspect(inspect)
-        .filter_map(|read| {
-            Some(Edit {
-                span: read.span,
-                replacement: read.replacement?,
+    Some(
+        spans
+            .into_iter()
+            .inspect(inspect)
+            .filter_map(|read| {
+                Some(Edit {
+                    span: read.span,
+                    replacement: read.replacement?,
+                })
             })
-        })
-        .collect())
+            .collect(),
+    )
 }
 
 /// One span object of rustc: its range, whether it is primary, its suggested replacement, whether that replacement is
@@ -635,13 +643,21 @@ impl Spanned {
                 }
             }
             let text = text?;
-            let from = if line == self.span.line { self.span.column.checked_sub(1)? } else { 0 };
+            let from = if line == self.span.line {
+                self.span.column.checked_sub(1)?
+            } else {
+                0
+            };
             let until = if line == self.span.end_line {
                 self.span.end_column.checked_sub(1)?
             } else {
                 text.chars().count() as u64
             };
-            original.extend(text.chars().skip(usize::try_from(from).ok()?).take(usize::try_from(until.checked_sub(from)?).ok()?));
+            original.extend(
+                text.chars()
+                    .skip(usize::try_from(from).ok()?)
+                    .take(usize::try_from(until.checked_sub(from)?).ok()?),
+            );
             if line < self.span.end_line {
                 original.push('\n');
             }
