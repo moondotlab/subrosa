@@ -2,7 +2,9 @@
 # Give the runner its own cgroup v2 memory controller. The minimal CI image has no system D-Bus.
 set -euo pipefail
 if [[ ${1-} != --in-scope ]]; then
-  exec sudo -n -E /usr/bin/systemd-run --scope --quiet -p Delegate=memory -p "User=$(id -un)" \
+  controllers=memory
+  if [[ ${1-} == --benchmark ]]; then controllers="memory io"; fi
+  exec sudo -n -E /usr/bin/systemd-run --scope --quiet -p "Delegate=$controllers" -p "User=$(id -un)" \
     /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
     /usr/bin/env "PATH=$PATH" "HOME=$HOME" "$0" --in-scope "$@"
 fi
