@@ -58,7 +58,9 @@ def run_host(args):
     if out.is_relative_to(source):
         raise ValueError("Keep the results outside the driver checkout")
     out.mkdir(parents=True, exist_ok=False)
-    scratch_dir = tempfile.TemporaryDirectory(prefix="sb1-", dir=Path.home() if platform.system() == "Linux" else None)
+    windows = os.name == "nt"
+    linux = platform.system() == "Linux"
+    scratch_dir = tempfile.TemporaryDirectory(prefix="sb1-", dir=Path.home() if linux else None)
     scratch = Path(scratch_dir.name)
     started = time.monotonic()
     deadline = started + args.minutes * 60
@@ -67,15 +69,16 @@ def run_host(args):
     for inherited in ("DM_SOURCE_REVISION", "DM_SOURCE_STATE", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
                       "CARGO_TARGET_DIR", "CARGO_BUILD_JOBS"):
         env.pop(inherited, None)
-    windows = os.name == "nt"
-    linux = platform.system() == "Linux"
-    short = tempfile.TemporaryDirectory(prefix="", dir="/tmp") if not windows else None
-    if linux:
+    short = tempfile.TemporaryDirectory(prefix="", dir=source.anchor if windows else "/tmp")
+    if windows:
+        # Cargo uses this root for long Git paths in Zed’s locked proptest dependency.
+        env["TMP"] = env["TEMP"] = short.name
+    elif linux:
         # Keep socket paths short and store build data on the checkout volume.
         temporary = Path(short.name) / "t"
         temporary.symlink_to(scratch, target_is_directory=True)
         env["TMPDIR"] = str(temporary)
-    elif short:
+    else:
         # Darwin otherwise puts every client's scratch data below one mutable, per-user directory.
         env["TMPDIR"] = short.name
     suffix = ".exe" if windows else ""
@@ -220,8 +223,6 @@ def run_host(args):
                 raise ValueError("The candidate and baseline executables have the same digest")
         if args.prepare:
             return
-        # The lab and its resource collector execute the release driver.
-        run("driver-release-harness", ["cargo", "build", "--locked", "--release", "-p", "xtask"], source)
         raw = out / "raw"
         for label, command in commands.items():
             if deadline - time.monotonic() < 105:
@@ -258,8 +259,7 @@ def run_host(args):
         if failures:
             raise RuntimeError(", ".join(failures))
     finally:
-        if short:
-            short.cleanup()
+        short.cleanup()
         (out / "host-run.json").write_text(json.dumps({"source": args.sha, "baseline": args.baseline,
             "driver": driver,
             "workload": args.workload, "unreached": [] if args.prepare else sorted(commands.keys() - finished),
