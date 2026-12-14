@@ -20,14 +20,13 @@ use crate::{
 };
 
 /// A scan asks Darwin for at most this many contiguous extents. A single fragmented file cannot use the whole budget.
-const SCAN_EXTENTS: usize = 262_144;
-const FILE_EXTENTS: usize = 1024;
+const SCAN_EXTENTS: u64 = 262_144;
 const MAY_SHARE_BLOCKS: u64 = 1;
 
 /// Charge each physical extent to the item that stays longest. The scan never reads file contents.
 #[derive(Debug, Default)]
 pub(super) struct Blocks {
-    requests: usize,
+    requests: u64,
     names: FastMap<usize, Vec<FileId>>,
     files: FastMap<FileId, Backing>,
 }
@@ -127,7 +126,12 @@ impl Blocks {
         if compressed && forks == 0 {
             return Ok(true);
         }
-        let (mut remaining, mut tail) = (FILE_EXTENTS, 0);
+        // An edited clone can have a distinct extent per block. Allow for holes in small files.
+        // Reserve at least three quarters of the scan budget for other files.
+        let mut remaining = allocated
+            .div_ceil(metadata.blksize().max(1))
+            .clamp(1024, SCAN_EXTENTS / 4);
+        let mut tail = 0;
         if !compressed && disk.data != 0 {
             tail = self.map(&mut backing.ranges, &file, metadata.len(), disk.data, &mut remaining)?;
         }
@@ -162,13 +166,16 @@ impl Blocks {
         file: &File,
         length: u64,
         bytes: u64,
-        remaining: &mut usize,
+        remaining: &mut u64,
     ) -> io::Result<u64> {
         let mut mapped = 0u64;
         let mut offset = 0i64;
         while mapped < bytes && offset.cast_unsigned() < length {
-            if self.requests == SCAN_EXTENTS || *remaining == 0 {
+            if self.requests == SCAN_EXTENTS {
                 return Err(io::Error::other("physical extent scan reached its request limit"));
+            }
+            if *remaining == 0 {
+                return Err(io::Error::other("one file reached its physical extent request limit"));
             }
             self.requests += 1;
             *remaining -= 1;
@@ -388,6 +395,27 @@ mod tests {
     };
 
     use super::Blocks;
+
+    /// Editing alternating pages of a cloned output must not exhaust the scan or charge unchanged pages twice.
+    #[test]
+    fn a_fragmented_clone_charges_only_its_private_pages() {
+        use std::os::unix::fs::FileExt as _;
+
+        const PAGE: usize = 16 * 1024;
+        let scratch = crate::scratch::Scratch::new("edited-clone").unwrap();
+        let (first, second) = (scratch.join("a.rlib"), scratch.join("b.rlib"));
+        fs::write(&first, vec![1; 1200 * PAGE]).unwrap();
+        fs::copy(&first, &second).unwrap();
+        let file = fs::File::options().write(true).open(&second).unwrap();
+        for page in (0..1200u64).step_by(2) {
+            file.write_all_at(&[2; PAGE], page * PAGE as u64).unwrap();
+        }
+        drop(file);
+        let size = crate::store::footprint(&[&first, &second]).unwrap();
+        let mut freed = 0;
+        crate::sys::fs::reclaim::remove(&second, &mut freed).unwrap();
+        assert_eq!(size.physical, fs::metadata(&first).unwrap().blocks() * 512 + freed);
+    }
 
     /// A compressed file can store its bytes in an attribute. A clone must not make a store scan fail.
     /// With no mapped fork, the scan charges each inode its reported allocation.
