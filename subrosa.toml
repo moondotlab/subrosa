@@ -12,7 +12,7 @@ publish = []
 members = ["fuzz"]
 
 [policy.supply-chain]
-external-paths = ["../../rsc/native-linter/crates/rsc-lint", "../../rsc/native-linter/crates/rsc-syntax"]
+external-paths = ["../../rsc/native-linter/crates/rsc-analysis", "../../rsc/native-linter/crates/rsc-lint", "../../rsc/native-linter/crates/rsc-syntax"]
 scope = "full-lock"
 registry-advisories-only = true
 git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync"]

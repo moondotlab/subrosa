@@ -167,9 +167,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsc-analysis"
+version = "0.1.0"
+dependencies = [
+ "rsc-syntax",
+]
+
+[[package]]
 name = "rsc-lint"
 version = "0.1.0"
 dependencies = [
+ "rsc-analysis",
  "rsc-syntax",
 ]
 

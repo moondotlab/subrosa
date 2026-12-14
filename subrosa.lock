@@ -147,12 +147,23 @@ deps = [
  "rstypes",
 ]
 
-[package."rsc-lint 0.1 (path ../../rsc/native-linter/crates/rsc-lint)"]
+[package."rsc-analysis 0.1 (path ../../rsc/native-linter/crates/rsc-analysis)"]
 version = "0.1.0"
 requires = [
  { key = "deps.rsc-syntax", version = "^0.1.0", path = "../../rsc/native-linter/crates/rsc-syntax" },
 ]
 deps = [
+ "rsc-syntax",
+]
+
+[package."rsc-lint 0.1 (path ../../rsc/native-linter/crates/rsc-lint)"]
+version = "0.1.0"
+requires = [
+ { key = "deps.rsc-analysis", version = "^0.1.0", path = "../../rsc/native-linter/crates/rsc-analysis" },
+ { key = "deps.rsc-syntax", version = "^0.1.0", path = "../../rsc/native-linter/crates/rsc-syntax" },
+]
+deps = [
+ "rsc-analysis",
  "rsc-syntax",
 ]
 
