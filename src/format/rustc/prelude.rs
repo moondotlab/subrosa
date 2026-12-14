@@ -506,7 +506,10 @@ pub(super) fn keeps_comments(source: &str, replacement: &str) -> bool {
         return true;
     }
     let mut before = Scan { source, at: 0 };
-    let mut after = Scan { source: replacement, at: 0 };
+    let mut after = Scan {
+        source: replacement,
+        at: 0,
+    };
     loop {
         match (before.comment_group(), after.comment_group()) {
             (Some(None), Some(None)) => return true,
