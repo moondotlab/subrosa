@@ -2743,7 +2743,7 @@ pub fn pick(s: &mut [i32; 2]) -> Option<&mut i32> { s[1..].iter_mut().next() }
 }
 
 /// A feature can change an unchanged caller through a nested reexport. Each check and replay must
-/// select its own method. Only the second call has the same replacement in both required contexts.
+/// select its own method. Report each disputed call once, even when two calls share a line.
 #[cfg(feature = "toolchain")]
 #[test]
 fn sr_fix_requires_agreement_on_conditional_imports() {
@@ -2763,7 +2763,7 @@ pub use std::vec::Vec as Array;
     );
     let path = "sample/src/read.rs";
     let source = "use crate::api::storage::{Items as Vec, Array};
-pub fn first(s: &Vec<i32>) -> Option<&i32> { s.get(0) }
+pub fn pair(s: &Vec<i32>, u: &Vec<i32>) { let _ = s.get(0); let _ = u.get(0); }
 pub fn other(t: &Array<i32>) -> Option<&i32> { t.get(0) }
 ";
     scratch.write(path, source);
@@ -2787,7 +2787,8 @@ pub fn other(t: &Array<i32>) -> Option<&i32> { t.get(0) }
                 .flat_map(|group| group.get("edits").items())
                 .map(|edit| edit.get("replacement").text())
                 .collect::<Vec<_>>();
-            assert_eq!(edits, [expected, "t.first()"], "{stdout}");
+            let other = if queue { "u.front()" } else { "u.first()" };
+            assert_eq!(edits, [expected, other, "t.first()"], "{stdout}");
         }
     }
     let output = scratch.sr(&["fix", "--format", "json"]);
@@ -2798,4 +2799,23 @@ pub fn other(t: &Array<i32>) -> Option<&i32> { t.get(0) }
         source.replace("t.get(0)", "t.first()"),
         "{stdout}"
     );
+    let reviews: Vec<_> = records(&stdout, "diagnostic")
+        .into_iter()
+        .map(Json::parse)
+        .filter(|r| r.get("code").text() == "SR1031")
+        .collect();
+    assert_eq!(reviews.len(), 2, "{stdout}");
+    for (warning, column) in reviews.iter().zip([51, 69]) {
+        assert_eq!(
+            warning.get("message").text(),
+            format!("subrosa fixes no `clippy::get_first` at `sample/src/read.rs:2:{column}`")
+        );
+        assert_eq!(
+            warning.get("notes").texts(),
+            [
+                "context `sample: feature:queue` compiles the file and gives no such fix",
+                "context `sample: none` compiles the file and gives no such fix"
+            ]
+        );
+    }
 }

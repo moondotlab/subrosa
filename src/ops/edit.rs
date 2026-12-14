@@ -1704,8 +1704,8 @@ struct CheckedContext {
 /// Each machine-applicable suggestion of a warning of rustc in the checks `outcomes` that each compile confirms, from
 /// the records of `store`: each compile that reads its file gives the same suggestion on the same bytes. Its one file
 /// is below `root`, and no edit is in the code that a macro expands (`format::rustc`). A context with no outcome, or a
-/// compile with no record, can read each file, so it confirms no suggestion. SR1031 names each other suggestion. It
-/// blocks.
+/// compile with no record, can read each file, so it confirms no suggestion. A blocked method call can have
+/// different replacements across contexts. Give one SR1031 for the call and keep each distinct cause.
 fn suggestions(store: &Path, root: &Path, outcomes: &[CheckedContext]) -> (Vec<Suggested>, Vec<Diagnostic>) {
     let (held, workspace) = (
         crate::store::Store::new(store.to_path_buf()),
@@ -1768,6 +1768,8 @@ fn suggestions(store: &Path, root: &Path, outcomes: &[CheckedContext]) -> (Vec<S
         matches!(normal.components().next(), Some(std::path::Component::Normal(_)))
     };
     let (mut confirmed, mut skipped, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
+    #[cfg(feature = "toolchain")]
+    let mut conflicts = std::collections::BTreeMap::new();
     for (_, files, given) in &compiles {
         for (edits, code, message) in given {
             let file = slashed(Path::new(&edits[0].span.file));
@@ -1796,13 +1798,30 @@ fn suggestions(store: &Path, root: &Path, outcomes: &[CheckedContext]) -> (Vec<S
                 }),
                 Some((label, cause)) => {
                     skipped.push(edits);
+                    let note = format!("context `{label}` {cause}");
+                    #[cfg(feature = "toolchain")]
+                    if project::lint::edits::risk(code).is_some() {
+                        // A checked method proposal has one edit. Different calls can share a line.
+                        let key = (&span.file, span.start, span.end, code);
+                        let warning = conflicts.entry(key).or_insert_with(|| {
+                            let message =
+                                format!("subrosa fixes no `{code}` at `{file}:{}:{}`", span.line, span.column);
+                            Diagnostic::warning("SR1031", message).help("make the change by hand")
+                        });
+                        if !warning.notes.contains(&note) {
+                            warning.notes.push(note);
+                        }
+                        continue;
+                    }
                     let message = format!("subrosa fixes no `{code}` at `{file}:{}`", span.line);
-                    let warning = Diagnostic::warning("SR1031", message).note(format!("context `{label}` {cause}"));
+                    let warning = Diagnostic::warning("SR1031", message).note(note);
                     warnings.push(warning.help("make the change by hand"));
                 }
             }
         }
     }
+    #[cfg(feature = "toolchain")]
+    warnings.extend(conflicts.into_values());
     (confirmed, warnings)
 }
 
