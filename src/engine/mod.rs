@@ -1466,14 +1466,19 @@ impl Engine {
     /// than one kind can watch one path, as the digest of a crate root for its plan and for its compile. One stat of a
     /// revision serves each of them ([`Engine::taken`]).
     async fn stat_ahead(&mut self, runtime: &rt::Context, jobs: &[NodeId]) {
+        self.ahead.clear();
+        self.natives.clear();
+        self.native_same.clear();
+        self.stat_inputs(runtime, jobs).await;
+    }
+
+    /// Prepare the requested inputs. Each node occurs once.
+    async fn stat_inputs(&mut self, runtime: &rt::Context, jobs: &[NodeId]) {
         let longest = (jobs.iter())
             .map(|&node| self.keys.resolve(self.records[node].key).len())
             .max()
             .unwrap_or(0);
-        self.ahead.clear();
         self.ahead.resize(self.stamps.len(), Ahead::Unknown);
-        self.natives.clear();
-        self.native_same.clear();
         // The index holds each path once, and a batch holds its requests, their copies in jobs, and their results. A
         // path is never longer than its key. Without this capacity, verification stats each input itself.
         let in_flight = jobs.len().min(rt::STAT_INPUT_BATCH);
