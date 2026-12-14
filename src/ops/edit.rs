@@ -1630,11 +1630,21 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
                     required.errors.push(text(&label, &error));
                     required.stale.get_or_insert(error);
                 }
-                outcomes.push((label, outcome));
+                outcomes.push(CheckedContext {
+                    label,
+                    outcome,
+                    #[cfg(feature = "toolchain")]
+                    edits: build.report.method_edits,
+                });
             }
             Err(errors) => {
                 required.errors.extend(errors.iter().map(|error| text(&label, error)));
-                outcomes.push((label, None));
+                outcomes.push(CheckedContext {
+                    label,
+                    outcome: None,
+                    #[cfg(feature = "toolchain")]
+                    edits: Default::default(),
+                });
             }
         }
     }
@@ -1684,28 +1694,37 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
     required
 }
 
+struct CheckedContext {
+    label: String,
+    outcome: Option<Shared<crate::exec::Outcome>>,
+    #[cfg(feature = "toolchain")]
+    edits: project::lint::edits::Checked,
+}
+
 /// Each machine-applicable suggestion of a warning of rustc in the checks `outcomes` that each compile confirms, from
 /// the records of `store`: each compile that reads its file gives the same suggestion on the same bytes. Its one file
 /// is below `root`, and no edit is in the code that a macro expands (`format::rustc`). A context with no outcome, or a
 /// compile with no record, can read each file, so it confirms no suggestion. SR1031 names each other suggestion. It
 /// blocks.
-fn suggestions(
-    store: &Path,
-    root: &Path,
-    outcomes: &[(String, Option<Shared<crate::exec::Outcome>>)],
-) -> (Vec<Suggested>, Vec<Diagnostic>) {
+fn suggestions(store: &Path, root: &Path, outcomes: &[CheckedContext]) -> (Vec<Suggested>, Vec<Diagnostic>) {
     let (held, workspace) = (
         crate::store::Store::new(store.to_path_buf()),
         crate::store::workspace(root),
     );
     let mut compiles = Vec::new();
     let mut unknown = None;
-    for (label, outcome) in outcomes {
+    for checked in outcomes {
+        let (label, outcome) = (&checked.label, &checked.outcome);
         let Some(outcome) = outcome else {
             unknown.get_or_insert((label, "has no result of its check"));
             continue;
         };
-        for done in outcome.done().filter(|done| !done.run) {
+        for (_action, done) in outcome
+            .actions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| Some((i, d.as_ref().filter(|d| !d.run)?)))
+        {
             let recorded = (done.impure.is_none())
                 .then(|| crate::exec::recorded(&held, (done.invocation, done.observed), &workspace))
                 .flatten();
@@ -1719,7 +1738,20 @@ fn suggestions(
                 .filter_map(|(name, _, digest)| Some((name.into_string().ok()?, digest?)))
                 .filter(|(name, _)| !name.starts_with("target/"))
                 .collect();
-            let given: Vec<(Vec<format::rustc::Edit>, String, String)> = (recorded.diagnostics.iter())
+            let diagnostics = recorded.diagnostics;
+            #[cfg(feature = "toolchain")]
+            let diagnostics = {
+                let mut diagnostics = diagnostics;
+                if let Some(Some(edits)) = checked.edits.get(&_action)
+                    && edits.matches(done.unit, done.invocation, &files)
+                {
+                    for report in &mut diagnostics {
+                        report.qualify(edits);
+                    }
+                }
+                diagnostics
+            };
+            let given: Vec<(Vec<format::rustc::Edit>, String, String)> = (diagnostics.iter())
                 .filter(|reported| reported.is_warning())
                 .flat_map(|reported| {
                     let code = reported.code().unwrap_or_default().to_owned();

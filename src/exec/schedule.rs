@@ -1486,7 +1486,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             {
                 continue;
             }
-            self.heard();
+            self.heard().await;
             if self.fail_fast && self.cx.lent::<Report>().is_some_and(|report| !report.failed.is_empty()) {
                 self.schedule.stop();
             }
@@ -1726,7 +1726,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     }
 
     /// Takes the messages of each run. They come before its end, which the same poll can give.
-    fn heard(&mut self) {
+    async fn heard(&mut self) {
         for (index, message) in self.shared.heard.take() {
             if self.schedule.aborted(index) {
                 continue;
@@ -1739,6 +1739,10 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             let mut ready = false;
             match message {
                 Message::Diagnostic(text) => {
+                    #[cfg(feature = "toolchain")]
+                    self.exec
+                        .check_methods(self.cx, index, std::slice::from_ref(&text))
+                        .await;
                     self.exec.rendered(self.cx, index, std::slice::from_ref(&text), None);
                     if let Some((_, emitted)) = running {
                         emitted.rendered.push(text);

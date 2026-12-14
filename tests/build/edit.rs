@@ -2463,3 +2463,69 @@ pub(super) fn doc_edit(scratch: &Scratch, file: &str, from: &str, to: &str) {
         fs::write(&path, text.replace(from, to)).unwrap();
     }
 }
+
+/// Compiler agreement cannot establish dispatch, bounds or comment preservation. Check each proposed
+/// replacement on its own bytes. Replay must retain the independent safe edits and refuse the unsafe ones.
+#[cfg(feature = "toolchain")]
+#[test]
+fn sr_fix_checks_slice_edits_on_their_source() {
+    let scratch = Scratch::new("fix-slices");
+    scratch.root(&["sample"], "\n[lints.clippy]\n");
+    scratch.write("sample/subrosa.toml", "[package]\nname = \"sample\"\n");
+    let source = r"pub struct Wrapped(pub [i32; 2]);
+impl std::ops::Deref for Wrapped {
+    type Target = [i32];
+    fn deref(&self) -> &[i32] { &self.0 }
+}
+impl Wrapped {
+    pub fn first(&self) -> Option<&i32> { self.0.last() }
+}
+pub fn wrapped(s: &Wrapped) -> Option<&i32> { s.get(0) }
+pub fn commented(s: &[i32]) -> Option<&i32> { s.get(/* keep */ 0) }
+pub fn first(s: &[i32]) -> Option<&i32> { s.get(0) }
+pub fn last(s: &[i32]) -> Option<&i32> { s.get(s.len() - 1) }
+pub fn second(s: &[i32]) -> Option<&i32> { s[1..].iter().next() }
+pub fn tail(a: &[i32; 2]) -> Option<&i32> { a.get(a.len() - 1) }
+pub fn next(a: &[i32; 2]) -> Option<&i32> { a[1..].iter().next() }
+pub fn at_least(a: f64, b: f64) -> bool { a > b || a == b }
+pub fn pair_mut(a: &mut [i32; 2]) -> Option<&mut i32> { a[1..].iter_mut().next() }
+pub fn head_mut(a: &mut [i32]) -> Option<&mut i32> { a[0..].iter_mut().next() }
+";
+    let file = "sample/src/lib.rs";
+    scratch.write(file, source);
+    let expected = source
+        .replace(
+            "first(s: &[i32]) -> Option<&i32> { s.get(0) }",
+            "first(s: &[i32]) -> Option<&i32> { s.first() }",
+        )
+        .replace("a.get(a.len() - 1)", "a.last()")
+        .replace("a[1..].iter().next()", "a.get(1)")
+        .replace("a[0..].iter_mut().next()", "a.first_mut()")
+        .replace("a > b || a == b", "a >= b");
+    for round in 0..2 {
+        let output = scratch.sr(&["fix", "--format", "json"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        assert_eq!(fs::read_to_string(scratch.0.join(file)).unwrap(), expected, "{stdout}");
+        let mut reviews = records(&stdout, "diagnostic")
+            .into_iter()
+            .map(Json::parse)
+            .filter(|r| r.get("code").text() == "SR1031")
+            .map(|r| r.get("message").text().to_owned())
+            .collect::<Vec<_>>();
+        reviews.sort();
+        assert_eq!(
+            reviews,
+            [
+                "review `clippy::get_first` at `sample/src/lib.rs:10:47`",
+                "review `clippy::get_first` at `sample/src/lib.rs:9:47`",
+                "review `clippy::get_last_with_len` at `sample/src/lib.rs:12:42`",
+                "review `clippy::iter_next_slice` at `sample/src/lib.rs:13:44`",
+                "review `clippy::iter_next_slice` at `sample/src/lib.rs:17:57`",
+            ]
+        );
+        if round == 1 {
+            assert!(records(&stdout, "fix").is_empty(), "{stdout}");
+        }
+    }
+}

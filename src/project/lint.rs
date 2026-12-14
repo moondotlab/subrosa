@@ -3,6 +3,7 @@
 
 pub(crate) mod catalog;
 pub(crate) mod compare;
+pub(crate) mod edits;
 mod modules;
 
 pub(super) use modules::ModuleScopes;

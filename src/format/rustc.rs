@@ -40,6 +40,9 @@ pub struct Reported {
     error: bool,
     /// Whether it is a diagnostic. A record of unused externs renders nothing.
     renders: bool,
+    /// In-memory qualification of this exact method replacement. Decoding requires fresh evidence.
+    #[cfg(feature = "toolchain")]
+    checked: bool,
 }
 
 /// A range of a source file, as rustc reports it. Byte offsets start at zero. Lines and columns start at one.
@@ -243,6 +246,8 @@ impl Reported {
             code: top.code.as_ref().map(|code| start + code.start..start + code.end),
             warning: top.warning,
             error: top.error,
+            #[cfg(feature = "toolchain")]
+            checked: false,
             renders: top.kind.is_some_and(|kind| kind.is("diagnostic")),
         }
     }
@@ -256,6 +261,8 @@ impl Reported {
             code: None,
             warning: true,
             error: false,
+            #[cfg(feature = "toolchain")]
+            checked: false,
             renders: true,
         }
     }
@@ -409,6 +416,11 @@ impl Reported {
         files
     }
 
+    #[cfg(feature = "toolchain")]
+    pub(crate) fn qualify(&mut self, evidence: &crate::project::lint::edits::Edits) {
+        self.checked = evidence.verifies(self);
+    }
+
     /// Complete groups eligible for automatic use. The stored diagnostic retains the driver's proposals.
     pub fn suggestions(&self) -> Vec<Vec<Edit>> {
         if self.review().is_some() {
@@ -423,6 +435,18 @@ impl Reported {
     pub(crate) fn review(&self) -> Option<(Span, &'static str)> {
         let code = self.code()?;
         let reason = match code {
+            #[cfg(feature = "toolchain")]
+            rsc_lint::clippy::GET_FIRST if !self.checked => {
+                "the replacement can select another method or remove a comment"
+            }
+            #[cfg(feature = "toolchain")]
+            rsc_lint::clippy::GET_LAST_WITH_LEN if !self.checked => {
+                "the replacement can remove a length check, a panic or a receiver evaluation"
+            }
+            #[cfg(feature = "toolchain")]
+            rsc_lint::clippy::ITER_NEXT_SLICE if !self.checked => {
+                "the replacement can skip a bounds check, change mutability or select another method"
+            }
             "clippy::identity_op" => "removing an operand can change the inferred integer type",
             "clippy::double_comparisons" => {
                 "unordered values such as NaN compare unequal but are neither less nor greater"
@@ -442,7 +466,7 @@ impl Reported {
     }
 
     /// Each complete group the driver marks machine-applicable, including proposals that need review.
-    fn proposals(&self) -> Vec<Vec<Edit>> {
+    pub(crate) fn proposals(&self) -> Vec<Vec<Edit>> {
         let mut suggestions = Vec::new();
         let read = Reader::new(self.json().as_bytes()).ok().and_then(|mut reader| {
             (reader.next_event().ok()? == Some(Event::ObjectStart)).then_some(())?;

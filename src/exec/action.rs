@@ -1921,6 +1921,8 @@ impl Exec<'_> {
             return Ok(None);
         }
         if access != Access::Read {
+            #[cfg(feature = "toolchain")]
+            self.check_methods(cx, index, &recorded.diagnostics).await;
             self.rendered(cx, index, &recorded.diagnostics, Some(&recorded.observed));
         } else if !self.ui(index) && recorded.diagnostics.iter().any(Reported::is_error) {
             return Ok(None);

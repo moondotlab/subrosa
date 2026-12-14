@@ -250,6 +250,9 @@ pub struct Report {
     /// Each diagnostic of the actions that ran or took an earlier result, with no repeat, in the order that it came. The
     /// store keeps what rustc reported, also for a warning that the lint severity denies.
     pub rendered: Vec<Given>,
+    /// Method replacement evidence for each compilation in this report.
+    #[cfg(feature = "toolchain")]
+    pub(crate) method_edits: project::lint::edits::Checked,
     /// The digest of each diagnostic in `rendered`, with whether it is denied.
     pub(crate) seen: FastSet<B3>,
     /// The lint severity of each compile that denies a warning, by action.
@@ -1102,13 +1105,22 @@ pub(crate) async fn replay(
     if json
         || replayed
             .iter()
-            .any(|(_, record)| record.diagnostics.iter().any(private_config))
+            .any(|(_, record)| record.diagnostics.iter().any(needs_unit))
     {
         named = feed::read_section(&outcome.named).unwrap_or_default();
     }
     for (index, recorded) in replayed {
         let at = named.binary_search_by_key(&index, |&(action, _)| action as usize);
         let unit = at.ok().map(|at| Arc::clone(&named[at].1));
+        #[cfg(feature = "toolchain")]
+        if let Some(named) = unit.as_deref()
+            && let Some(Some(done)) = outcome.actions.get(index)
+            && recorded.diagnostics.iter().any(project::lint::edits::required)
+        {
+            let mut reader = crate::engine::At { runtime, engine };
+            let checked = project::lint::edits::check(&mut reader, &root.dir, named, done.unit, done.invocation).await;
+            report.method_edits.insert(index, checked);
+        }
         let sources = report.needs_sources().then(|| sources(&recorded.observed)).flatten();
         for reported in recorded.diagnostics {
             report.diagnostic(index, reported, (unit.clone(), sources.clone()), true);
@@ -1231,6 +1243,29 @@ struct Deferred {
 }
 
 impl Exec<'_> {
+    /// Read the root through the same engine as the compiler. Check at most once for this action.
+    #[cfg(feature = "toolchain")]
+    async fn check_methods(&self, cx: &mut Cx<'_>, index: usize, diagnostics: &[Reported]) {
+        if !diagnostics.iter().any(project::lint::edits::required)
+            || index >= self.lowering.len()
+            || self.identity(index).1
+            || cx.lent::<Report>().is_none_or(|r| r.method_edits.contains_key(&index))
+        {
+            return;
+        }
+        let checked = project::lint::edits::check(
+            cx,
+            &self.root,
+            &self.named(index),
+            self.identity(index).0,
+            self.invocation(index),
+        )
+        .await;
+        report(cx, |r| {
+            r.method_edits.insert(index, checked);
+        });
+    }
+
     /// Gives the diagnostics of action `index` to the report. `recorded` is the observed set of the record of an
     /// earlier run, when they come from one. The diagnostics of a compile-fail case are its outcome, so the report gets
     /// none of them.
@@ -1306,6 +1341,15 @@ impl Named {
     }
 }
 
+/// Replay needs the edition and crate root to check an original method proposal.
+fn needs_unit(reported: &Reported) -> bool {
+    #[cfg(feature = "toolchain")]
+    if project::lint::edits::required(reported) {
+        return true;
+    }
+    private_config(reported)
+}
+
 /// Only these diagnostics can need a crate identity for human output.
 fn private_config(reported: &Reported) -> bool {
     reported.code().is_some_and(|code| code.starts_with("clippy::")) && reported.json().contains(store::EMPTY)
@@ -1373,6 +1417,14 @@ impl Report {
         {
             self.failed.push(lints.krate.clone());
         }
+        #[cfg(feature = "toolchain")]
+        let reported = {
+            let mut reported = reported;
+            if let Some(Some(checked)) = self.method_edits.get(&index) {
+                reported.qualify(checked);
+            }
+            reported
+        };
         let repeat = !self.seen.insert(Given::identity(&reported, denied));
         let clippy_root = named
             .as_ref()
