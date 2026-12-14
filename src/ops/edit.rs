@@ -1641,7 +1641,7 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
                     label,
                     outcome,
                     #[cfg(feature = "toolchain")]
-                    edits: build.report.method_edits,
+                    edits: build.report.checked_edits,
                 });
             }
             Err(errors) => {

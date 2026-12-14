@@ -1741,7 +1741,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 Message::Diagnostic(text) => {
                     #[cfg(feature = "toolchain")]
                     self.exec
-                        .check_methods(self.cx, index, std::slice::from_ref(&text))
+                        .check_edits(self.cx, index, std::slice::from_ref(&text))
                         .await;
                     self.exec.rendered(self.cx, index, std::slice::from_ref(&text), None);
                     if let Some((_, emitted)) = running {

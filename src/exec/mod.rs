@@ -250,9 +250,9 @@ pub struct Report {
     /// Each diagnostic of the actions that ran or took an earlier result, with no repeat, in the order that it came. The
     /// store keeps what rustc reported, also for a warning that the lint severity denies.
     pub rendered: Vec<Given>,
-    /// Method replacement evidence for each compilation in this report.
+    /// Replacement evidence for each compilation in this report.
     #[cfg(feature = "toolchain")]
-    pub(crate) method_edits: project::lint::edits::Checked,
+    pub(crate) checked_edits: project::lint::edits::Checked,
     /// The digest of each diagnostic in `rendered`, with whether it is denied.
     pub(crate) seen: FastSet<B3>,
     /// The lint severity of each compile that denies a warning, by action.
@@ -1121,7 +1121,7 @@ pub(crate) async fn replay(
             let context = project::lint::edits::Context::Replay(root, _request, *_mode, index);
             let checked =
                 project::lint::edits::check(&mut reader, &root.dir, named, done.unit, done.invocation, context).await;
-            report.method_edits.insert(index, checked);
+            report.checked_edits.insert(index, checked);
         }
         let sources = report.needs_sources().then(|| sources(&recorded.observed)).flatten();
         for reported in recorded.diagnostics {
@@ -1247,11 +1247,11 @@ struct Deferred {
 impl Exec<'_> {
     /// Read the root through the same engine as the compiler. Check at most once for this action.
     #[cfg(feature = "toolchain")]
-    async fn check_methods(&self, cx: &mut Cx<'_>, index: usize, diagnostics: &[Reported]) {
+    async fn check_edits(&self, cx: &mut Cx<'_>, index: usize, diagnostics: &[Reported]) {
         if !diagnostics.iter().any(project::lint::edits::required)
             || index >= self.lowering.len()
             || self.identity(index).1
-            || cx.lent::<Report>().is_none_or(|r| r.method_edits.contains_key(&index))
+            || cx.lent::<Report>().is_none_or(|r| r.checked_edits.contains_key(&index))
         {
             return;
         }
@@ -1265,7 +1265,7 @@ impl Exec<'_> {
         )
         .await;
         report(cx, |r| {
-            r.method_edits.insert(index, checked);
+            r.checked_edits.insert(index, checked);
         });
     }
 
@@ -1344,7 +1344,7 @@ impl Named {
     }
 }
 
-/// Replay needs the edition and crate root to check an original method proposal.
+/// Replay needs the edition and crate root to check a replacement proposal.
 fn needs_unit(reported: &Reported) -> bool {
     #[cfg(feature = "toolchain")]
     if project::lint::edits::required(reported) {
@@ -1423,7 +1423,7 @@ impl Report {
         #[cfg(feature = "toolchain")]
         let reported = {
             let mut reported = reported;
-            if let Some(Some(checked)) = self.method_edits.get(&index) {
+            if let Some(Some(checked)) = self.checked_edits.get(&index) {
                 reported.qualify(checked);
             }
             reported
