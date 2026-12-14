@@ -381,9 +381,24 @@ pub(super) fn target_name(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-/// Cargo's feature names: ASCII letters, digits, `_`, `-`, `+`, and `.`,
-/// starting with a letter, digit, or `_`.
+#[cfg(not(feature = "toolchain"))]
+pub(super) use ascii_feature_name as feature_name;
+
+/// Cargo permits Unicode identifier characters in local features. The private toolchain supplies the Unicode tables.
+#[cfg(feature = "toolchain")]
 pub(super) fn feature_name(text: &str) -> bool {
+    if ascii_feature_name(text) {
+        return true;
+    }
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_digit() || rsc_syntax::is_identifier_start(c))
+        && chars.all(|c| matches!(c, '-' | '+' | '.') || rsc_syntax::is_identifier_continue(c))
+}
+
+/// Registry keys use ASCII letters, digits, `_`, `-`, `+` and `.`. Only a letter, digit or `_` can start a key.
+pub(super) fn ascii_feature_name(text: &str) -> bool {
     text.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
         && text
             .bytes()

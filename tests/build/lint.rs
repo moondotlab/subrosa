@@ -416,6 +416,128 @@ const COMPARE: [&str; 6] = [
     "json",
 ];
 
+/// A Unicode key can trigger both rules. A policy change or a clean edit must invalidate the old decision.
+/// The private comparison never fails a project or offers a rename, even when the driver denies the feature.
+#[test]
+fn native_lint_comparison_tracks_feature_policy() {
+    let scratch = Scratch::new("lint-feature-policy");
+    let negative = "clippy::negative_feature_names";
+    let redundant = "clippy::redundant_feature_names";
+    let compare = [
+        "lint",
+        "--offline",
+        "--format",
+        "json",
+        "--compare",
+        negative,
+        "--compare",
+        redundant,
+    ];
+    let check = ["check", "--offline", "--format", "json"];
+    let manifest = "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[features]\n'no_é-support'=[]\n[lints.clippy]\nnegative_feature_names='warn'\nredundant_feature_names='warn'\n";
+    let manifest = format!("{manifest}\n[toolchain]\nchannel='{}'\n", super::pinned::channel());
+    let messages = [
+        r#"the "no_" prefix in the feature name "no_é-support" is negative"#,
+        r#"the "-support" suffix in the feature name "no_é-support" is redundant"#,
+    ];
+    for (store, key, source, outcomes) in [
+        ("shared", "no_é-support", "", ["warning", "warning"]),
+        (
+            "shared",
+            "no_é-support",
+            "#![cfg_attr(any(), no_std, feature(doc_cfg))]\n#![cfg_attr(all(), doc = \"fixture\")]",
+            ["warning", "warning"],
+        ),
+        (
+            "shared",
+            "no_é-support",
+            "#![deny(clippy::negative_feature_names)]",
+            ["denied", "warning"],
+        ),
+        (
+            "shared",
+            "no_é-support",
+            "#![allow(clippy::cargo)]",
+            ["allowed", "allowed"],
+        ),
+        ("shared", "é", "", ["clean", "clean"]),
+        ("shared", "no_é-support", "", ["warning", "warning"]),
+        ("fresh", "no_é-support", "", ["warning", "warning"]),
+    ] {
+        scratch.write("subrosa.toml", &manifest.replace("no_é-support", key));
+        scratch.write("src/lib.rs", source);
+        let (code, candidate) = scratch.sr_in(store, &compare);
+        assert_eq!(code, Some(0), "{candidate}");
+        let reports = records(&candidate, "lint-comparison")
+            .into_iter()
+            .map(Json::parse)
+            .collect::<Vec<_>>();
+        let (code, reference) = scratch.sr_in(store, &check);
+        assert_eq!(code, Some(i32::from(outcomes.contains(&"denied"))), "{reference}");
+        let diagnostics = records(&reference, "diagnostic")
+            .into_iter()
+            .map(Json::parse)
+            .collect::<Vec<_>>();
+        let mut driver = diagnostics
+            .iter()
+            .filter(|d| d.get("reason").text() == "compiler-message" && d.get("repeat") != &Json::Bool(true))
+            .map(|d| d.get("message"))
+            .filter(|m| [negative, redundant].contains(&m.get("code").get("code").text()));
+        assert_eq!(reports.len(), 2, "{candidate}");
+        for (i, name) in [negative, redundant].into_iter().enumerate() {
+            let report = &reports[i];
+            assert_eq!(report.get("rule").text(), name);
+            assert_eq!(report.get("outcome").text(), outcomes[i]);
+            let hits = report.get("findings").items();
+            if matches!(outcomes[i], "allowed" | "clean") {
+                assert_eq!(report.get("findings"), &Json::Array(Vec::new()));
+                continue;
+            }
+            let [hit] = hits else { panic!("{candidate}") };
+            let diagnostic = driver.next().unwrap_or_else(|| panic!("{reference}"));
+            let level = if outcomes[i] == "denied" { "error" } else { "warning" };
+            assert_eq!(diagnostic.get("code").get("code").text(), name);
+            assert_eq!(diagnostic.get("level").text(), level);
+            assert_eq!(diagnostic.get("message").text(), messages[i]);
+            assert_eq!(hit.get("message").text(), messages[i]);
+            assert_eq!(hit.get("feature").text(), key);
+            let [span] = diagnostic.get("spans").items() else {
+                panic!("{reference}")
+            };
+            assert!(std::path::Path::new(span.get("file_name").text()).ends_with("src/lib.rs"));
+            assert_eq!(span.get("is_primary"), &Json::Bool(true));
+            assert_eq!(span.get("byte_start"), &Json::Number(0));
+            assert_eq!(span.get("byte_end"), &Json::Number(0));
+            let link = hit.get("manifest");
+            assert_eq!(link.get("path").text(), "subrosa.toml");
+            let start = u64::try_from(manifest.find("'no_é-support'").unwrap()).unwrap();
+            assert_eq!(link.get("start"), &Json::Number(start));
+            assert_eq!(link.get("end"), &Json::Number(start + 15));
+            assert_eq!(
+                hit.get("primary"),
+                &Json::parse(r#"{"path":"src/lib.rs","start":0,"end":0}"#)
+            );
+            assert!(
+                diagnostic
+                    .get("children")
+                    .items()
+                    .iter()
+                    .any(|d| d.get("level").text() == "help" && d.get("message") == hit.get("help"))
+            );
+        }
+        assert_eq!(driver.next(), None, "{reference}");
+    }
+    for invalid in ["\u{301}name", "no_😀"] {
+        scratch.write("subrosa.toml", &manifest.replace("no_é-support", invalid));
+        let (code, out) = scratch.sr_in("shared", &compare);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(
+            out.contains("SR1005") && records(&out, "lint-comparison").is_empty(),
+            "{out}"
+        );
+    }
+}
+
 /// A candidate denial must keep the command successful. The manifest key cannot replace the primary range or become an edit.
 #[test]
 fn native_lint_comparison_keeps_the_reference_location() {
@@ -455,7 +577,7 @@ fn native_lint_comparison_keeps_the_reference_location() {
     assert_eq!(read().get("outcome").text(), "matched");
     scratch.write("subrosa.toml", &manifest.replace("no-std", "std"));
     assert_eq!(read().get("outcome").text(), "unmatched");
-    scratch.write("src/lib.rs", "#![cfg_attr(test, allow(clippy::cargo))]");
+    scratch.write("src/lib.rs", "#![cfg_attr(test, no_std, allow(clippy::cargo))]");
     let (code, out) = scratch.sr_in("native", &COMPARE);
     assert_eq!(code, Some(1), "{out}");
     assert!(

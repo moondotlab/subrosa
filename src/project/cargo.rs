@@ -12,7 +12,7 @@ use super::{
     Target,
     discover::{BUILD_SCRIPT, Conventions, display, layout, parse, text},
     manifest::{between, rooted, texts},
-    read::{Reader, feature_name, json},
+    read::{Reader, ascii_feature_name, json},
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -2003,7 +2003,7 @@ fn features<S: AsRef<str>>(
 
 /// Why Cargo makes no summary of `record`, the rules of `Summary::new` and `build_feature_map` of the pinned Cargo, or
 /// `None`. Cargo keeps such a version for its messages alone, so it is no candidate. A feature name is
-/// ASCII, as crates.io requires and as `feature_name` reads each manifest.
+/// ASCII in a crates.io record, even when a local manifest permits Unicode.
 fn invalid(record: &index::Record<'_>) -> Option<String> {
     // Each dependency by its name in the manifest, and whether one of that name is optional.
     let mut deps: FastMap<&str, bool> = FastMap::default();
@@ -2026,7 +2026,7 @@ fn invalid(record: &index::Record<'_>) -> Option<String> {
     let implicit = |name: &str| deps.get(name) == Some(&true) && !declared(name) && !explicit(name);
     let mut used: FastSet<&str> = FastSet::default();
     for (feature, items) in &record.features {
-        if !feature_name(feature) {
+        if !ascii_feature_name(feature) {
             return Some(format!("the feature name `{feature}`"));
         }
         for item in items {
