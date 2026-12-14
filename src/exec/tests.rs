@@ -800,6 +800,7 @@ fn an_edit_rebuilds_and_the_edit_back_reuses_the_earlier_result() {
 }
 
 /// An edit to an unused dependency or its private input must spare an independent consumer.
+/// A comment, a string or a longer name can mention the producer without using the crate.
 /// The relay still reads the producer. Reusing its caller would give rustc an incompatible library.
 /// The shared offset must trigger compilation through scale even after reuse skips an edit to bias.
 /// An earlier skipped edit must not hide the file that starts using the producer.
@@ -809,6 +810,9 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
     let scratch = Scratch::new();
     let source = |value: &str| format!("pub fn reading() -> u32 {{ inner() }}\nfn inner() -> u32 {{ {value} }}\n");
     let producer = |value: u32| source(&format!("bias::reading() + offset::reading() + {value}"));
+    let measure = "/* A reading /* from scale */ without producer. */\n\
+                   pub const LABEL: &str = r#\"producer::reading()!\"#;\n\
+                   pub fn units() -> u32 { let producer_scale = scale::reading(); producer_scale }\n";
     let root = scratch.write(
         "aliases",
         &[
@@ -839,11 +843,11 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
                 "separate/subrosa.toml",
                 "[package]\nname = \"separate\"\n[deps]\nproducer = true\nscale = true\n",
             ),
-            ("separate/src/lib.rs", "mod measure;\npub use measure::units;\n"),
             (
-                "separate/src/measure.rs",
-                "pub fn units() -> u32 { scale::reading() }\n",
+                "separate/src/lib.rs",
+                "//! Report the scale, independent of producer.\nmod measure;\npub use measure::{LABEL, units};\n",
             ),
+            ("separate/src/measure.rs", measure),
             (
                 "indirect/subrosa.toml",
                 "[package]\nname = \"indirect\"\n[deps]\nproducer = true\nrelay = true\n",
@@ -923,7 +927,7 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
     verify(&["app", "bias", "indirect", "producer", "relay"], b"24 9 24\n", None);
     fs::write(
         root.join("separate/src/measure.rs"),
-        "pub fn units() -> u32 { producer::reading() }\n",
+        measure.replace("scale::reading()", "r#producer::reading()"),
     )
     .unwrap();
     verify(
@@ -7577,14 +7581,15 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// Contract: the observation version names one set of the sources that observe a run:
 /// the tracer and its build (`build.rs`), the supervisor that writes the record of a static program
 /// (`sys/process/supervise.rs`), the trace
-/// record format, and the code that reads records into observed sets. A source that changes neither what a run observes nor what its
+/// record format, the lexer that checks unused dependencies and the code that reads records into observed sets.
+/// A source that changes neither what a run observes nor what its
 /// output holds, such as a lock or a flush, is not in the set. Catches a change of any
 /// of them with no raise of `OBSERVATION`, which would let a result of the old observation answer the new one.
 /// Oracle: the digest of the code of those sources ([`crate::code::digest`]) when the version pinned them. An edit of a
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (419, "7d80266f30d4b4063730eefd3449a1e3eaa91ab03421471d3db248fbc7aca2a2");
+    const PINNED: (u32, &str) = (420, "2418a0b09ec2e4da79a0bb3450e4bddf0b84ae87a564afacfd9ea0db0effd289");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -7613,6 +7618,7 @@ fn the_observation_version_pins_its_sources() {
         include_str!("../sys/process/unix.rs"),
         include_str!("../format/trace.rs"),
         include_str!("../format/trace/loader.rs"),
+        include_str!("../format/rustc/prelude.rs"),
         include_str!("../toolchain/backend.rs"),
         include_str!("../sys/fs.rs"),
         include_str!("../sys/fs/listing.rs"),

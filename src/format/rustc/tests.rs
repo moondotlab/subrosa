@@ -1,6 +1,6 @@
 use super::{
-    Edit, Message, Span, TestFn, TestSource, TrybuildCall, crate_lines, crate_prelude, decode, encode, message,
-    test_source,
+    Edit, Message, Span, TestFn, TestSource, TrybuildCall, crate_lines, crate_prelude, decode, encode,
+    excludes_externs, message, test_source,
 };
 use crate::format::state::{Decoder, Writer};
 
@@ -361,6 +361,26 @@ fn a_source_names_a_crate_where_a_path_or_an_import_can_hold_it() {
     ];
     for (source, expected) in cases {
         assert_eq!(crate_lines(source, &names), expected, "{source:?}");
+    }
+}
+
+/// Reuse requires proof that no token can name a changed extern.
+/// Catch a raw name hidden after a literal, a lost macro or attribute, and a partial scan accepted as complete.
+#[test]
+fn an_uncertain_source_cannot_exclude_a_changed_extern() {
+    let aliases = ["other", "producer"].map(str::to_owned);
+    for source in [
+        r#"let url = "https://host"; r#producer::read();"#,
+        "use producer as source;",
+        "let producer = 3;",
+        "extern crate other_crate;",
+        "#[derive(Clone)] struct Item;",
+        "include!(\"module.rs\");",
+        "fn café() {}",
+        "/* unfinished",
+        "let text = \"unfinished",
+    ] {
+        assert!(!excludes_externs(source, &aliases), "{source:?}");
     }
 }
 

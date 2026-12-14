@@ -25,7 +25,7 @@ use crate::{
         depinfo,
         events::Why,
         native,
-        rustc::{Message, Reported, message},
+        rustc::{Message, Reported, excludes_externs, message},
         state::{Decoder, Persist, Writer},
     },
     model::{
@@ -1788,8 +1788,7 @@ impl Exec<'_> {
         (!changed.is_empty()).then_some(LibraryChange::Unused(changed))
     }
 
-    /// A tentative lookup can still inspect an unused extern. Reject possible spellings of each changed alias,
-    /// identifier normalization, attributes, macro expansions and explicit externs.
+    /// A tentative lookup can inspect an unused extern. Check every source file for a possible use of a changed alias.
     async fn independent(&self, cx: &mut Cx<'_>, index: usize, recorded: &Recorded) -> Result<bool, Failure> {
         let Some(LibraryChange::Unused(changed)) = self.library_change(index, recorded, &self.consumed(index)) else {
             return Ok(false);
@@ -1812,12 +1811,7 @@ impl Exec<'_> {
             let Ok(source) = std::str::from_utf8(&bytes) else {
                 return Ok(false);
             };
-            if Some(digest) != *expected
-                || !source.is_ascii()
-                || source.contains(['!', '#'])
-                || source.contains("extern")
-                || changed.iter().any(|name| source.contains(name))
-            {
+            if Some(digest) != *expected || !excludes_externs(source, &changed) {
                 return Ok(false);
             }
         }

@@ -469,6 +469,26 @@ impl Newlines {
     }
 }
 
+/// Whether plain ASCII source excludes every changed extern name, even during tentative resolution.
+/// A comment or literal cannot name an extern. Decline attributes, macros, explicit externs and lexical errors.
+pub(crate) fn excludes_externs(source: &str, names: &[String]) -> bool {
+    if !source.is_ascii() {
+        return false;
+    }
+    let mut scan = Scan { source, at: 0 };
+    while let Some(next) = scan.token() {
+        let Some((token, _)) = next else {
+            return true;
+        };
+        match token {
+            Token::Mark('!' | '#') | Token::Name("extern") => return false,
+            Token::Name(name) if names.iter().any(|alias| alias == name) => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Each token of `source`, with the byte where it starts. `None` at a lexical error.
 #[must_use]
 pub fn tokens(source: &str) -> Option<Vec<(Token<'_>, usize)>> {
