@@ -81,8 +81,7 @@ pub(crate) fn io_thread() -> std::thread::Builder {
     thread
 }
 
-/// The workers that read inputs, by measurement on the reference host (`bench/baselines/*/workers-20261126.jsonl`,
-/// `cargo xtask bench engine`).
+/// The worker count for input reads on the reference host.
 const WORKERS: usize = 2;
 /// Heavy computations cannot occupy the two blocking workers.
 const COMPUTE_WORKERS: usize = 1;
@@ -758,7 +757,7 @@ async fn join<T>(job: JoinHandle<T>) -> T {
         .unwrap_or_else(|failure| std::panic::resume_unwind(failure.into_panic()))
 }
 
-/// Lets another ready future progress on this thread. `cargo xtask bench rt` measures its cost.
+/// Lets another ready future progress on this thread.
 pub async fn yield_now() {
     tokio::task::yield_now().await;
 }

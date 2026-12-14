@@ -2710,7 +2710,7 @@ fn stub(args: &[String]) -> ExitCode {
     }
 }
 
-/// A JSON value: the oracle and `bench report` read few documents and many fields, so they keep a tree.
+/// A JSON value: the oracle reads many fields per document.
 #[derive(Debug)]
 pub(crate) enum Json {
     Null,

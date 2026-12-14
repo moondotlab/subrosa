@@ -678,6 +678,26 @@ pub(super) fn job_memory(job: &OwnedHandle, status: super::Status) -> super::Mem
     }
 }
 
+/// Transfer counts include all processes in the job. They need not reach a physical device.
+#[expect(unsafe_code, reason = "reads workload job transfer counters")]
+pub(super) fn job_io(job: &OwnedHandle) -> Option<[u64; 2]> {
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION, JobObjectBasicAndIoAccountingInformation,
+    };
+    let mut info = JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION::default();
+    // SAFETY: the live job writes the accounting record of this class into a buffer of that exact size.
+    let read = unsafe {
+        QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicAndIoAccountingInformation,
+            (&raw mut info).cast(),
+            u32::try_from(size_of_val(&info)).ok()?,
+            ptr::null_mut(),
+        )
+    };
+    (read != 0).then_some([info.IoInfo.ReadTransferCount, info.IoInfo.WriteTransferCount])
+}
+
 pub(super) fn job_cpu(job: &OwnedHandle) -> Option<Duration> {
     let info = accounting(job)?;
     let ticks = info.TotalUserTime.saturating_add(info.TotalKernelTime);

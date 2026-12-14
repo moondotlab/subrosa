@@ -14,6 +14,7 @@ echo +memory > "$group/cgroup.subtree_control"
 if [[ ${1-} == --benchmark ]]; then
   shift
   # The populated work group cannot delegate memory. Make trials its siblings under the same limits.
+  echo +io > "$group/cgroup.subtree_control"
   export SUBROSA_BENCH_CGROUP="$group"
 fi
 

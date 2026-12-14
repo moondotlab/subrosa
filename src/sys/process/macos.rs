@@ -25,14 +25,13 @@ pub(super) struct Observed {
     pids: Vec<libc::pid_t>,
 }
 
-/// The current physical footprint of one live process.
+/// One kernel reading supplies footprint and disk traffic for one live process.
 #[expect(unsafe_code, reason = "reads one native physical footprint")]
-fn physical(pid: libc::pid_t) -> Option<u64> {
+pub(super) fn usage(pid: libc::pid_t) -> Option<libc::rusage_info_v4> {
     // SAFETY: the buffer has the size of this usage flavor and the kernel checks the PID.
     unsafe {
         let mut info: libc::rusage_info_v4 = std::mem::zeroed();
-        (libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut info).cast()) == 0)
-            .then_some(info.ri_phys_footprint)
+        (libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut info).cast()) == 0).then_some(info)
     }
 }
 
@@ -105,7 +104,7 @@ impl Observed {
     pub(super) fn sample(&mut self, group: libc::pid_t, _: &super::Context) {
         let mut footprint = 0u64;
         for &pid in self.listed(group) {
-            footprint = footprint.saturating_add(physical(pid).unwrap_or(0));
+            footprint = footprint.saturating_add(usage(pid).map_or(0, |info| info.ri_phys_footprint));
         }
         self.peak = self.peak.max(footprint);
     }
@@ -284,10 +283,6 @@ pub(super) fn parentage(pid: u32) -> Option<(u32, u64)> {
                 )
             })
     }
-}
-
-pub(super) fn physical_bytes(pid: u32) -> Option<u64> {
-    physical(i32::try_from(pid).ok()?)
 }
 
 /// Darwin's PROC_PPID_ONLY lists children across sessions and process groups.

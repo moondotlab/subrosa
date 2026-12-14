@@ -1,5 +1,5 @@
 //! The hd-lang benchmarks use the default workspace members in a Cargo checkout, with two jobs.
-//! The release pair measures builds. The deep group measures an edit through its selected test.
+//! Each of four edits includes the selected test.
 
 use std::{
     fs,
@@ -9,8 +9,8 @@ use std::{
 };
 
 use super::{
-    BUILD, Cost, Json, ProcessSpec, Status, Summary, Turns, bench, cargo_binary, cargo_command, check_tree, completed,
-    named, ran, read, scratch, spec, sr_command, sr_toolchain, step, timed, write,
+    BUILD, Cost, Json, ProcessSpec, Status, Summary, Turns, bench, cargo_command, check_tree, completed, named, ran,
+    read, scratch, spec, sr_command, sr_toolchain, timed, write,
 };
 
 struct Edit {
@@ -57,7 +57,7 @@ fn installed(pin: &str) -> Result<(PathBuf, &str), String> {
     }
 }
 
-pub(super) fn run(sr: &Path, summary: &mut Summary, deep: bool, from: Option<&str>) -> Result<(), String> {
+pub(super) fn run(sr: &Path, summary: &mut Summary, from: Option<&str>) -> Result<(), String> {
     let first = match from {
         None => 0,
         Some(name) => CASES
@@ -67,17 +67,11 @@ pub(super) fn run(sr: &Path, summary: &mut Summary, deep: bool, from: Option<&st
     };
     let project = bench::checkout("hd-lang")?;
     let pin = bench::project_toolchain(&project)?;
-    let (cargo, channel) = if deep {
-        installed(&pin)?
-    } else {
-        let cargo = cargo_binary(&pin)?;
-        bench::prepare_components("hd-lang", &project, &pin, false)?;
-        (cargo, pin.as_str())
-    };
+    let (cargo, channel) = installed(&pin)?;
     summary.version("cargo", &cargo)?;
     let compiler = sr_toolchain(&cargo, &pin);
     let mut work = scratch("hd-lang")?;
-    bench::with_trees(&project, 2, bench::Checkout::Worktree, |trees| {
+    bench::trial_worktrees(&project, 2, false, |trees| {
         let [stock, trial] = trees else {
             return Err("hd-lang requires two worktrees".to_owned());
         };
@@ -97,12 +91,10 @@ pub(super) fn run(sr: &Path, summary: &mut Summary, deep: bool, from: Option<&st
                 &["--set", "dist=", "--format", "json", verb],
             )
         };
-        if deep {
-            for tree in trees {
-                LEAF.apply(tree)?;
-                for case in CASES.iter().take(first) {
-                    case.edit.apply(tree)?;
-                }
+        for tree in trees {
+            LEAF.apply(tree)?;
+            for case in CASES.iter().take(first) {
+                case.edit.apply(tree)?;
             }
         }
         let mut base = cargo("build");
@@ -112,12 +104,8 @@ pub(super) fn run(sr: &Path, summary: &mut Summary, deep: bool, from: Option<&st
             ("hd-lang Subrosa seed", &mut candidate),
         ] {
             command.args(&args);
-            if deep {
-                eprintln!("── {name}");
-                timed(command, BUILD)?;
-            } else {
-                step(name, command)?;
-            }
+            eprintln!("── {name}");
+            timed(command, BUILD)?;
         }
         let executable = Path::new("debug").join(format!("hd{}", std::env::consts::EXE_SUFFIX));
         let stock_bin = stock.join("target").join(&executable);
@@ -129,69 +117,31 @@ pub(super) fn run(sr: &Path, summary: &mut Summary, deep: bool, from: Option<&st
             store.clone(),
         ];
         let retained = [stock_files.as_slice(), trial_files.as_slice()];
-        if deep {
-            let pair = |flags: &[&str]| {
-                [
-                    Workflow::new(stock, &stock_bin, cargo, flags, true),
-                    Workflow::new(trial, &binary, subrosa, flags, false),
-                ]
-            };
-            for arm in pair(&args) {
-                arm.warm()?;
-            }
-            args.push("--offline");
-            let [base, trial] = pair(&args);
-            let clean = work.join("reference");
-            let clean_bin = clean.join(executable);
-            let reference = Workflow::new(
-                stock,
-                &clean_bin,
-                |verb| {
-                    let mut cmd = cargo(verb);
-                    cmd.env("CARGO_TARGET_DIR", &clean);
-                    cmd
-                },
-                &args,
-                true,
-            );
-            return edits(summary, &work, [&base, &trial, &reference], retained, first);
-        }
-        base.arg("--offline");
-        candidate.arg("--offline");
-        let scope = format!("hd-lang build {}", args.join(" "));
-        let mut measure = |index, phase: &str, floor| {
-            let mut pair = Turns::of("cargo");
-            pair.turn(index, || timed(&base, BUILD), || timed(&candidate, BUILD))?;
-            summary.gate(&pair, format!("{scope}, {phase}"), floor);
-            Ok::<_, String>(())
+        let pair = |flags: &[&str]| {
+            [
+                Workflow::new(stock, &stock_bin, cargo, flags, true),
+                Workflow::new(trial, &binary, subrosa, flags, false),
+            ]
         };
-        measure(1, "warm no-op", 10)?;
-        for (index, (kind, edit)) in [("leaf", LEAF), ("deep", SYNTAX)].into_iter().enumerate() {
-            for tree in trees {
-                edit.apply(tree)?;
-            }
-            measure(index, &format!("{kind} edit"), 1)?;
-            for (label, tree, bin) in [("cargo", stock, &stock_bin), ("sr", trial, &binary)] {
-                fix(bin, tree)?;
-                if kind == "deep" {
-                    let dir = work.join(label);
-                    render(bin, tree, &dir)?;
-                    keywords(&dir, bin)?;
-                }
-            }
+        for arm in pair(&args) {
+            arm.warm()?;
         }
-        // One clean build checks both edits. Its files and time belong only to validation.
+        args.push("--offline");
+        let [base, trial] = pair(&args);
         let clean = work.join("reference");
-        step("hd-lang clean reference", base.env("CARGO_TARGET_DIR", &clean))?;
-        let expected = work.join("docs");
-        let reference = clean.join(executable);
-        fix(&reference, stock)?;
-        render(&reference, stock, &expected)?;
-        keywords(&expected, &reference)?;
-        for label in ["cargo", "sr"] {
-            check_tree(&expected, &work.join(label)).map_err(named(label))?;
-        }
-        summary.retained(format!("{scope}, after both edits, including home"), "cargo", retained)
+        let clean_bin = clean.join(executable);
+        let reference = Workflow::new(
+            stock,
+            &clean_bin,
+            |verb| {
+                let mut cmd = cargo(verb);
+                cmd.env("CARGO_TARGET_DIR", &clean);
+                cmd
+            },
+            &args,
+            true,
+        );
+        edits(summary, &work, [&base, &trial, &reference], retained, first)
     })?;
     work.keep = false;
     Ok(())

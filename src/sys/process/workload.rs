@@ -3,7 +3,8 @@
 use super::{Memory, ProcessResult, ProcessSpec, start_for};
 use crate::sys::rt::{Runtime, all};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
     io,
     time::{Duration, Instant},
 };
@@ -12,9 +13,6 @@ use std::{
 use super::linux as native;
 #[cfg(target_os = "macos")]
 use super::macos as native;
-#[cfg(unix)]
-use std::{cell::RefCell, collections::BTreeMap};
-
 /// One trial, from the first launch to the last observed client exit.
 #[derive(Debug)]
 pub struct Measurement {
@@ -26,6 +24,10 @@ pub struct Measurement {
     pub cpu_counter: &'static str,
     /// The kernel peak or the highest simultaneous footprint sample.
     pub memory: Memory,
+    /// Time from the common start to each observed exit, in launch order.
+    pub exits: Vec<Duration>,
+    /// Workload bytes read and written. Darwin samples are lower bounds.
+    pub io_bytes: Option<[u64; 2]>,
     /// Command outcomes and captured output, in launch order.
     pub results: Vec<ProcessResult>,
 }
@@ -50,7 +52,7 @@ pub fn measure(specs: &[ProcessSpec], collect: bool) -> io::Result<Measurement> 
         let clients = specs
             .iter()
             .map(|spec| async {
-                start_for(
+                let child = start_for(
                     context,
                     spec,
                     &token,
@@ -60,19 +62,40 @@ pub fn measure(specs: &[ProcessSpec], collect: bool) -> io::Result<Measurement> 
                     #[cfg(windows)]
                     None,
                 )
-                .await?
-                .end()
-                .await
+                .await?;
+                let pid = child
+                    .supervisor
+                    .id
+                    .ok_or_else(|| io::Error::other("client lacks a process ID"))?;
+                let result = child.end().await?;
+                let end = workload
+                    .exits
+                    .borrow_mut()
+                    .remove(&pid)
+                    .ok_or_else(|| io::Error::other("missing client exit"))?;
+                Ok((result, end))
             })
             .collect();
         let started = Instant::now();
-        let results = all(clients).await.into_iter().collect::<io::Result<Vec<_>>>()?;
+        let (results, exits): (Vec<_>, Vec<_>) = all(clients)
+            .await
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|(result, end)| (result, end.duration_since(started)))
+            .unzip();
         let ended = workload
             .ended
             .get()
             .ok_or_else(|| io::Error::other("no client exit in the timed workload"))?;
+        #[cfg(target_os = "macos")]
+        let io_bytes = workload.family.borrow().traffic();
+        #[cfg(not(target_os = "macos"))]
+        let io_bytes = workload.io_bytes.get();
         let (cpu, cpu_counter, memory) = workload.finish(started, specs)?;
         Ok(Measurement {
+            exits,
+            io_bytes,
             wall: ended.duration_since(started),
             cpu,
             cpu_counter,
@@ -83,6 +106,9 @@ pub fn measure(specs: &[ProcessSpec], collect: bool) -> io::Result<Measurement> 
 }
 
 pub(super) struct Workload {
+    exits: RefCell<BTreeMap<u32, Instant>>,
+    #[cfg(not(target_os = "macos"))]
+    io_bytes: Cell<Option<[u64; 2]>>,
     ended: Cell<Option<Instant>>,
     #[cfg(unix)]
     collect: bool,
@@ -103,6 +129,9 @@ impl Workload {
         // Start the process guardian or parent job before the first timed launch.
         super::completion_info()?;
         Ok(Self {
+            exits: RefCell::default(),
+            #[cfg(not(target_os = "macos"))]
+            io_bytes: Cell::default(),
             ended: Cell::default(),
             #[cfg(unix)]
             collect,
@@ -111,7 +140,11 @@ impl Workload {
             counters: Cell::default(),
             client_cpu: Cell::new(Some(Duration::ZERO)),
             #[cfg(unix)]
-            family: RefCell::default(),
+            family: RefCell::new(Family {
+                #[cfg(target_os = "macos")]
+                transfers: collect.then(BTreeMap::new),
+                ..Family::default()
+            }),
             #[cfg(target_os = "linux")]
             group: if collect { native::TrialGroup::new()? } else { None },
             #[cfg(windows)]
@@ -141,22 +174,28 @@ impl Workload {
         }
     }
 
-    pub(super) fn exited(&self, _id: Option<u32>, tree: &super::Tree) {
+    pub(super) fn exited(&self, id: Option<u32>, tree: &super::Tree) {
+        let now = Instant::now();
+        if let Some(pid) = id {
+            self.exits.borrow_mut().insert(pid, now);
+        }
         self.remaining.set(self.remaining.get() - 1);
         let last = self.remaining.get() == 0;
         if last {
-            self.ended.set(Some(Instant::now()));
+            self.ended.set(Some(now));
         }
         #[cfg(target_os = "linux")]
         if let Some(group) = &self.group {
             if last {
                 self.counters.set(Some(group.read()));
+                self.io_bytes.set(group.io_bytes());
             }
             return;
         }
         #[cfg(windows)]
         if let Some(job) = &self.job {
             if last {
+                self.io_bytes.set(super::windows::job_io(job));
                 self.counters.set(Some((
                     super::windows::job_cpu(job),
                     super::windows::job_memory(job, super::Status::Exited(0)),
@@ -167,7 +206,7 @@ impl Workload {
         self.client_cpu
             .set(self.client_cpu.get().and_then(|cpu| cpu.checked_add(tree.cpu()?)));
         #[cfg(unix)]
-        if let Some(pid) = _id {
+        if let Some(pid) = id {
             self.family.borrow_mut().known.remove(&pid);
         }
     }
@@ -226,6 +265,8 @@ impl Workload {
 #[cfg(unix)]
 #[derive(Default)]
 pub(super) struct Family {
+    #[cfg(target_os = "macos")]
+    transfers: Option<BTreeMap<(u32, u64), [u64; 2]>>,
     known: BTreeMap<u32, u64>,
     last: Option<Instant>,
     peak: u64,
@@ -234,6 +275,17 @@ pub(super) struct Family {
 
 #[cfg(unix)]
 impl Family {
+    #[cfg(target_os = "macos")]
+    fn traffic(&self) -> Option<[u64; 2]> {
+        let counters = self.transfers.as_ref()?;
+        if self.incomplete || counters.is_empty() {
+            return None;
+        }
+        counters.values().try_fold([0u64; 2], |[r, w], &[read, written]| {
+            Some([r.checked_add(read)?, w.checked_add(written)?])
+        })
+    }
+
     /// The largest simultaneous sum that a completed scan observed.
     pub(super) fn peak(&self) -> u64 {
         self.peak
@@ -282,7 +334,22 @@ impl Family {
                 continue;
             }
             unseen.insert(now_birth);
+            #[cfg(target_os = "linux")]
             let bytes = native::physical_bytes(pid);
+            #[cfg(target_os = "macos")]
+            let bytes = native::usage(i32::try_from(pid).unwrap_or(-1)).map(|usage| {
+                if let Some(transfers) = &mut self.transfers {
+                    if transfers.len() < LIMIT {
+                        transfers.insert(
+                            (pid, now_birth),
+                            [usage.ri_diskio_bytesread, usage.ri_diskio_byteswritten],
+                        );
+                    } else {
+                        self.transfers = None;
+                    }
+                }
+                usage.ri_phys_footprint
+            });
             #[cfg(target_os = "linux")]
             let children = {
                 if lists.is_none() && !native::childless(pid) {

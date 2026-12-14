@@ -64,15 +64,12 @@ Commands
   compat run [--count N] [--jobs J] [--seconds S] [--work DIR] [NAME...]
                             The compatibility gate: compare the build and the tests of each crate of the list under subrosa
                             with those under Cargo, and give the share that builds as under Cargo
-  bench ...           Cargo baselines, engine and runtime costs, micro-benchmarks, or the tables of the lab records
-                      (cargo|engine|rt|micro|host|gzip|report)
-  lab quick --list|WORKFLOW
-                      List the quick workflows or measure one pair for a named workflow
-  lab VERB [--runs N] [--against TOOL] [--own-defaults] [--clients N] [NAME...]
-                      The daily workflows, a base tool and subrosa in turns: fetch, lock, build, check, edit,
-                      test, bench, doc, coverage, worktree, worktree-edit, since, agents, tls (the handshake matrix),
-                      unpack, staging (the OIDC publish probe), fresh-tests (five worktrees against a baseline sr),
-                      observer (the collector cost), or capture FILE DIR -- PROGRAM [ARG...]
+  lab run PROJECTS COMPARISONS HOSTS [--plan] [--local]
+                      Compare Cargo and Subrosa. Use comma-separated names, groups or all.
+  lab deep hd-lang [--from CRATE]   Check four successive edits
+  lab fresh-tests --against SR PROJECT   Compare test scheduling with a previous release
+  lab observer PROJECT              Measure the cost of collecting counters
+  lab study [--count N]             Compare concurrent builds of registry crates
   soak --seed N --hours H [--until STEP] [--sr PATH] [--project NAME]
                       The weighted soak of parallel agent work: sr in worktrees of one corpus project, with
                       sampled results checked against clean runs. --until replays a seed up to that step
@@ -124,9 +121,6 @@ fn execute(args: Vec<OsString>) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()
     };
     let mut args = args.into_iter();
-    if let Ok(toolchain) = env::var(bench::TOGETHER) {
-        return bench::together(&toolchain, &text(args)?);
-    }
     let verb = args.next().unwrap_or_else(|| "--help".into());
     let verb = verb.to_str().ok_or("the command name must be Unicode")?;
     match verb {
@@ -143,7 +137,6 @@ fn execute(args: Vec<OsString>) -> Result<(), String> {
     }
     let args = text(args)?;
     match verb {
-        "bench" => bench::run(&args),
         "compat" => compat::run(&args),
         "gate" => gate::run(&args),
         "explore" if args.is_empty() => gate::explore(),

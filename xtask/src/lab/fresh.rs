@@ -24,7 +24,7 @@ struct Arm<'a> {
 }
 
 /// These packages use the recorded Zed and uv test commands. The other suites exercise native Rust libraries.
-pub(super) fn project(name: &str, runs: usize, binaries: [&Path; 2], summary: &mut Summary) -> Result<(), String> {
+pub(super) fn project(name: &str, binaries: [&Path; 2], summary: &mut Summary) -> Result<(), String> {
     let (packages, filter, source) = match name {
         "zed" => (
             ["rope", "rope", "collections", "streaming_diff", "text"],
@@ -70,19 +70,19 @@ pub(super) fn project(name: &str, runs: usize, binaries: [&Path; 2], summary: &m
         );
         for mode in [Mode::Cached, Mode::Verify, Mode::Mixed] {
             let mut turns = Turns::of("base");
-            for turn in 0..runs {
+            {
                 if mode == Mode::Mixed {
-                    // One build and one check see the same edit. Each turn produces a new input in both arms.
+                    // One build and one check see the same edit. Both arms receive the same input.
                     for arm in [&base, &candidate] {
                         for tree in &arm.trees[..2] {
                             let path = tree.join(source);
                             let mut file = OpenOptions::new().append(true).open(&path).map_err(named(&path))?;
-                            writeln!(file, "\nconst _: usize = {turn};").map_err(named(&path))?;
+                            writeln!(file, "\nconst _: usize = 1;").map_err(named(&path))?;
                         }
                     }
                 }
                 turns.turn(
-                    turn + usize::from(mode == Mode::Verify),
+                    usize::from(mode == Mode::Verify),
                     || base.run(&packages, filter, mode, Some(&seed)).map(|r| r.0),
                     || candidate.run(&packages, filter, mode, Some(&seed)).map(|r| r.0),
                 )?;

@@ -613,35 +613,6 @@ pub(crate) fn vendor_sources(project: &Path, dir: &Path) -> Result<String, Strin
     Ok(config)
 }
 
-/// Writes the two disposable packages for the staging.crates.io probe.
-pub(crate) fn staging(root: &Path) -> Result<(), String> {
-    let channel = run::pinned_toolchain()?.channel;
-    let manifest = format!(
-        "[workspace]\nmembers = [\"core\", \"cli\"]\nlicense = \"MIT OR Apache-2.0\"\nkeywords = [\"test\"]\ncategories = [\"development-tools\"]\npublish = [\"staging\"]\n\n[toolchain]\nchannel = \"{channel}\"\n\n[registries]\nstaging = {{ index = \"sparse+https://index.staging.crates.io/\" }}\n"
-    );
-    for (file, text) in [
-        ("subrosa.toml", manifest.as_str()),
-        (
-            "core/subrosa.toml",
-            "[package]\nname = \"sr-k7q2-core\"\nversion = \"0.1.1\"\ndescription = \"Test package.\"\n",
-        ),
-        (
-            "cli/subrosa.toml",
-            "[package]\nname = \"sr-k7q2\"\nversion = \"0.1.1\"\ndescription = \"Test package.\"\n\n[deps]\ninner = { package = \"sr-k7q2-core\" }\n",
-        ),
-        ("core/src/lib.rs", "pub fn greeting() -> &'static str { \"ok\" }\n"),
-        (
-            "cli/src/main.rs",
-            "fn main() { println!(\"{}\", inner::greeting()); }\n",
-        ),
-        ("core/README.md", "Test package.\n"),
-        ("cli/README.md", "Test package.\n"),
-    ] {
-        write(root.join(file), text)?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

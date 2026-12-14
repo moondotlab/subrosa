@@ -1,5 +1,6 @@
 # Build output, including the standalone fuzz and tool workspaces.
 target/
+/benchmark_results/
 
 # Fuzz crash inputs: fix the bug, then copy the input into fuzz/corpus/<target>/.
 /fuzz/artifacts/

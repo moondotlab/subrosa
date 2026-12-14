@@ -36,11 +36,6 @@ path = "tests/main.rs"
 name = "formats"
 path = "tests/formats.rs"
 
-[[bench]]
-name = "model"
-path = "benches/model.rs"
-harness = false
-
 [dependencies]
 rsasync = { git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false }
 rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "adler32", "ed25519", "hmac", "siphash"], default-features = false }
