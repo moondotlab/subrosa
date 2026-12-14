@@ -1843,7 +1843,7 @@ impl Query for CratePrelude {
     type Value = (Vec<String>, Option<String>);
 
     async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Self::Value, Failure> {
-        Ok(crate::format::rustc::crate_prelude(&rust_source(cx, path).await?))
+        rust_source(cx, path, crate::format::rustc::crate_prelude).await
     }
 }
 
@@ -1862,11 +1862,12 @@ impl Query for CanRecordUnused {
     }
 }
 
-/// The text of the Rust source at `path`, empty for a path that is not a file. A byte that is no UTF-8 fails the compile
-/// later, so it hides no name. The engine keeps no bytes of the file for a later reader.
-async fn rust_source(cx: &mut Cx<'_>, path: &Path) -> Result<String, Failure> {
+/// Scan the Rust source in its file buffer. A missing file gives empty text.
+/// Replace invalid UTF-8 for the scan. The compiler reports the invalid bytes.
+async fn rust_source<T>(cx: &mut Cx<'_>, path: &Path, scan: impl FnOnce(&str) -> T) -> Result<T, Failure> {
     let source = cx.take(path).await?;
-    Ok(String::from_utf8_lossy(source.as_deref().map_or(&[][..], |bytes| &**bytes)).into_owned())
+    let bytes = source.as_deref().map_or(&[][..], |bytes| &**bytes);
+    Ok(scan(&String::from_utf8_lossy(bytes)))
 }
 
 /// The tests of a root file that `ui` crates replace. The key is the file, its path from
@@ -1885,8 +1886,7 @@ impl Query for ReplacedTests {
     type Value = Option<(Vec<(bool, Option<String>)>, bool)>;
 
     async fn compute(cx: &mut Cx<'_>, (path, file, (requires, replaced)): &Self::Key) -> Result<Self::Value, Failure> {
-        let source = rust_source(cx, path).await?;
-        let Some(read) = crate::format::rustc::test_source(&source) else {
+        let Some(read) = rust_source(cx, path, crate::format::rustc::test_source).await? else {
             return Ok(None);
         };
         // Two tests of one name can exist under two conditions, so each one must convert to the set.
@@ -1992,7 +1992,7 @@ impl Query for Named {
             }
             let lines = match given.iter().find(|(file, _)| file == shown) {
                 Some(&(_, line)) => vec![line; names.len()],
-                None => crate::format::rustc::crate_lines(&rust_source(cx, path).await?, names),
+                None => rust_source(cx, path, |source| crate::format::rustc::crate_lines(source, names)).await?,
             };
             for (place, line) in places.iter_mut().zip(lines) {
                 if let (None, Some(line)) = (&place, line) {
