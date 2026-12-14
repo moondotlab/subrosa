@@ -2735,6 +2735,59 @@ pub fn commented(s: &[i32]) -> Option<&i32> { s.iter() /* retain */ .nth(1) }
     }
 }
 
+/// Import removal must preserve a public path and a comment on fresh checks and replay.
+/// Keep the neighboring deletion automatic. A failed recheck would roll back that valid edit too.
+#[cfg(feature = "toolchain")]
+#[test]
+fn sr_fix_checks_import_deletions() {
+    let scratch = Scratch::new("fix-imports");
+    scratch.root(
+        &["sample"],
+        "\n[lints.clippy]\nsingle_component_path_imports = 'warn'\n",
+    );
+    scratch.write("sample/subrosa.toml", "[package]\nname = 'sample'\n");
+    let file = "sample/src/lib.rs";
+    let source = "#![allow(unused_imports)]\nmod a { use core; pub use self::core::fmt; }\n\
+        mod b { use /* reason */ std; }\nmod c {\nuse std;\n}\npub mod visible { use core; }\n";
+    scratch.write(file, source);
+    for reused in [false, true] {
+        let output = scratch.sr(&["check", "-p", "sample", "--format", "json"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        let messages: Vec<_> = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect();
+        let suggestions = messages
+            .iter()
+            .filter(|r| r.get("message").get("code").get("code").text() == "clippy::single_component_path_imports")
+            .flat_map(|r| {
+                assert_eq!(r.get("reused"), &Json::Bool(reused), "{stdout}");
+                r.get("message").get("children").items()
+            })
+            .flat_map(|c| c.get("spans").items())
+            .filter_map(|s| match s.get("suggested_replacement") {
+                Json::Text(text) => Some((text.as_str(), s.get("suggestion_applicability").text())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            suggestions,
+            [
+                ("", "MaybeIncorrect"),
+                ("", "MaybeIncorrect"),
+                ("", "MachineApplicable")
+            ],
+            "{stdout}"
+        );
+    }
+    let output = scratch.sr(&["fix", "--format", "json"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert_eq!(
+        fs::read_to_string(scratch.0.join(file)).unwrap(),
+        source.replace("use std;\n", ""),
+        "{stdout}"
+    );
+}
+
 /// Equal ranges in two files can need different edits. A change in a third file can reverse the selection.
 /// Check both on replay and keep the warning when a local trait can change the mutable replacement.
 #[cfg(feature = "toolchain")]

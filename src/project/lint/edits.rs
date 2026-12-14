@@ -20,7 +20,10 @@ use crate::{
 use rsc_lint::{
     Limits,
     analysis::{Analysis, Input, Module},
-    clippy::{GET_FIRST, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, MethodEdit, method_edit},
+    clippy::{
+        GET_FIRST, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, MethodEdit, SINGLE_COMPONENT_PATH_IMPORTS, import_deletions,
+        method_edit,
+    },
 };
 use rsc_syntax::{NodeKind, SyntaxNode};
 
@@ -37,6 +40,7 @@ pub(crate) struct Edits {
 #[derive(Debug)]
 struct Source {
     base: B3,
+    imports: BTreeSet<(usize, usize, usize)>,
     replacements: BTreeMap<(usize, usize), MethodEdit>,
 }
 
@@ -55,11 +59,15 @@ pub(crate) struct Correction {
 
 /// Use the same selection for analysis, replay and review. A driver proposal alone cannot establish safety.
 pub(crate) fn required(report: &Reported) -> bool {
-    report.code().and_then(risk).is_some()
+    match report.code() {
+        Some(SINGLE_COMPONENT_PATH_IMPORTS) => !report.proposals().is_empty(),
+        code => code.and_then(risk).is_some(),
+    }
 }
 
 pub(crate) fn risk(code: &str) -> Option<&'static str> {
     Some(match code {
+        SINGLE_COMPONENT_PATH_IMPORTS => "deleting the import can break a qualified path or remove a comment",
         GET_FIRST => "the replacement can select another method or remove a comment",
         GET_LAST_WITH_LEN => "the replacement can remove a length check, a panic or a receiver evaluation",
         ITER_NEXT_SLICE => "the replacement can skip a bounds check, change mutability or select another method",
@@ -164,7 +172,7 @@ impl<'a> Settings<'a> {
     }
 }
 
-/// Check only authored calls in one complete crate. A missing or ambiguous module leaves all proposals for review.
+/// Check authored calls and imports in one complete crate. A missing or ambiguous module leaves the proposals for review.
 pub(crate) async fn check(
     reader: &mut impl Reads,
     root: &Path,
@@ -192,8 +200,13 @@ pub(crate) async fn check(
     let mut storage = Vec::new();
     let mut children = Vec::new();
     // A single-file crate needs no package listing. Each retained tree borrows one stable slot.
+    let mut calls = false;
+    let mut declarations = false;
     if tree.root().descendants().any(|node| {
-        node.kind() == NodeKind::Item && node.text().ends_with(b";") && modules::module_name(node).is_some()
+        calls |= node.method_receiver().is_some();
+        let declaration = node.kind() == NodeKind::Item && node.text().ends_with(b";");
+        declarations |= declaration;
+        declaration && modules::module_name(node).is_some()
     }) {
         let sources = reader.get::<RustSources>(&root.join(&dir)).await.ok()?;
         let mut links = modules::Links::new(&dir, &sources);
@@ -213,6 +226,24 @@ pub(crate) async fn check(
                 paths.push(path);
             }
         }
+    }
+    // The compiler can stream a method proposal after an import. Share the file and check each family at most once.
+    let mut imports = if children.is_empty() && declarations {
+        import_deletions(&tree)
+    } else {
+        BTreeSet::new()
+    };
+    if children.is_empty() && !calls {
+        let source = Source {
+            base: B3::of(&bytes),
+            imports,
+            replacements: BTreeMap::new(),
+        };
+        return Some(Edits {
+            unit,
+            invocation,
+            files: BTreeMap::from([(slashed(&paths[0]), source)]),
+        });
     }
     let modules = children
         .iter()
@@ -257,6 +288,7 @@ pub(crate) async fn check(
             slashed(&paths[id]),
             Source {
                 base: B3::of(node.source()),
+                imports: std::mem::take(&mut imports),
                 replacements,
             },
         );
@@ -295,12 +327,19 @@ impl Edits {
         let [group] = groups.as_slice() else { return None };
         let [edit] = group.as_slice() else { return None };
         let span = &edit.span;
-        let candidate = self
-            .files
-            .get(&slashed(Path::new(&span.file)))?
-            .replacements
-            .get(&(usize::try_from(span.start).ok()?, usize::try_from(span.end).ok()?))?;
+        let source = self.files.get(&slashed(Path::new(&span.file)))?;
+        let range = (usize::try_from(span.start).ok()?, usize::try_from(span.end).ok()?);
         let primary = report.primary()?;
+        if report.code()? == SINGLE_COMPONENT_PATH_IMPORTS {
+            let end = usize::try_from(primary.end).ok()?;
+            return (primary.file == span.file
+                && primary.start == span.start
+                && (primary.end != span.end || primary == *span)
+                && edit.replacement.is_empty()
+                && source.imports.contains(&(range.0, end, range.1)))
+            .then_some(Verified::Exact);
+        }
+        let candidate = source.replacements.get(&range)?;
         if candidate.rule != report.code()?
             || primary.file != span.file
             || usize::try_from(primary.start).ok()? != candidate.primary.start

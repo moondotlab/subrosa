@@ -450,6 +450,10 @@ impl Reported {
     pub(crate) fn review(&self) -> Option<(Span, &'static str)> {
         let code = self.code()?;
         let reason = match code {
+            #[cfg(not(feature = "toolchain"))]
+            "clippy::single_component_path_imports" => {
+                "deleting the import can break a qualified path or remove a comment"
+            }
             "clippy::deprecated_cfg_attr"
             | "clippy::deprecated_clippy_cfg_attr"
             | "clippy::unnecessary_clippy_cfg"
