@@ -1163,16 +1163,7 @@ impl Query for Digest {
 
     async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Option<B3>, Failure> {
         let metadata = cx.stat(path).await?;
-        // Planning can read the source before a build needs its digest. Keep this input's own stamp for verification.
-        if let Some(stat) = metadata
-            && stat.kind == EntryKind::File
-            && let Some((&Some(digest), Some(stamp))) = cx.engine.current::<FileDigest>(path)
-            && stamp.unchanged(&Ok(stat))
-            && !cx.engine.own(path)
-        {
-            return Ok(Some(digest));
-        }
-        cx.file_digest(path, metadata.as_ref()).await
+        cx.input_digest(path, metadata.as_ref()).await
     }
 
     fn watched(path: PathBuf) -> Option<PathBuf> {
@@ -1506,6 +1497,19 @@ impl Cx<'_> {
             }
             Err(error) => Err(unreadable(path, &error)),
         }
+    }
+
+    /// The compiler input digest after a new stat. Planning can already have read the source in this revision.
+    async fn input_digest(&mut self, path: &PathBuf, metadata: Option<&Metadata>) -> Result<Option<B3>, Failure> {
+        if let Some(&stat) = metadata
+            && stat.kind == EntryKind::File
+            && let Some((&Some(digest), Some(stamp))) = self.engine.current::<FileDigest>(path)
+            && stamp.unchanged(&Ok(stat))
+            && !self.engine.own(path)
+        {
+            return Ok(Some(digest));
+        }
+        self.file_digest(path, metadata).await
     }
 
     /// The digest of the file at `path`, whose stat is `metadata`. `None` when it does not exist or is not a file.
