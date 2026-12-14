@@ -472,10 +472,14 @@ impl Reported {
 
     /// Each complete group the driver marks machine-applicable, including proposals that need review.
     pub(crate) fn proposals(&self) -> Vec<Vec<Edit>> {
+        self.collect_proposals(&mut |_| {})
+    }
+
+    fn collect_proposals(&self, inspect: &mut impl FnMut(&Spanned)) -> Vec<Vec<Edit>> {
         let mut suggestions = Vec::new();
         let read = Reader::new(self.json().as_bytes()).ok().and_then(|mut reader| {
             (reader.next_event().ok()? == Some(Event::ObjectStart)).then_some(())?;
-            suggested(&mut reader, &mut suggestions)
+            suggested(&mut reader, &mut suggestions, inspect)
         });
         if read.is_none() {
             suggestions.clear();
@@ -539,11 +543,11 @@ impl Eq for Reported {}
 
 /// Reads the rest of a diagnostic object after its `{`, and adds each suggestion of its spans and of its children to
 /// `into`. The JSON reader bounds the depth of its children.
-fn suggested(reader: &mut Reader<'_>, into: &mut Vec<Vec<Edit>>) -> Option<()> {
+fn suggested(reader: &mut Reader<'_>, into: &mut Vec<Vec<Edit>>, inspect: &mut impl FnMut(&Spanned)) -> Option<()> {
     loop {
         match reader.next_event().ok()? {
             Some(Event::Key(key)) if key.is("spans") => {
-                let edits = edits(reader)?;
+                let edits = edits(reader, inspect)?;
                 if !edits.is_empty() {
                     into.push(edits);
                 }
@@ -553,7 +557,7 @@ fn suggested(reader: &mut Reader<'_>, into: &mut Vec<Vec<Edit>>) -> Option<()> {
                     return None;
                 }
                 while reader.next_event().ok()? == Some(Event::ObjectStart) {
-                    suggested(reader, into)?;
+                    suggested(reader, into, inspect)?;
                 }
             }
             Some(Event::Key(_)) => reader.skip_value().ok()?,
@@ -567,20 +571,25 @@ fn suggested(reader: &mut Reader<'_>, into: &mut Vec<Vec<Edit>>) -> Option<()> {
 /// is, and when no edit is in the code that a macro expands: such an edit changes each expansion of the macro. rustc
 /// writes the alternatives of one suggestion in one list, so a list whose edits overlap or start at one byte is no
 /// suggestion. A suggestion never applies in part.
-fn edits(reader: &mut Reader<'_>) -> Option<Vec<Edit>> {
-    let spans = spans(reader)?;
-    let applicable = (spans.iter()).all(|read| read.replacement.is_none() || (read.machine && !read.expanded));
-    let mut edits: Vec<Edit> = (spans.into_iter())
+fn edits(reader: &mut Reader<'_>, inspect: &mut impl FnMut(&Spanned)) -> Option<Vec<Edit>> {
+    let mut spans = spans(reader)?;
+    spans.retain(|read| read.replacement.is_some());
+    if spans.iter().any(|read| !read.machine || read.expanded) {
+        return Some(Vec::new());
+    }
+    spans.sort_by(|a, b| (&a.span.file, a.span.start).cmp(&(&b.span.file, b.span.start)));
+    if spans.windows(2).any(|pair| pair[0].span.overlaps(&pair[1].span)) {
+        return Some(Vec::new());
+    }
+    Some(spans.into_iter()
+        .inspect(inspect)
         .filter_map(|read| {
             Some(Edit {
                 span: read.span,
                 replacement: read.replacement?,
             })
         })
-        .collect();
-    edits.sort_by(|a: &Edit, b: &Edit| (&a.span.file, a.span.start).cmp(&(&b.span.file, b.span.start)));
-    let apart = edits.windows(2).all(|pair| !pair[0].span.overlaps(&pair[1].span));
-    Some(if applicable && apart { edits } else { Vec::new() })
+        .collect())
 }
 
 /// One span object of rustc: its range, whether it is primary, its suggested replacement, whether that replacement is
