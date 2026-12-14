@@ -1,11 +1,12 @@
-//! Match one Clippy proposal to a checked replacement on the same crate root. Never persist permission to write.
+//! Match one Clippy proposal to a checked replacement on the same physical source. Never persist permission to write.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Component, Path},
     sync::Arc,
 };
 
+use super::{RustSources, modules};
 use crate::{
     digest::B3,
     engine::Reads,
@@ -14,7 +15,8 @@ use crate::{
     sys::fs::{normal, slashed},
 };
 use rsc_lint::{
-    analysis::{Analysis, Input},
+    Limits,
+    analysis::{Analysis, Input, Module},
     clippy::{GET_FIRST, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, MethodEdit, method_edit},
 };
 
@@ -23,10 +25,14 @@ pub(crate) type Checked = BTreeMap<usize, Option<Edits>>;
 
 #[derive(Debug)]
 pub(crate) struct Edits {
-    file: String,
-    base: B3,
     unit: B3,
     invocation: B3,
+    files: BTreeMap<String, Source>,
+}
+
+#[derive(Debug)]
+struct Source {
+    base: B3,
     replacements: BTreeMap<(usize, usize), MethodEdit>,
 }
 
@@ -70,7 +76,7 @@ pub(crate) fn risk(code: &str) -> Option<&'static str> {
     })
 }
 
-/// A source outside this crate root needs module and expansion facts that this analysis cannot establish.
+/// Check only authored calls in one complete crate. A missing or ambiguous module leaves all proposals for review.
 pub(crate) async fn check(
     reader: &mut impl Reads,
     root: &Path,
@@ -81,8 +87,9 @@ pub(crate) async fn check(
     if named.source.is_some() {
         return None;
     }
-    let file = normal(&Path::new(&named.dir).join(&named.path));
-    if !matches!(file.components().next(), Some(Component::Normal(_))) {
+    let dir = normal(Path::new(&named.dir));
+    let file = normal(&dir.join(&named.path));
+    if !matches!(file.components().next(), Some(Component::Normal(_))) || !file.starts_with(&dir) {
         return None;
     }
     let bytes = reader.read(&root.join(&file)).await.ok()??;
@@ -92,31 +99,80 @@ pub(crate) async fn check(
         context: invocation.as_bytes(),
         tree: &tree,
     };
-    let facts = Analysis::new(input).ok()?;
-    let methods = facts.methods(input).ok()?;
-    let mut replacements = BTreeMap::new();
-    for node in tree.root().descendants() {
-        if let Ok(Some(edit)) = method_edit(node, methods) {
-            replacements.insert((edit.range.start, edit.range.end), edit);
+    let mut paths = vec![file];
+    let mut storage = Vec::new();
+    let mut children = Vec::new();
+    // A single-file crate needs no package listing. Each retained tree borrows one stable slot.
+    if tree.root().descendants().any(|node| {
+        node.kind() == rsc_syntax::NodeKind::Item && node.text().ends_with(b";") && modules::module_name(node).is_some()
+    }) {
+        let sources = reader.get::<RustSources>(&root.join(&dir)).await.ok()?;
+        let mut links = modules::Links::new(&dir, &sources);
+        links.add(&paths[0], &tree, modules::module_dir(&paths[0], true)).ok()?;
+        let limits = Limits::default();
+        storage.resize(sources.len().min(limits.findings), None);
+        let mut slots = storage.iter_mut();
+        // Charge one work unit per byte before retaining additional syntax trees for this action.
+        let mut remaining = limits.work;
+        while let Some((parent, declarations)) = links.next() {
+            for (start, path, base) in declarations {
+                let bytes = slots.next()?.insert(reader.read(&root.join(&path)).await.ok()??);
+                remaining = remaining.checked_sub(bytes.len())?;
+                let child = rsc_syntax::parse(bytes, tree.edition());
+                links.add(&path, &child, base).ok()?;
+                children.push((parent, start, child));
+                paths.push(path);
+            }
         }
     }
+    let modules = children
+        .iter()
+        .map(|(parent, start, tree)| Module {
+            parent: *parent,
+            declaration: *start,
+            tree,
+        })
+        .collect::<Vec<_>>();
+    let mut files = BTreeMap::new();
+    Analysis::linked(input, &modules, |id, node, methods| {
+        let mut replacements = BTreeMap::new();
+        for call in node.descendants() {
+            if let Ok(Some(edit)) = method_edit(call, methods) {
+                replacements.insert((edit.range.start, edit.range.end), edit);
+            }
+        }
+        files.insert(
+            slashed(&paths[id]),
+            Source {
+                base: B3::of(node.source()),
+                replacements,
+            },
+        );
+    })
+    .ok()?;
     Some(Edits {
-        file: slashed(&file),
-        base: B3::of(&bytes),
         unit,
         invocation,
-        replacements,
+        files,
     })
 }
 
 impl Edits {
-    /// The final write also requires every recorded compile to agree on the exact source digest.
+    /// A reexport in a file with no proposal can still change the edit in another file.
     pub(crate) fn matches(&self, unit: B3, invocation: B3, files: &[(String, B3)]) -> bool {
-        self.unit == unit
-            && self.invocation == invocation
-            && files
-                .iter()
-                .any(|(file, base)| file == &self.file && *base == self.base)
+        if self.unit != unit || self.invocation != invocation {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        for (path, digest) in files {
+            if let Some(source) = self.files.get(path) {
+                if source.base != *digest {
+                    return false;
+                }
+                seen.insert(path);
+            }
+        }
+        seen.len() == self.files.len()
     }
 
     pub(crate) fn verify(&self, report: &Reported) -> Option<Verified> {
@@ -128,11 +184,12 @@ impl Edits {
         let [edit] = group.as_slice() else { return None };
         let span = &edit.span;
         let candidate = self
+            .files
+            .get(&slashed(Path::new(&span.file)))?
             .replacements
             .get(&(usize::try_from(span.start).ok()?, usize::try_from(span.end).ok()?))?;
         let primary = report.primary()?;
         if candidate.rule != report.code()?
-            || slashed(Path::new(&span.file)) != self.file
             || primary.file != span.file
             || usize::try_from(primary.start).ok()? != candidate.primary.start
             || usize::try_from(primary.end).ok()? != candidate.primary.end

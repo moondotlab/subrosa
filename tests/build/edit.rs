@@ -2653,3 +2653,91 @@ pub fn commented(s: &[i32]) -> Option<&i32> { s.iter() /* retain */ .nth(1) }
         );
     }
 }
+
+/// Equal ranges in two files can need different edits. A change in a third file can reverse the selection.
+/// Check both on replay and keep the warning when a local trait can change the mutable replacement.
+#[cfg(feature = "toolchain")]
+#[test]
+fn sr_fix_follows_method_reexports_across_files() {
+    let scratch = Scratch::new("fix-reexports");
+    scratch.root(
+        &["sample"],
+        "\n[lints.clippy]\nget_first = 'warn'\niter_next_slice = 'warn'\n",
+    );
+    scratch.write("sample/subrosa.toml", "[package]\nname = \"sample\"\n");
+    scratch.write(
+        "sample/src/lib.rs",
+        "pub mod read; pub mod other; pub mod api; #[path = \"kinds.rs\"] pub mod storage;\n",
+    );
+    scratch.write(
+        "sample/src/api.rs",
+        "pub(crate) use crate::storage::Items as Queue;\npub(crate) use std::vec::Vec as Array;\n",
+    );
+    let storage = "sample/src/kinds.rs";
+    let read = "sample/src/read/mod.rs";
+    let other = "sample/src/other.rs";
+    let child = "sample/src/read/rival.rs";
+    let queue = "use crate::api::Queue;\npub fn head(s: &Queue<i32>) -> Option<&i32> { s.get(0) }\npub mod rival;\n";
+    let array = "use crate::api::Array;\npub fn head(s: &Array<i32>) -> Option<&i32> { s.get(0) }\n";
+    let rival = "pub trait Pick { fn get_mut(&mut self, i: usize) -> Option<&mut i32>; }
+impl Pick for [i32; 2] {
+    fn get_mut(&mut self, _: usize) -> Option<&mut i32> { self.first_mut() }
+}
+pub fn pick(s: &mut [i32; 2]) -> Option<&mut i32> { s[1..].iter_mut().next() }
+";
+    scratch.write(child, rival);
+    for (ty, method) in [("collections::VecDeque", "front"), ("vec::Vec", "first")] {
+        scratch.write(storage, &format!("pub use std::{ty} as Items;\n"));
+        scratch.write(read, queue);
+        scratch.write(other, array);
+        let output = scratch.sr(&["editor", "check", read]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        let expected = format!("s.{method}()");
+        let messages: Vec<_> = stdout.lines().map(Json::parse).collect();
+        let proposals = messages
+            .iter()
+            .filter(|m| m.get("code").get("code").text() == "clippy::get_first")
+            .flat_map(|m| m.get("children").items())
+            .flat_map(|child| child.get("spans").items())
+            .filter(|s| s.get("suggestion_applicability").text() == "MachineApplicable")
+            .map(|s| {
+                (
+                    Path::new(s.get("file_name").text()),
+                    s.get("suggested_replacement").text(),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (file, answer) in [(read, expected.as_str()), (other, "s.first()")] {
+            let edits = proposals
+                .iter()
+                .filter_map(|(path, text)| path.ends_with(file).then_some(*text))
+                .collect::<Vec<_>>();
+            assert_eq!(edits, [answer], "{stdout}");
+        }
+        let output = scratch.sr(&["fix", "--format", "json"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        assert_eq!(
+            fs::read_to_string(scratch.0.join(read)).unwrap(),
+            queue.replace("s.get(0)", &expected),
+            "{stdout}"
+        );
+        assert_eq!(
+            fs::read_to_string(scratch.0.join(other)).unwrap(),
+            array.replace("s.get(0)", "s.first()"),
+            "{stdout}"
+        );
+        assert_eq!(fs::read_to_string(scratch.0.join(child)).unwrap(), rival);
+        let reviews = records(&stdout, "diagnostic")
+            .into_iter()
+            .map(Json::parse)
+            .filter(|r| r.get("code").text() == "SR1031")
+            .map(|r| r.get("message").text().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reviews,
+            ["review `clippy::iter_next_slice` at `sample/src/read/rival.rs:5:53`"]
+        );
+    }
+}
