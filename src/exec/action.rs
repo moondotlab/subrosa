@@ -29,7 +29,7 @@ use crate::{
         state::{Decoder, Persist, Writer},
     },
     model::{
-        Id, Interner, Names,
+        BitSet, Id, Interner, Names,
         hash::{FastMap, FastSet},
     },
     plan::{Input, Unit, Units},
@@ -827,7 +827,7 @@ impl Exec<'_> {
         Some((self.project.clone(), place, (self.units.units[unit].id, context)))
     }
 
-    /// Limit the proof to direct Rust libraries. Another path through a dependency can keep an unused alias live.
+    /// Only a direct library without inputs can qualify for the unused alias check.
     /// A script, a macro, a backend or a user flag can read a library outside name resolution.
     fn plain_library(&self, unit: usize) -> bool {
         let u = &self.units.units[unit];
@@ -838,12 +838,10 @@ impl Exec<'_> {
             && u.crate_types.0.is_empty()
             && self.lowering.unused_externs[unit]
             && !self.lowering.runs_clippy(unit)
-            && !u.inputs.is_empty()
-            && u.inputs.iter().all(|input| {
-                let Input::Link { unit, .. } = *input else { return false };
-                let library = &self.units.units[unit.index()];
-                library.kind == CrateKind::Lib && library.inputs.is_empty() && library.crate_types.0.is_empty()
-            })
+            && u.inputs.iter().all(|input| matches!(input, Input::Link { .. }))
+            && u.inputs
+                .iter()
+                .any(|input| self.units.units[input.unit().index()].inputs.is_empty())
             && self.units.codegen[codegen.index()].rustflags.is_empty()
             && !self.lowering.processes(self.units, &self.names.read(), unit)
     }
@@ -1728,8 +1726,8 @@ impl Exec<'_> {
         }
     }
 
-    /// A plain library consumes one file per direct extern, in argument order.
-    /// Prefer the first changed dependency that rustc did not report as unused.
+    /// The compiler record lists indirect files first, then one file per direct extern in argument order.
+    /// An unused extern can still supply a library through another dependency.
     pub(super) fn library_change(
         &self,
         index: usize,
@@ -1743,13 +1741,32 @@ impl Exec<'_> {
         if unused.is_empty() || index >= self.lowering.package.len() || !self.plain_library(index) {
             return None;
         }
-        let inputs = &self.units.units[index].inputs;
-        if inputs.len() != consumed.len() || inputs.len() != recorded.consumed.len() {
+        if consumed.len() != recorded.consumed.len() {
             return None;
+        }
+        let units = &self.units.units;
+        let inputs = &units[index].inputs;
+        let mut files = consumed.iter().zip(&recorded.consumed);
+        for (&(producer, now), &before) in files.by_ref().take(consumed.len().checked_sub(inputs.len())?) {
+            if now != before {
+                return Some(LibraryChange::Required(producer));
+            }
+        }
+        // A direct extern has no separate entry for an indirect use. Mark each library that another input reaches.
+        let mut indirect = BitSet::new(units.len());
+        for &(producer, _) in consumed {
+            let library = units.get(producer as usize)?;
+            if library.kind != CrateKind::Lib || library.harness || !library.crate_types.0.is_empty() {
+                return None;
+            }
+            for input in &library.inputs {
+                let Input::Link { unit, .. } = *input else { return None };
+                indirect.insert(unit);
+            }
         }
         let names = self.names.read();
         let mut changed = Vec::new();
-        for ((input, &(producer, now)), &before) in inputs.iter().zip(consumed).zip(&recorded.consumed) {
+        for (input, (&(producer, now), &before)) in inputs.iter().zip(files) {
             let Input::Link { name, unit } = *input else {
                 return None;
             };
@@ -1761,7 +1778,11 @@ impl Exec<'_> {
             }
             let alias = crate::toolchain::lower::crate_name(names.text(name));
             // Without attributes, rustc also imports `std` implicitly.
-            if alias == "std" || !unused.iter().any(|name| *name == alias) {
+            if indirect.contains(unit)
+                || !units[unit.index()].inputs.is_empty()
+                || alias == "std"
+                || !unused.iter().any(|name| *name == alias)
+            {
                 return Some(LibraryChange::Required(producer));
             }
             changed.push(alias.into_owned());
