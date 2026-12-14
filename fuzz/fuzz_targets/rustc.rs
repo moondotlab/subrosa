@@ -9,7 +9,7 @@
 #![no_main]
 
 use subrosa::format::{
-    rustc::{Message, crate_lines, decode, encode, message, owned_attributes, test_source, unstable_feature},
+    rustc::{Message, crate_lines, crate_prelude, decode, encode, message, test_source},
     state::{Decoder, Writer},
 };
 
@@ -18,11 +18,12 @@ fn run(data: &[u8]) {
         documentation(data);
     }
     if let Ok(source) = std::str::from_utf8(data) {
-        for attribute in owned_attributes(source) {
+        let (lints, feature) = crate_prelude(source);
+        for attribute in lints {
             let whole = attribute.starts_with('#') && attribute.ends_with(']');
             assert!(whole && attribute.contains("unused_crate_dependencies"), "{attribute}");
         }
-        if let Some(attribute) = unstable_feature(source) {
+        if let Some(attribute) = feature {
             assert!(attribute.starts_with('#') && attribute.ends_with(']') && attribute.contains("feature"));
         }
         let lines = source.matches('\n').count() + 1;

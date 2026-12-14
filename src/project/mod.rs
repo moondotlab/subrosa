@@ -1845,7 +1845,7 @@ impl Query for OwnedLint {
     type Value = Vec<String>;
 
     async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Vec<String>, Failure> {
-        Ok(crate::format::rustc::owned_attributes(&rust_source(cx, path).await?))
+        Ok(crate::format::rustc::crate_prelude(&rust_source(cx, path).await?).0)
     }
 }
 
@@ -1857,7 +1857,7 @@ async fn rust_source(cx: &mut Cx<'_>, path: &Path) -> Result<String, Failure> {
 }
 
 /// The `#![feature(..)]` attribute of the crate prelude of the crate root at `path`, which only a nightly compiler
-/// reads ([`crate::format::rustc::unstable_feature`]). `None` for a root that is not a file, or that has none.
+/// reads ([`crate::format::rustc::crate_prelude`]). `None` for a root that is not a file, or that has none.
 #[derive(Debug)]
 pub(crate) struct Unstable;
 
@@ -1867,7 +1867,7 @@ impl Query for Unstable {
     type Value = Option<String>;
 
     async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Option<String>, Failure> {
-        Ok(crate::format::rustc::unstable_feature(&rust_source(cx, path).await?))
+        Ok(crate::format::rustc::crate_prelude(&rust_source(cx, path).await?).1)
     }
 }
 

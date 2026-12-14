@@ -16,9 +16,7 @@ use crate::{
     evidence::{Coverage, Data, Fact, Kind},
 };
 
-pub use prelude::{
-    TestFn, TestSource, Token, TrybuildCall, crate_lines, owned_attributes, test_source, tokens, unstable_feature,
-};
+pub use prelude::{TestFn, TestSource, Token, TrybuildCall, crate_lines, crate_prelude, test_source, tokens};
 
 mod prelude;
 

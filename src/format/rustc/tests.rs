@@ -1,6 +1,6 @@
 use super::{
-    Edit, Message, Span, TestFn, TestSource, TrybuildCall, crate_lines, decode, encode, message, owned_attributes,
-    test_source, unstable_feature,
+    Edit, Message, Span, TestFn, TestSource, TrybuildCall, crate_lines, crate_prelude, decode, encode, message,
+    test_source,
 };
 use crate::format::state::{Decoder, Writer};
 
@@ -298,7 +298,7 @@ fn the_crate_prelude_gives_each_attribute_of_the_owned_lint() {
         ("#![doc = {[()]}] #![deny(unused_crate_dependencies)]", &[deny]),
     ];
     for (source, expected) in cases {
-        assert_eq!(owned_attributes(source), expected, "{source:?}");
+        assert_eq!(crate_prelude(source).0, expected, "{source:?}");
     }
     let unstable: [(&str, Option<&str>); 5] = [
         ("#![feature(test)]\nextern crate test;\n", Some("#![feature(test)]")),
@@ -311,7 +311,7 @@ fn the_crate_prelude_gives_each_attribute_of_the_owned_lint() {
         ("// #![feature(test)]\n", None),
     ];
     for (source, expected) in unstable {
-        assert_eq!(unstable_feature(source).as_deref(), expected, "{source:?}");
+        assert_eq!(crate_prelude(source).1.as_deref(), expected, "{source:?}");
     }
 }
 

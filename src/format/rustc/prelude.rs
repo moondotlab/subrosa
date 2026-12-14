@@ -1,40 +1,23 @@
 //! The crate prelude of a Rust source file (the Rust Reference, "Crates and source files" and "Lexical structure"): an
 //! optional byte order mark and shebang line, then white space, comments, and inner attributes up to the first other
-//! token. subrosa reads it only to name each source attribute of the lint that it owns. The same lexer
+//! token. Subrosa reads the lint attributes and the first direct feature attribute together. The same lexer
 //! finds where a source can name a crate, so code that no compile reads can keep a dependency. It also reads the tests
 //! of a test crate that `sr import` converts from trybuild.
 
 use super::OWNED;
 
-/// Each inner attribute of the crate prelude of `source` that names `unused_crate_dependencies`, with each run of white
-/// space as one space. The scan ends at the first other token and at a lexical error, so an attribute after the first
-/// item or in a module is not in it. A name in a comment or a literal does not count. A name after `::` is the lint of a
-/// tool, so it does not count either.
+/// Each inner attribute that names `unused_crate_dependencies` and the first direct `#![feature(...)]`.
+/// Ignore names in comments and literals, tool lints after `::` and conditional features inside `cfg_attr`.
+/// Stop at the first item or lexical error. Show each run of white space as one space.
 #[must_use]
-pub fn owned_attributes(source: &str) -> Vec<String> {
-    (attributes(source).into_iter())
-        .filter(|(_, owned, _)| *owned)
-        .map(|(text, ..)| text)
-        .collect()
-}
-
-/// The first inner attribute of the crate prelude of `source` whose path is `feature`, such as `#![feature(test)]`. Only
-/// a nightly compiler reads it. A `feature` inside `cfg_attr` holds only under its condition, so it does not count.
-#[must_use]
-pub fn unstable_feature(source: &str) -> Option<String> {
-    (attributes(source).into_iter()).find_map(|(text, _, path)| (path == Some("feature")).then_some(text))
-}
-
-/// Each inner attribute of the crate prelude of `source`, with each run of white space as one space, whether it names
-/// the owned lint outside the path of a tool, and the first name of its path. The scan ends at the first other token
-/// and at a lexical error.
-fn attributes(source: &str) -> Vec<(String, bool, Option<&str>)> {
+pub fn crate_prelude(source: &str) -> (Vec<String>, Option<String>) {
     let mut scan = Scan { source, at: 0 };
     scan.eat('\u{feff}');
     if scan.rest().starts_with("#!") && scan.opened().is_none() {
         scan.line();
     }
-    let mut found = Vec::new();
+    let mut lints = Vec::new();
+    let mut feature = None;
     while scan.trivia() {
         let start = scan.at;
         let Some(inside) = scan.opened() else {
@@ -45,9 +28,15 @@ fn attributes(source: &str) -> Vec<(String, bool, Option<&str>)> {
             break;
         };
         let text = source.get(start..scan.at).unwrap_or_default();
-        found.push((text.split_whitespace().collect::<Vec<_>>().join(" "), owned, path));
+        let shown = || text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if owned {
+            lints.push(shown());
+        }
+        if path == Some("feature") && feature.is_none() {
+            feature = Some(shown());
+        }
     }
-    found
+    (lints, feature)
 }
 
 /// The first line of `source` where each of `names` can name a crate (the Rust Reference, "Paths", "Use declarations",
