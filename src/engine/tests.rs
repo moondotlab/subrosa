@@ -411,6 +411,59 @@ fn stamps_skip_reads_unless_racy() {
     });
 }
 
+/// A direct save before this revision needs one source read through the check after execution.
+/// The starting tick cannot exclude a second edit.
+/// A replacement with equal size and modification time must give its new digest and stop publication.
+#[test]
+fn a_fresh_save_can_share_its_digest_only_after_the_write_tick() {
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let scratch = crate::scratch::Scratch::new("fresh-save").unwrap();
+        let path = scratch.join("lib.rs");
+        std::fs::write(&path, "one").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let (_, _, _, written, changed, _) = runtime.metadata(path.clone()).await.1.unwrap().tuple;
+        let plan = async |start| {
+            let mut engine = Engine::new(runtime, Default::default());
+            engine.started = start;
+            assert_eq!(
+                *engine.get::<inputs::FileDigest>(runtime, &path).await.unwrap(),
+                Some(B3::of(b"one"))
+            );
+            engine
+        };
+        let action = async |mut engine: Engine, bytes: &[u8], reads| {
+            let digest = engine.get::<inputs::Digest>(runtime, &path).await.unwrap();
+            assert_eq!((*digest, engine.work().counts.read()), (Some(B3::of(bytes)), reads));
+            engine
+        };
+        action(plan(changed).await, b"one", 2).await;
+        // Distinct times or whole seconds require another check of the bytes before and after execution.
+        let (reads, extra) = if written == changed && changed % 1_000_000_000 != 0 {
+            (1, 0)
+        } else {
+            (2, 1)
+        };
+        let mut saved = action(plan(changed + 1).await, b"one", reads).await;
+        let dir = scratch.to_path_buf();
+        saved.get::<inputs::Tree>(runtime, &(dir.clone(), true)).await.unwrap();
+        let before = saved.work().counts.read();
+        let moved = saved.get::<Drifts>(runtime, &(vec![dir], changed + 1)).await.unwrap();
+        assert_eq!((*moved, saved.work().counts.read() - before), (false, extra));
+        let planned = plan(changed + 1).await;
+        let other = scratch.join("replacement");
+        std::fs::write(&other, "two").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        std::fs::rename(other, &path).unwrap();
+        let mut engine = action(planned, b"two", 2).await;
+        assert_eq!(engine.drifted(runtime).await.unwrap(), Some(path));
+    });
+}
+
 /// Contract: each verification revision resolves canonical names, including final drift and a reload.
 /// Equal hard-link metadata must not preserve a stale name after a path component changes.
 /// Unchanged validation leaves state clean. Catches stamp-only reuse, missing drift checks, and needless state publication.

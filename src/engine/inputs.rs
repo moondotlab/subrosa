@@ -4,6 +4,7 @@
 //! Inputs that permit stamp verification trust a matching stamp without a second read.
 //! Stamp verification follows the racy-index rule of git.
 //! If timestamp granularity can hide an edit, verification reads the content again.
+//! Within a revision, the compiler input checks can also verify the time of a direct save against the file clock.
 //! [`RealPath`] verifies its canonical name instead. Metadata cannot prove that name.
 //! Paths are native byte strings. Lookups follow symlinks. The mode is part of the stamp.
 
@@ -120,6 +121,14 @@ impl Stamp {
     /// not racy.
     pub(super) fn unchanged(&self, observed: &io::Result<Metadata>) -> bool {
         !self.racy() && self.matches(observed)
+    }
+
+    /// A direct save can give both file times the same tick. If that tick precedes this revision,
+    /// a second write must change the tuple. Keep the usual stamp rule for an earlier revision or a restored time.
+    fn unchanged_since_read(&self, stat: Metadata, start: i64) -> bool {
+        let (.., modified, changed, _) = stat.tuple;
+        self.matches(&Ok(stat))
+            && (!self.racy() || (self.taken == start && modified == changed && before(changed, start)))
     }
 
     /// Whether the revision that started at `start` took this stamp, and its entry changed at or after `start`.
@@ -367,7 +376,7 @@ impl Cx<'_> {
     /// The first input of `Q` values at `keys` that changes while a process runs since `start`. Also returns inputs
     /// whose stability is unknown. `start` uses nanoseconds since the Unix epoch. With each key,
     /// `known` holds when keying read the value before the process started. Then an input is the same when a new stat
-    /// matches its stamp that is not racy, or when it reads the same again. Else a new stat must match its stamp and
+    /// confirms its stamp, or when it reads the same value again. Else a new stat must match its stamp and
     /// show no change since the start, or the entry must hold what an edit of the run left there. The kind of a path
     /// is the same when a new stat gives that kind. The new stats run in batches, and the values of this run stay.
     /// With the path comes whether the input moved: its value or its stat is another one now, or its time
@@ -455,7 +464,7 @@ impl Cx<'_> {
     ) -> Result<bool, Failure> {
         Ok(match kind.name {
             Digest::NAME => {
-                let fresh = self.file_digest(path, metadata.as_ref().ok()).await?;
+                let fresh = self.input_digest(path, metadata.as_ref().ok()).await?;
                 *self.get::<Digest>(path).await? == fresh
             }
             DirEntries::NAME => {
@@ -1499,12 +1508,14 @@ impl Cx<'_> {
         }
     }
 
-    /// The compiler input digest after a new stat. Planning can already have read the source in this revision.
+    /// Check a compiler input against the source that planning read, both before and after execution.
+    /// A hard link of this run can mask the original change time in the second check.
     async fn input_digest(&mut self, path: &PathBuf, metadata: Option<&Metadata>) -> Result<Option<B3>, Failure> {
         if let Some(&stat) = metadata
             && stat.kind == EntryKind::File
             && let Some((&Some(digest), Some(stamp))) = self.engine.current::<FileDigest>(path)
-            && stamp.unchanged(&Ok(stat))
+            && stamp.unchanged_since_read(stat, self.engine.started)
+            && !self.engine.linked.contains(path)
             && !self.engine.own(path)
         {
             return Ok(Some(digest));
