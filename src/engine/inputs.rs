@@ -1150,8 +1150,8 @@ pub(crate) const fn kind_value(kind: EntryKind) -> u32 {
     }
 }
 
-/// The content digest of a file that no query reads. It streams, so the engine keeps none of its bytes. `None`
-/// when it does not exist or is not a file.
+/// The content digest of a file. Reuse a verified source digest or stream the file without keeping its bytes.
+/// Return `None` when the path does not exist or does not name a file.
 #[derive(Debug)]
 pub struct Digest;
 
@@ -1163,6 +1163,15 @@ impl Query for Digest {
 
     async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Option<B3>, Failure> {
         let metadata = cx.stat(path).await?;
+        // Planning can read the source before a build needs its digest. Keep this input's own stamp for verification.
+        if let Some(stat) = metadata
+            && stat.kind == EntryKind::File
+            && let Some((&Some(digest), Some(stamp))) = cx.engine.current::<FileDigest>(path)
+            && stamp.unchanged(&Ok(stat))
+            && !cx.engine.own(path)
+        {
+            return Ok(Some(digest));
+        }
         cx.file_digest(path, metadata.as_ref()).await
     }
 

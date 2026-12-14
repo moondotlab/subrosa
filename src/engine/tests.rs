@@ -324,6 +324,8 @@ impl Query for ReceiptDigest {
 /// changed within the timestamp granularity of its stamp is read again. An edit in that window can leave every stat
 /// field the same. An edited file is read again, and the next run trusts its new stamp. On Unix, a file of another
 /// inode with the same size and times is read again. A later byte read sees a change. A package receipt rejects it with SR5032.
+/// A build shares the digest of a source it read for planning only while the stamp proves the file stayed unchanged.
+/// Catches a second read for the action key and reuse after an edit between planning and execution.
 /// A missing file is trusted to be missing while a stat
 /// finds nothing, and read again once it exists. Catches repeated file reads, a lost racy-timestamp rule, stale stamps
 /// after reads, and a stamp that ignores the identity of its file. Also catches repeated missing-file reads and missed
@@ -345,6 +347,10 @@ fn stamps_skip_reads_unless_racy() {
             engine.get::<inputs::FileDigest>(runtime, &path).await.unwrap();
             engine
         };
+        let action = async |mut engine: Engine, contents: &[u8], reads: u64| {
+            let digest = engine.get::<inputs::Digest>(runtime, &path).await.unwrap();
+            assert_eq!((*digest, engine.work().counts.read()), (Some(B3::of(contents)), reads));
+        };
         // Saves and loads `engine`, then reads the file. Returns the loaded engine, its count of reads, and
         // whether it ran the input again.
         let next = async |engine: Engine, contents: Option<&[u8]>| {
@@ -359,9 +365,12 @@ fn stamps_skip_reads_unless_racy() {
         let now = std::time::SystemTime::now();
         let hour_ago = now - std::time::Duration::from_secs(3600);
         write("contents", hour_ago);
+        action(first().await, b"contents", 1).await;
         let (mut engine, reads, _) = next(first().await, Some(b"contents")).await;
         assert_eq!(reads, 0, "an old, unchanged file is not read");
+        let planned = first().await;
         write("edited", hour_ago + std::time::Duration::from_secs(60));
+        action(planned, b"edited", 2).await;
         let bytes = engine.read(runtime, &path).await.unwrap().unwrap();
         assert_eq!(&bytes[..], b"edited");
         let changed = engine.get::<ReceiptDigest>(runtime, &path).await.unwrap_err();
@@ -395,6 +404,7 @@ fn stamps_skip_reads_unless_racy() {
         let (_, reads, _) = next(engine, Some(b"contents")).await;
         assert_eq!(reads, 1, "a created file is read");
         write("contents", now);
+        action(first().await, b"contents", 2).await;
         let (_, reads, _) = next(first().await, Some(b"contents")).await;
         assert_eq!(reads, 1, "a racy file is read again");
         std::fs::remove_file(&path).unwrap();
