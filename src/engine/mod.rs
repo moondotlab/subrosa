@@ -2281,18 +2281,22 @@ impl Engine {
     }
 
     /// Take at most one batch of missing stats. Keep the replies of the outer walk.
-    /// Repeated reads can name the same node. Only the batch needs unique rows.
     async fn stat_dependencies(&mut self, runtime: &rt::Context, range: Range<usize>) {
         let deps = &self.deps[range];
         if deps.len() > 1
             && let Ok(mut jobs) = runtime.graph().vec(deps.len())
         {
             jobs.extend(deps.iter().copied().filter(|&id| self.needs_stat(id)));
-            jobs.sort_unstable();
-            jobs.dedup();
-            if jobs.len() > 1 {
-                self.stat_inputs(runtime, &jobs).await;
-            }
+            self.stat_batch(runtime, jobs).await;
+        }
+    }
+
+    /// A batch needs one reply per node even when the reader uses a node more than once.
+    async fn stat_batch(&mut self, runtime: &rt::Context, mut jobs: Vec<NodeId, rt::Charge>) {
+        jobs.sort_unstable();
+        jobs.dedup();
+        if jobs.len() > 1 {
+            self.stat_inputs(runtime, &jobs).await;
         }
     }
 
