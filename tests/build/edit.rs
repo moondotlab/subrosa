@@ -2839,3 +2839,52 @@ pub mod rival {
         ]
     );
 }
+
+/// Resolve the selected target and profile on fresh checks and replay. A profile can override debug
+/// assertions. A Wasm harness can change target features, so the probe cannot rule out a local alias.
+#[cfg(feature = "toolchain")]
+#[test]
+fn sr_fix_uses_the_target_and_profile_of_the_method_call() {
+    let scratch = Scratch::new("fix-target");
+    scratch.root(&["sample"], "\n[lints.clippy]\nget_first = 'warn'\n");
+    scratch.write("sample/subrosa.toml", "[package]\nname = 'sample'\n");
+    let path = "sample/src/lib.rs";
+    let source = r#"#[cfg(all(not(target_family = "wasm"), debug_assertions))]
+use std::collections::VecDeque as Items;
+#[cfg(any(target_family = "wasm", not(debug_assertions)))]
+use std::vec::Vec as Items;
+#[cfg(target_feature = "exception-handling")]
+use std::collections::VecDeque as Vec;
+pub fn read(s: &Items<u8>) -> Option<&u8> { s.get(0) }
+pub fn keep(t: &Vec<u8>) -> Option<&u8> { t.get(0) }
+"#;
+    for (profile, expected) in [("dev", "s.front()"), ("release", "s.first()")] {
+        scratch.write(path, source);
+        for reused in [false, true] {
+            let output = scratch.sr(&["check", "--profile", profile, "--format", "json"]);
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(0), "{stdout}");
+            let calls: Vec<_> = records(&stdout, "diagnostic")
+                .into_iter()
+                .map(Json::parse)
+                .filter(|row| row.get("message").get("code").get("code").text() == "clippy::get_first")
+                .collect();
+            assert_eq!(calls.len(), 2, "{stdout}");
+            for call in &calls {
+                assert_eq!(call.get("reused"), &Json::Bool(reused), "{stdout}");
+            }
+            let edits = calls[0].get("suggestions").items();
+            assert_eq!(edits.len(), 1, "{stdout}");
+            assert_eq!(edits[0].get("edits").items()[0].get("replacement").text(), expected);
+            assert_eq!(calls[1].get("suggestions"), &Json::Null, "{stdout}");
+        }
+        let output = scratch.sr(&["fix", "--profile", profile, "--format", "json"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        assert_eq!(
+            fs::read_to_string(scratch.0.join(path)).unwrap(),
+            source.replace("s.get(0)", expected),
+            "{stdout}"
+        );
+    }
+}

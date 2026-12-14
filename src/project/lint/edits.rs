@@ -12,9 +12,10 @@ use crate::{
     engine::Reads,
     exec::Named,
     format::{cfg::Condition, rustc::Reported},
-    plan::{self, Plan, Request, Units},
+    plan::{self, Codegen, Lowered, Plan, Request, Units},
     project::Root,
     sys::fs::{normal, slashed},
+    toolchain::{Facts, Lowering, Mode},
 };
 use rsc_lint::{
     Limits,
@@ -79,24 +80,33 @@ pub(crate) fn risk(code: &str) -> Option<&'static str> {
     })
 }
 
-/// Decode the plan on replay only when an import can depend on it.
+/// Read the plan and its lowering on replay only when an import can depend on them.
 pub(crate) enum Context<'a> {
-    Live(&'a Units, usize),
-    Replay(&'a Root, &'a Request, usize),
+    Live(&'a Units, &'a Lowering, usize),
+    Replay(&'a Root, &'a Request, Mode, usize),
 }
 
-struct Settings {
+struct Settings<'a> {
     features: BTreeSet<String>,
     harness: bool,
+    codegen: &'a Codegen,
+    target: Option<&'a Facts>,
 }
 
-impl Settings {
-    fn new(reader: &impl Reads, id: B3, units: &Units, index: usize) -> Option<Self> {
+impl<'a> Settings<'a> {
+    fn new(
+        reader: &impl Reads,
+        id: B3,
+        units: &'a Units,
+        lowering: Option<&'a Lowering>,
+        index: usize,
+    ) -> Option<Self> {
         // Lowering emits the features and --test of this unit. A script or extra flag can add more cfg values.
         let unit = units.units.get(index)?;
+        let codegen = units.codegen.get(unit.codegen.index())?;
         if unit.id != id
             || !unit.cfg.is_empty()
-            || !units.codegen.get(unit.codegen.index())?.rustflags.is_empty()
+            || !codegen.rustflags.is_empty()
             || unit.inputs.iter().any(|input| matches!(input, plan::Input::Run(_)))
         {
             return None;
@@ -109,6 +119,10 @@ impl Settings {
                 .map(|&(name, _)| names.text(name).to_owned())
                 .collect(),
             harness: unit.harness,
+            codegen,
+            target: lowering
+                .and_then(|actions| actions.target_facts(unit))
+                .filter(|facts| facts.target == names.text(unit.triple)),
         })
     }
 
@@ -125,9 +139,26 @@ impl Settings {
         let condition @ Condition::Cfg(_) = Condition::parse(text).ok()? else {
             return None;
         };
+        // The probe describes the platform. The unit's codegen flags override the probe's build defaults.
         condition.holds("", &|name, value| match (name, value) {
             ("feature", Some(name)) => Some(self.features.contains(name)),
             ("test", None) => Some(self.harness),
+            ("debug_assertions", None) => Some(self.codegen.debug_assertions),
+            ("panic", Some(strategy)) => self.codegen.panic.map(|panic| panic == strategy),
+            // A Wasm harness can add the exception-handling target feature when it enables unwinding.
+            ("unix" | "windows", None)
+            | (
+                "target_arch"
+                | "target_os"
+                | "target_vendor"
+                | "target_env"
+                | "target_abi"
+                | "target_family"
+                | "target_endian"
+                | "target_pointer_width"
+                | "target_has_atomic",
+                Some(_),
+            ) => Some(self.target?.has(name, value)),
             _ => None,
         })
     }
@@ -201,13 +232,16 @@ pub(crate) async fn check(
                         .any(|n| n.kind() == NodeKind::Path && n.text() == b"cfg")
             })
         });
-    let saved;
+    let (saved, lowered);
     let settings = match (conditional, context) {
         (false, _) => None,
-        (true, Context::Live(units, index)) => Settings::new(reader, unit, units, index),
-        (true, Context::Replay(root, request, index)) => {
+        (true, Context::Live(units, lowering, index)) => Settings::new(reader, unit, units, Some(lowering), index),
+        (true, Context::Replay(root, request, mode, index)) => {
             saved = reader.get::<Plan>(&Plan::key(root, request)).await.ok();
-            saved.as_deref().and_then(|units| Settings::new(reader, unit, units, index))
+            lowered = reader.get::<Lowered>(&(root.clone(), request.clone(), mode)).await.ok();
+            saved
+                .as_deref()
+                .and_then(|units| Settings::new(reader, unit, units, lowered.as_deref(), index))
         }
     };
     let active = |attr| settings.as_ref().and_then(|s| s.active(attr));

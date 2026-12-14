@@ -777,7 +777,7 @@ impl Session {
         if !report.fresh
             && let Ok(outcome) = &outcome
         {
-            crate::exec::replay(&mut self.engine, runtime, (root, &store, plan), outcome, &mut report).await?;
+            crate::exec::replay(&mut self.engine, runtime, &key, outcome, &mut report).await?;
         }
         // The session takes the set. No reader of the report uses it after the build.
         if self.held.is_some() {

@@ -1067,7 +1067,7 @@ const MSBUILD_ENV: [(&str, &str); 2] = [("MSBUILDDISABLENODEREUSE", "1"), ("COMP
 pub(crate) async fn replay(
     engine: &mut Engine,
     runtime: &rt::Context,
-    (root, store, _request): (&Root, &Path, &Request),
+    (root, _request, (_mode, store)): &<Built as Query>::Key,
     outcome: &Outcome,
     report: &mut Report,
 ) -> Result<(), Failure> {
@@ -1080,7 +1080,7 @@ pub(crate) async fn replay(
         return Ok(());
     }
     // A result that this workspace holds alone, such as the run of a build script, is at the key of the workspace.
-    let (held, workspace) = (Store::new(store.to_path_buf()), store::workspace(&root.dir));
+    let (held, workspace) = (Store::new(store.clone()), store::workspace(&root.dir));
     let replayed: Vec<(usize, store::Recorded)> = runtime
         .blocking(0, move || {
             (runs.into_iter())
@@ -1099,7 +1099,7 @@ pub(crate) async fn replay(
             crates: Vec::new(),
             weights: None,
             root: (feed.workspace.get().cloned()).unwrap_or_else(|| project::real_of(root, (*manifest).as_deref())),
-            store: store.to_path_buf(),
+            store: store.clone(),
         });
     }
     if json
@@ -1118,7 +1118,7 @@ pub(crate) async fn replay(
             && recorded.diagnostics.iter().any(project::lint::edits::required)
         {
             let mut reader = crate::engine::At { runtime, engine };
-            let context = project::lint::edits::Context::Replay(root, _request, index);
+            let context = project::lint::edits::Context::Replay(root, _request, *_mode, index);
             let checked =
                 project::lint::edits::check(&mut reader, &root.dir, named, done.unit, done.invocation, context).await;
             report.method_edits.insert(index, checked);
@@ -1261,7 +1261,7 @@ impl Exec<'_> {
             &self.named(index),
             self.identity(index).0,
             self.invocation(index),
-            project::lint::edits::Context::Live(self.units, index),
+            project::lint::edits::Context::Live(self.units, self.lowering, index),
         )
         .await;
         report(cx, |r| {
