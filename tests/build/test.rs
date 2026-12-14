@@ -446,13 +446,11 @@ fn machine_lease_a_test_harness_grows_its_grant_when_a_token_comes_free() {
 /// `unstarted`, the `tests` record counts it, and SR5017 says so. Catches a leak that no warning names, a warning for a
 /// child that ended, a run that waits for the leaked process, and cases that run, or disappear, after the first failure.
 /// Oracle: the fixture, by hand: `leaks` starts the ignored case `sleeps` (30 s) and does not wait, `waits` waits for its
-/// own start of `sleeps` with a short argument. With one job, the cases run longest first, then in the order of their
-/// names, and `a_fails` sleeps 300 ms before it fails, so it is the first case in each order.
+/// own start of `sleeps` with a short argument. Run the one-job fail-fast check first.
+/// Without timing history the cases start in list order. A previous run could put a slower passing case first.
 #[test]
 fn a_leaked_process_warns_and_fail_fast_leaves_later_cases_unstarted() {
     let scratch = Scratch::new("test-leak");
-    // With reuse, the earlier passes of `b_later` and `c_later` stand for their runs, which `--fail-fast` then does not
-    // stop.
     let root = format!(
         "[workspace]\nmembers = [\"app\"]\n\n[toolchain]\nchannel = \"{}\"\n\n[test]\nreuse = false\n",
         pinned::channel()
@@ -468,8 +466,8 @@ fn a_leaked_process_warns_and_fail_fast_leaves_later_cases_unstarted() {
                  #[test]\nfn leaks() {\n    std::mem::forget(sleeper(\"30\"));\n}\n\n\
                  #[test]\nfn waits() {\n    assert!(sleeper(\"0\").wait().unwrap().success());\n}\n";
     scratch.write("app/tests/main.rs", cases);
-    let fails = "#[test]\nfn a_fails() {\n    std::thread::sleep(std::time::Duration::from_millis(300));\n    panic!(\"first\");\n}\n\n\
-         #[test]\nfn b_later() {}\n\n#[test]\nfn c_later() {}\n";
+    let fails =
+        "#[test]\nfn a_fails() { panic!(\"first\"); }\n\n#[test]\nfn b_later() {}\n\n#[test]\nfn c_later() {}\n";
     scratch.write("app/src/main.rs", &format!("fn main() {{}}\n\n{fails}"));
     age(&scratch.0);
     // The code, the message, and the notes of each diagnostic, and the crate, the name, and the outcome of each case.
@@ -510,6 +508,7 @@ fn a_leaked_process_warns_and_fail_fast_leaves_later_cases_unstarted() {
             begun.elapsed(),
         )
     };
+    let fail_fast = run(&["--fail-fast", "-p", "app", "--", "a_fails", "b_later", "c_later"]);
     let (code, notes, cases, _, elapsed) = run(&[]);
     let leaked = "SR5039 `leaks` of the test `app` of `app` left a process running after it ended · a process of its \
                   tree still ran 100 ms after the test ended, and subrosa killed it";
@@ -533,7 +532,7 @@ fn a_leaked_process_warns_and_fail_fast_leaves_later_cases_unstarted() {
         )
     );
     assert!(elapsed < std::time::Duration::from_secs(25), "{elapsed:?}");
-    let (code, notes, cases, unstarted, _) = run(&["--fail-fast", "-p", "app", "--", "a_fails", "b_later", "c_later"]);
+    let (code, notes, cases, unstarted, _) = fail_fast;
     let counted = "SR5017 test failed · 1 of 1 test failed · 2 tests did not start, because `--fail-fast` stops at the \
                    first failure";
     assert_eq!(
