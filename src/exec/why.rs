@@ -73,7 +73,20 @@ impl Exec<'_> {
         let Some(recorded) = recorded else {
             return Why::Inputs;
         };
-        let changed = match self.library_change(index, &recorded, consumed) {
+        let change = self.library_change(index, &recorded, consumed);
+        if let Some(LibraryChange::Unused(_)) = change {
+            // Reuse kept the last compile. Its unused outputs can differ even when this edit changed only a source.
+            // The new invocation can have no checked sets yet. Compare the reads of that compile.
+            let was = &recorded.observed;
+            let Ok(now) = self.now(cx, index, &was.path_set()).await else {
+                // A missing explanation must not stop the new compile.
+                return Why::Inputs;
+            };
+            if let Some(why) = changed_input(was, &now) {
+                return why;
+            }
+        }
+        let changed = match change {
             Some(LibraryChange::Required(producer)) => Some(producer),
             _ => consumed
                 .iter()

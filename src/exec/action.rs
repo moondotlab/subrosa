@@ -827,7 +827,7 @@ impl Exec<'_> {
         Some((self.project.clone(), place, (self.units.units[unit].id, context)))
     }
 
-    /// A plain library can use the unused alias report after checking all indirect inputs.
+    /// A plain library can use the unused alias report after checking each dependency path.
     /// A script, a macro, a backend or a user flag can read a library outside name resolution.
     fn plain_library(&self, unit: usize) -> bool {
         let u = &self.units.units[unit];
@@ -1744,12 +1744,6 @@ impl Exec<'_> {
         }
         let units = &self.units.units;
         let inputs = &units[index].inputs;
-        let mut files = consumed.iter().zip(&recorded.consumed);
-        for (&(producer, now), &before) in files.by_ref().take(consumed.len().checked_sub(inputs.len())?) {
-            if now != before {
-                return Some(LibraryChange::Required(producer));
-            }
-        }
         // A direct extern has no separate entry for an indirect use. Mark each library that another input reaches.
         let mut indirect = BitSet::new(units.len());
         for &(producer, _) in consumed {
@@ -1763,23 +1757,33 @@ impl Exec<'_> {
             }
         }
         let names = self.names.read();
+        let files = consumed.iter().zip(&recorded.consumed);
+        let first_direct = consumed.len().checked_sub(inputs.len())?;
+        let mut required = Vec::new();
         let mut changed = Vec::new();
-        for (input, (&(producer, now), &before)) in inputs.iter().zip(files) {
-            let Input::Link { name, unit } = *input else {
+        for (&input, (&(producer, now), &before)) in inputs.iter().zip(files.clone().skip(first_direct)) {
+            let Input::Link { name, unit } = input else {
                 return None;
             };
             if producer != unit.raw() {
                 return None;
             }
-            if now == before {
-                continue;
+            if now != before && !indirect.contains(unit) {
+                let alias = crate::toolchain::lower::crate_name(names.text(name));
+                // Without attributes, rustc also imports `std` implicitly.
+                if alias != "std" && unused.iter().any(|name| *name == alias) {
+                    changed.push(alias.into_owned());
+                    continue;
+                }
             }
-            let alias = crate::toolchain::lower::crate_name(names.text(name));
-            // Without attributes, rustc also imports `std` implicitly.
-            if indirect.contains(unit) || alias == "std" || !unused.iter().any(|name| *name == alias) {
+            required.push(input);
+        }
+        // Keep every path from the remaining externs, including inputs they share with an unused one.
+        let required = self.units.closure(&required);
+        for (&(producer, now), &before) in files {
+            if now != before && required.contains(Id::from_raw(producer)) {
                 return Some(LibraryChange::Required(producer));
             }
-            changed.push(alias.into_owned());
         }
         (!changed.is_empty()).then_some(LibraryChange::Unused(changed))
     }

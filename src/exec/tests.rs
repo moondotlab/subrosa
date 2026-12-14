@@ -799,13 +799,16 @@ fn an_edit_rebuilds_and_the_edit_back_reuses_the_earlier_result() {
     assert_eq!((processes.len(), &*back), (0, &*first));
 }
 
-/// A private edit to an unused dependency must spare its consumer when both dependency chains keep their inputs.
+/// An edit to an unused dependency or its private input must spare an independent consumer.
 /// The relay still reads the producer. Reusing its caller would give rustc an incompatible library.
-/// A change to the used library or either indirect input must trigger compilation and explain it.
+/// The shared offset must trigger compilation through scale even after reuse skips an edit to bias.
+/// An earlier skipped edit must not hide the file that starts using the producer.
 #[test]
 fn an_unused_direct_dependency_spares_only_an_independent_library() {
+    use events::Why;
     let scratch = Scratch::new();
     let source = |value: &str| format!("pub fn reading() -> u32 {{ inner() }}\nfn inner() -> u32 {{ {value} }}\n");
+    let producer = |value: u32| source(&format!("bias::reading() + offset::reading() + {value}"));
     let root = scratch.write(
         "aliases",
         &[
@@ -817,9 +820,9 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
             ("bias/src/lib.rs", &source("0")),
             (
                 "producer/subrosa.toml",
-                "[package]\nname = \"producer\"\n[deps]\nbias = true\n",
+                "[package]\nname = \"producer\"\n[deps]\nbias = true\noffset = true\n",
             ),
-            ("producer/src/lib.rs", &source("bias::reading() + 11")),
+            ("producer/src/lib.rs", &producer(11)),
             ("offset/subrosa.toml", "[package]\nname = \"offset\"\n"),
             ("offset/src/lib.rs", &source("1")),
             (
@@ -857,7 +860,7 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
         ],
     );
     scratch.plan(&root);
-    let verify = |expected: &[&str], output: &[u8], changed: Option<(&str, &str)>| {
+    let verify = |expected: &[&str], output: &[u8], changed: Option<(&str, Why)>| {
         let rustc = format!("rustc{}", std::env::consts::EXE_SUFFIX);
         for mode in [Mode::Check, Mode::Build] {
             let (build, processes) = scratch.run(&root, mode);
@@ -871,12 +874,8 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
                 build.report.rendered
             );
             assert_eq!(processes, vec![rustc.as_str(); expected.len()]);
-            if let Some((consumer, name)) = changed {
-                assert!(
-                    reasons(&build).contains(&(consumer, events::Why::Output(name.to_owned()))),
-                    "{mode:?}: {:?}",
-                    reasons(&build)
-                );
+            if let Some(reason) = &changed {
+                assert!(reasons(&build).contains(reason), "{mode:?}: {:?}", reasons(&build));
             }
             let outcome = build.outcome.unwrap();
             if mode == Mode::Build {
@@ -884,48 +883,59 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
             }
         }
     };
+    let dependency = |name: &str| Why::Output(name.to_owned());
     verify(
         &[
             "app", "bias", "indirect", "offset", "producer", "relay", "scale", "separate",
         ],
-        b"11 1 11\n",
+        b"12 1 12\n",
         None,
     );
-    fs::write(root.join("producer/src/lib.rs"), source("bias::reading() + 17")).unwrap();
+    fs::write(root.join("producer/src/lib.rs"), producer(17)).unwrap();
     verify(
         &["app", "indirect", "producer", "relay"],
-        b"17 1 17\n",
-        Some(("indirect", "producer")),
+        b"18 1 18\n",
+        Some(("indirect", dependency("producer"))),
     );
     fs::write(
         root.join("scale/src/lib.rs"),
         "pub fn reading() -> u32 { offset::reading() + 6 }\n",
     )
     .unwrap();
-    verify(&["app", "scale", "separate"], b"17 7 17\n", Some(("separate", "scale")));
-    fs::write(root.join("offset/src/lib.rs"), source("3")).unwrap();
     verify(
-        &["app", "offset", "scale", "separate"],
-        b"17 9 17\n",
-        Some(("separate", "offset")),
+        &["app", "scale", "separate"],
+        b"18 7 18\n",
+        Some(("separate", dependency("scale"))),
     );
     fs::write(root.join("bias/src/lib.rs"), source("2")).unwrap();
     verify(
-        &["app", "bias", "indirect", "producer", "relay", "separate"],
-        b"19 9 19\n",
-        Some(("separate", "bias")),
+        &["app", "bias", "indirect", "producer", "relay"],
+        b"20 7 20\n",
+        Some(("indirect", dependency("bias"))),
     );
+    fs::write(root.join("offset/src/lib.rs"), source("3")).unwrap();
+    verify(
+        &["app", "indirect", "offset", "producer", "relay", "scale", "separate"],
+        b"22 9 22\n",
+        Some(("separate", dependency("offset"))),
+    );
+    fs::write(root.join("bias/src/lib.rs"), source("4")).unwrap();
+    verify(&["app", "bias", "indirect", "producer", "relay"], b"24 9 24\n", None);
     fs::write(
         root.join("separate/src/measure.rs"),
         "pub fn units() -> u32 { producer::reading() }\n",
     )
     .unwrap();
-    verify(&["app", "separate"], b"19 19 19\n", None);
-    fs::write(root.join("producer/src/lib.rs"), source("bias::reading() + 23")).unwrap();
+    verify(
+        &["app", "separate"],
+        b"24 24 24\n",
+        Some(("separate", Why::File("separate/src/measure.rs".to_owned()))),
+    );
+    fs::write(root.join("producer/src/lib.rs"), producer(23)).unwrap();
     verify(
         &["app", "indirect", "producer", "relay", "separate"],
-        b"25 25 25\n",
-        Some(("separate", "producer")),
+        b"30 30 30\n",
+        Some(("separate", dependency("producer"))),
     );
 }
 
@@ -7574,7 +7584,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (418, "6003314412f9a01aa91c5db968fe0ba0074734e7ba28054291de6c26e2fa7811");
+    const PINNED: (u32, &str) = (419, "7d80266f30d4b4063730eefd3449a1e3eaa91ab03421471d3db248fbc7aca2a2");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
