@@ -48,12 +48,7 @@ pub(super) fn share(
     {
         return None;
     }
-    // A collector cannot remove the predecessor while this output takes its blocks.
-    let _guard = store.snapshot_guard().ok()?;
-    let stat = fs::symlink_metadata(previous).ok()?;
-    if !stat.is_dir() || stat.modified().ok()? != crate::sys::fs::settled_time() {
-        return None;
-    }
+    let _guard = hold(store, previous)?;
     let mut objects = budget.empty();
     let mut names = budget.reserve(0).ok()?;
     if has_objects {
@@ -125,6 +120,13 @@ pub(super) fn share(
         }
     }
     Some(saved)
+}
+
+/// Keep the collector out while opening files of a settled predecessor.
+fn hold(store: &Store, previous: &Path) -> Option<crate::sys::fs::Lock> {
+    let guard = store.snapshot_guard().ok()?;
+    let stat = fs::symlink_metadata(previous).ok()?;
+    (stat.is_dir() && stat.modified().ok()? == crate::sys::fs::settled_time()).then_some(guard)
 }
 
 /// A collected predecessor may disappear or change names between listing and opening.

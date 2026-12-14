@@ -2214,6 +2214,26 @@ fn successive_seals_share_only_identical_object_data() {
     assert_eq!(freed(&racing, 2), allocated);
 }
 
+#[cfg(target_os = "macos")]
+fn slot_output(store: &super::Store, op: &super::Operation, key: &[u8]) -> (String, super::Slot) {
+    use super::Budgets;
+    use crate::digest::B3;
+    use std::path::Path;
+
+    let dir = store.create_out(&B3::of(key)).unwrap();
+    let slot = op
+        .slot(
+            store.clone(),
+            (Path::new("workspace/unit"), "build", false),
+            (Some(&dir), false),
+            &[],
+            Budgets { size: None, free: None },
+            None,
+        )
+        .unwrap();
+    (dir, slot)
+}
+
 /// A small edit to an executable must share unchanged APFS blocks across different invocation keys.
 /// Both published files keep their exact bytes and execute permissions.
 #[cfg(target_os = "macos")]
@@ -2222,28 +2242,17 @@ fn a_linked_executable_shares_unchanged_pages_after_an_edit() {
     use std::{
         fs,
         os::unix::fs::{MetadataExt as _, PermissionsExt as _},
-        path::Path,
     };
 
-    use super::{Budgets, Store};
-    use crate::{digest::B3, sys::rt::Runtime};
+    use super::Store;
+    use crate::sys::rt::Runtime;
 
     let scratch = crate::scratch::Scratch::new("linked-pages").unwrap();
     let store = Store::new(scratch.join("store"));
     let op = store.begin(&crate::sys::fs::operation_id()).unwrap();
     let mut bytes = vec![1; 1024 * 1024 + 7];
     let publish = |key: &[u8], bytes: &[u8]| {
-        let dir = store.create_out(&B3::of(key)).unwrap();
-        let slot = op
-            .slot(
-                store.clone(),
-                (Path::new("workspace/unit"), "build", false),
-                (Some(&dir), false),
-                &[],
-                Budgets { size: None, free: None },
-                None,
-            )
-            .unwrap();
+        let (dir, slot) = slot_output(&store, &op, key);
         let file = store.path(&dir).join("app");
         fs::write(&file, bytes).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
