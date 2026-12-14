@@ -827,7 +827,7 @@ impl Exec<'_> {
         Some((self.project.clone(), place, (self.units.units[unit].id, context)))
     }
 
-    /// Only a direct library without inputs can qualify for the unused alias check.
+    /// A plain library can use the unused alias report after checking all indirect inputs.
     /// A script, a macro, a backend or a user flag can read a library outside name resolution.
     fn plain_library(&self, unit: usize) -> bool {
         let u = &self.units.units[unit];
@@ -838,10 +838,8 @@ impl Exec<'_> {
             && u.crate_types.0.is_empty()
             && self.lowering.unused_externs[unit]
             && !self.lowering.runs_clippy(unit)
+            && !u.inputs.is_empty()
             && u.inputs.iter().all(|input| matches!(input, Input::Link { .. }))
-            && u.inputs
-                .iter()
-                .any(|input| self.units.units[input.unit().index()].inputs.is_empty())
             && self.units.codegen[codegen.index()].rustflags.is_empty()
             && !self.lowering.processes(self.units, &self.names.read(), unit)
     }
@@ -1778,11 +1776,7 @@ impl Exec<'_> {
             }
             let alias = crate::toolchain::lower::crate_name(names.text(name));
             // Without attributes, rustc also imports `std` implicitly.
-            if indirect.contains(unit)
-                || !units[unit.index()].inputs.is_empty()
-                || alias == "std"
-                || !unused.iter().any(|name| *name == alias)
-            {
+            if indirect.contains(unit) || alias == "std" || !unused.iter().any(|name| *name == alias) {
                 return Some(LibraryChange::Required(producer));
             }
             changed.push(alias.into_owned());

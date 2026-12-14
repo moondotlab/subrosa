@@ -799,24 +799,29 @@ fn an_edit_rebuilds_and_the_edit_back_reuses_the_earlier_result() {
     assert_eq!((processes.len(), &*back), (0, &*first));
 }
 
-/// A private edit must spare a library whose other dependency and its inputs stay unchanged.
+/// A private edit to an unused dependency must spare its consumer when both dependency chains keep their inputs.
 /// The relay still reads the producer. Reusing its caller would give rustc an incompatible library.
-/// A change to the used library or its input must trigger compilation and explain it.
+/// A change to the used library or either indirect input must trigger compilation and explain it.
 #[test]
 fn an_unused_direct_dependency_spares_only_an_independent_library() {
     let scratch = Scratch::new();
-    let source = |number| format!("pub fn reading() -> u32 {{ inner() }}\nfn inner() -> u32 {{ {number} }}\n");
+    let source = |value: &str| format!("pub fn reading() -> u32 {{ inner() }}\nfn inner() -> u32 {{ {value} }}\n");
     let root = scratch.write(
         "aliases",
         &[
             (
                 "subrosa.toml",
-                "[workspace]\nmembers = [\"producer\", \"offset\", \"scale\", \"relay\", \"separate\", \"indirect\", \"app\"]\n",
+                "[workspace]\nmembers = [\"bias\", \"producer\", \"offset\", \"scale\", \"relay\", \"separate\", \"indirect\", \"app\"]\n",
             ),
-            ("producer/subrosa.toml", "[package]\nname = \"producer\"\n"),
-            ("producer/src/lib.rs", &source(11)),
+            ("bias/subrosa.toml", "[package]\nname = \"bias\"\n"),
+            ("bias/src/lib.rs", &source("0")),
+            (
+                "producer/subrosa.toml",
+                "[package]\nname = \"producer\"\n[deps]\nbias = true\n",
+            ),
+            ("producer/src/lib.rs", &source("bias::reading() + 11")),
             ("offset/subrosa.toml", "[package]\nname = \"offset\"\n"),
-            ("offset/src/lib.rs", &source(1)),
+            ("offset/src/lib.rs", &source("1")),
             (
                 "scale/subrosa.toml",
                 "[package]\nname = \"scale\"\n[deps]\noffset = true\n",
@@ -880,11 +885,13 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
         }
     };
     verify(
-        &["app", "indirect", "offset", "producer", "relay", "scale", "separate"],
+        &[
+            "app", "bias", "indirect", "offset", "producer", "relay", "scale", "separate",
+        ],
         b"11 1 11\n",
         None,
     );
-    fs::write(root.join("producer/src/lib.rs"), source(17)).unwrap();
+    fs::write(root.join("producer/src/lib.rs"), source("bias::reading() + 17")).unwrap();
     verify(
         &["app", "indirect", "producer", "relay"],
         b"17 1 17\n",
@@ -896,22 +903,28 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
     )
     .unwrap();
     verify(&["app", "scale", "separate"], b"17 7 17\n", Some(("separate", "scale")));
-    fs::write(root.join("offset/src/lib.rs"), source(3)).unwrap();
+    fs::write(root.join("offset/src/lib.rs"), source("3")).unwrap();
     verify(
         &["app", "offset", "scale", "separate"],
         b"17 9 17\n",
         Some(("separate", "offset")),
+    );
+    fs::write(root.join("bias/src/lib.rs"), source("2")).unwrap();
+    verify(
+        &["app", "bias", "indirect", "producer", "relay", "separate"],
+        b"19 9 19\n",
+        Some(("separate", "bias")),
     );
     fs::write(
         root.join("separate/src/measure.rs"),
         "pub fn units() -> u32 { producer::reading() }\n",
     )
     .unwrap();
-    verify(&["app", "separate"], b"17 17 17\n", None);
-    fs::write(root.join("producer/src/lib.rs"), source(23)).unwrap();
+    verify(&["app", "separate"], b"19 19 19\n", None);
+    fs::write(root.join("producer/src/lib.rs"), source("bias::reading() + 23")).unwrap();
     verify(
         &["app", "indirect", "producer", "relay", "separate"],
-        b"23 23 23\n",
+        b"25 25 25\n",
         Some(("separate", "producer")),
     );
 }
@@ -7561,7 +7574,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (417, "fb3710e05f24b0a9b3f61d6d6cdf6e4ff278d11f5e2428fbbcf097ee7e302f21");
+    const PINNED: (u32, &str) = (418, "6003314412f9a01aa91c5db968fe0ba0074734e7ba28054291de6c26e2fa7811");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
