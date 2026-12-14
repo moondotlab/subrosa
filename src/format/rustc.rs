@@ -450,6 +450,19 @@ impl Reported {
     pub(crate) fn review(&self) -> Option<(Span, &'static str)> {
         let code = self.code()?;
         let reason = match code {
+            "clippy::deprecated_cfg_attr"
+            | "clippy::deprecated_clippy_cfg_attr"
+            | "clippy::unnecessary_clippy_cfg"
+            | "clippy::double_parens"
+            | "clippy::let_with_type_underscore" => {
+                let mut risk = None;
+                self.collect_proposals(&mut |read| {
+                    if risk.is_none() && !read.original(self.json()).is_some_and(|s| prelude::comment_free(&s)) {
+                        risk = Some(read.span.clone());
+                    }
+                });
+                return Some((risk?, "the replacement can remove a source comment"));
+            }
             "clippy::identity_op" => "removing an operand can change the inferred integer type",
             "clippy::double_comparisons" => {
                 "unordered values such as NaN compare unequal but are neither less nor greater"
@@ -596,11 +609,47 @@ fn edits(reader: &mut Reader<'_>, inspect: &mut impl FnMut(&Spanned)) -> Option<
 /// machine-applicable, and whether the span is in the code that a macro expands.
 struct Spanned {
     offset: usize,
+    lines: Range<usize>,
     span: Span,
     primary: bool,
     replacement: Option<String>,
     machine: bool,
     expanded: bool,
+}
+
+impl Spanned {
+    /// Read only the part that the proposal replaces. Columns count characters. Check the length in bytes.
+    fn original(&self, json: &str) -> Option<String> {
+        let lines = json.get(self.lines.clone())?.trim_start().strip_prefix(':')?;
+        let mut reader = Reader::new(lines.as_bytes()).ok()?;
+        (reader.next_event().ok()? == Some(Event::ArrayStart)).then_some(())?;
+        let mut original = String::new();
+        let mut line = self.span.line;
+        while reader.next_event().ok()? == Some(Event::ObjectStart) {
+            let mut text = None;
+            while let Some(key) = reader.next_key()? {
+                if key == "text" {
+                    text = Some(reader.next_string::<Cow<'_, str>>()?);
+                } else {
+                    reader.skip_value().ok()?;
+                }
+            }
+            let text = text?;
+            let from = if line == self.span.line { self.span.column.checked_sub(1)? } else { 0 };
+            let until = if line == self.span.end_line {
+                self.span.end_column.checked_sub(1)?
+            } else {
+                text.chars().count() as u64
+            };
+            original.extend(text.chars().skip(usize::try_from(from).ok()?).take(usize::try_from(until.checked_sub(from)?).ok()?));
+            if line < self.span.end_line {
+                original.push('\n');
+            }
+            line = line.checked_add(1)?;
+        }
+        (line == self.span.end_line.checked_add(1)? && original.len() as u64 == self.span.end - self.span.start)
+            .then_some(original)
+    }
 }
 
 /// Reads a list of span objects of rustc. `None` for a list with another shape than in rustc: a value that is no object,
@@ -617,6 +666,7 @@ fn spans(reader: &mut Reader<'_>) -> Option<Vec<Spanned>> {
             _ => return None,
         }
         let offset = reader.offset();
+        let mut lines = 0..0;
         let (mut span, mut primary, mut machine, mut replacement) = (Span::default(), false, false, None);
         let mut expanded = false;
         loop {
@@ -626,6 +676,11 @@ fn spans(reader: &mut Reader<'_>) -> Option<Vec<Spanned>> {
                 _ => return None,
             };
             match key.as_ref() {
+                "text" => {
+                    let start = reader.offset();
+                    reader.skip_value().ok()?;
+                    lines = start..reader.offset();
+                }
                 "file_name" => span.file = reader.next_string()?,
                 "byte_start" => span.start = reader.next_u64()?,
                 "byte_end" => span.end = reader.next_u64()?,
@@ -659,6 +714,7 @@ fn spans(reader: &mut Reader<'_>) -> Option<Vec<Spanned>> {
         }
         spans.push(Spanned {
             offset,
+            lines,
             span,
             primary,
             replacement,

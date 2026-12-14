@@ -500,6 +500,25 @@ pub fn tokens(source: &str) -> Option<Vec<(Token<'_>, usize)>> {
     Some(tokens)
 }
 
+/// Check gaps between tokens. A quoted comment delimiter belongs to its literal.
+pub(super) fn comment_free(source: &str) -> bool {
+    if !source.contains("//") && !source.contains("/*") {
+        return true;
+    }
+    let mut scan = Scan { source, at: 0 };
+    loop {
+        let before = scan.at;
+        let Some(token) = scan.token() else { return false };
+        let end = token.map_or(scan.at, |(_, start)| start);
+        if source[before..end].contains('/') {
+            return false;
+        }
+        if token.is_none() {
+            return true;
+        }
+    }
+}
+
 /// A token of a source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Token<'a> {

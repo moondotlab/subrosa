@@ -1923,6 +1923,64 @@ fn spelled_root(dir: &Path) -> PathBuf {
     link
 }
 
+/// A successful recheck cannot detect a lost comment. Keep each warning and apply the three independent edits.
+/// A trailing comment, a quoted URL and a multibyte prefix must leave the edited bytes eligible.
+#[test]
+fn sr_fix_keeps_comments_in_attributes_and_expressions() {
+    let scratch = Scratch::new("fix-comments");
+    scratch.root(&["sample"], "");
+    scratch.write("sample/subrosa.toml", r#"[package]
+name = "sample"
+
+[lints.clippy]
+unnecessary_clippy_cfg = "warn"
+deprecated_cfg_attr = "warn"
+deprecated_clippy_cfg_attr = "warn"
+double_parens = "warn"
+let_with_type_underscore = "warn"
+"#);
+    let source = r#"#![expect(unused_parens, reason = "compare the Clippy suggestions")]
+#[cfg_attr(clippy, warn(clippy::unwrap_used))] // keep this
+pub fn plain() {}
+#[cfg_attr(clippy,
+    /* rationale */ warn(clippy::unwrap_used)
+)]
+pub fn documented() {}
+#[cfg_attr(rustfmt, /* format */ rustfmt_skip)]
+pub fn format() {}
+#[cfg(feature /* legacy */ = "cargo-clippy")]
+pub fn old() {}
+pub fn f(x: u32) -> u32 {
+    let n: /* infer */ _ = x;
+    let _ = core::hint::black_box((/* retain */ x));
+    let _ = core::hint::black_box(("https://example.com"));
+    let _ = "λ"; let y: _ = n;
+    y + 1
+}
+"#;
+    let file = "sample/src/lib.rs";
+    scratch.write(file, source);
+    let output = scratch.sr(&["fix", "--format", "json"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert_eq!(
+        fs::read_to_string(scratch.0.join(file)).unwrap(),
+        source.replace("#[cfg_attr(clippy, warn(clippy::unwrap_used))]", "#[warn(clippy::unwrap_used)]")
+            .replace("(\"https://example.com\")", "\"https://example.com\"")
+            .replace("let y: _", "let y"),
+        "{stdout}"
+    );
+    let records = records(&stdout, "diagnostic").into_iter().map(Json::parse).collect::<Vec<_>>();
+    for rule in ["unnecessary_clippy_cfg", "deprecated_cfg_attr", "deprecated_clippy_cfg_attr", "double_parens", "let_with_type_underscore"] {
+        let code = format!("clippy::{rule}");
+        let row = records.iter().find(|row| row.get("message").get("code").get("code").text() == code)
+            .unwrap_or_else(|| panic!("missing {code}: {stdout}"));
+        assert_eq!(row.get("suggestions"), &Json::Null, "{code}");
+        let advice = format!("review `{code}` at `{file}:");
+        assert!(records.iter().any(|row| row.get("code").text() == "SR1031" && row.get("message").text().starts_with(&advice)), "{code}: {stdout}");
+    }
+}
+
 /// All required contexts can agree on an edit that changes the program. Preserve the warning and its
 /// source, explain each risk once, and still apply an independent comparison that preserves NaN behavior.
 #[test]
