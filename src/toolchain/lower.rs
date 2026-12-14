@@ -1887,10 +1887,14 @@ impl Lowering {
     }
 
     fn facts(&self, unit: &Unit) -> &Facts {
+        self.target_facts(unit).expect("each unit has its target facts")
+    }
+
+    /// The facts of this unit's target and role. A saved action can supply facts only for a matching unit.
+    pub(crate) fn target_facts(&self, unit: &Unit) -> Option<&Facts> {
         let sanitizer = self.sanitizer_of(unit);
         (self.facts.iter())
             .find_map(|(triple, facts)| (*triple == unit.triple && facts.sanitizer == sanitizer).then_some(facts))
-            .expect("each unit has its target facts")
     }
 
     /// The sanitizer of the facts of `unit`: that of the request for the target role, and none for the host role.

@@ -90,16 +90,8 @@ struct Settings {
     harness: bool,
 }
 
-impl Context<'_> {
-    async fn settings(self, reader: &mut impl Reads, id: B3) -> Option<Settings> {
-        let saved;
-        let (units, index) = match self {
-            Self::Live(units, index) => (units, index),
-            Self::Replay(root, request, index) => {
-                saved = reader.get::<Plan>(&Plan::key(root, request)).await.ok()?;
-                (&*saved, index)
-            }
-        };
+impl Settings {
+    fn new(reader: &impl Reads, id: B3, units: &Units, index: usize) -> Option<Self> {
         // Lowering emits the features and --test of this unit. A script or extra flag can add more cfg values.
         let unit = units.units.get(index)?;
         if unit.id != id
@@ -110,7 +102,7 @@ impl Context<'_> {
             return None;
         }
         let names = reader.names().read();
-        Some(Settings {
+        Some(Self {
             features: unit
                 .features
                 .iter()
@@ -119,9 +111,7 @@ impl Context<'_> {
             harness: unit.harness,
         })
     }
-}
 
-impl Settings {
     fn active(&self, attr: SyntaxNode<'_>) -> Option<bool> {
         // The Cargo grammar reads a quoted value literally. Rust can decode escapes and raw identifiers.
         let text = str::from_utf8(attr.text())
@@ -211,10 +201,14 @@ pub(crate) async fn check(
                         .any(|n| n.kind() == NodeKind::Path && n.text() == b"cfg")
             })
         });
-    let settings = if conditional {
-        context.settings(reader, unit).await
-    } else {
-        None
+    let saved;
+    let settings = match (conditional, context) {
+        (false, _) => None,
+        (true, Context::Live(units, index)) => Settings::new(reader, unit, units, index),
+        (true, Context::Replay(root, request, index)) => {
+            saved = reader.get::<Plan>(&Plan::key(root, request)).await.ok();
+            saved.as_deref().and_then(|units| Settings::new(reader, unit, units, index))
+        }
     };
     let active = |attr| settings.as_ref().and_then(|s| s.active(attr));
     let mut files = BTreeMap::new();
