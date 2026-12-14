@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeMap,
     path::{Component, Path},
+    sync::Arc,
 };
 
 use crate::{
@@ -26,7 +27,27 @@ pub(crate) struct Edits {
     base: B3,
     unit: B3,
     invocation: B3,
-    replacements: BTreeMap<(u64, u64), (&'static str, String)>,
+    replacements: BTreeMap<(u64, u64), Candidate>,
+}
+
+#[derive(Debug)]
+struct Candidate {
+    rule: &'static str,
+    replacement: String,
+    rejected_shared_borrow: Option<String>,
+}
+
+/// One exact proposal or the verified correction of a lost mutable borrow.
+#[derive(Clone, Debug)]
+pub(crate) enum Verified {
+    Exact,
+    Mutable(Arc<Correction>),
+}
+
+#[derive(Debug)]
+pub(crate) struct Correction {
+    pub(crate) original: String,
+    pub(crate) edit: crate::format::rustc::Edit,
 }
 
 /// Additional facts are necessary only for the three method rewrites.
@@ -66,7 +87,11 @@ pub(crate) async fn check(
             let r = node.range();
             replacements.insert(
                 (u64::try_from(r.start).ok()?, u64::try_from(r.end).ok()?),
-                (hit.rule, text),
+                Candidate {
+                    rule: hit.rule,
+                    replacement: text,
+                    rejected_shared_borrow: hit.rejected_shared_borrow(),
+                },
             );
         }
     }
@@ -89,19 +114,30 @@ impl Edits {
                 .any(|(file, base)| file == &self.file && *base == self.base)
     }
 
-    pub(crate) fn verifies(&self, report: &Reported) -> bool {
+    pub(crate) fn verify(&self, report: &Reported) -> Option<Verified> {
         if !required(report) {
-            return false;
+            return None;
         }
         let groups = report.proposals();
-        let [group] = groups.as_slice() else { return false };
-        let [edit] = group.as_slice() else { return false };
+        let [group] = groups.as_slice() else { return None };
+        let [edit] = group.as_slice() else { return None };
         let span = &edit.span;
-        slashed(Path::new(&span.file)) == self.file
-            && report.primary().as_ref() == Some(span)
-            && self
-                .replacements
-                .get(&(span.start, span.end))
-                .is_some_and(|(rule, text)| Some(*rule) == report.code() && text == &edit.replacement)
+        let candidate = self.replacements.get(&(span.start, span.end))?;
+        if candidate.rule != report.code()?
+            || slashed(Path::new(&span.file)) != self.file
+            || report.primary().as_ref() != Some(span)
+        {
+            return None;
+        }
+        if candidate.replacement == edit.replacement {
+            return Some(Verified::Exact);
+        }
+        // Retire the exception automatically when the driver proposes the correct mutable borrow.
+        if candidate.rule == ITER_NEXT_SLICE && candidate.rejected_shared_borrow.as_ref() == Some(&edit.replacement) {
+            let mut edit = edit.clone();
+            let original = std::mem::replace(&mut edit.replacement, candidate.replacement.clone());
+            return Some(Verified::Mutable(Arc::new(Correction { original, edit })));
+        }
+        None
     }
 }

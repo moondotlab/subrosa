@@ -275,6 +275,15 @@ pub(crate) fn reported(given: &Given, color: bool) -> String {
             {
                 text.insert_str(at, &format!("\n --> {}:1:1", display(&path.to_string_lossy())));
             }
+            #[cfg(feature = "toolchain")]
+            if let Some(change) = given.reported.correction() {
+                writeln!(
+                    text,
+                    "  = note: Subrosa replaces Clippy's `{}` with `{}` to keep the mutable borrow",
+                    change.original, change.edit.replacement
+                )
+                .unwrap_or_default();
+            }
             if let Some((_, reason)) = given.reported.review() {
                 writeln!(text, "  = note: review this edit because {reason}").unwrap_or_default();
             }

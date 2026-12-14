@@ -1381,6 +1381,18 @@ fn message(w: &mut Writer, given: &Given, root: &Path) {
             }
             Event::Number(_) if location.is_some() && depth == 2 && (is("line_start") || is("line_end")) => w.u64(1),
             Event::Str(text) if is("file_name") => w.string(&absolute(root, &text.decode())),
+            #[cfg(feature = "toolchain")]
+            Event::Str(text)
+                if is("suggested_replacement")
+                    && let Some(change) = given.reported.correction()
+                    && text.is(&change.original) =>
+            {
+                w.string(&change.edit.replacement);
+            }
+            #[cfg(feature = "toolchain")]
+            Event::Str(_) if is("rendered") && depth == 1 && given.reported.correction().is_some() => {
+                w.string(&render::reported(given, false));
+            }
             Event::Str(text) if review && is("suggestion_applicability") && text.is("MachineApplicable") => {
                 w.string("MaybeIncorrect");
             }

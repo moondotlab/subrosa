@@ -21,6 +21,9 @@ pub use prelude::{TestFn, TestSource, Token, TrybuildCall, crate_lines, crate_pr
 
 mod prelude;
 
+#[cfg(feature = "toolchain")]
+use crate::project::lint::edits::{Correction, Edits, Verified};
+
 /// The lint that subrosa owns as one check of each package. Its native report is the record of unused externs.
 pub(crate) const OWNED: &str = "unused_crate_dependencies";
 
@@ -42,7 +45,7 @@ pub struct Reported {
     renders: bool,
     /// In-memory qualification of this exact method replacement. Decoding requires fresh evidence.
     #[cfg(feature = "toolchain")]
-    checked: bool,
+    checked: Option<Verified>,
 }
 
 /// A range of a source file, as rustc reports it. Byte offsets start at zero. Lines and columns start at one.
@@ -247,7 +250,7 @@ impl Reported {
             warning: top.warning,
             error: top.error,
             #[cfg(feature = "toolchain")]
-            checked: false,
+            checked: None,
             renders: top.kind.is_some_and(|kind| kind.is("diagnostic")),
         }
     }
@@ -262,7 +265,7 @@ impl Reported {
             warning: true,
             error: false,
             #[cfg(feature = "toolchain")]
-            checked: false,
+            checked: None,
             renders: true,
         }
     }
@@ -417,17 +420,29 @@ impl Reported {
     }
 
     #[cfg(feature = "toolchain")]
-    pub(crate) fn qualify(&mut self, evidence: &crate::project::lint::edits::Edits) {
-        self.checked = evidence.verifies(self);
+    pub(crate) fn qualify(&mut self, evidence: &Edits) {
+        self.checked = evidence.verify(self);
+    }
+
+    /// The checked replacement applies only to the single proposal that supplied its evidence.
+    #[cfg(feature = "toolchain")]
+    pub(crate) fn correction(&self) -> Option<&Correction> {
+        match &self.checked {
+            Some(Verified::Mutable(change)) => Some(change),
+            _ => None,
+        }
     }
 
     /// Complete groups eligible for automatic use. The stored diagnostic retains the driver's proposals.
     pub fn suggestions(&self) -> Vec<Vec<Edit>> {
         if self.review().is_some() {
-            Vec::new()
-        } else {
-            self.proposals()
+            return Vec::new();
         }
+        #[cfg(feature = "toolchain")]
+        if let Some(change) = self.correction() {
+            return vec![vec![change.edit.clone()]];
+        }
+        self.proposals()
     }
 
     /// A successful recheck cannot prove these edits preserve behavior. The diagnostic lacks the
@@ -436,15 +451,15 @@ impl Reported {
         let code = self.code()?;
         let reason = match code {
             #[cfg(feature = "toolchain")]
-            rsc_lint::clippy::GET_FIRST if !self.checked => {
+            rsc_lint::clippy::GET_FIRST if self.checked.is_none() => {
                 "the replacement can select another method or remove a comment"
             }
             #[cfg(feature = "toolchain")]
-            rsc_lint::clippy::GET_LAST_WITH_LEN if !self.checked => {
+            rsc_lint::clippy::GET_LAST_WITH_LEN if self.checked.is_none() => {
                 "the replacement can remove a length check, a panic or a receiver evaluation"
             }
             #[cfg(feature = "toolchain")]
-            rsc_lint::clippy::ITER_NEXT_SLICE if !self.checked => {
+            rsc_lint::clippy::ITER_NEXT_SLICE if self.checked.is_none() => {
                 "the replacement can skip a bounds check, change mutability or select another method"
             }
             "clippy::identity_op" => "removing an operand can change the inferred integer type",

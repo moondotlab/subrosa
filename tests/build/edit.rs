@@ -2465,7 +2465,8 @@ pub(super) fn doc_edit(scratch: &Scratch, file: &str, from: &str, to: &str) {
 }
 
 /// Compiler agreement cannot establish dispatch, bounds or comment preservation. Check each proposed
-/// replacement on its own bytes. Replay must retain the independent safe edits and refuse the unsafe ones.
+/// replacement on its own bytes. A shared get cannot return the mutable reference that the caller needs.
+/// The editor and replay must preserve the correction and withhold the same rewrite without a sufficient bound.
 #[cfg(feature = "toolchain")]
 #[test]
 fn sr_fix_checks_slice_edits_on_their_source() {
@@ -2490,9 +2491,41 @@ pub fn next(a: &[i32; 2]) -> Option<&i32> { a[1..].iter().next() }
 pub fn at_least(a: f64, b: f64) -> bool { a > b || a == b }
 pub fn pair_mut(a: &mut [i32; 2]) -> Option<&mut i32> { a[1..].iter_mut().next() }
 pub fn head_mut(a: &mut [i32]) -> Option<&mut i32> { a[0..].iter_mut().next() }
+pub fn unknown(s: &mut [i32]) -> Option<&mut i32> { s[1..].iter_mut().next() }
+pub fn guarded(a: &mut [i32]) -> Option<&mut i32> { if a.is_empty() { return None; } a[1..].iter_mut().next() }
 ";
     let file = "sample/src/lib.rs";
     scratch.write(file, source);
+    let output = scratch.sr(&["editor", "check", file]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let messages: Vec<_> = stdout.lines().map(Json::parse).collect();
+    let proposals = messages
+        .iter()
+        .filter(|m| m.get("code").get("code").text() == "clippy::iter_next_slice")
+        .flat_map(|m| m.get("children").items())
+        .flat_map(|child| child.get("spans").items())
+        .filter_map(|span| match span.get("suggested_replacement") {
+            Json::Text(text) => Some((
+                span.get("line_start"),
+                text.as_str(),
+                span.get("suggestion_applicability").text(),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        proposals,
+        [
+            (&Json::Number(13), "s.get(1)", "MaybeIncorrect"),
+            (&Json::Number(15), "a.get(1)", "MachineApplicable"),
+            (&Json::Number(17), "a.get_mut(1)", "MachineApplicable"),
+            (&Json::Number(18), "a.first_mut()", "MachineApplicable"),
+            (&Json::Number(19), "s.get(1)", "MaybeIncorrect"),
+            (&Json::Number(20), "a.get_mut(1)", "MachineApplicable"),
+        ],
+        "{stdout}"
+    );
     let expected = source
         .replace(
             "first(s: &[i32]) -> Option<&i32> { s.get(0) }",
@@ -2501,6 +2534,7 @@ pub fn head_mut(a: &mut [i32]) -> Option<&mut i32> { a[0..].iter_mut().next() }
         .replace("a.get(a.len() - 1)", "a.last()")
         .replace("a[1..].iter().next()", "a.get(1)")
         .replace("a[0..].iter_mut().next()", "a.first_mut()")
+        .replace("a[1..].iter_mut().next()", "a.get_mut(1)")
         .replace("a > b || a == b", "a >= b");
     for round in 0..2 {
         let output = scratch.sr(&["fix", "--format", "json"]);
@@ -2521,7 +2555,7 @@ pub fn head_mut(a: &mut [i32]) -> Option<&mut i32> { a[0..].iter_mut().next() }
                 "review `clippy::get_first` at `sample/src/lib.rs:9:47`",
                 "review `clippy::get_last_with_len` at `sample/src/lib.rs:12:42`",
                 "review `clippy::iter_next_slice` at `sample/src/lib.rs:13:44`",
-                "review `clippy::iter_next_slice` at `sample/src/lib.rs:17:57`",
+                "review `clippy::iter_next_slice` at `sample/src/lib.rs:19:53`",
             ]
         );
         if round == 1 {
