@@ -1579,14 +1579,14 @@ impl Engine {
         unread
     }
 
-    /// The value of `Q` at `key` when this revision verified it and holds it decoded. It records no dependency.
-    fn current<Q: Query>(&mut self, key: &Q::Key) -> Option<&Q::Value> {
+    /// The decoded value and its optional stamp when this revision verified `Q` at `key`. This records no dependency.
+    fn current<Q: Query>(&mut self, key: &Q::Key) -> Option<(&Q::Value, Option<Stamp>)> {
         let id = self.find::<Q>(key)?;
         let record = &self.records[id];
         match &record.value {
             Slot::Live(value, _) if record.verified_at == self.revision => (&**value as &dyn Any)
                 .downcast_ref::<Held<Q::Value>>()
-                .map(|held| &held.value),
+                .map(|held| (&held.value, record.stamp.map(|row| self.stamps[row]))),
             _ => None,
         }
     }

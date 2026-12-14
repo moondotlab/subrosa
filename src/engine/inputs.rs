@@ -517,7 +517,7 @@ impl Cx<'_> {
         names: impl IntoIterator<Item = &'n str>,
         ahead: &mut Vec<PathBuf>,
     ) {
-        let Some(Some(entries)) = self.engine.current::<DirEntries>(dir) else {
+        let Some((Some(entries), _)) = self.engine.current::<DirEntries>(dir) else {
             return;
         };
         for name in names {
@@ -1456,7 +1456,7 @@ impl Cx<'_> {
     /// A missing file contributes only its kind, so a later acquisition can read the new bytes.
     pub(crate) async fn available_file(&mut self, path: &PathBuf) -> Result<bool, Failure> {
         if matches!(self.engine.ahead_files.get(path.as_path()), Some((_, Ok(Some(_)))))
-            || self.engine.current::<FileDigest>(path).is_some_and(Option::is_some)
+            || matches!(self.engine.current::<FileDigest>(path), Some((Some(_), _)))
         {
             return Ok(self.get::<FileDigest>(path).await?.is_some());
         }
