@@ -342,9 +342,8 @@ async fn decide(
     let lowered = (root.clone(), request.clone(), mode);
     planned.extend(engine.inputs::<Lowered>(runtime, &lowered).await.unwrap_or_default());
     planned.extend(engine.inputs::<view::Facts>(runtime, root).await.unwrap_or_default());
-    // `Lowered` reads the crate root of each member for its crate prelude (`project::OwnedLint`). A change there alters
-    // only the invocation of each unit that compiles the file, and each such unit observes it. So that read is no input
-    // of the plan.
+    // `Lowered` reads the lint decision of each member through `project::CanRecordUnused`.
+    // Each unit that compiles the file observes it. Its contents do not change the plan.
     let roots: FastSet<PathBuf> = {
         let names = engine.names().read();
         (units.units.iter())

@@ -362,7 +362,13 @@ impl Contexts {
                 .then(|| unit.member_root(&self.root.dir, &self.session.engine.names().read()))
                 .flatten();
             owned.push(match member_root {
-                Some(path) => (*self.session.engine.get::<project::OwnedLint>(runtime, &path).await?).clone(),
+                Some(path) => self
+                    .session
+                    .engine
+                    .get::<project::CratePrelude>(runtime, &path)
+                    .await?
+                    .0
+                    .clone(),
                 None => Vec::new(),
             });
         }

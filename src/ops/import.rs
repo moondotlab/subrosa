@@ -1078,14 +1078,14 @@ async fn compare(
             let path = native.names().read().text(krate.path).to_owned();
             let shown = project::display(Path::new(&dir), &path);
             let key = dest.join(&package.dir).join(path);
-            let attributes = match native.get::<project::OwnedLint>(runtime, &key).await {
-                Ok(attributes) => attributes,
+            let prelude = match native.get::<project::CratePrelude>(runtime, &key).await {
+                Ok(prelude) => prelude,
                 Err(errors) => {
                     report.extend(errors.into_iter().map(Line::from));
                     continue;
                 }
             };
-            for attribute in attributes.iter() {
+            for attribute in &prelude.0 {
                 let message = format!(
                     "{shown}: `{attribute}` names `unused_crate_dependencies`, which subrosa checks once for each package"
                 );

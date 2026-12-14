@@ -96,7 +96,7 @@ impl Query for Lowered {
                 .then(|| unit.member_root(&root.dir, &cx.names().read()))
                 .flatten();
             unused_externs.push(match member_root {
-                Some(path) => cx.get::<project::OwnedLint>(&path).await?.is_empty(),
+                Some(path) => *cx.get::<project::CanRecordUnused>(&path).await?,
                 None => false,
             });
             let index = match known.get(&(unit.dir, unit.place)) {

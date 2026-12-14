@@ -1382,6 +1382,43 @@ fn planning(files: &[(&str, &str)]) -> Scratch {
     scratch
 }
 
+/// Planning and stable context selection share one read. A feature edit must leave the compiler arguments alone.
+/// Catch a second read, a missed lint after a feature and a plan that depends on the whole prelude.
+#[cfg(unix)]
+#[test]
+fn planning_and_context_selection_share_the_crate_prelude() {
+    let lint = "#![allow(unused_crate_dependencies)]";
+    let feature = "#![feature(test)]";
+    let scratch = planning(&[
+        ("subrosa.toml", "[package]\nname = \"app\"\n"),
+        ("src/lib.rs", &format!("{feature}\n{lint}\n")),
+    ]);
+    let request = scratch.request();
+    let plan = crate::plan::Request::default();
+    let check = || {
+        let answer = rt::Runtime::new().unwrap().run(async |runtime| {
+            Session::found(runtime, &request, async |session, root| {
+                let planned = session
+                    .planned(runtime, &request, root, (&plan, Mode::Check), None)
+                    .await?;
+                let before = request.counts.read();
+                let features = unstable(&mut session.engine, runtime, root, (&planned.units, false)).await?;
+                let extra = request.counts.read() - before;
+                Ok((planned.actions.unused_externs.clone(), features, extra))
+            })
+            .await
+        });
+        let lowered = answer.run.recomputed.iter().any(|query| query.starts_with("Lowered("));
+        let (records, features, extra) = answer.result.unwrap();
+        (records, features, extra, lowered)
+    };
+    assert_eq!(check(), (vec![false], vec![Some(feature.to_owned())], 0, true));
+    scratch.write("src/lib.rs", lint);
+    assert_eq!(check(), (vec![false], vec![None], 0, false));
+    scratch.write("src/lib.rs", "");
+    assert_eq!(check(), (vec![true], vec![None], 0, true));
+}
+
 /// Settles the lock of each domain of `scratch`, so the next run finds the root as the lock leaves it.
 #[cfg(unix)]
 fn settle(scratch: &Scratch) {

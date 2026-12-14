@@ -833,7 +833,7 @@ pub(super) async fn unstable(
     for &at in &units.roots {
         let path = units.units[at.index()].member_root(&root.dir, &engine.names().read());
         if let Some(path) = path {
-            unstable[at.index()].clone_from(&*engine.get::<project::Unstable>(runtime, &path).await?);
+            unstable[at.index()].clone_from(&engine.get::<project::CratePrelude>(runtime, &path).await?.1);
         }
     }
     Ok(unstable)

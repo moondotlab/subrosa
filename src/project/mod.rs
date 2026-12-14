@@ -1631,10 +1631,10 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<Inside>(),
     Kind::of::<Manifest>(),
     Kind::of::<PackageName>(),
-    Kind::of::<OwnedLint>(),
+    Kind::of::<CratePrelude>(),
+    Kind::of::<CanRecordUnused>(),
     Kind::of::<RustSources>(),
     Kind::of::<Named>(),
-    Kind::of::<Unstable>(),
     Kind::of::<CommandDefaults>(),
     Kind::of::<TestTable>(),
     Kind::of::<ProjectTools>(),
@@ -1832,20 +1832,33 @@ impl Query for PackageName {
     }
 }
 
-/// Each inner attribute of the crate prelude of the crate root at `path` that names `unused_crate_dependencies`, the
-/// lint that subrosa owns. It is small, so an edit after the prelude leaves its readers green. A root that is
-/// not a file has none. A byte that is no UTF-8 fails the compile later, so it hides no attribute. The engine keeps no
-/// bytes of the root for a later reader.
+/// The attributes that name `unused_crate_dependencies` and the first direct `#![feature(...)]` of a crate root.
+/// Planning and context selection share one read. An edit after the prelude leaves both values unchanged.
 #[derive(Debug)]
-pub(crate) struct OwnedLint;
+pub(crate) struct CratePrelude;
 
-impl Query for OwnedLint {
-    const NAME: &'static str = "OwnedLint";
+impl Query for CratePrelude {
+    const NAME: &'static str = "CratePrelude";
     type Key = PathBuf;
-    type Value = Vec<String>;
+    type Value = (Vec<String>, Option<String>);
 
-    async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Vec<String>, Failure> {
-        Ok(crate::format::rustc::crate_prelude(&rust_source(cx, path).await?).0)
+    async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Self::Value, Failure> {
+        Ok(crate::format::rustc::crate_prelude(&rust_source(cx, path).await?))
+    }
+}
+
+/// Whether the crate root leaves `unused_crate_dependencies` to Subrosa.
+/// The compiler arguments depend on this decision. A feature edit alone leaves them valid.
+#[derive(Debug)]
+pub(crate) struct CanRecordUnused;
+
+impl Query for CanRecordUnused {
+    const NAME: &'static str = "CanRecordUnused";
+    type Key = PathBuf;
+    type Value = bool;
+
+    async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<bool, Failure> {
+        Ok(cx.get::<CratePrelude>(path).await?.0.is_empty())
     }
 }
 
@@ -1854,21 +1867,6 @@ impl Query for OwnedLint {
 async fn rust_source(cx: &mut Cx<'_>, path: &Path) -> Result<String, Failure> {
     let source = cx.take(path).await?;
     Ok(String::from_utf8_lossy(source.as_deref().map_or(&[][..], |bytes| &**bytes)).into_owned())
-}
-
-/// The `#![feature(..)]` attribute of the crate prelude of the crate root at `path`, which only a nightly compiler
-/// reads ([`crate::format::rustc::crate_prelude`]). `None` for a root that is not a file, or that has none.
-#[derive(Debug)]
-pub(crate) struct Unstable;
-
-impl Query for Unstable {
-    const NAME: &'static str = "Unstable";
-    type Key = PathBuf;
-    type Value = Option<String>;
-
-    async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Option<String>, Failure> {
-        Ok(crate::format::rustc::crate_prelude(&rust_source(cx, path).await?).1)
-    }
 }
 
 /// The tests of a root file that `ui` crates replace. The key is the file, its path from

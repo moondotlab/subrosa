@@ -607,8 +607,8 @@ impl Unit {
         })
     }
 
-    /// The path of the crate root of this member in the project at `root`. The lowering reads its crate prelude
-    /// (`project::OwnedLint`). `None` for a unit that is no member.
+    /// The path of the crate root of this member in the project at `root`. Lowering checks `project::CanRecordUnused` there.
+    /// `None` for a unit that is no member.
     pub(crate) fn member_root(&self, root: &Path, names: &Interner) -> Option<PathBuf> {
         self.member()
             .then(|| root.join(names.text(self.dir)).join(names.text(self.path)))
