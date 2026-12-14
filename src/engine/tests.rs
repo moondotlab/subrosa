@@ -775,6 +775,55 @@ fn a_drift_check_stats_an_input_of_two_trees_once() {
     });
 }
 
+/// A new request can reach a saved subtree outside the initial verification batch.
+/// Catch one metadata job per file and a batch that hides a change at its last path.
+#[test]
+fn a_new_request_batches_the_inputs_of_a_saved_subtree() {
+    let scratch = crate::scratch::Scratch::new("nested-stamps").unwrap();
+    let root = scratch.join("workspace");
+    let dir = root.join("src");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for n in 0..128 {
+        let path = dir.join(format!("file{n:03}"));
+        std::fs::write(&path, "first").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    let trace = scratch.join("trace.json");
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let mut engine = Engine::new(runtime, Default::default());
+        let subtree = (dir.clone(), false);
+        let before = *engine.get::<inputs::Tree>(runtime, &subtree).await.unwrap();
+        engine.next_revision();
+        runtime.start_trace(&trace).unwrap();
+        engine
+            .get::<inputs::Tree>(runtime, &(root.clone(), true))
+            .await
+            .unwrap();
+        assert!(runtime.end_trace().is_none());
+        assert_eq!(*engine.get::<inputs::Tree>(runtime, &subtree).await.unwrap(), before);
+        let edited = dir.join("file127");
+        std::fs::write(&edited, "second").unwrap();
+        engine.next_revision();
+        engine.get::<inputs::Tree>(runtime, &(root, false)).await.unwrap();
+        assert_ne!(*engine.get::<inputs::Tree>(runtime, &subtree).await.unwrap(), before);
+        assert_eq!(
+            *engine.get::<inputs::Digest>(runtime, &edited).await.unwrap(),
+            Some(B3::of(b"second"))
+        );
+    });
+    let spans = rt::tests::spans(&std::fs::read(trace).unwrap());
+    let stats = spans
+        .iter()
+        .filter(|span| span.category == "job" && span.name == "stat");
+    assert_eq!(stats.count(), 2, "one batch for the directory and 128 files");
+}
+
 /// Contract (`Engine::stat_ahead`): a revision stats each path once, whatever the number of inputs that watch it, in
 /// one check and across the queries of a run. Catches a revision that stats a path for each of its inputs: a warm build
 /// then stats each crate root two times, for the digest of its plan and for the digest of its compile, which two

@@ -2270,6 +2270,32 @@ impl Engine {
         }
     }
 
+    /// A new root can reach a saved action outside the initial walk. Its file inputs still need stats.
+    fn needs_stat(&self, id: NodeId) -> bool {
+        let record = &self.records[id];
+        record.verified_at != self.revision
+            && record
+                .stamp
+                .is_some_and(|row| matches!(self.ahead.get(row.index()), None | Some(Ahead::Unknown)))
+            && !self.kinds[usize::from(record.kind)].verify_value
+    }
+
+    /// Take at most one batch of missing stats. Keep the replies of the outer walk.
+    /// Repeated reads can name the same node. Only the batch needs unique rows.
+    async fn stat_dependencies(&mut self, runtime: &rt::Context, range: Range<usize>) {
+        let deps = &self.deps[range];
+        if deps.len() > 1
+            && let Ok(mut jobs) = runtime.graph().vec(deps.len())
+        {
+            jobs.extend(deps.iter().copied().filter(|&id| self.needs_stat(id)));
+            jobs.sort_unstable();
+            jobs.dedup();
+            if jobs.len() > 1 {
+                self.stat_inputs(runtime, &jobs).await;
+            }
+        }
+    }
+
     /// Whether no dependency of `id` changed after it was last verified,
     /// verifying them in recorded order and stopping at the first change.
     async fn deps_unchanged(&mut self, runtime: &rt::Context, id: NodeId) -> bool {
@@ -2277,8 +2303,14 @@ impl Engine {
         let engine = &mut *evaluation.engine;
         let verified_at = engine.records[id].verified_at;
         let mut unchanged = true;
-        for index in engine.records[id].deps.range() {
+        let deps = engine.records[id].deps.range();
+        let mut prepared = deps.start;
+        for index in deps.clone() {
             let dep = engine.deps[index];
+            if index >= prepared && engine.needs_stat(dep) {
+                prepared = deps.end.min(index + rt::STAT_INPUT_BATCH);
+                engine.stat_dependencies(runtime, index..prepared).await;
+            }
             if engine.verify(runtime, dep, None).await.is_err() || engine.records[dep].changed_at > verified_at {
                 unchanged = false;
                 break;
