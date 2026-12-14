@@ -1595,6 +1595,7 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
     // The outcome of each context, `None` for a check with none, and whether a warning of rustc suggests a fix.
     let (mut outcomes, mut suggests) = (Vec::new(), false);
     let mut reviews = std::collections::BTreeSet::new();
+    let mut warnings = Refusals::default();
     for at in 0..contexts.contexts.len() {
         let label = contexts.contexts[at].label();
         match contexts.check(runtime, request, (at, None), (false, None)).await {
@@ -1651,9 +1652,14 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
     let (session, root) = contexts.parts();
     if suggests && let Ok(store) = session.store("read the suggestions of rustc") {
         let dir = root.dir.clone();
-        let read = runtime.blocking(0, move || suggestions(&store, &dir, &outcomes)).await;
-        (required.suggested, required.skipped) = read;
+        let read = runtime
+            .blocking(0, move || suggestions(&store, &dir, &outcomes, warnings))
+            .await;
+        (required.suggested, warnings) = read;
     }
+    required.skipped = warnings.other;
+    #[cfg(feature = "toolchain")]
+    required.skipped.extend(warnings.methods.into_values());
     for (message, cause) in reviews {
         required
             .skipped
@@ -1701,12 +1707,33 @@ struct CheckedContext {
     edits: project::lint::edits::Checked,
 }
 
+/// Keep rejected method calls distinct by file, byte range and rule across all contexts.
+#[derive(Default)]
+struct Refusals {
+    other: Vec<Diagnostic>,
+    #[cfg(feature = "toolchain")]
+    methods: std::collections::BTreeMap<(String, u64, u64, String), Diagnostic>,
+}
+
+#[cfg(feature = "toolchain")]
+impl Refusals {
+    fn method(&mut self, span: &format::rustc::Span, code: &str, make: impl FnOnce() -> Diagnostic) -> &mut Diagnostic {
+        let key = (span.file.clone(), span.start, span.end, code.to_owned());
+        self.methods.entry(key).or_insert_with(make)
+    }
+}
+
 /// Each machine-applicable suggestion of a warning of rustc in the checks `outcomes` that each compile confirms, from
 /// the records of `store`: each compile that reads its file gives the same suggestion on the same bytes. Its one file
 /// is below `root`, and no edit is in the code that a macro expands (`format::rustc`). A context with no outcome, or a
 /// compile with no record, can read each file, so it confirms no suggestion. A blocked method call can have
 /// different replacements across contexts. Give one SR1031 for the call and keep each distinct cause.
-fn suggestions(store: &Path, root: &Path, outcomes: &[CheckedContext]) -> (Vec<Suggested>, Vec<Diagnostic>) {
+fn suggestions(
+    store: &Path,
+    root: &Path,
+    outcomes: &[CheckedContext],
+    mut warnings: Refusals,
+) -> (Vec<Suggested>, Refusals) {
     let (held, workspace) = (
         crate::store::Store::new(store.to_path_buf()),
         crate::store::workspace(root),
@@ -1767,9 +1794,7 @@ fn suggestions(store: &Path, root: &Path, outcomes: &[CheckedContext]) -> (Vec<S
         let normal = crate::sys::fs::normal(Path::new(file));
         matches!(normal.components().next(), Some(std::path::Component::Normal(_)))
     };
-    let (mut confirmed, mut skipped, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
-    #[cfg(feature = "toolchain")]
-    let mut conflicts = std::collections::BTreeMap::new();
+    let (mut confirmed, mut skipped) = (Vec::new(), Vec::new());
     for (_, files, given) in &compiles {
         for (edits, code, message) in given {
             let file = slashed(Path::new(&edits[0].span.file));
@@ -1801,9 +1826,7 @@ fn suggestions(store: &Path, root: &Path, outcomes: &[CheckedContext]) -> (Vec<S
                     let note = format!("context `{label}` {cause}");
                     #[cfg(feature = "toolchain")]
                     if project::lint::edits::risk(code).is_some() {
-                        // A checked method proposal has one edit. Different calls can share a line.
-                        let key = (&span.file, span.start, span.end, code);
-                        let warning = conflicts.entry(key).or_insert_with(|| {
+                        let warning = warnings.method(span, code, || {
                             let message =
                                 format!("subrosa fixes no `{code}` at `{file}:{}:{}`", span.line, span.column);
                             Diagnostic::warning("SR1031", message).help("make the change by hand")
@@ -1815,13 +1838,11 @@ fn suggestions(store: &Path, root: &Path, outcomes: &[CheckedContext]) -> (Vec<S
                     }
                     let message = format!("subrosa fixes no `{code}` at `{file}:{}`", span.line);
                     let warning = Diagnostic::warning("SR1031", message).note(note);
-                    warnings.push(warning.help("make the change by hand"));
+                    warnings.other.push(warning.help("make the change by hand"));
                 }
             }
         }
     }
-    #[cfg(feature = "toolchain")]
-    warnings.extend(conflicts.into_values());
     (confirmed, warnings)
 }
 
