@@ -1470,6 +1470,8 @@ impl Operation {
         let top = Top {
             #[cfg(target_os = "macos")]
             budget,
+            #[cfg(target_os = "macos")]
+            slot,
             files: &mut files,
             listed: &mut listed,
         };
@@ -1971,6 +1973,8 @@ const DIRECTORY: u8 = 3;
 struct Top<'t> {
     #[cfg(target_os = "macos")]
     budget: &'t Budget,
+    #[cfg(target_os = "macos")]
+    slot: Option<&'t Slot>,
     files: &'t mut Vec<(String, B3)>,
     listed: &'t mut Vec<(OsString, fs::FileType)>,
 }
@@ -2012,7 +2016,7 @@ fn walk(
             #[cfg(target_os = "macos")]
             let metadata = match (seal, &top, released) {
                 (Some((operation, _, false)), Some(top), None) => {
-                    objects::compact(operation, &path, &metadata, top.budget).unwrap_or(metadata)
+                    objects::compact(operation, &path, &metadata, top.budget, top.slot).unwrap_or(metadata)
                 }
                 _ => metadata,
             };

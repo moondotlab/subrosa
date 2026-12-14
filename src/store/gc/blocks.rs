@@ -430,7 +430,7 @@ mod tests {
         fs::write(&first, (0..=255u8).cycle().take(8192).collect::<Vec<_>>()).unwrap();
         let compressed = crate::sys::rt::Runtime::new()
             .unwrap()
-            .run(async |cx| compact(&operation, &first, &fs::metadata(&first).unwrap(), cx.buffers()).unwrap());
+            .run(async |cx| compact(&operation, &first, &fs::metadata(&first).unwrap(), cx.buffers(), None).unwrap());
         operation.end(&store, Vec::new(), false).unwrap();
         fs::copy(&first, &second).unwrap();
         let expected = (compressed.blocks() + fs::metadata(&second).unwrap().blocks()) * 512;

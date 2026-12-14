@@ -2234,6 +2234,62 @@ fn slot_output(store: &super::Store, op: &super::Operation, key: &[u8]) -> (Stri
     (dir, slot)
 }
 
+/// A library edit must keep the encoding of an unchanged block even when its offset moves.
+/// Darwin permits literal blocks. A literal tail distinguishes reuse from encoding the same bytes again.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
+    use std::{fs, os::fd::AsRawFd as _};
+
+    use super::Store;
+    use crate::sys::rt::Runtime;
+
+    let scratch = crate::scratch::Scratch::new("compressed-edit").unwrap();
+    let store = Store::new(scratch.join("store"));
+    let op = store.begin("compile").unwrap();
+    let (dir, slot) = slot_output(&store, &op, b"first");
+    let first = store.path(&dir).join("liba.rlib");
+    // Two literal blocks contain 64 KiB and 256 bytes. Each starts with the one-byte literal marker.
+    let mut fork = Vec::new();
+    for offset in [12u32, 65549, 65806] {
+        fork.extend_from_slice(&offset.to_le_bytes());
+    }
+    fork.push(0xff);
+    fork.resize(65549, 1);
+    fork.push(0xff);
+    fork.extend_from_slice(&[2; 256]);
+    let file = fs::File::create(&first).unwrap();
+    fs::write(first.join("..namedfork/rsrc"), &fork).unwrap();
+    let header = b"fpmc\x0e\0\0\0\0\x01\x01\0\0\0\0\0";
+    #[expect(unsafe_code, reason = "Darwin reads the fixture as a type 14 compressed file")]
+    // SAFETY: the file stays open and the attribute has exactly the length of the header.
+    unsafe {
+        let fd = file.as_raw_fd();
+        let name = c"com.apple.decmpfs".as_ptr();
+        let set = libc::fsetxattr(fd, name, header.as_ptr().cast(), header.len(), 0, 0);
+        assert_eq!(set, 0);
+        assert_eq!(libc::fchflags(fd, libc::UF_COMPRESSED), 0);
+    }
+    drop(file);
+    Runtime::new().unwrap().run(async |cx| {
+        let admission = (cx.tokens(), cx.buffers());
+        op.seal(&store, &dir, admission, (None, None), (false, Some(&slot)))
+            .unwrap();
+        drop(slot);
+        let (dir, slot) = slot_output(&store, &op, b"edit");
+        let second = store.path(&dir).join("liba.rlib");
+        let mut edited = vec![3; 65536];
+        edited.extend_from_slice(&[2; 256]);
+        fs::write(&second, &edited).unwrap();
+        op.seal(&store, &dir, admission, (None, None), (false, Some(&slot)))
+            .unwrap();
+        assert_eq!(fs::read(&second).unwrap(), edited);
+        assert_eq!(fs::read(first.join("..namedfork/rsrc")).unwrap(), fork);
+        let stored = fs::read(second.join("..namedfork/rsrc")).unwrap();
+        assert!(stored.ends_with(&fork[65549..]));
+    });
+}
+
 /// A small edit to an executable must share unchanged APFS blocks across different invocation keys.
 /// Both published files keep their exact bytes and execute permissions.
 #[cfg(target_os = "macos")]

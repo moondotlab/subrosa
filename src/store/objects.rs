@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-use super::{Operation, Store};
+use super::{Operation, Slot, Store};
 use crate::sys::{fs::object, rt::Budget};
 
 /// Examine one sealed predecessor. Cap its directory entries and the bytes read from both sides.
@@ -341,6 +341,7 @@ pub(crate) fn compact(
     path: &Path,
     metadata: &fs::Metadata,
     budget: &Budget,
+    slot: Option<&Slot>,
 ) -> Option<fs::Metadata> {
     let selected = matches!(path.extension().and_then(|name| name.to_str()), Some("rlib" | "rmeta"))
         || path.file_name().is_some_and(|name| name == "build_script_build");
@@ -358,7 +359,18 @@ pub(crate) fn compact(
     }
     let temporary = operation.file("compressed");
     let installed = (|| {
-        compression::write(&mut source, &temporary, original.len(), budget)?;
+        let previous = slot.and_then(|slot| {
+            let dir = slot.previous.as_deref()?;
+            if original.len() <= compression::BLOCK as u64 {
+                return None;
+            }
+            // An open descriptor keeps the old inode alive after the collector takes its name.
+            let _guard = hold(&slot.store, dir)?;
+            let (file, old) = plain(&dir.join(path.file_name()?))?;
+            (old.st_flags() == libc::UF_COMPRESSED && old.len() == original.len() && old.permissions().readonly())
+                .then_some(file)
+        });
+        compression::write(&mut source, &temporary, original.len(), budget, previous)?;
         let (copy, stat) = plain(&temporary)?;
         if stat.st_flags() != libc::UF_COMPRESSED
             || stat.blocks() >= original.blocks()

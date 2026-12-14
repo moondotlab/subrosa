@@ -99,6 +99,9 @@ impl Phase {
 pub(super) struct Emitted {
     pub(super) rendered: Vec<Reported>,
     artifacts: Vec<PathBuf>,
+    /// The metadata worker can use the previous output before the compile finishes.
+    #[cfg(target_os = "macos")]
+    slot: Option<Arc<store::Slot>>,
     /// Each line that rustc wrote outside its JSON messages, within [`SAID`] bytes, and the bytes of the lines past them.
     said: (String, usize),
 }
@@ -1734,6 +1737,8 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                                 node.publisher.clone(),
                                 #[cfg(target_os = "macos")]
                                 Arc::clone(&self.exec.shared),
+                                #[cfg(target_os = "macos")]
+                                emitted.slot.take(),
                             );
                             self.beside.push(Some(index), work);
                         }
@@ -1938,6 +1943,10 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 })
             }
             Runs::Action | Runs::Test(_) => {
+                #[cfg(target_os = "macos")]
+                if let Phase::Running { emitted, .. } = &mut self.schedule.nodes[index].phase {
+                    emitted.slot.clone_from(&miss.slot);
+                }
                 let work = self.exec.start(
                     (runtime, &shared.heard, &shared.stops[index]),
                     index,
@@ -2713,6 +2722,7 @@ fn digest(
     dir: String,
     publisher: Weak<store::claim::Publisher>,
     #[cfg(target_os = "macos")] shared: Arc<super::Shared>,
+    #[cfg(target_os = "macos")] slot: Option<Arc<store::Slot>>,
 ) -> Beside<'_> {
     Box::pin(async move {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -2723,8 +2733,8 @@ fn digest(
             .blocking(usize::MAX, move || {
                 let metadata = std::fs::metadata(&path)?;
                 #[cfg(target_os = "macos")]
-                let metadata =
-                    store::compact(shared.operation()?.as_ref(), &path, &metadata, &budget).unwrap_or(metadata);
+                let metadata = store::compact(shared.operation()?.as_ref(), &path, &metadata, &budget, slot.as_deref())
+                    .unwrap_or(metadata);
                 crate::sys::fs::protect(&path, &metadata, false)?;
                 let digest = crate::sys::fs::digest(&path)?;
                 if let Some(publisher) = publisher.upgrade() {
@@ -3025,6 +3035,8 @@ mod tests {
                 std::sync::Arc::new(crate::exec::Shared::new(crate::store::Store::new(
                     scratch.join("store"),
                 ))),
+                #[cfg(target_os = "macos")]
+                None,
             )
             .await;
             assert!(runtime.end_trace().is_none());
