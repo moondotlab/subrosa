@@ -233,10 +233,11 @@ def main(args):
     require(re.fullmatch("[0-9a-f]{40}", candidate), "Use a full candidate commit")
     subprocess.run(["git", "merge-base", "--is-ancestor", candidate, driver], check=True, timeout=10)
     selection = [args.projects, args.comparisons, args.hosts]
-    if args.against:
+    if args.against is not None:
         selection.extend(["--against", args.against])
     plan = json.loads(subprocess.check_output([args.xtask, "lab", "run", *selection, "--plan"], timeout=30))
-    base = Path(os.getenv("SUBROSA_BENCH_BASELINES", Path.home() / ".local/state/subrosa/qualification" / f"lab-{driver}")).resolve()
+    default = Path.home() / ".local/state/subrosa/qualification" / f"lab-{driver}" / os.environ["SUBROSA_BENCH_PLAN"]
+    base = Path(os.getenv("SUBROSA_BENCH_BASELINES", default)).resolve()
     targets = {p["host"]: p for p in plan["hosts"]}
     local = machine() if args.local or args.hosts == "macos-arm64" and machine() == args.hosts else None
     remote = set(targets) - {local}

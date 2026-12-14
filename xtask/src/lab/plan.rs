@@ -307,6 +307,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = python(".github/benchmark-host.py");
+    let id = subrosa::digest::B3::of(document.as_bytes());
+    command.env("SUBROSA_BENCH_PLAN", id.hex().digits(16));
     command.arg(executable).args([projects, phases, hosts]);
     if let Some(tools) = against {
         command.args(["--against", tools]);
