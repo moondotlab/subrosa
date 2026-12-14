@@ -341,6 +341,16 @@ mod tests {
     use super::plan;
     use crate::oracle::Json;
 
+    /// Resuming a missing cache comparison must keep the accepted build when a later edit needs preparation.
+    #[test]
+    fn resume_keeps_the_accepted_build() -> Result<(), String> {
+        let text = plan("ripgrep", "build,leaf", "macos-arm64", Some("kache"))?;
+        crate::run::step(
+            "resume a comparison",
+            super::python("-B").args([".github/test_benchmark.py", &text]),
+        )
+    }
+
     /// A deep reproduction keeps the same dependency edit and tool order. Scoring either preparation distorts the comparison.
     #[test]
     fn deep_reproduction_keeps_the_leaf_edit() -> Result<(), String> {

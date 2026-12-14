@@ -602,7 +602,9 @@ class Project:
             if arm in ("mbx", "mitts"):
                 tool = [self.host.tools[arm]["path"]]
                 env["CARGO"] = str(self.cargo)
-        dest = folder / arm
+        # A retry can score one tool while others only prepare a later edit.
+        timed = step["score"] and not clean
+        dest = folder / arm if timed or (clean and phase not in self.ready) else private / "prepare" / phase
         if dest.exists():
             dest.rename(dest.with_name(f"{arm}-incomplete-{time.time_ns()}"))
         dest.mkdir(parents=True)
@@ -610,7 +612,7 @@ class Project:
             if not tree.exists():
                 self.copy(self.native if sr else self.stock, tree)
         paths = [home, *(private / str(i) / "target" for i in range(start + count))]
-        if not clean and step["score"]:
+        if timed:
             initial = self.host.footprint([path for path in paths if path.exists()])
         edits = [self.edit(tree, phase, f"v{row['nonce']}_{i}", sr, row) for i, tree in enumerate(trees)]
         args = resolve_args(self.p, phase, sr) if resolution else build_args(self.p, phase, sr, jobs, edits[0][0])
@@ -625,7 +627,7 @@ class Project:
             sample = ["diagnostic", code, f"error: {edits[0][0]}"]
         command = [*tool, *args]
         limit = min(86400, step["deadline_seconds"])
-        if clean or not step["score"]:
+        if not timed:
             for i, tree in enumerate(trees):
                 if clean and (tree / "target").exists():
                     shutil.rmtree(tree / "target")
@@ -677,7 +679,7 @@ class Project:
                     text += (dest / f"{i}.stderr").read_text(encoding="utf-8")
                 result, rebuilds = inspect_build(self.p, phase, sr, text, tree, *edits[i],
                                                  private / f"probe-{phase}-{i}", self.rustc, self.host)
-                if arm in row:
+                if timed:
                     row[arm]["rebuilt"].append(rebuilds)
             output.append(result)
         return output
