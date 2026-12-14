@@ -241,7 +241,10 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--guest"]:
         sys.exit(guest(*sys.argv[2:]))
     if sys.argv[1:2] == ["--receive"]:
-        sys.exit(receive(Path(sys.argv[2])))
+        try:
+            sys.exit(receive(Path(sys.argv[2])))
+        except (OSError, ValueError) as failure:
+            sys.exit(str(failure))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xtask", type=Path)
     parser.add_argument("projects")

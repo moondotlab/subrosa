@@ -464,12 +464,12 @@ class Project:
             return
         self.prepare()
         # Keep each cold root until its last dependent. A new root never sees another root's compiled files.
-        for phases in (("build", "warm-build", "leaf", "deep", "tree-2", "tree-edit"),
-                       ("check", "warm-check", "edit-check"), ("test", "warm-test", "edit-test"),
-                       ("doc", "warm-doc"), ("release",), ("tree-8",), ("lock",), ("locked",), ("update",)):
-            selected = [phase for phase in phases if phase in todo]
-            if not selected:
-                continue
+        roots = {}
+        for phase, step in todo.items():
+            root = next(iter(step["prerequisites"]), phase)
+            roots.setdefault(root, []).append(phase)
+        for root, selected in roots.items():
+            selected.sort(key=lambda phase: (phase != root, not phase.startswith("warm-")))
             with tempfile.TemporaryDirectory(dir=self.work, prefix="w") as trial:
                 group = Path(trial)
                 failed = {}
