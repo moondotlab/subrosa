@@ -171,8 +171,8 @@ def native(host, plan, driver, candidate):
 
 def main(args):
     driver = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=10).strip()
-    require(not subprocess.check_output(["git", "status", "--porcelain"], timeout=15),
-            "Commit the driver and use a clean checkout")
+    dirty = subprocess.check_output(["git", "status", "--porcelain"], text=True, timeout=15)
+    require(not dirty, f"Commit the driver and use a clean checkout. Changed files\n{dirty[:1600]}")
     candidate = os.getenv("SUBROSA_BENCH_CANDIDATE", driver)
     require(re.fullmatch("[0-9a-f]{40}", candidate), "Use a full candidate commit")
     subprocess.run(["git", "merge-base", "--is-ancestor", candidate, driver], check=True, timeout=10)

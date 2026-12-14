@@ -381,11 +381,10 @@ struct Summary {
     disks: Vec<Disk>,
 }
 
-/// One comparison and its optional target.
+/// One control comparison.
 struct Measure {
     what: String,
     base: &'static str,
-    floor: Option<u32>,
     turns: Vec<(Cost, Cost)>,
 }
 
@@ -393,7 +392,6 @@ struct Measure {
 struct Disk {
     what: String,
     base: &'static str,
-    floor: Option<u32>,
     bytes: [u64; 4],
 }
 
@@ -418,10 +416,6 @@ impl Summary {
 
     /// Keeps the measure `what` of `turns`, a published number and no gate.
     fn publish(&mut self, turns: &Turns, what: String) {
-        self.keep(turns, what, None);
-    }
-
-    fn keep(&mut self, turns: &Turns, what: String, floor: Option<u32>) {
         for (base, sr) in turns.base.iter().zip(&turns.sr) {
             println!("{what}, {} {:.6} s, sr {:.6} s", turns.name, base.wall, sr.wall);
         }
@@ -429,7 +423,6 @@ impl Summary {
         self.measures.push(Measure {
             what,
             base: turns.name,
-            floor,
             turns: pairs,
         });
     }
@@ -446,19 +439,13 @@ impl Summary {
             }
             Ok((size.logical, size.physical))
         });
-        self.disk(what, (base, None), [theirs?, ours?]);
-        Ok(())
-    }
-
-    /// Keeps the logical and the allocated bytes of the state of the base tool `base` and of subrosa after
-    /// the workload `what` ([`subrosa::store::footprint`]): a gate of the ratio of their allocated bytes with `floor`, or a published number.
-    fn disk(&mut self, what: String, (base, floor): (&'static str, Option<u32>), [theirs, ours]: [(u64, u64); 2]) {
+        let (theirs, ours) = (theirs?, ours?);
         self.disks.push(Disk {
             what,
             base,
-            floor,
             bytes: [theirs.0, theirs.1, ours.0, ours.1],
         });
+        Ok(())
     }
 
     /// Appends a record of each measure to `benchmarks/raw/<host>/lab.jsonl`, for the separate controls.
@@ -468,7 +455,7 @@ impl Summary {
             return Ok(());
         }
         let revision = revision()?;
-        let head = |w: &mut Writer, kind: &str, (what, base, floor): (&str, &str, Option<u32>)| {
+        let head = |w: &mut Writer, kind: &str, what: &str, base: &str| {
             w.object_start();
             for (key, value) in [
                 ("type", kind),
@@ -483,10 +470,7 @@ impl Summary {
                 w.string(value);
             }
             w.key("floor");
-            match floor {
-                Some(floor) => w.u64(u64::from(floor)),
-                None => w.null(),
-            }
+            w.null();
             w.key("binaries_blake3");
             w.object_start();
             for (role, digest) in &self.binaries {
@@ -505,7 +489,7 @@ impl Summary {
         let mut out = String::new();
         for measure in &self.measures {
             let mut w = Writer::new();
-            head(&mut w, "measure", (&measure.what, measure.base, measure.floor));
+            head(&mut w, "measure", &measure.what, measure.base);
             w.key("turns");
             w.array_start();
             for (base, sr) in &measure.turns {
@@ -525,7 +509,7 @@ impl Summary {
         }
         for disk in &self.disks {
             let mut w = Writer::new();
-            head(&mut w, "disk", (&disk.what, disk.base, disk.floor));
+            head(&mut w, "disk", &disk.what, disk.base);
             for (key, bytes) in ["base_logical", "base_allocated", "sr_logical", "sr_allocated"]
                 .into_iter()
                 .zip(disk.bytes)

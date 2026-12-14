@@ -9,6 +9,11 @@ if [ "$#" = 0 ]; then set -- linux windows; fi
 if [ "${1:-}" = lab ]; then
   [ "$#" = 5 ] || exit 2
   [ "$(git rev-parse HEAD)" = "$rev" ] && [ -z "$(git status --porcelain)" ] || exit 2
+  inputs=${DEV_REPO_ROOT:-$PWD}
+  if [ "$(git -C "$inputs" rev-parse HEAD)" != "$rev" ] || [ -n "$(git -C "$inputs" status --porcelain)" ]; then
+    echo "Use a clean installer checkout of $rev in DEV_REPO_ROOT" >&2
+    exit 2
+  fi
   host=$2 projects=$3 phases=$4 minutes=$5
   case $host in
     linux-x64) target=${LINUX_X64_TARGET:-aws-linux-x64} ;;

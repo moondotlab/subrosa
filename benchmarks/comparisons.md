@@ -35,4 +35,4 @@ On Linux x64, editing and testing semver took 352 ms with Cargo and 428 ms with 
 Windows produced no release timing pair. Both tools passed the `+crt-static` flag check with different compilers.
 The v0.1 campaign produced no Bevy CI runner-minute comparison or new measurements against other build tools.
 
-[All release measurements](README.md) · [Raw samples](raw/v0.1/measurements.jsonl) · [Earlier competitor comparisons](hero/README.md) · [Earlier cold-build study](raw/2026-12-10/additional/follow-up.md)
+[All release measurements](README.md) · [Raw samples](raw/v0.1/measurements.jsonl) · [Earlier competitor comparisons](hero/README.md) · [Earlier cold-build study](https://github.com/rebasedinc/subrosa/blob/11879e0b3a9fdd23a98dfd6499f42f088ec228d8/benchmarks/raw/2026-12-10/additional/follow-up.md)

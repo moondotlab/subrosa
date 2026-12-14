@@ -38,9 +38,8 @@ cargo xtask fuzz --all --runs push --seed 1 # the manual qualification budget
 cargo xtask oracle --corpus         # compare the builds and test outcomes of subrosa and Cargo on the pinned corpus
 cargo xtask mutants --since HEAD~1 --file 'src/store/**' # include changed fields and functions in the store
 cargo xtask self-host               # subrosa formats, checks, builds, and tests this repository, then Cargo does
-cargo xtask bench gzip <manifest>   # compress each archive of a pinned path list, with hashes and raw timings
-cargo xtask lab check ripgrep       # a daily workflow against Cargo or --against TOOL (benches/README.md)
-cargo xtask bench report            # the tables of the daily workflows from the records of each lab run
+cargo xtask lab run all all all --plan # inspect comparisons and native host budgets without reserving a machine
+cargo xtask lab run ripgrep deep macos-arm64 # reproduce one dependency edit on an Arm64 Mac (benches/README.md)
 cargo xtask soak --seed 1 --hours 168 # the soak of parallel agent work, a long gate (--until STEP replays a seed)
 cargo run --locked -- --help        # the `sr` binary
 SUBROSA_BLESS=1 cargo test --locked --lib cli::   # rewrite CLI snapshots after an intended output change

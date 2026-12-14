@@ -20,4 +20,5 @@ ARCHITECTURE.md
 justfile
 /scripts/remote/
 /scripts/tooling/
+/.config/images.toml
 .DS_Store

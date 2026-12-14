@@ -7,7 +7,7 @@ Across 91 Cargo comparisons, Subrosa finished faster in 48 phases, tied in 41, a
 Each phase ran once. Differences within 10% of Cargo count as ties.
 [Windows exclusions](raw/v0.2/windows.md) explain the two missing commands.
 
-[Report and chart](raw/v0.2/README.md) · [All phases](raw/v0.2/comparisons.md) · [Machine-readable report](raw/v0.2/report.json) · [Reproduce a workflow](../benches/README.md#quick-daily-benchmarks)
+[Report and chart](raw/v0.2/README.md) · [All phases](raw/v0.2/comparisons.md) · [Machine-readable report](raw/v0.2/report.json) · [Reproduce a workflow](https://github.com/rebasedinc/subrosa/blob/04f0ce2e76efcfd96709e2a202fbfe6ba9185adc/benches/README.md)
 
 ## Subrosa v0.1 benchmarks
 
@@ -159,4 +159,4 @@ The earlier driver suppressed project flags in 24 Windows ripgrep measurements. 
 
 ## Earlier studies
 
-The earlier campaigns measured development builds. [December 10 study](raw/2026-12-10/report.md) · [Additional comparisons](additional/README.md) · [Crate compatibility](compatibility/README.md) · [Dependency resolution](resolution/README.md) · [Bun migration](bun/README.md)
+The earlier campaigns measured development builds. [December 10 study](https://github.com/rebasedinc/subrosa/blob/11879e0b3a9fdd23a98dfd6499f42f088ec228d8/benchmarks/raw/2026-12-10/report.md) · [Additional comparisons](https://github.com/rebasedinc/subrosa/blob/11879e0b3a9fdd23a98dfd6499f42f088ec228d8/benchmarks/additional/README.md) · [Crate compatibility](compatibility/README.md) · [Dependency resolution](resolution/README.md) · [Bun migration](bun/README.md)

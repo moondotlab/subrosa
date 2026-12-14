@@ -36,7 +36,7 @@ The executable column counts the extracted binary. The download column counts th
 | `aarch64-unknown-linux-gnu` | 23.20 | 11.32 |
 | `aarch64-unknown-linux-musl` | 23.32 | 11.41 |
 
-[Exact byte counts and SHA-256 digests](../raw/2026-12-10/rehearsal.json) · [Release rehearsal](https://github.com/rebasedinc/subrosa/actions/runs/48537120181)
+[Exact byte counts and SHA-256 digests](https://github.com/rebasedinc/subrosa/blob/11879e0b3a9fdd23a98dfd6499f42f088ec228d8/benchmarks/raw/2026-12-10/rehearsal.json) · [Release rehearsal](https://github.com/rebasedinc/subrosa/actions/runs/48537120181)
 
 ## Why the Windows executable is larger
 

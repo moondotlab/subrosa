@@ -639,15 +639,8 @@ mod tests {
         hash
     }
 
-    /// Contract: the generated corpus workspaces never change without notice.
-    /// The Cargo baselines for `bench::GENERATED` stay comparable only while
-    /// the graphs are identical. Catches a changed seed, edge mix, optional
-    /// split, or any other drift in `plan`.
-    ///
-    /// The checksums come from an independent implementation of the documented
-    /// algorithm: xorshift64*, one hub edge in four, the last third optional. A
-    /// change to them must be deliberate: record the generated-workspace
-    /// baselines in `benchmarks/raw/` again.
+    /// The generated workspaces keep their dependency graphs across runs. A changed seed, fanout or optional split changes the workload.
+    /// An independent xorshift64* implementation gives these checksums with one hub edge in four and the last third optional.
     #[test]
     fn generated_corpus_graphs_are_pinned() {
         let expected = [

@@ -147,7 +147,7 @@ def resolve_args(p, phase, sr):
 def graph(metadata, tree):
     # The lock is independently loaded by Cargo. Keep source identities and dependency kinds.
     def clean(name):
-        return name.replace(tree.as_uri(), "workspace:").replace(str(tree), "workspace:")
+        return name.replace(tree.resolve().as_uri(), "workspace:").replace(tree.as_uri(), "workspace:")
     nodes = {}
     for node in metadata["resolve"]["nodes"]:
         edges = sorted((edge["name"], clean(edge["pkg"]), json.dumps(edge["dep_kinds"], sort_keys=True))
@@ -186,7 +186,7 @@ def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, run):
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
     rebuilds = [r["target"]["name"] for r in events if r.get("reason") == "compiler-artifact" and not r["fresh"]]
     if sr:
-        rebuilds = [r["compiled"] for r in events if r.get("type") == "build"]
+        rebuilds = [r["crate"] for r in events if r.get("event") == "end" and r.get("reason") == "ran"]
     warnings = diagnostics(events, tree)
     if phase.endswith("test"):
         output = check_cases(p, sr, events, text, leaf)
@@ -271,6 +271,9 @@ class Project:
                  self.stock, seconds=900)
         self.run(["git", "checkout", "--quiet", "--detach", p["revision"]], self.stock)
         self.run(["git", "submodule", "update", "--init", "--recursive", "--depth=1"], self.stock, seconds=600)
+        self.modules = [line.split("\t", 1)[1] for line in self.run(
+            ["git", "ls-files", "--stage"], self.stock).splitlines() if line.startswith("160000 ")]
+        self.inputs["submodules"] = self.run(["git", "submodule", "status", "--recursive"], self.stock).splitlines()
         lock = ROOT / "benches/locks" / f"{p['project']}-{p['revision']}.lock"
         if lock.is_file():
             shutil.copyfile(lock, self.stock / "Cargo.lock")
@@ -304,7 +307,9 @@ class Project:
                     if "target" not in file.relative_to(source).parts:
                         shutil.copyfile(file, dest / file.relative_to(source))
         if (dest / ".gitmodules").exists():
-            self.run(["git", "submodule", "update", "--init", "--recursive", "--depth=1"], dest, seconds=600)
+            for relative in self.modules:
+                shutil.copytree(self.stock / relative, dest / relative, dirs_exist_ok=True, symlinks=True,
+                                ignore=shutil.ignore_patterns(".git"))
         if self.p["project"] == "bun":
             for name in ["vendor", "build/debug/codegen"]:
                 shutil.copytree(source / name, dest / name, symlinks=True)
@@ -323,10 +328,10 @@ class Project:
             home.mkdir(parents=True)
             tool, env = self.tool(home, sr), self.environment(home)
 
-            def setup(label, args):
+            def setup(label, args, cwd=tree):
                 started = time.monotonic_ns()
                 try:
-                    self.run([*tool, *args], tree, extra=env, seconds=1800, log=self.out / f"{label}.log")
+                    self.run([*tool, *args], cwd, extra=env, seconds=1800, log=self.out / f"{label}.log")
                 finally:
                     timings[label] = time.monotonic_ns() - started
                     save(self.out / "setup-ns.json", timings)
@@ -341,11 +346,39 @@ class Project:
                         setup("policy", ["audit"])
                     except RuntimeError as failure:
                         raise Refusal(str(failure)) from failure
+            # A locked fetch omits alternative versions and the index entries for a fresh resolution.
+            # Let each resolver stage those inputs in a disposable checkout before we freeze its home.
+            for step in p["steps"]:
+                phase = step["comparison"]
+                if phase not in ("lock", "update"):
+                    continue
+                label = ("sr-" if sr else "cargo-") + phase
+                stage = self.work / label
+                self.copy(tree, stage)
+                if phase == "lock":
+                    (stage / ("subrosa.lock" if sr else "Cargo.lock")).unlink()
+                args = resolve_args(p, phase, sr)
+                args.remove("--offline")
+                setup(label + "-prepare", args, stage)
+                setup(label + "-fetch", ["fetch", "--locked"], stage)
+                if sr:
+                    setup(label + "-export", ["export", "--locked", "--offline"], stage)
+                    self.run([self.cargo, "fetch", "--locked"], stage, extra=self.environment(self.seed / "cargo"),
+                             seconds=1800, log=self.out / (label + "-verify.log"))
             require((tree / "Cargo.lock").read_bytes() == self.original, "Setup changed Cargo.lock")
         self.inputs["sources"] = self.host.digest(self.stock / p["leaf"], self.stock / p["deep"],
                                                   self.native / "subrosa.toml", self.native / "subrosa.lock")
+        indexes = sorted(f for pattern in ("cargo/cargo/registry/index/*/.cache/**/*", "sr/store/index-v*/*")
+                         for f in self.seed.glob(pattern) if f.is_file())
+        digests = []
+        for i in range(0, len(indexes), 64):
+            digests.extend(self.host.digest(*indexes[i:i + 64]))
+        manifest = self.work / "index.json"
+        save(manifest, {path.relative_to(self.seed).as_posix(): digest
+                        for path, digest in zip(indexes, digests, strict=True)})
+        self.inputs["index"] = self.host.digest(manifest)[0]
         bind(self.out / "receipt.json", self.inputs)
-
+        save(self.out / "index.json", read(manifest))
 
     def phase(self, step, folder, group, nonce):
         phase = step["comparison"]
@@ -429,7 +462,7 @@ class Project:
                     if phase == "update":
                         check_update(self.original, lock.read_bytes(), self.p["unicode_ident"])
                     metadata = self.run([self.cargo, "metadata", "--offline", "--locked", "--format-version", "1"],
-                                        tree, extra=self.environment(group / "cargo/home"))
+                                        tree, extra=self.environment(self.seed / "cargo"))
                     result = graph(json.loads(metadata), tree)
                     save(dest / "graph.json", result)
                 else:

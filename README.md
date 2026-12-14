@@ -153,7 +153,7 @@ Zed stopped when Subrosa reported incomplete Git output. Iggy requires Unix APIs
 All nine scheduling comparisons against v0.1.0 tied. Those comparisons used the same 63 `uv-pep440` tests.
 The [report](benchmarks/raw/v0.2/README.md) separates those pairs and 12 measurement controls from the 91 Cargo comparisons.
 
-[All phases](benchmarks/raw/v0.2/comparisons.md) · [Resource measurements](benchmarks/raw/v0.2/report.md) · [Reproduction commands](benches/README.md#quick-daily-benchmarks) · [Earlier v0.1 results](benchmarks/README.md#subrosa-v01-benchmarks)
+[All phases](benchmarks/raw/v0.2/comparisons.md) · [Resource measurements](benchmarks/raw/v0.2/report.md) · [Reproduction commands](https://github.com/rebasedinc/subrosa/blob/04f0ce2e76efcfd96709e2a202fbfe6ba9185adc/benches/README.md) · [Earlier v0.1 results](benchmarks/README.md#subrosa-v01-benchmarks)
 
 ## Crates.io compatibility
 
