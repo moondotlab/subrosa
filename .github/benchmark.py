@@ -436,101 +436,104 @@ class Project:
         bind(self.out / "receipt.json", self.inputs)
         save(self.out / "index.json", read(manifest))
 
-    def phase(self, step, folder, group, nonce):
+    def run_arm(self, arm, step, folder, group, row):
         phase = step["comparison"]
         resolution = step["group"] == "resolve"
         count = 8 if phase == "tree-8" else 1
         jobs = 1 if count == 8 else self.jobs
+        changed = phase in ("leaf", "deep", "edit-check", "edit-test", "tree-8", "tree-edit")
+        sr = arm == "sr"
+        clean = arm == "clean"
+        private = group / arm
+        home = private / "home"
+        if not home.exists():
+            shutil.copytree(self.seed / ("sr" if sr else "cargo"), home, symlinks=True)
+        env = self.environment(home)
+        env["CARGO_NET_OFFLINE"] = "true"
+        trees = [private / str(i + (1 if phase in ("tree-2", "tree-edit") else 0)) for i in range(count)]
+        tool = self.tool(home, sr)
+        dest = folder / arm
+        dest.mkdir(parents=True)
+        for tree in trees:
+            if not tree.exists():
+                self.copy(self.native if sr else self.stock, tree)
+        paths = [home, *(t / "target" for t in trees)]
+        if not clean:
+            initial = self.host.footprint([path for path in paths if path.exists()])
+        edits = []
+        for index, tree in enumerate(trees):
+            leaf = self.state.get(tree, "")
+            deep = ""
+            if changed:
+                token = f"v{row['nonce']}_{index}"
+                source = apply(self.p, tree, phase, token)
+                if phase == "deep":
+                    deep = token
+                else:
+                    leaf = token
+                self.state[tree] = leaf
+                row["edit"] = source
+            if phase == "lock":
+                (tree / "Cargo.lock").unlink()
+                if sr:
+                    (tree / "subrosa.lock").unlink()
+            edits.append((leaf, deep))
+        args = resolve_args(self.p, phase, sr) if resolution else build_args(self.p, phase, sr, jobs, edits[0][0])
+        command = [*tool, *args]
+        limit = min(86400, step["deadline_seconds"])
+        if clean or not step["score"]:
+            for i, tree in enumerate(trees):
+                if clean and (tree / "target").exists():
+                    shutil.rmtree(tree / "target")
+                self.run(command, tree, seconds=limit, extra=env, log=dest / f"{i}.stdout")
+        else:
+            self.run([self.host.xtask, "lab", "sample", dest, limit, "on", *paths, "--", *trees, "--", *command],
+                     seconds=limit + 300, extra=env)
+            cost = read(dest / "measurement.json")
+            if cost["status"] != ["ok"] * count:
+                failed = next(i for i, status in enumerate(cost["status"]) if status != "ok")
+                detail = "".join((dest / f"{failed}.{name}").read_text(errors="replace")[-1600:]
+                                 for name in ("stderr", "stdout"))
+                raise RuntimeError(f"{arm} failed {phase} in tree {failed}\n{detail}")
+            retained = self.host.footprint([path for path in paths if path.exists()])
+            cost.update(read(dest / "allocation.json"), initial_bytes=initial, retained_bytes=retained,
+                        growth_bytes=None if None in (initial, retained) else retained - initial,
+                        command=list(map(str, command)), rebuilt=[])
+            row[arm] = cost
+        output = []
+        for i, tree in enumerate(trees):
+            lock = tree / "Cargo.lock"
+            if phase not in ("lock", "update"):
+                require(lock.read_bytes() == self.original, f"{arm} changed the upstream lock")
+            if resolution:
+                if sr:
+                    self.run([*tool, "export", "--offline", "--locked"], tree, extra=env,
+                             log=dest / "export.log")
+                if phase == "update":
+                    check_update(self.original, lock.read_bytes(), self.p["unicode_ident"])
+                metadata = self.run([self.cargo, "metadata", "--offline", "--locked", "--format-version", "1"],
+                                    tree, extra=self.environment(self.seed / "cargo"))
+                result = graph(json.loads(metadata), tree)
+                save(dest / "graph.json", result)
+            else:
+                text = (dest / f"{i}.stdout").read_text(encoding="utf-8")
+                result, rebuilds = inspect_build(self.p, phase, sr, text, tree, *edits[i],
+                                                 private / f"probe-{phase}-{i}", self.rustc, self.host)
+                if arm in row:
+                    row[arm]["rebuilt"].append(rebuilds)
+            output.append(result)
+        return output
+
+    def phase(self, step, folder, group, nonce):
+        resolution = step["group"] == "resolve"
         row = {"step": step, "receipt": read(self.out / "receipt.json"), "nonce": nonce}
         order = ["cargo", "sr"] if step["first"] == "cargo" else ["sr", "cargo"]
         outputs = {}
-        changed = phase in ("leaf", "deep", "edit-check", "edit-test", "tree-8", "tree-edit")
-        for arm in [*order, "clean"]:
-            sr = arm == "sr"
-            clean = arm == "clean"
-            if clean and resolution:
-                break
-            private = group / arm
-            home = private / "home"
-            if not home.exists():
-                shutil.copytree(self.seed / ("sr" if sr else "cargo"), home, symlinks=True)
-            env = self.environment(home)
-            env["CARGO_NET_OFFLINE"] = "true"
-            trees = [private / str(i + (1 if phase in ("tree-2", "tree-edit") else 0)) for i in range(count)]
-            tool = self.tool(home, sr)
-            dest = folder / arm
-            dest.mkdir(parents=True)
-            for tree in trees:
-                if not tree.exists():
-                    self.copy(self.native if sr else self.stock, tree)
-            paths = [home, *(t / "target" for t in trees)]
-            if not clean:
-                initial = self.host.footprint([path for path in paths if path.exists()])
-            edits = []
-            for index, tree in enumerate(trees):
-                leaf = self.state.get(tree, "")
-                deep = ""
-                if changed:
-                    token = f"v{nonce}_{index}"
-                    source = apply(self.p, tree, phase, token)
-                    if phase == "deep":
-                        deep = token
-                    else:
-                        leaf = token
-                    self.state[tree] = leaf
-                    row["edit"] = source
-                if phase == "lock":
-                    (tree / "Cargo.lock").unlink()
-                    if sr:
-                        (tree / "subrosa.lock").unlink()
-                edits.append((leaf, deep))
-            args = resolve_args(self.p, phase, sr) if resolution else build_args(self.p, phase, sr, jobs, edits[0][0])
-            command = [*tool, *args]
-            limit = min(86400, step["deadline_seconds"])
-            if clean or not step["score"]:
-                for i, tree in enumerate(trees):
-                    if clean and (tree / "target").exists():
-                        shutil.rmtree(tree / "target")
-                    self.run(command, tree, seconds=limit, extra=env, log=dest / f"{i}.stdout")
-            else:
-                self.run([self.host.xtask, "lab", "sample", dest, limit, "on", *paths, "--", *trees, "--", *command],
-                         seconds=limit + 300, extra=env)
-                cost = read(dest / "measurement.json")
-                if cost["status"] != ["ok"] * count:
-                    failed = next(i for i, status in enumerate(cost["status"]) if status != "ok")
-                    detail = "".join((dest / f"{failed}.{name}").read_text(errors="replace")[-1600:]
-                                     for name in ("stderr", "stdout"))
-                    raise RuntimeError(f"{arm} failed {phase} in tree {failed}\n{detail}")
-                retained = self.host.footprint([path for path in paths if path.exists()])
-                cost.update(read(dest / "allocation.json"), initial_bytes=initial, retained_bytes=retained,
-                            growth_bytes=None if None in (initial, retained) else retained - initial,
-                            command=list(map(str, command)), rebuilt=[])
-                row[arm] = cost
-            outputs[arm] = []
-            for i, tree in enumerate(trees):
-                lock = tree / "Cargo.lock"
-                if phase not in ("lock", "update"):
-                    require(lock.read_bytes() == self.original, f"{arm} changed the upstream lock")
-                if resolution:
-                    if sr:
-                        self.run([*tool, "export", "--offline", "--locked"], tree, extra=env,
-                                 log=dest / "export.log")
-                    if phase == "update":
-                        check_update(self.original, lock.read_bytes(), self.p["unicode_ident"])
-                    metadata = self.run([self.cargo, "metadata", "--offline", "--locked", "--format-version", "1"],
-                                        tree, extra=self.environment(self.seed / "cargo"))
-                    result = graph(json.loads(metadata), tree)
-                    save(dest / "graph.json", result)
-                else:
-                    text = (dest / f"{i}.stdout").read_text(encoding="utf-8")
-                    result, rebuilds = inspect_build(self.p, phase, sr, text, tree, *edits[i],
-                                                     private / f"probe-{phase}-{i}", self.rustc, self.host)
-                    if arm in row:
-                        row[arm]["rebuilt"].append(rebuilds)
-                outputs[arm].append(result)
+        for arm in order if resolution else [*order, "clean"]:
+            outputs[arm] = self.run_arm(arm, step, folder, group, row)
         if resolution:
             different = outputs["cargo"] != outputs["sr"]
-            require(phase == "lock" or not different, "Different locked graphs")
+            require(step["comparison"] == "lock" or not different, "Different locked graphs")
         else:
             different = False
             for arm in order:
