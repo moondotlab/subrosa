@@ -72,7 +72,7 @@ fn location<'a>(item: SyntaxNode<'a>, source: &[u8], file: &Path) -> Result<Opti
     Ok(path)
 }
 
-fn module_dir(file: &Path, crate_root: bool) -> PathBuf {
+pub(super) fn module_dir(file: &Path, crate_root: bool) -> PathBuf {
     if crate_root || file.ends_with("mod.rs") {
         file.parent().unwrap_or_else(|| Path::new("")).to_owned()
     } else {
@@ -93,6 +93,20 @@ enum Resolution {
     Check,
 }
 
+pub(super) fn module_name(item: SyntaxNode<'_>) -> Option<&str> {
+    let mut words = item.children().filter_map(|element| match element {
+        Element::Token(Kind::Keyword | Kind::Ident | Kind::RawIdent, range) => Some(&item.source()[range]),
+        _ => None,
+    });
+    if words.find(|word| *word != b"unsafe") != Some(b"mod") {
+        return None;
+    }
+    str::from_utf8(words.next()?).ok()
+}
+
+/// Declaration offset, source path and the directory for its ordinary children.
+type Children = Vec<(usize, PathBuf, PathBuf)>;
+
 /// In a flat module file, ordinary children use the module directory. A path attribute uses the file directory.
 /// Inside an inline module both use the directory selected by that module.
 fn children(
@@ -101,7 +115,7 @@ fn children(
     base: PathBuf,
     contains: &impl Fn(&Path) -> bool,
     resolution: Resolution,
-) -> Result<Vec<(usize, PathBuf, PathBuf)>, Failure> {
+) -> Result<Children, Failure> {
     let mut children = Vec::new();
     let mut bodies = vec![(tree.root(), base)];
     // Each inline body occurs once in the bounded syntax tree.
@@ -112,16 +126,7 @@ fn children(
             &dir
         };
         for item in body.child_nodes().filter(|node| node.kind() == NodeKind::Item) {
-            let mut words = item.children().filter_map(|element| match element {
-                Element::Token(Kind::Keyword | Kind::Ident | Kind::RawIdent, range) => Some(&tree.source()[range]),
-                _ => None,
-            });
-            if words.find(|word| *word != b"unsafe") != Some(b"mod") {
-                continue;
-            }
-            let Some(name) = words.next().and_then(|bytes| str::from_utf8(bytes).ok()) else {
-                continue;
-            };
+            let Some(name) = module_name(item) else { continue };
             let explicit = match location(item, tree.source(), file) {
                 Ok(path) => path,
                 // An unresolved path identifies no child. Report its error only when checking the declaring tree.
@@ -224,6 +229,45 @@ impl Query for ModuleScopes {
     }
 }
 
+/// Resolve each active declaration once. Callers assign file indices in the order they add trees.
+pub(super) struct Links<'a> {
+    dir: &'a Path,
+    sources: &'a [(String, PathBuf)],
+    seen: BTreeSet<PathBuf>,
+    pending: Vec<(usize, Children)>,
+}
+
+impl<'a> Links<'a> {
+    pub(super) fn new(dir: &'a Path, sources: &'a [(String, PathBuf)]) -> Self {
+        Self {
+            dir,
+            sources,
+            seen: BTreeSet::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    pub(super) fn add(&mut self, file: &Path, tree: &SyntaxTree<'_>, base: PathBuf) -> Result<usize, Failure> {
+        let id = self.seen.len();
+        if id >= Limits::default().findings || !self.seen.insert(file.to_owned()) {
+            return Err(failure(file, "repeated module or module limit"));
+        }
+        let captured = |path: &Path| {
+            path.strip_prefix(self.dir)
+                .is_ok_and(|name| contains(self.sources, name))
+        };
+        let declarations = children(tree, file, base, &captured, Resolution::Check)?;
+        if !declarations.is_empty() {
+            self.pending.push((id, declarations));
+        }
+        Ok(id)
+    }
+
+    pub(super) fn next(&mut self) -> Option<(usize, Children)> {
+        self.pending.pop()
+    }
+}
+
 impl Policy<'_> {
     pub(super) async fn linked(
         &self,
@@ -235,7 +279,6 @@ impl Policy<'_> {
         crate_root: bool,
     ) -> Result<Vec<File>, Failure> {
         let sources = cx.get::<RustSources>(&root.join(dir)).await?;
-        let captured = |path: &Path| path.strip_prefix(dir).is_ok_and(|name| contains(&sources, name));
         let prepare = |path: &Path, tree: &SyntaxTree<'_>| {
             self.rules
                 .prepare_module(tree, Limits::default().work)
@@ -243,23 +286,18 @@ impl Policy<'_> {
         };
         let mut modules = vec![prepare(file, tree)?];
         let mut files = vec![(file.to_path_buf(), digest, Vec::new())];
-        let mut seen = BTreeSet::from([file.to_path_buf()]);
+        let mut traversal = Links::new(dir, &sources);
         let mut links = BTreeMap::new();
-        let base = module_dir(file, crate_root);
-        let mut pending = vec![(0, children(tree, file, base, &captured, Resolution::Check)?)];
+        traversal.add(file, tree, module_dir(file, crate_root))?;
         // Each new file consumes a slot in the bounded module set. The evaluator also bounds traversal work.
-        while let Some((parent, declarations)) = pending.pop() {
+        while let Some((parent, declarations)) = traversal.next() {
             for (start, path, base) in declarations {
-                if !seen.insert(path.clone()) || seen.len() > Limits::default().findings {
-                    return Err(failure(&path, "repeated module or module limit"));
-                }
                 let Some((digest, source)) = cx.take_hashed(&root.join(&path)).await? else {
                     return Err(failure(&path, "missing module source"));
                 };
                 let child_tree = rsc_syntax::parse(&source, tree.edition());
-                let id = modules.len();
                 modules.push(prepare(&path, &child_tree)?);
-                pending.push((id, children(&child_tree, &path, base, &captured, Resolution::Check)?));
+                let id = traversal.add(&path, &child_tree, base)?;
                 files.push((path, digest, Vec::new()));
                 links.insert((parent, start), id);
             }
