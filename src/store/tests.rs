@@ -2235,7 +2235,7 @@ fn slot_output(store: &super::Store, op: &super::Operation, key: &[u8]) -> (Stri
 }
 
 /// A library edit must keep the encoding of an unchanged block even when its offset moves.
-/// Darwin permits literal blocks. A literal tail distinguishes reuse from encoding the same bytes again.
+/// A literal tail distinguishes reuse from encoding the same bytes again. The digest must cover the complete file.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
@@ -2249,18 +2249,20 @@ fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
     let op = store.begin("compile").unwrap();
     let (dir, slot) = slot_output(&store, &op, b"first");
     let first = store.path(&dir).join("liba.rlib");
-    // Two literal blocks contain 64 KiB and 256 bytes. Each starts with the one-byte literal marker.
+    // Three full blocks precede a short tail. Each literal starts with a one-byte marker.
     let mut fork = Vec::new();
-    for offset in [12u32, 65549, 65806] {
+    for offset in [20u32, 65557, 131094, 196631, 196888] {
         fork.extend_from_slice(&offset.to_le_bytes());
     }
-    fork.push(0xff);
-    fork.resize(65549, 1);
+    for _ in 0..3 {
+        fork.push(0xff);
+        fork.resize(fork.len() + 65536, 1);
+    }
     fork.push(0xff);
     fork.extend_from_slice(&[2; 256]);
     let file = fs::File::create(&first).unwrap();
     fs::write(first.join("..namedfork/rsrc"), &fork).unwrap();
-    let header = b"fpmc\x0e\0\0\0\0\x01\x01\0\0\0\0\0";
+    let header = b"fpmc\x0e\0\0\0\0\x01\x03\0\0\0\0\0";
     #[expect(unsafe_code, reason = "Darwin reads the fixture as a type 14 compressed file")]
     // SAFETY: the file stays open and the attribute has exactly the length of the header.
     unsafe {
@@ -2278,7 +2280,7 @@ fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
         drop(slot);
         let (dir, slot) = slot_output(&store, &op, b"edit");
         let second = store.path(&dir).join("liba.rlib");
-        let mut edited = vec![3; 65536];
+        let mut edited = vec![3; 3 * 65536];
         edited.extend_from_slice(&[2; 256]);
         fs::write(&second, &edited).unwrap();
         op.seal(&store, &dir, admission, (None, None), (false, Some(&slot)))
@@ -2286,7 +2288,25 @@ fn a_seal_reuses_a_literal_tail_after_the_first_block_shrinks() {
         assert_eq!(fs::read(&second).unwrap(), edited);
         assert_eq!(fs::read(first.join("..namedfork/rsrc")).unwrap(), fork);
         let stored = fs::read(second.join("..namedfork/rsrc")).unwrap();
-        assert!(stored.ends_with(&fork[65549..]));
+        assert!(stored.ends_with(&fork[196631..]));
+        drop(slot);
+
+        // Two adjacent matches, an edit and the literal tail exercise both ends of each copied range.
+        let (dir, slot) = slot_output(&store, &op, b"next");
+        let third = store.path(&dir).join("liba.rlib");
+        edited[2 * 65536] = 4;
+        fs::write(&third, &edited).unwrap();
+        let sealed = op
+            .seal(&store, &dir, admission, (None, None), (false, Some(&slot)))
+            .unwrap();
+        assert_eq!(sealed.files, [("liba.rlib".to_owned(), crate::digest::B3::of(&edited))]);
+        assert_eq!(fs::read(&third).unwrap(), edited);
+        assert!(fs::metadata(&third).unwrap().permissions().readonly());
+        assert!(
+            fs::read(third.join("..namedfork/rsrc"))
+                .unwrap()
+                .ends_with(&fork[196631..])
+        );
     });
 }
 

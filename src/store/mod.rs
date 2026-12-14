@@ -2014,15 +2014,18 @@ fn walk(
         } else {
             let released = known.filter(|(file, _)| name == file.as_str());
             #[cfg(target_os = "macos")]
-            let metadata = match (seal, &top, released) {
-                (Some((operation, _, false)), Some(top), None) => {
-                    objects::compact(operation, &path, &metadata, top.budget, top.slot).unwrap_or(metadata)
-                }
-                _ => metadata,
+            let (metadata, verified) = if let (Some((operation, _, false)), Some(top), None) = (seal, &top, released)
+                && let Some((installed, digest)) = objects::compact(operation, &path, &metadata, top.budget, top.slot)
+            {
+                (installed, Some(digest))
+            } else {
+                (metadata, None)
             };
+            #[cfg(not(target_os = "macos"))]
+            let verified = None;
             let flushed = match seal {
                 Some((_, _, run)) => {
-                    let flushed = if released.is_some() {
+                    let flushed = if released.is_some() || verified.is_some() {
                         // Consumers read a released file by its name, so its file stays (`sys::fs::protect`). The
                         // release protected and flushed it, and a Windows consumer can now deny write sharing. A
                         // released file that is writable again gets the read-only attribute back and a later flush.
@@ -2045,11 +2048,12 @@ fn walk(
                 }
                 None => false,
             };
-            let content = match (released, key) {
-                (Some((_, digest)), _) => *digest,
-                (_, Some(key)) if metadata.len() > digest::LEAF || crate::sys::fs::object(&path) => {
+            let content = match (released, key, verified) {
+                (Some((_, digest)), ..) => *digest,
+                (_, Some(key), _) if metadata.len() > digest::LEAF || crate::sys::fs::object(&path) => {
                     named(key, name, metadata.len())
                 }
+                (_, _, Some(digest)) => digest,
                 _ => content(&path, metadata.len(), seal.map(|(_, tokens, _)| tokens)).at(&path)?,
             };
             nodes.push((encoded, Node::File(executable(&metadata), metadata.len(), content)));

@@ -12,7 +12,10 @@ use std::{
     path::Path,
 };
 
-use crate::sys::rt::Budget;
+use crate::{
+    digest::{self, B3, B3Stream},
+    sys::rt::{Budget, Charge},
+};
 
 const LZBITMAP: u32 = 0x702;
 pub(super) const BLOCK: usize = 64 * 1024;
@@ -50,15 +53,27 @@ fn get(file: &File, name: &CStr, bytes: &mut [u8], at: u32) -> bool {
     usize::try_from(n) == Ok(bytes.len())
 }
 
-/// Compare through Darwin's normal reader. A literal block can have one extra marker byte.
-fn reuse(file: &File, at: u64, bytes: &[u8], start: u32, end: u32, buffer: &mut [u8]) -> Option<usize> {
-    let size = usize::try_from(end.checked_sub(start)?).ok()?;
-    if size == 0 || size > bytes.len() + 1 {
-        return None;
-    }
-    let old = buffer.get_mut(..bytes.len())?;
-    file.read_exact_at(old, at).ok()?;
-    (old == bytes && get(file, FORK, buffer.get_mut(..size)?, start)).then_some(size)
+/// Compare the logical bytes through Darwin's ordinary file descriptor.
+fn matches(file: &File, at: u64, bytes: &[u8], buffer: &mut [u8]) -> bool {
+    buffer
+        .get_mut(..bytes.len())
+        .is_some_and(|part| file.read_exact_at(part, at).is_ok() && part == bytes)
+}
+
+/// A digest can replace the later hash only after every byte and both file ends match.
+pub(super) fn verify(input: &File, copy: &File, len: u64, buffer: &mut [u8]) -> Option<B3> {
+    let mut hash = B3Stream::default();
+    let mut at = 0;
+    digest::absorb(&mut copy.take(len + 1), |bytes| {
+        if !matches(input, at, bytes, buffer) {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        hash.update(bytes);
+        at += bytes.len() as u64;
+        Ok(())
+    })
+    .ok()?;
+    (at == len && input.read_at(&mut [0], len).ok()? == 0).then(|| hash.digest())
 }
 
 /// Darwin stores a small payload inline (type 13). Type 14 starts the resource fork with one little-endian
@@ -67,7 +82,13 @@ fn reuse(file: &File, at: u64, bytes: &[u8], start: u32, end: u32, buffer: &mut 
     unsafe_code,
     reason = "Darwin encodes bounded blocks and installs the attributes on a private file"
 )]
-pub(super) fn write(input: &mut File, path: &Path, len: u64, budget: &Budget, previous: Option<File>) -> Option<()> {
+pub(super) fn write(
+    input: &mut File,
+    path: &Path,
+    len: u64,
+    budget: &Budget,
+    previous: Option<File>,
+) -> Option<Vec<u8, Charge>> {
     let size = compression_encode_scratch_buffer_size(LZBITMAP);
     if size == 0 || size > 768 * 1024 {
         return None;
@@ -108,6 +129,13 @@ pub(super) fn write(input: &mut File, path: &Path, len: u64, budget: &Budget, pr
             && get(file, FORK, &mut offsets, 0)
             && offsets.starts_with(&offset.to_le_bytes())
     });
+    // Consecutive matches stay contiguous in both forks, even when their offsets differ.
+    let copy = |end: u32, to: u32, size: u32, buffer: &mut [u8]| {
+        let data = buffer.get_mut(..size as usize)?;
+        get(previous.as_ref()?, FORK, data, end.checked_sub(size)?).then_some(())?;
+        set(FORK, data, to.checked_sub(size)?)
+    };
+    let mut pending = 0;
     let mut start = offset;
     offsets[..4].copy_from_slice(&offset.to_le_bytes());
     let mut used = 16;
@@ -116,12 +144,26 @@ pub(super) fn write(input: &mut File, path: &Path, len: u64, budget: &Budget, pr
         let bytes = &mut raw[1..=count];
         input.read_exact(bytes).ok()?;
         let end = u32::from_le_bytes(*entry);
-        let reused = previous
-            .as_ref()
-            .and_then(|file| reuse(file, len - left as u64, bytes, start, end, encoded));
+        // A literal block has one extra marker byte.
+        let size = end.saturating_sub(start);
+        let reuse = (1..=count + 1).contains(&(size as usize))
+            && previous
+                .as_ref()
+                .is_some_and(|file| matches(file, len - left as u64, bytes, encoded));
+        if pending != 0 && (!reuse || (pending + size) as usize > encoded.len()) {
+            copy(start, offset, pending, encoded)?;
+            pending = 0;
+        }
         start = end;
+        left -= count;
+        if reuse {
+            pending += size;
+            offset = offset.checked_add(size)?;
+            *entry = offset.to_le_bytes();
+            continue;
+        }
         // SAFETY: the buffers do not overlap. The encoder has its requested scratch capacity for every call.
-        let n = reused.unwrap_or_else(|| unsafe {
+        let n = unsafe {
             compression_encode_buffer(
                 encoded.as_mut_ptr(),
                 count,
@@ -130,7 +172,7 @@ pub(super) fn write(input: &mut File, path: &Path, len: u64, budget: &Budget, pr
                 scratch.as_mut_ptr(),
                 LZBITMAP,
             )
-        });
+        };
         let block = if n == 0 { &raw[..=count] } else { encoded.get(..n)? };
         if len <= BLOCK as u64 && used + block.len() <= header.len() {
             header[4..8].copy_from_slice(&13u32.to_le_bytes());
@@ -141,12 +183,14 @@ pub(super) fn write(input: &mut File, path: &Path, len: u64, budget: &Budget, pr
         set(FORK, block, offset)?;
         offset = offset.checked_add(u32::try_from(block.len()).ok()?)?;
         *entry = offset.to_le_bytes();
-        left -= count;
+    }
+    if pending != 0 {
+        copy(start, offset, pending, encoded)?;
     }
     if used == 16 {
         set(FORK, &offsets, 0)?;
     }
     set(HEADER, &header[..used], 0)?;
     // SAFETY: this descriptor owns the new file. Only the completed payload gets the compressed flag.
-    (unsafe { libc::fchflags(fd, libc::UF_COMPRESSED) } == 0).then_some(())
+    (unsafe { libc::fchflags(fd, libc::UF_COMPRESSED) } == 0).then_some(buffers)
 }

@@ -428,7 +428,7 @@ mod tests {
         let operation = store.begin("compress").unwrap();
         let (first, second) = (scratch.join("a.rmeta"), scratch.join("b.rmeta"));
         fs::write(&first, (0..=255u8).cycle().take(8192).collect::<Vec<_>>()).unwrap();
-        let compressed = crate::sys::rt::Runtime::new()
+        let (compressed, _) = crate::sys::rt::Runtime::new()
             .unwrap()
             .run(async |cx| compact(&operation, &first, &fs::metadata(&first).unwrap(), cx.buffers(), None).unwrap());
         operation.end(&store, Vec::new(), false).unwrap();

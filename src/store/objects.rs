@@ -334,7 +334,7 @@ fn attributes(file: &File) -> Option<(u64, [u8; 128], u64, u64)> {
     Some((result.group, bytes, result.data, result.private))
 }
 
-/// Compresses a private Rust library, its metadata, or a build-script executable before its first reader.
+/// Protects a compressed compiler output and returns its verified content digest before its first reader.
 /// A shared extent or an extra hard link keeps the compiler's original file.
 pub(crate) fn compact(
     operation: &Operation,
@@ -342,7 +342,7 @@ pub(crate) fn compact(
     metadata: &fs::Metadata,
     budget: &Budget,
     slot: Option<&Slot>,
-) -> Option<fs::Metadata> {
+) -> Option<(fs::Metadata, crate::digest::B3)> {
     let selected = matches!(path.extension().and_then(|name| name.to_str()), Some("rlib" | "rmeta"))
         || path.file_name().is_some_and(|name| name == "build_script_build");
     if !selected
@@ -370,7 +370,7 @@ pub(crate) fn compact(
             (old.st_flags() == libc::UF_COMPRESSED && old.len() == original.len() && old.permissions().readonly())
                 .then_some(file)
         });
-        compression::write(&mut source, &temporary, original.len(), budget, previous)?;
+        let mut buffer = compression::write(&mut source, &temporary, original.len(), budget, previous)?;
         let (copy, stat) = plain(&temporary)?;
         if stat.st_flags() != libc::UF_COMPRESSED
             || stat.blocks() >= original.blocks()
@@ -380,14 +380,13 @@ pub(crate) fn compact(
         {
             return None;
         }
-        source.rewind().ok()?;
-        if !crate::sys::fs::equal_bytes(&source, &copy, original.len()).ok()? {
-            return None;
-        }
-        copy.set_permissions(original.permissions()).ok()?;
+        let digest = compression::verify(&source, &copy, original.len(), &mut buffer)?;
+        let mut permissions = original.permissions();
+        permissions.set_readonly(true);
+        copy.set_permissions(permissions).ok()?;
         let installed = copy.metadata().ok()?;
         install(path, &original, &temporary, &copy)?;
-        Some(installed)
+        Some((installed, digest))
     })();
     if installed.is_none() {
         // The operation removes a temporary file that this unlink cannot remove.

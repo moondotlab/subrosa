@@ -201,8 +201,8 @@ enum Finished {
     /// An action that has its token, readied to start ([`Exec::ready`]), or why it is not.
     Ready(usize, Miss, Token, std::io::Result<()>),
     Ran(usize, Miss, Ran),
-    /// The digest of the `.rmeta` file `name` of a running library.
-    Metadata(usize, String, std::io::Result<B3>),
+    /// The protected metadata of a running library.
+    Metadata(usize, std::io::Result<Released>),
     /// A publication, with the invocation and observed digests of the run.
     Published(usize, B3, B3, std::io::Result<Stage>),
     /// The output directory of a failed run is gone.
@@ -282,7 +282,7 @@ struct Work<'r> {
     pieces: Vec<Option<(Option<usize>, Beside<'r>)>>,
     wakers: Vec<Waker>,
     free: Vec<usize>,
-    woken: Arc<Woken>,
+    woken: Arc<Mutex<Woken>>,
     /// The places that a poll takes from `woken`.
     polled: Vec<usize>,
 }
@@ -290,14 +290,24 @@ struct Work<'r> {
 /// The places whose piece woke, and the waker of the task that polls the work.
 #[derive(Default)]
 struct Woken {
-    places: Mutex<Vec<usize>>,
-    task: Mutex<Option<Waker>>,
+    places: Vec<usize>,
+    queued: Vec<bool>,
+    task: Option<Waker>,
+}
+
+impl Woken {
+    /// Keep the first wake order. Each place needs at most one poll per batch.
+    fn push(&mut self, at: usize) {
+        if !std::mem::replace(&mut self.queued[at], true) {
+            self.places.push(at);
+        }
+    }
 }
 
 /// The waker of one place of the work.
 struct Place {
     at: usize,
-    woken: Arc<Woken>,
+    woken: Arc<Mutex<Woken>>,
 }
 
 impl Wake for Place {
@@ -306,10 +316,12 @@ impl Wake for Place {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        let woken = &self.woken;
-        woken.places.lock().push(self.at);
-        if let Some(task) = woken.task.lock().as_ref() {
-            task.wake_by_ref();
+        let mut woken = self.woken.lock();
+        woken.push(self.at);
+        // One wake covers the batch. Never call the task while holding the queue lock.
+        if let Some(task) = woken.task.take() {
+            drop(woken);
+            task.wake();
         }
     }
 }
@@ -317,15 +329,17 @@ impl Wake for Place {
 impl<'r> Work<'r> {
     /// Adds `piece`, which the next poll polls once.
     fn push(&mut self, action: Option<usize>, piece: Beside<'r>) {
+        let mut queue = self.woken.lock();
         let at = self.free.pop().unwrap_or_else(|| {
             let at = self.pieces.len();
             let woken = Arc::clone(&self.woken);
+            queue.queued.push(false);
             self.pieces.push(None);
             self.wakers.push(Waker::from(Arc::new(Place { at, woken })));
             at
         });
         self.pieces[at] = Some((action, piece));
-        (self.woken.places.lock()).push(at);
+        queue.push(at);
     }
 
     fn is_empty(&self) -> bool {
@@ -341,12 +355,16 @@ impl<'r> Work<'r> {
     /// into `finished`.
     fn poll(&mut self, waker: &Waker, finished: &mut Vec<Finished>) {
         {
-            let mut task = self.woken.task.lock();
-            if !task.as_ref().is_some_and(|task| task.will_wake(waker)) {
-                *task = Some(waker.clone());
+            let mut woken = self.woken.lock();
+            if !woken.task.as_ref().is_some_and(|task| task.will_wake(waker)) {
+                woken.task = Some(waker.clone());
+            }
+            std::mem::swap(&mut self.polled, &mut woken.places);
+            // A wake during a poll must reach the next batch.
+            for &at in &self.polled {
+                woken.queued[at] = false;
             }
         }
-        std::mem::swap(&mut self.polled, &mut self.woken.places.lock());
         for at in self.polled.drain(..) {
             let Some((action, piece)) = &mut self.pieces[at] else {
                 continue;
@@ -1458,9 +1476,11 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 self.schedule.stop();
             }
             self.requested();
-            for work in std::mem::take(&mut self.finished) {
+            let mut finished = std::mem::take(&mut self.finished);
+            for work in finished.drain(..) {
                 self.finished(work);
             }
+            self.finished = finished;
             self.resumed();
             self.doomed();
             self.claim();
@@ -1724,7 +1744,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                             && self.exec.released[index].is_none()
                             && (node.dependents.iter().any(|&(_, metadata)| metadata)
                                 || node.publisher.strong_count() != 0)
-                            && let Some(dir) = self.unpublished.dirs[index].clone()
+                            && let Some(dir) = &self.unpublished.dirs[index]
                             && let std::collections::hash_map::Entry::Vacant(pending) =
                                 self.preparing_metadata.entry(index)
                         {
@@ -1733,10 +1753,10 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                                 self.runtime,
                                 index,
                                 path.clone(),
-                                dir,
+                                dir.clone(),
                                 node.publisher.clone(),
                                 #[cfg(target_os = "macos")]
-                                Arc::clone(&self.exec.shared),
+                                self.exec.operation.clone(),
                                 #[cfg(target_os = "macos")]
                                 emitted.slot.take(),
                             );
@@ -1837,12 +1857,12 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 }
                 self.schedule.listed(index);
             }
-            Finished::Metadata(index, name, result) => {
+            Finished::Metadata(index, result) => {
                 if self.schedule.started(index)
-                    && let Ok(digest) = result
-                    && let Some(dir) = self.unpublished.dirs[index].clone()
+                    && let Ok(metadata) = result
+                    && self.unpublished.dirs[index].as_ref() == Some(&metadata.dir)
                 {
-                    self.exec.released[index] = Some(Released { dir, name, digest });
+                    self.exec.released[index] = Some(metadata);
                     if !self.schedule.nodes[index].released {
                         self.schedule.release(index);
                     }
@@ -2721,33 +2741,42 @@ fn digest(
     path: PathBuf,
     dir: String,
     publisher: Weak<store::claim::Publisher>,
-    #[cfg(target_os = "macos")] shared: Arc<super::Shared>,
+    #[cfg(target_os = "macos")] operation: Option<Arc<store::Operation>>,
     #[cfg(target_os = "macos")] slot: Option<Arc<store::Slot>>,
 ) -> Beside<'_> {
     Box::pin(async move {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let file = name.clone();
         #[cfg(target_os = "macos")]
         let budget = runtime.buffers().clone();
-        let digest = runtime
+        let result = runtime
             .blocking(usize::MAX, move || {
                 let metadata = std::fs::metadata(&path)?;
                 #[cfg(target_os = "macos")]
-                let metadata = store::compact(shared.operation()?.as_ref(), &path, &metadata, &budget, slot.as_deref())
-                    .unwrap_or(metadata);
-                crate::sys::fs::protect(&path, &metadata, false)?;
-                let digest = crate::sys::fs::digest(&path)?;
+                let verified = operation
+                    .as_deref()
+                    .and_then(|op| store::compact(op, &path, &metadata, &budget, slot.as_deref()))
+                    .map(|(_, digest)| digest);
+                #[cfg(not(target_os = "macos"))]
+                let verified = None;
+                let digest = match verified {
+                    Some(digest) => digest,
+                    None => {
+                        crate::sys::fs::protect(&path, &metadata, false)?;
+                        crate::sys::fs::digest(&path)?
+                    }
+                };
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let metadata = crate::format::claim::Metadata { dir, name, digest };
                 if let Some(publisher) = publisher.upgrade() {
-                    publisher.publish(&crate::format::claim::Metadata {
-                        dir,
-                        name: file,
-                        digest,
-                    })?;
+                    publisher.publish(&metadata)?;
                 }
-                Ok(digest)
+                Ok(Released {
+                    dir: metadata.dir,
+                    name: metadata.name,
+                    digest,
+                })
             })
             .await;
-        Finished::Metadata(index, name, digest)
+        Finished::Metadata(index, result)
     })
 }
 
@@ -3023,7 +3052,7 @@ mod tests {
         let bytes = vec![b'm'; 128 * 1024];
         fs::write(&path, &bytes).unwrap();
         fs::hard_link(&path, &slot).unwrap();
-        let (index, name, digest) = rt::Runtime::new().unwrap().run(async |runtime| {
+        let (index, metadata) = rt::Runtime::new().unwrap().run(async |runtime| {
             runtime.start_trace(&trace).unwrap();
             let finished = super::digest(
                 runtime,
@@ -3032,20 +3061,24 @@ mod tests {
                 "out/1".into(),
                 Weak::new(),
                 #[cfg(target_os = "macos")]
-                std::sync::Arc::new(crate::exec::Shared::new(crate::store::Store::new(
-                    scratch.join("store"),
-                ))),
+                Some(std::sync::Arc::new(
+                    crate::store::Store::new(scratch.join("store")).begin("worker").unwrap(),
+                )),
                 #[cfg(target_os = "macos")]
                 None,
             )
             .await;
             assert!(runtime.end_trace().is_none());
-            let super::Finished::Metadata(index, name, digest) = finished else {
+            let super::Finished::Metadata(index, result) = finished else {
                 panic!("metadata hashing returns its digest");
             };
-            (index, name, digest.unwrap())
+            (index, result.unwrap())
         });
-        assert_eq!((index, name.as_str(), digest), (7, "lib.rmeta", B3::of(&bytes)));
+        let digest = B3::of(&bytes);
+        assert_eq!(
+            (index, metadata.dir.as_str(), metadata.name.as_str(), metadata.digest),
+            (7, "out/1", "lib.rmeta", digest)
+        );
         let next = scratch.join("metadata.rmeta.next");
         fs::write(&next, b"next compiler session").unwrap();
         fs::rename(&next, &slot).unwrap();
