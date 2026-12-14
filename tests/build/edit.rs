@@ -2744,6 +2744,7 @@ pub fn pick(s: &mut [i32; 2]) -> Option<&mut i32> { s[1..].iter_mut().next() }
 
 /// A feature can change an unchanged caller through a nested reexport. Each check and replay must
 /// select its own method. Report each disputed call once, even when two calls share a line.
+/// The local `first()` reads the second element. Keep that review and the conflict in one warning.
 #[cfg(feature = "toolchain")]
 #[test]
 fn sr_fix_requires_agreement_on_conditional_imports() {
@@ -2765,9 +2766,18 @@ pub use std::vec::Vec as Array;
     let source = "use crate::api::storage::{Items as Vec, Array};
 pub fn pair(s: &Vec<i32>, u: &Vec<i32>) { let _ = s.get(0); let _ = u.get(0); }
 pub fn other(t: &Array<i32>) -> Option<&i32> { t.get(0) }
+pub mod rival {
+    use crate::api::storage::Items as Vec;
+    pub trait Pick { fn first(&self) -> Option<&i32>; }
+    impl Pick for Vec<i32> { fn first(&self) -> Option<&i32> { self.get(1) } }
+    pub fn read(a: &Vec<i32>) -> Option<&i32> { a.get(0) }
+}
 ";
     scratch.write(path, source);
-    for (queue, expected) in [(false, "s.first()"), (true, "s.front()")] {
+    for (queue, expected) in [
+        (false, &["s.first()", "u.first()", "t.first()"][..]),
+        (true, &["s.front()", "u.front()", "t.first()", "a.front()"][..]),
+    ] {
         let mut args = vec!["check", "-p", "sample", "--format", "json"];
         if queue {
             args.extend(["--features", "queue"]);
@@ -2787,8 +2797,7 @@ pub fn other(t: &Array<i32>) -> Option<&i32> { t.get(0) }
                 .flat_map(|group| group.get("edits").items())
                 .map(|edit| edit.get("replacement").text())
                 .collect::<Vec<_>>();
-            let other = if queue { "u.front()" } else { "u.first()" };
-            assert_eq!(edits, [expected, other, "t.first()"], "{stdout}");
+            assert_eq!(edits, expected, "{stdout}");
         }
     }
     let output = scratch.sr(&["fix", "--format", "json"]);
@@ -2804,7 +2813,7 @@ pub fn other(t: &Array<i32>) -> Option<&i32> { t.get(0) }
         .map(Json::parse)
         .filter(|r| r.get("code").text() == "SR1031")
         .collect();
-    assert_eq!(reviews.len(), 2, "{stdout}");
+    assert_eq!(reviews.len(), 3, "{stdout}");
     for (warning, column) in reviews.iter().zip([51, 69]) {
         assert_eq!(
             warning.get("message").text(),
@@ -2818,4 +2827,15 @@ pub fn other(t: &Array<i32>) -> Option<&i32> { t.get(0) }
             ]
         );
     }
+    assert_eq!(
+        reviews[2].get("message").text(),
+        "review `clippy::get_first` at `sample/src/read.rs:8:49`"
+    );
+    assert_eq!(
+        reviews[2].get("notes").texts(),
+        [
+            "the replacement can select another method or remove a comment",
+            "context `sample: none` compiles the file and gives no such fix"
+        ]
+    );
 }

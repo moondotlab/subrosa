@@ -1615,6 +1615,12 @@ async fn required(runtime: &rt::Context, request: &Request<'_>, contexts: &mut q
                         let code = report.code().unwrap_or_default();
                         let file = slashed(Path::new(&span.file));
                         let message = format!("review `{code}` at `{file}:{}:{}`", span.line, span.column);
+                        // One compile can require review while another proposes an edit at the same call.
+                        #[cfg(feature = "toolchain")]
+                        if project::lint::edits::risk(code).is_some() {
+                            warnings.method(&span, code, || Diagnostic::warning("SR1031", message).note(reason));
+                            continue;
+                        }
                         reviews.insert((message, reason));
                     } else if !suggests {
                         suggests = !report.suggestions().is_empty();
