@@ -1196,6 +1196,29 @@ impl Scan {
         })
     }
 
+    /// A file that left its path contributes no bytes. Another link can still name its allocation.
+    #[cfg(target_os = "macos")]
+    fn measure(
+        &mut self,
+        owner: usize,
+        path: &Path,
+        metadata: &fs::Metadata,
+        bytes: u64,
+        identity: Option<crate::sys::fs::FileId>,
+        first: bool,
+    ) -> io::Result<Option<(u64, u64)>> {
+        match self.blocks.measure(owner, path, metadata, bytes, first).at(path) {
+            Ok(size) => Ok(Some(size)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && blocks::left(path, metadata) => {
+                if first && let Some(id) = identity {
+                    self.seen.remove(&id);
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn walk_with(&mut self, path: &Path, owner: usize, mut allocation: Option<&mut credits::Allocation>) -> (u64, u64) {
         #[cfg(not(target_os = "macos"))]
         let _ = owner;
@@ -1208,15 +1231,8 @@ impl Scan {
             let (bytes, identity, names) = crate::sys::fs::physical(path, &metadata);
             let first = identity.is_none_or(|id| self.seen.insert(id));
             #[cfg(target_os = "macos")]
-            let (unique, refundable) = match self.blocks.measure(owner, path, &metadata, bytes, first).at(path) {
-                Ok(size) => size,
-                Err(error) if error.kind() == io::ErrorKind::NotFound && blocks::left(path, &metadata) => {
-                    if first && let Some(id) = identity {
-                        self.seen.remove(&id);
-                    }
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
+            let Some((unique, refundable)) = self.measure(owner, path, &metadata, bytes, identity, first)? else {
+                return Ok(());
             };
             #[cfg(not(target_os = "macos"))]
             let (unique, refundable) = (if first { bytes } else { 0 }, bytes);
