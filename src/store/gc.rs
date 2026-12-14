@@ -832,15 +832,15 @@ pub struct Footprint {
 /// Measures files and trees without following links. Uses the store collector's block accounting.
 pub fn footprint(paths: &[impl AsRef<Path>]) -> io::Result<Footprint> {
     let mut size = Footprint::default();
-    let mut seen = FastSet::default();
-    #[cfg(target_os = "macos")]
-    let mut blocks = blocks::Blocks::default();
+    let mut scan = Scan::default();
     for path in paths {
         visit_files(path.as_ref(), &mut |path, metadata| {
             let (bytes, id, _) = crate::sys::fs::physical(path, &metadata);
-            if id.is_none_or(|id| seen.insert(id)) {
+            if id.is_none_or(|id| scan.seen.insert(id)) {
                 #[cfg(target_os = "macos")]
-                let unique = blocks.measure(blocks::PERMANENT, path, &metadata, bytes, true)?.0;
+                let Some((unique, _)) = scan.measure(blocks::PERMANENT, path, &metadata, bytes, id, true)? else {
+                    return Ok(());
+                };
                 #[cfg(not(target_os = "macos"))]
                 let unique = bytes;
                 size.logical = size.logical.saturating_add(metadata.len());
@@ -854,7 +854,7 @@ pub fn footprint(paths: &[impl AsRef<Path>]) -> io::Result<Footprint> {
     {
         size.physical = size
             .physical
-            .saturating_add(blocks.held([blocks::PERMANENT].into_iter()));
+            .saturating_add(scan.blocks.held([blocks::PERMANENT].into_iter()));
     }
     Ok(size)
 }
