@@ -2563,3 +2563,93 @@ pub fn guarded(a: &mut [i32]) -> Option<&mut i32> { if a.is_empty() { return Non
         }
     }
 }
+
+/// Calling next can bypass a custom nth. Replacing a consuming adapter with a borrow can postpone Drop.
+/// The editor and fix must agree on those risks and on a comment inside a partial edit.
+/// A standard iterator still permits the neighboring fixes, including the second round after skip.
+#[cfg(feature = "toolchain")]
+#[test]
+fn sr_fix_preserves_iterator_effects() {
+    let scratch = Scratch::new("fix-iterators");
+    scratch.root(&["sample"], "\n[lints.clippy]\n");
+    scratch.write("sample/subrosa.toml", "[package]\nname = \"sample\"\n");
+    let file = "sample/src/lib.rs";
+    let source = r"pub fn step(mut it: impl Iterator<Item = i32>) -> Option<i32> { it.nth(0) }
+pub fn cloned(it: impl Iterator<Item = i32> + Clone) -> Option<i32> { it.clone().nth(0) }
+pub fn skipping(mut it: impl Iterator<Item = i32>, closed: &std::cell::Cell<bool>) -> bool {
+    let _ = it.next();
+    let _ = it.skip(1).next();
+    closed.get()
+}
+pub fn filtering(mut it: impl Iterator<Item = i32>, closed: &std::cell::Cell<bool>) -> bool {
+    let _ = it.next();
+    let _ = it.filter(|&i| i > 0).next();
+    closed.get()
+}
+pub fn read(s: &[i32], n: usize) -> Option<&i32> { s.iter().skip(n).next() }
+pub fn keep(s: &[i32]) -> Option<&i32> { s.iter().filter(|&&x| x > 0).next() }
+pub fn first(s: &str) -> Option<char> { s.chars().nth(0) }
+pub fn skip_imm(it: impl Iterator<Item = i32>) -> Option<i32> { it.skip(1).next() }
+pub fn filter_imm(it: impl Iterator<Item = i32>) -> Option<i32> { it.filter(|&i| i > 0).next() }
+pub fn commented(s: &[i32]) -> Option<&i32> { s.iter() /* retain */ .nth(1) }
+";
+    scratch.write(file, source);
+    let output = scratch.sr(&["editor", "check", file]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let messages: Vec<_> = stdout.lines().map(Json::parse).collect();
+    let edits = messages
+        .iter()
+        .flat_map(|m| m.get("children").items())
+        .flat_map(|child| child.get("spans").items())
+        .filter_map(|span| match span.get("suggested_replacement") {
+            Json::Text(text) => Some((text.as_str(), span.get("suggestion_applicability").text())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        edits,
+        [
+            ("it.next()", "MaybeIncorrect"),
+            ("it.clone().next()", "MaybeIncorrect"),
+            (".nth(1)", "MaybeIncorrect"),
+            ("it.find(|&i| i > 0)", "MaybeIncorrect"),
+            (".nth(n)", "MachineApplicable"),
+            ("s.iter().find(|&&x| x > 0)", "MachineApplicable"),
+            ("s.chars().next()", "MachineApplicable"),
+            (".nth(1)", "Unspecified"),
+            ("it.find(|&i| i > 0)", "Unspecified"),
+            ("get", "MaybeIncorrect"),
+        ],
+        "{stdout}"
+    );
+    let expected = source
+        .replace("s.iter().skip(n).next()", "s.get(n)")
+        .replace("s.iter().filter(|&&x| x > 0).next()", "s.iter().find(|&&x| x > 0)")
+        .replace("s.chars().nth(0)", "s.chars().next()");
+    for rounds in [2, 0] {
+        let output = scratch.sr(&["fix", "--format", "json"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        assert_eq!(fs::read_to_string(scratch.0.join(file)).unwrap(), expected, "{stdout}");
+        assert_eq!(records(&stdout, "fix").len(), rounds, "{stdout}");
+        let mut reviews = records(&stdout, "diagnostic")
+            .into_iter()
+            .map(Json::parse)
+            .filter(|r| r.get("code").text() == "SR1031")
+            .map(|r| r.get("message").text().to_owned())
+            .collect::<Vec<_>>();
+        reviews.sort();
+        assert_eq!(
+            reviews,
+            [
+                "review `clippy::filter_next` at `sample/src/lib.rs:10:13`",
+                "review `clippy::iter_nth_zero` at `sample/src/lib.rs:1:65`",
+                "review `clippy::iter_nth_zero` at `sample/src/lib.rs:2:71`",
+                "review `clippy::iter_nth` at `sample/src/lib.rs:18:49`",
+                "review `clippy::iter_skip_next` at `sample/src/lib.rs:5:15`",
+            ],
+            "{stdout}"
+        );
+    }
+}

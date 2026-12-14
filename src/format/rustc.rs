@@ -450,18 +450,6 @@ impl Reported {
     pub(crate) fn review(&self) -> Option<(Span, &'static str)> {
         let code = self.code()?;
         let reason = match code {
-            #[cfg(feature = "toolchain")]
-            rsc_lint::clippy::GET_FIRST if self.checked.is_none() => {
-                "the replacement can select another method or remove a comment"
-            }
-            #[cfg(feature = "toolchain")]
-            rsc_lint::clippy::GET_LAST_WITH_LEN if self.checked.is_none() => {
-                "the replacement can remove a length check, a panic or a receiver evaluation"
-            }
-            #[cfg(feature = "toolchain")]
-            rsc_lint::clippy::ITER_NEXT_SLICE if self.checked.is_none() => {
-                "the replacement can skip a bounds check, change mutability or select another method"
-            }
             "clippy::identity_op" => "removing an operand can change the inferred integer type",
             "clippy::double_comparisons" => {
                 "unordered values such as NaN compare unequal but are neither less nor greater"
@@ -469,6 +457,8 @@ impl Reported {
             "clippy::manual_dangling_ptr" => "the target alignment can differ from the original pointer address",
             "clippy::double_ended_iterator_last" => "reverse iteration can change which elements the iterator visits",
             "clippy::manual_map" => "a call through a closure can change the location reported by `track_caller`",
+            #[cfg(feature = "toolchain")]
+            _ if self.checked.is_none() => crate::project::lint::edits::risk(code)?,
             _ => return None,
         };
         // Only the inequality rewrite changes the result for unordered values.
