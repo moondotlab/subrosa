@@ -247,8 +247,7 @@ def verify_build(p, root, tree, leaf, deep, scratch, rustc, run):
     if name == "hd-lang":
         error = run([binary, "fix"], tree, expected=101, error=True).strip()
         prefix = "error" + (f" {leaf}" if leaf else "")
-        require(error == prefix + ": " + chr(96) + "fix" + chr(96) + " is no command of hd; " +
-                chr(96) + "hd help" + chr(96) + " lists them", f"Incorrect diagnostic {error}")
+        require(error == f"{prefix}: `fix` is no command of hd; `hd help` lists them", f"Incorrect diagnostic {error}")
         docs = scratch / "docs"
         docs.mkdir()
         run([binary, "doc", "--out", docs], tree / "examples/package")

@@ -2711,7 +2711,7 @@ fn stub(args: &[String]) -> ExitCode {
 }
 
 /// A JSON value: the oracle reads many fields per document.
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Json {
     Null,
     Bool(bool),

@@ -206,6 +206,10 @@ def main(args):
                 native(host, entry, driver, candidate)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as failure:
             failures.append(f"{name} {failure}")
+            if not (out / "plan.json").exists():
+                save(out / "plan.json", entry)
+            if read(out / "plan.json") == entry and not (out / "host-run.json").exists():
+                save(out / "failure.json", {"status": "setup", "reason": str(failure)})
         finally:
             if (out / "plan.json").exists():
                 subprocess.run([sys.executable, ROOT / ".github/benchmark-report.py", "--summary", out],
@@ -254,5 +258,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         main(parser.parse_args())
+    except KeyboardInterrupt:
+        sys.exit("Comparison interrupted. The completed measurements remain in the result directory.")
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as failure:
         sys.exit(str(failure))

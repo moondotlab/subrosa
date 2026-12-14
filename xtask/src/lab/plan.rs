@@ -54,11 +54,20 @@ fn plan(projects: &str, phases: &str, hosts: &str) -> Result<String, String> {
     )?;
     let hosts = select(hosts, "host", &HOSTS)?;
     let mut seen = BTreeSet::new();
-    let order: Vec<_> = GROUPS
+    let mut order: Vec<_> = GROUPS
         .iter()
         .flat_map(|(g, phases)| phases.iter().map(|p| (*g, *p)))
         .filter(|(_, p)| seen.insert(*p))
         .collect();
+    // Keep a cold root and its descendants together. Warm reuse must precede the first write.
+    let roots: Vec<_> = order
+        .iter()
+        .filter_map(|&(_, p)| prerequisites(p).is_empty().then_some(p))
+        .collect();
+    order.sort_by_key(|&(group, phase)| {
+        let root = prerequisites(phase).first().copied().unwrap_or(phase);
+        (roots.iter().position(|&p| p == root), phase != root, group != "warm")
+    });
     let phases = select(phases, "comparison", &seen.into_iter().collect::<Vec<_>>())?;
     let steps: BTreeSet<_> = phases
         .iter()
@@ -217,4 +226,76 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         command.arg("--local");
     }
     run::step("native comparisons", &mut command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan;
+    use crate::oracle::Json;
+
+    /// A deep reproduction keeps the same dependency edit and tool order. Scoring either preparation distorts the comparison.
+    #[test]
+    fn deep_reproduction_keeps_the_leaf_edit() -> Result<(), String> {
+        let text = plan("hd-lang", "deep,deep", "macos-arm64")?;
+        let parsed = Json::parse(&text)?;
+        let steps = parsed.get("hosts").items()[0].get("projects").items()[0]
+            .get("steps")
+            .items();
+        let observed: Vec<_> = steps
+            .iter()
+            .map(|step| {
+                (
+                    step.get("comparison").text(),
+                    matches!(step.get("score"), Json::Bool(true)),
+                )
+            })
+            .collect();
+        assert_eq!(observed, [("build", false), ("leaf", false), ("deep", true)]);
+        let deep = &steps[2];
+        let deps: Vec<_> = deep.get("prerequisites").items().iter().map(Json::text).collect();
+        assert_eq!(deps, ["build", "leaf"]);
+        assert_eq!(
+            deep.get("reproduce").text(),
+            "cargo xtask lab run hd-lang deep macos-arm64"
+        );
+        let full = Json::parse(&plan("all", "all", "all")?)?;
+        let entry = full
+            .get("hosts")
+            .items()
+            .iter()
+            .flat_map(|host| host.get("projects").items())
+            .flat_map(|project| project.get("steps").items())
+            .find(|step| step.get("reproduce") == deep.get("reproduce"));
+        assert_eq!(entry, Some(deep));
+        Ok(())
+    }
+
+    /// A shared first build supplies both groups. Repeating it or warming after an edit changes the starting state.
+    #[test]
+    fn overlapping_groups_share_the_first_build() -> Result<(), String> {
+        let plan = Json::parse(&plan("ripgrep", "trees,cold,warm-build,leaf", "linux-arm64")?)?;
+        let project = &plan.get("hosts").items()[0].get("projects").items()[0];
+        let order: Vec<_> = project
+            .get("steps")
+            .items()
+            .iter()
+            .map(|s| s.get("comparison").text())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "build",
+                "warm-build",
+                "leaf",
+                "tree-2",
+                "tree-edit",
+                "check",
+                "test",
+                "doc",
+                "release",
+                "tree-8"
+            ]
+        );
+        Ok(())
+    }
 }

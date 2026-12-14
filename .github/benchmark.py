@@ -88,6 +88,15 @@ class Host:
         values = self.run([self.xtask, "sha256", *files]).splitlines()
         return [line.split()[0] for line in values]
 
+    def inventory(self, root, files):
+        files = sorted(files)
+        result = {}
+        for i in range(0, len(files), 64):
+            batch = files[i:i + 64]
+            for path, digest in zip(batch, self.digest(*batch), strict=True):
+                result[path.relative_to(root).as_posix()] = digest
+        return result
+
     def footprint(self, paths):
         try:
             return int(self.run([self.xtask, "lab", "footprint", *paths], seconds=300))
@@ -182,7 +191,7 @@ def diagnostics(events, tree):
     return sorted(result)
 
 
-def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, run):
+def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host):
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
     rebuilds = [r["target"]["name"] for r in events if r.get("reason") == "compiler-artifact" and not r["fresh"]]
     if sr:
@@ -198,12 +207,12 @@ def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, run):
         output = None
     elif phase.endswith("doc"):
         root = tree / "target/doc"
-        pages = {file.relative_to(root): file.read_bytes() for file in root.rglob("*.html")}
-        require(pages and any(page.name == "index.html" for page in pages), "Missing project documentation")
+        pages = host.inventory(root, root.rglob("*.html"))
+        require(any(Path(page).name == "index.html" for page in pages), "Missing project documentation")
         output = pages
     else:
         root = tree / "target" / ("release" if phase == "release" else "debug")
-        output = verify_build(p, root, tree, leaf, deep, scratch, rustc, run)
+        output = verify_build(p, root, tree, leaf, deep, scratch, rustc, host.run)
     return (warnings, output), rebuilds
 
 
@@ -215,6 +224,14 @@ def pending(steps, complete):
             for s in steps if s["comparison"] in wanted | deps}
 
 
+COUNTERS = ("cpu_ns", "peak_bytes", "read_bytes", "write_bytes", "initial_bytes",
+            "workspace_peak_bytes", "retained_bytes")
+
+
+def unavailable(row):
+    return [f"{arm}.{key}" for arm in ("cargo", "sr") for key in COUNTERS if row[arm].get(key) is None]
+
+
 def coverage(out, project):
     complete = set()
     for step in project["steps"]:
@@ -224,13 +241,32 @@ def coverage(out, project):
             continue
         row = read(path)
         if row["status"] in ("pass", "missing counters", "different graphs"):
-            require(row["step"] == step and row["receipt"] == read(out / "receipt.json"),
-                    f"Invalid receipt for {name}")
+            receipt = read(out / "receipt.json")
+            require(row["step"] == step and row["receipt"] == receipt and receipt["scope"] == project
+                    and receipt["host"] == read(out.parent / "host-run.json"), f"Invalid receipt for {name}")
+            count = 8 if name == "tree-8" else 1
             for arm in ("cargo", "sr"):
-                sample = read(path.parent / arm / "measurement.json")
-                require(all(row[arm].get(k) == v for k, v in sample.items()) and sample["wall_ns"] > 0
-                        and sample["status"] == ["ok"] * (8 if name == "tree-8" else 1),
+                cost = row[arm]
+                folder = path.parent / arm
+                sample = read(folder / "measurement.json") | read(folder / "allocation.json")
+                clients = sample["client_ns"]
+                require(all(k in cost and cost[k] == v for k, v in sample.items())
+                        and len(clients) == count and all(type(n) is int and n > 0 for n in clients)
+                        and sample["wall_ns"] == max(clients) and sample["status"] == ["ok"] * count,
                         f"Missing or mismatched {name} measurement")
+                for field in COUNTERS:
+                    value = cost[field]
+                    require(value is None or type(value) is int and value >= 0, f"Invalid {name} {field}")
+                start, end = cost["initial_bytes"], cost["retained_bytes"]
+                require(cost["growth_bytes"] == (None if None in (start, end) else end - start),
+                        f"Inconsistent storage growth for {name}")
+            missing = unavailable(row)
+            require(sorted(row["missing"]) == sorted(missing), f"Incorrect counter inventory for {name}")
+            if row["status"] == "different graphs":
+                require(name == "lock", "Only a new lock can have two different graphs")
+            else:
+                require(row["status"] == ("missing counters" if missing else "pass"),
+                        f"Incorrect coverage for {name}")
             complete.add(name)
     return complete
 
@@ -368,14 +404,10 @@ class Project:
             require((tree / "Cargo.lock").read_bytes() == self.original, "Setup changed Cargo.lock")
         self.inputs["sources"] = self.host.digest(self.stock / p["leaf"], self.stock / p["deep"],
                                                   self.native / "subrosa.toml", self.native / "subrosa.lock")
-        indexes = sorted(f for pattern in ("cargo/cargo/registry/index/*/.cache/**/*", "sr/store/index-v*/*")
-                         for f in self.seed.glob(pattern) if f.is_file())
-        digests = []
-        for i in range(0, len(indexes), 64):
-            digests.extend(self.host.digest(*indexes[i:i + 64]))
+        indexes = (f for pattern in ("cargo/cargo/registry/index/*/.cache/**/*", "sr/store/index-v*/*")
+                   for f in self.seed.glob(pattern) if f.is_file())
         manifest = self.work / "index.json"
-        save(manifest, {path.relative_to(self.seed).as_posix(): digest
-                        for path, digest in zip(indexes, digests, strict=True)})
+        save(manifest, self.host.inventory(self.seed, indexes))
         self.inputs["index"] = self.host.digest(manifest)[0]
         bind(self.out / "receipt.json", self.inputs)
         save(self.out / "index.json", read(manifest))
@@ -468,7 +500,7 @@ class Project:
                 else:
                     text = (dest / f"{i}.stdout").read_text(encoding="utf-8")
                     result, rebuilds = inspect_build(self.p, phase, sr, text, tree, *edits[i],
-                                                     private / f"probe-{phase}-{i}", self.rustc, self.run)
+                                                     private / f"probe-{phase}-{i}", self.rustc, self.host)
                     if arm in row:
                         row[arm]["rebuilt"].append(rebuilds)
                 outputs[arm].append(result)
@@ -483,9 +515,7 @@ class Project:
                             f"Expected {str(expected[0])[:800]}, received {str(result[0])[:800]}")
                     require(expected[1] == result[1], f"{arm} product differs from clean Cargo in tree {i}")
         if step["score"]:
-            fields = ("cpu_ns", "peak_bytes", "read_bytes", "write_bytes", "initial_bytes",
-                      "workspace_peak_bytes", "retained_bytes")
-            missing = [f"{arm}.{key}" for arm in order for key in fields if row[arm].get(key) is None]
+            missing = unavailable(row)
             row["missing"] = missing
             row["status"] = "different graphs" if different else "missing counters" if missing else "pass"
             save(folder / "result.json", row)
@@ -501,8 +531,7 @@ class Project:
         for phase, step in todo.items():
             root = next(iter(step["prerequisites"]), phase)
             roots.setdefault(root, []).append(phase)
-        for root, selected in roots.items():
-            selected.sort(key=lambda phase: (phase != root, not phase.startswith("warm-")))
+        for selected in roots.values():
             with tempfile.TemporaryDirectory(dir=self.work, prefix="w") as trial:
                 group = Path(trial)
                 failed = {}

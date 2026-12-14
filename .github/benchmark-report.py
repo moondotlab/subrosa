@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,8 +43,11 @@ def collect(folder):
     host = plan["host"]
     rows = []
     run = read(folder / "host-run.json") if (folder / "host-run.json").exists() else None
+    require(host in LABELS, f"Unknown host in {folder}")
     if run:
-        require(run["host"] == host and run["machine"] == read(folder / "host.json")
+        require(re.fullmatch("[a-f0-9]{40}", run["driver"]) and re.fullmatch("[a-f0-9]{40}", run["source"])
+                and re.fullmatch("sha256:[0-9a-f]{64}", run["driver_sha256"])
+                and run["jobs"] == plan["jobs"] and run["host"] == host and run["machine"] == read(folder / "host.json")
                 and run["candidate"] == read(folder / "binaries.json")["candidate"]
                 and run["candidate"]["revision"] == run["source"]
                 and f"({run['source']})" in run["candidate"]["version"]
@@ -54,9 +56,7 @@ def collect(folder):
     for p in plan["projects"]:
         out = folder / p["project"]
         complete = coverage(out, p)
-        if complete:
-            receipt = read(out / "receipt.json")
-            require(receipt["host"] == run and receipt["scope"] == p, f"Changed conditions in {out}")
+        require(run or not complete, f"No host receipt for {out}")
         for step in p["steps"]:
             if not step["score"]:
                 continue
@@ -67,16 +67,19 @@ def collect(folder):
                 require(row["step"] == step, f"Wrong inventory in {result}")
             elif (out / "failure.json").exists():
                 row = read(out / "failure.json")
+            elif (folder / "failure.json").exists() and not run:
+                row = read(folder / "failure.json")
             else:
                 row = {"status": "unfinished"}
             row.update(host=host, project=p["project"], step=step)
             if row["status"] in VALID:
                 a, b = row["cargo"], row["sr"]
-                require(name in complete and a["wall_ns"] == max(a["client_ns"]) and
-                        b["wall_ns"] == max(b["client_ns"]), f"Invalid client times for {name}")
-                for key in ("cpu_counter", "memory", "io_method", "disk_interval_ns"):
-                    if a[key] != b[key]:
-                        require(row["status"] == "missing counters", f"Mixed counter methods for {name}")
+                require(name in complete, f"No accepted measurements for {name}")
+                for method, value in (("cpu_counter", "cpu_ns"), ("memory", "peak_bytes"),
+                                      ("io_method", "read_bytes"), ("disk_interval_ns", "workspace_peak_bytes"),
+                                      ("sample_interval_ns", "peak_bytes")):
+                    if None not in (a[value], b[value]):
+                        require(a.get(method) == b.get(method), f"Mixed {method} for {name}")
                 row["verdict"] = verdict(a["wall_ns"], b["wall_ns"])
                 row["target"] = target(name, a["wall_ns"], b["wall_ns"])
             rows.append(row)
@@ -84,6 +87,14 @@ def collect(folder):
 
 
 def tables(dest, rows):
+    keys = {(r["host"], r["project"], r["step"]["comparison"]) for r in rows}
+    require(len(keys) == len(rows) <= 760, "Duplicate or excess benchmark pairs")
+    if len(keys) == 760:
+        plan = json.loads(subprocess.check_output(
+            ["cargo", "xtask", "lab", "run", "all", "all", "all", "--plan"], cwd=ROOT, timeout=180))
+        expected = {(h["host"], p["project"], s["comparison"]) for h in plan["hosts"]
+                    for p in h["projects"] for s in p["steps"] if s["score"]}
+        require(keys == expected, "The release inventory differs from the full plan")
     valid = [r for r in rows if r["status"] in VALID]
     complete = sum(r["status"] == "pass" for r in rows)
     with (dest / "commands.csv").open("w", newline="", encoding="utf-8") as stream:
@@ -105,6 +116,8 @@ def tables(dest, rows):
         line("Each cell shows Cargo, Subrosa, the absolute change and the percentage change from Cargo.")
         line("The units are nanoseconds and bytes. A dash means unavailable. A tie includes both 10% boundaries.")
         line("\n[Command status and reasons](commands.csv)\n")
+        line("The build comparisons measure the build command. The hd-lang workflow targets include additional commands.")
+        line("Bun covers only the Rust workspace libraries. See each measurement for its native counter methods.\n")
         for group in ORDER:
             subset = [r for r in rows if r["step"]["group"] == group]
             if not subset:
@@ -116,12 +129,12 @@ def tables(dest, rows):
                 s = row["step"]
                 values = delta(row, "wall_ns") if row["status"] in VALID else "—"
                 line(f"| {row['host']} | {row['project']} | {s['comparison']} | {row['status']} | {values} | "
-                     f"{row.get('verdict','—')} | {row.get('target','')} | " + chr(96) + s["reproduce"] + chr(96) + " |")
+                     f"{row.get('verdict','—')} | {row.get('target','')} | `{s['reproduce']}` |")
             line()
+            samples = [r for r in subset if r["status"] in VALID]
+            if not samples:
+                continue
             for metric in METRICS:
-                samples = [r for r in subset if r["status"] in VALID]
-                if not samples:
-                    break
                 line(f"### {metric}\n")
                 line("| Host | Project | Comparison | Cargo / Subrosa / change / % | Extra seconds | Reproduce |")
                 line("|---|---|---|---|---|---|")
@@ -129,7 +142,7 @@ def tables(dest, rows):
                     s = r["step"]
                     extra = difference(r, "wall_ns")[2] / 1e9
                     line(f"| {r['host']} | {r['project']} | {s['comparison']} | {delta(r, metric)} | {extra:+.9f} | "
-                         + chr(96) + s["reproduce"] + chr(96) + " |")
+                         f"`{s['reproduce']}` |")
                 line()
     print(f"{len(valid)}/{len(rows)} verified pairs, {complete}/760 with complete counters. {dest / 'report.md'}")
 
@@ -174,6 +187,7 @@ def publish(args):
     base = Path("benchmarks/raw")
     target = base / version
     require(not target.exists() and not (base / args.release).exists(), "A report directory already exists")
+    # These separate studies keep their original revisions. They contribute no pairs to this release.
     old = read(ROOT / "benchmarks/raw/v0.2/report.json")
     report = dict(version=version, tag="subrosa-" + args.release, revision=args.sha, machines=[], platforms=[],
                   date=datetime.now(timezone.utc).strftime("%B %d, %Y").replace(" 0", " "),
