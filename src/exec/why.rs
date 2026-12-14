@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::action::Exec;
+use super::action::{Exec, LibraryChange};
 use crate::{
     digest::{B3, Domain, Encoder},
     engine::Cx,
@@ -70,10 +70,18 @@ impl Exec<'_> {
             return why;
         }
         // The same text with another digest: an output that the action reads changed.
-        let read = recorded.map(|recorded| recorded.consumed).unwrap_or_default();
-        let changed = (consumed.iter().zip(&read)).find(|((_, now), was)| now != *was);
+        let Some(recorded) = recorded else {
+            return Why::Inputs;
+        };
+        let changed = match self.library_change(index, &recorded, consumed) {
+            Some(LibraryChange::Required(producer)) => Some(producer),
+            _ => consumed
+                .iter()
+                .zip(&recorded.consumed)
+                .find_map(|(&(producer, now), &was)| (now != was).then_some(producer)),
+        };
         match changed {
-            Some((&(producer, _), _)) => {
+            Some(producer) => {
                 let unit = self.lowering.unit(producer as usize).0;
                 Why::Output(self.names.read().text(self.units.units[unit].krate).to_owned())
             }

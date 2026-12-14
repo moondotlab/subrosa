@@ -265,6 +265,12 @@ enum Files<'a> {
     Names,
 }
 
+/// Changes since the last compile of a plain library, including any edits that reuse skipped.
+pub(super) enum LibraryChange {
+    Required(u32),
+    Unused(Vec<String>),
+}
+
 /// A validated earlier result and the record that binds it.
 pub(super) struct Reused {
     pub(super) done: Done,
@@ -1225,7 +1231,6 @@ impl Exec<'_> {
     }
 
     /// Each output read by action `index`, with its producer, in invocation order. The run record holds these values.
-    /// Only an action that must run needs it.
     pub(super) fn consumed(&self, index: usize) -> Vec<(u32, B3)> {
         let consumed = RefCell::new(Vec::new());
         self.encode(index, Files::Consumed(&consumed));
@@ -1723,32 +1728,53 @@ impl Exec<'_> {
         }
     }
 
-    /// Require rustc to report every direct alias unused. A tentative lookup can still inspect an extern.
-    /// Reject any possible spelling, identifier normalization, attribute, macro expansion or explicit extern.
-    /// Without attributes, rustc also imports `std` implicitly.
-    async fn independent(&self, cx: &mut Cx<'_>, index: usize, recorded: &Recorded) -> Result<bool, Failure> {
+    /// A plain library consumes one file per direct extern, in argument order.
+    /// Prefer the first changed dependency that rustc did not report as unused.
+    pub(super) fn library_change(
+        &self,
+        index: usize,
+        recorded: &Recorded,
+        consumed: &[(u32, B3)],
+    ) -> Option<LibraryChange> {
         let [report] = recorded.diagnostics.as_slice() else {
-            return Ok(false);
+            return None;
         };
-        let Some(unused) = report.unused_externs() else {
-            return Ok(false);
-        };
+        let unused = report.unused_externs()?;
+        if unused.is_empty() || index >= self.lowering.package.len() || !self.plain_library(index) {
+            return None;
+        }
         let inputs = &self.units.units[index].inputs;
-        if unused.len() != inputs.len() || unused.iter().any(|name| name == "std") {
-            return Ok(false);
+        if inputs.len() != consumed.len() || inputs.len() != recorded.consumed.len() {
+            return None;
         }
-        {
-            let names = self.names.read();
-            for input in inputs {
-                let Input::Link { name, .. } = *input else {
-                    return Ok(false);
-                };
-                let alias = crate::toolchain::lower::crate_name(names.text(name));
-                if !unused.iter().any(|name| *name == alias) {
-                    return Ok(false);
-                }
+        let names = self.names.read();
+        let mut changed = Vec::new();
+        for ((input, &(producer, now)), &before) in inputs.iter().zip(consumed).zip(&recorded.consumed) {
+            let Input::Link { name, unit } = *input else {
+                return None;
+            };
+            if producer != unit.raw() {
+                return None;
             }
+            if now == before {
+                continue;
+            }
+            let alias = crate::toolchain::lower::crate_name(names.text(name));
+            // Without attributes, rustc also imports `std` implicitly.
+            if alias == "std" || !unused.iter().any(|name| *name == alias) {
+                return Some(LibraryChange::Required(producer));
+            }
+            changed.push(alias.into_owned());
         }
+        (!changed.is_empty()).then_some(LibraryChange::Unused(changed))
+    }
+
+    /// A tentative lookup can still inspect an unused extern. Reject possible spellings of each changed alias,
+    /// identifier normalization, attributes, macro expansions and explicit externs.
+    async fn independent(&self, cx: &mut Cx<'_>, index: usize, recorded: &Recorded) -> Result<bool, Failure> {
+        let Some(LibraryChange::Unused(changed)) = self.library_change(index, recorded, &self.consumed(index)) else {
+            return Ok(false);
+        };
         let root = self.source(index);
         let mut seen = false;
         for (path, look, expected) in &recorded.observed.paths {
@@ -1771,7 +1797,7 @@ impl Exec<'_> {
                 || !source.is_ascii()
                 || source.contains(['!', '#'])
                 || source.contains("extern")
-                || unused.iter().any(|name| source.contains(name))
+                || changed.iter().any(|name| source.contains(name))
             {
                 return Ok(false);
             }

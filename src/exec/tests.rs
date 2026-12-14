@@ -799,10 +799,9 @@ fn an_edit_rebuilds_and_the_edit_back_reuses_the_earlier_result() {
     assert_eq!((processes.len(), &*back), (0, &*first));
 }
 
-/// A private edit must spare a library that reads none of its dependencies.
-/// This catches both a needless compile and a stale library when another dependency uses the producer.
-/// A missing alternative to a module file must stay an input without forcing the compile.
-/// The program prints the direct value, the independent count and the value through the relay.
+/// A private edit must spare a library that uses only an unchanged dependency.
+/// The relay still reads the producer. Reusing its caller would give rustc an incompatible library.
+/// After reuse, a change to the used library must trigger compilation and explain it.
 #[test]
 fn an_unused_direct_dependency_spares_only_an_independent_library() {
     let scratch = Scratch::new();
@@ -812,10 +811,12 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
         &[
             (
                 "subrosa.toml",
-                "[workspace]\nmembers = [\"producer\", \"relay\", \"separate\", \"indirect\", \"app\"]\n",
+                "[workspace]\nmembers = [\"producer\", \"scale\", \"relay\", \"separate\", \"indirect\", \"app\"]\n",
             ),
             ("producer/subrosa.toml", "[package]\nname = \"producer\"\n"),
             ("producer/src/lib.rs", &source(11)),
+            ("scale/subrosa.toml", "[package]\nname = \"scale\"\n"),
+            ("scale/src/lib.rs", &source(1)),
             (
                 "relay/subrosa.toml",
                 "[package]\nname = \"relay\"\n[deps]\nproducer = true\n",
@@ -823,10 +824,13 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
             ("relay/src/lib.rs", "pub fn via() -> u32 { producer::reading() }\n"),
             (
                 "separate/subrosa.toml",
-                "[package]\nname = \"separate\"\n[deps]\nproducer = true\n",
+                "[package]\nname = \"separate\"\n[deps]\nproducer = true\nscale = true\n",
             ),
             ("separate/src/lib.rs", "mod measure;\npub use measure::units;\n"),
-            ("separate/src/measure.rs", "pub fn units() -> u32 { 1 }\n"),
+            (
+                "separate/src/measure.rs",
+                "pub fn units() -> u32 { scale::reading() }\n",
+            ),
             (
                 "indirect/subrosa.toml",
                 "[package]\nname = \"indirect\"\n[deps]\nproducer = true\nrelay = true\n",
@@ -843,7 +847,7 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
         ],
     );
     scratch.plan(&root);
-    let verify = |expected: &[&str], output: &[u8]| {
+    let verify = |expected: &[&str], output: &[u8], changed: Option<&str>| {
         let rustc = format!("rustc{}", std::env::consts::EXE_SUFFIX);
         for mode in [Mode::Check, Mode::Build] {
             let (build, processes) = scratch.run(&root, mode);
@@ -857,24 +861,40 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
                 build.report.rendered
             );
             assert_eq!(processes, vec![rustc.as_str(); expected.len()]);
+            if let Some(name) = changed {
+                assert!(
+                    reasons(&build).contains(&("separate", events::Why::Output(name.to_owned()))),
+                    "{mode:?}: {:?}",
+                    reasons(&build)
+                );
+            }
             let outcome = build.outcome.unwrap();
             if mode == Mode::Build {
                 assert_eq!(printed(&scratch.store(), &outcome), output);
             }
         }
     };
-    let all = ["app", "indirect", "producer", "relay", "separate"];
-    verify(&all, b"11 1 11\n");
+    verify(
+        &["app", "indirect", "producer", "relay", "scale", "separate"],
+        b"11 1 11\n",
+        None,
+    );
     fs::write(root.join("producer/src/lib.rs"), source(17)).unwrap();
-    verify(&["app", "indirect", "producer", "relay"], b"17 1 17\n");
+    verify(&["app", "indirect", "producer", "relay"], b"17 1 17\n", None);
+    fs::write(root.join("scale/src/lib.rs"), source(7)).unwrap();
+    verify(&["app", "scale", "separate"], b"17 7 17\n", Some("scale"));
     fs::write(
         root.join("separate/src/measure.rs"),
         "pub fn units() -> u32 { producer::reading() }\n",
     )
     .unwrap();
-    verify(&["app", "separate"], b"17 17 17\n");
+    verify(&["app", "separate"], b"17 17 17\n", None);
     fs::write(root.join("producer/src/lib.rs"), source(23)).unwrap();
-    verify(&all, b"23 23 23\n");
+    verify(
+        &["app", "indirect", "producer", "relay", "separate"],
+        b"23 23 23\n",
+        Some("producer"),
+    );
 }
 
 /// An edit to a binary needs no publication lock for its unchanged libraries.
@@ -7522,7 +7542,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (415, "6cc520cb7f1f42de3dfc319d14886b83fd6bbea4acaec3b1131ee64e85b73344");
+    const PINNED: (u32, &str) = (416, "ea2a3fe0b915a0bea8edf7653bce9d6e745137c4f1f4a7dcf01aac17d42e10df");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
