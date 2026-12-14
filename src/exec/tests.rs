@@ -799,6 +799,84 @@ fn an_edit_rebuilds_and_the_edit_back_reuses_the_earlier_result() {
     assert_eq!((processes.len(), &*back), (0, &*first));
 }
 
+/// A private edit must spare a library that reads none of its dependencies.
+/// This catches both a needless compile and a stale library when another dependency uses the producer.
+/// A missing alternative to a module file must stay an input without forcing the compile.
+/// The program prints the direct value, the independent count and the value through the relay.
+#[test]
+fn an_unused_direct_dependency_spares_only_an_independent_library() {
+    let scratch = Scratch::new();
+    let source = |number| format!("pub fn reading() -> u32 {{ inner() }}\nfn inner() -> u32 {{ {number} }}\n");
+    let root = scratch.write(
+        "aliases",
+        &[
+            (
+                "subrosa.toml",
+                "[workspace]\nmembers = [\"producer\", \"relay\", \"separate\", \"indirect\", \"app\"]\n",
+            ),
+            ("producer/subrosa.toml", "[package]\nname = \"producer\"\n"),
+            ("producer/src/lib.rs", &source(11)),
+            (
+                "relay/subrosa.toml",
+                "[package]\nname = \"relay\"\n[deps]\nproducer = true\n",
+            ),
+            ("relay/src/lib.rs", "pub fn via() -> u32 { producer::reading() }\n"),
+            (
+                "separate/subrosa.toml",
+                "[package]\nname = \"separate\"\n[deps]\nproducer = true\n",
+            ),
+            ("separate/src/lib.rs", "mod measure;\npub use measure::units;\n"),
+            ("separate/src/measure.rs", "pub fn units() -> u32 { 1 }\n"),
+            (
+                "indirect/subrosa.toml",
+                "[package]\nname = \"indirect\"\n[deps]\nproducer = true\nrelay = true\n",
+            ),
+            ("indirect/src/lib.rs", "pub fn through() -> u32 { relay::via() }\n"),
+            (
+                "app/subrosa.toml",
+                "[package]\nname = \"app\"\n[deps]\nproducer = true\nseparate = true\nindirect = true\n",
+            ),
+            (
+                "app/src/main.rs",
+                "fn main() { println!(\"{} {} {}\", producer::reading(), separate::units(), indirect::through()); }\n",
+            ),
+        ],
+    );
+    scratch.plan(&root);
+    let verify = |expected: &[&str], output: &[u8]| {
+        let rustc = format!("rustc{}", std::env::consts::EXE_SUFFIX);
+        for mode in [Mode::Check, Mode::Build] {
+            let (build, processes) = scratch.run(&root, mode);
+            let mut ran = starts(&build);
+            ran.sort_unstable();
+            assert_eq!(
+                ran,
+                expected,
+                "{mode:?}: {:?}, {:?}",
+                reasons(&build),
+                build.report.rendered
+            );
+            assert_eq!(processes, vec![rustc.as_str(); expected.len()]);
+            let outcome = build.outcome.unwrap();
+            if mode == Mode::Build {
+                assert_eq!(printed(&scratch.store(), &outcome), output);
+            }
+        }
+    };
+    let all = ["app", "indirect", "producer", "relay", "separate"];
+    verify(&all, b"11 1 11\n");
+    fs::write(root.join("producer/src/lib.rs"), source(17)).unwrap();
+    verify(&["app", "indirect", "producer", "relay"], b"17 1 17\n");
+    fs::write(
+        root.join("separate/src/measure.rs"),
+        "pub fn units() -> u32 { producer::reading() }\n",
+    )
+    .unwrap();
+    verify(&["app", "separate"], b"17 17 17\n");
+    fs::write(root.join("producer/src/lib.rs"), source(23)).unwrap();
+    verify(&all, b"23 23 23\n");
+}
+
 /// An edit to a binary needs no publication lock for its unchanged libraries.
 /// Catches dependencies that wait behind another build even when their results already validate.
 /// The fixture changes only `app`.
@@ -7444,7 +7522,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (414, "3cac9b1183b11c256fb7bcbf840d77687000060f8011eacbf028f865ced9dd50");
+    const PINNED: (u32, &str) = (415, "6cc520cb7f1f42de3dfc319d14886b83fd6bbea4acaec3b1131ee64e85b73344");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

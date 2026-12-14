@@ -255,6 +255,16 @@ pub(super) enum Access {
     Read,
 }
 
+/// How the invocation identifies the library files.
+enum Files<'a> {
+    /// Key each direct library and the closure of its dependencies.
+    Current,
+    /// Record each file separately for the result of a run.
+    Consumed(&'a RefCell<Vec<(u32, B3)>>),
+    /// Keep each argument and file name. Omit file digests only for the context of a possible independent lookup.
+    Names,
+}
+
 /// A validated earlier result and the record that binds it.
 pub(super) struct Reused {
     pub(super) done: Done,
@@ -576,8 +586,9 @@ fn names(found: &Found, diagnostics: &[Reported], dir: &str) -> bool {
 
 /// The last result of one action that a lookup took from the store ([`Exec::lookup`]) or that a tracked run gave. The
 /// build remembers it with the reads that keyed it. The key holds the root, the store, and the mode. It also holds the
-/// unit of the action, and for a run of a build script the unit whose context the run is in.
-/// A later build checks those reads, the invocation and each variable of the set. Only diagnostics need the record again.
+/// unit of the action and its context. A script runs in the context of a unit. A plain library can use the
+/// invocation without library digests as its context. A change of digest then requires proof from the compiler record.
+/// A later build checks those reads, the invocation and each variable of the set.
 #[derive(Debug)]
 pub(crate) struct Recall;
 
@@ -678,14 +689,15 @@ impl Exec<'_> {
                 checked: Vec::new(),
             }));
         }
-        let recall = self.recall(index).filter(|_| access != Access::Read);
+        let recall = self.recall(index);
         if let Some(key) = &recall
             && let Some(reused) = self.recalled(cx, (index, invocation), key, access).await?
         {
             return Ok(Ok(reused));
         }
         let start = cx.runtime().trace().map(|trace| trace.now());
-        let looked = self.looked(cx, (index, invocation), access, recall.as_ref()).await;
+        let save = recall.as_ref().filter(|_| access != Access::Read);
+        let looked = self.looked(cx, (index, invocation), access, save).await;
         if let (Some(trace), Some(start)) = (cx.runtime().trace(), start) {
             let (unit, run) = self.lowering.unit(index);
             let names = self.names.read();
@@ -737,7 +749,7 @@ impl Exec<'_> {
                 prediction = key;
             }
             for key in [key, store::local(&key, &self.workspace)] {
-                let Some(reused) = self.reuse(cx, index, (invocation, observed), key, access).await? else {
+                let Some(reused) = self.reuse(cx, index, (invocation, observed), key, access, None).await? else {
                     continue;
                 };
                 let now = if let Some(view) = &self.candidate {
@@ -796,13 +808,38 @@ impl Exec<'_> {
         if self.candidate.is_some() || index >= self.lowering.len() || self.ui(index) {
             return None;
         }
-        let (unit, _) = self.lowering.unit(index);
-        // One build script can run in more than one context.
-        let context = (index.checked_sub(self.lowering.package.len()))
-            .and_then(|run| self.lowering.runs.get(run))
-            .map(|&(_, context)| self.units.units[context.index()].id);
+        let (unit, run) = self.lowering.unit(index);
+        let context = if run {
+            let (_, context) = self.lowering.runs.get(index - self.lowering.package.len())?;
+            Some(self.units.units[context.index()].id)
+        } else if self.plain_library(unit) {
+            Some(self.encode(index, Files::Names))
+        } else {
+            None
+        };
         let place = (self.store.root().to_path_buf(), self.lowering.mode);
         Some((self.project.clone(), place, (self.units.units[unit].id, context)))
+    }
+
+    /// Limit the proof to direct Rust libraries. Another path through a dependency can keep an unused alias live.
+    /// A script, a macro, a backend or a user flag can read a library outside name resolution.
+    fn plain_library(&self, unit: usize) -> bool {
+        let u = &self.units.units[unit];
+        let codegen = self.units.units[self.lowering.twin(unit)].codegen;
+        u.kind == CrateKind::Lib
+            && u.member()
+            && !u.harness
+            && u.crate_types.0.is_empty()
+            && self.lowering.unused_externs[unit]
+            && !self.lowering.runs_clippy(unit)
+            && !u.inputs.is_empty()
+            && u.inputs.iter().all(|input| {
+                let Input::Link { unit, .. } = *input else { return false };
+                let library = &self.units.units[unit.index()];
+                library.kind == CrateKind::Lib && library.inputs.is_empty() && library.crate_types.0.is_empty()
+            })
+            && self.units.codegen[codegen.index()].rustflags.is_empty()
+            && !self.lowering.processes(self.units, &self.names.read(), unit)
     }
 
     /// Reuses the last lookup of action `index` if its reads, invocation and variables still match.
@@ -813,18 +850,30 @@ impl Exec<'_> {
         key: &<Recall as Query>::Key,
         access: Access,
     ) -> Result<Option<Reused>, Failed> {
-        let same = |recalled: &Recalled| recalled.done.invocation == invocation;
-        let Some(recalled) = cx.recall::<Recall>(key, same).await? else {
+        let (_, _, (_, context)) = key;
+        let plain = context.is_some() && !self.lowering.unit(index).1;
+        if access == Access::Read && !plain {
+            return Ok(None);
+        }
+        let candidate = |recalled: &Recalled| {
+            if recalled.done.invocation == invocation {
+                access != Access::Read
+            } else {
+                plain && !recalled.done.diagnostics
+            }
+        };
+        let Some(recalled) = cx.recall::<Recall>(key, candidate).await? else {
             return Ok(None);
         };
         // The variables of the host, of the root `[env]`, and of Xcode are reads of the build, not of the lookup.
         if values(self.env_now(cx, index, &recalled.env).await?) != recalled.values {
             return Ok(None);
         }
-        if recalled.done.diagnostics {
-            return self
-                .reuse(cx, index, (invocation, recalled.done.observed), recalled.key, access)
-                .await;
+        let previous = &recalled.done;
+        let proof = (previous.invocation != invocation).then_some(recalled.tree);
+        if previous.diagnostics || proof.is_some() {
+            let inputs = (previous.invocation, previous.observed);
+            return self.reuse(cx, index, inputs, recalled.key, access, proof).await;
         }
         Ok(Some(Reused {
             done: recalled.done.clone(),
@@ -1163,7 +1212,7 @@ impl Exec<'_> {
     }
 
     pub(super) fn invocation(&self, index: usize) -> B3 {
-        self.encode(index, None)
+        self.encode(index, Files::Current)
     }
 
     /// The names a build script inherits. Each action supplies its own temporary directory.
@@ -1179,18 +1228,16 @@ impl Exec<'_> {
     /// Only an action that must run needs it.
     pub(super) fn consumed(&self, index: usize) -> Vec<(u32, B3)> {
         let consumed = RefCell::new(Vec::new());
-        self.encode(index, Some(&consumed));
+        self.encode(index, Files::Consumed(&consumed));
         consumed.into_inner()
     }
 
-    /// Encodes the invocation of action `index`. Without `consumed`, the closure of a compile enters as closure
-    /// digests, and the digest keys the action. With `consumed`, the closure enters as individual library files. Each
-    /// consumed output adds its digest and producer to `consumed`.
-    fn encode(&self, index: usize, consumed: Option<&RefCell<Vec<(u32, B3)>>>) -> B3 {
+    /// Encodes the invocation of action `index`. All three uses share the same lowering and host inputs.
+    fn encode(&self, index: usize, files: Files<'_>) -> B3 {
         let outputs = |action: u32, after: &str| {
             let name = after.trim_start_matches('/');
             let digest = (self.output(action as usize, name)).unwrap_or_else(|| B3::of(after.as_bytes()));
-            if let Some(consumed) = consumed {
+            if let Files::Consumed(consumed) = files {
                 consumed.borrow_mut().push((action, digest));
             }
             digest
@@ -1198,8 +1245,11 @@ impl Exec<'_> {
         let found = |run: u32| self.found(run);
         let names = self.names.read();
         let closures = |library: u32, metadata: bool| self.closure_digest(&names, library as usize, metadata);
-        let closures = consumed.is_none().then_some(&closures as &dyn Fn(u32, bool) -> B3);
-        let mut key = (self.lowering).invocation(self.units, &names, Some(&outputs), Some(&found), closures);
+        let closures = matches!(files, Files::Current).then_some(&closures as &dyn Fn(u32, bool) -> B3);
+        let outputs = (!matches!(files, Files::Names)).then_some(&outputs as &dyn Fn(u32, &str) -> B3);
+        let mut key = self
+            .lowering
+            .invocation(self.units, &names, outputs, Some(&found), closures);
         let (unit, run) = self.lowering.unit(index);
         if run {
             for name in self.script_variables() {
@@ -1673,6 +1723,68 @@ impl Exec<'_> {
         }
     }
 
+    /// Require rustc to report every direct alias unused. A tentative lookup can still inspect an extern.
+    /// Reject any possible spelling, identifier normalization, attribute, macro expansion or explicit extern.
+    /// Without attributes, rustc also imports `std` implicitly.
+    async fn independent(&self, cx: &mut Cx<'_>, index: usize, recorded: &Recorded) -> Result<bool, Failure> {
+        let [report] = recorded.diagnostics.as_slice() else {
+            return Ok(false);
+        };
+        let Some(unused) = report.unused_externs() else {
+            return Ok(false);
+        };
+        let inputs = &self.units.units[index].inputs;
+        if unused.len() != inputs.len() || unused.iter().any(|name| name == "std") {
+            return Ok(false);
+        }
+        {
+            let names = self.names.read();
+            for input in inputs {
+                let Input::Link { name, .. } = *input else {
+                    return Ok(false);
+                };
+                let alias = crate::toolchain::lower::crate_name(names.text(name));
+                if !unused.iter().any(|name| *name == alias) {
+                    return Ok(false);
+                }
+            }
+        }
+        let root = self.source(index);
+        let mut seen = false;
+        for (path, look, expected) in &recorded.observed.paths {
+            // Recall checked each failed lookup, including the alternate file of a module. It supplied no bytes.
+            if expected.is_none() && matches!(look, Look::Content | Look::Kind) {
+                continue;
+            }
+            if *look != Look::Content {
+                return Ok(false);
+            }
+            let path = trace::path(&self.root, path);
+            seen |= path == root;
+            let Some((digest, bytes)) = cx.take_hashed(&path).await? else {
+                return Ok(false);
+            };
+            let Ok(source) = std::str::from_utf8(&bytes) else {
+                return Ok(false);
+            };
+            if Some(digest) != *expected
+                || !source.is_ascii()
+                || source.contains(['!', '#'])
+                || source.contains("extern")
+                || unused.iter().any(|name| source.contains(name))
+            {
+                return Ok(false);
+            }
+        }
+        if !seen {
+            return Ok(false);
+        }
+        // Only a final link names files by their key. Here the tree covers the bytes of every file.
+        // An unreadable tree cannot prove reuse.
+        let (store, dir) = (self.store.clone(), recorded.dir.clone());
+        Ok(cx.runtime().blocking(0, move || store.tree(&dir).ok()).await == Some(recorded.tree))
+    }
+
     /// The earlier result of `key` for action `index`, when its record validates and its output directory lists. A
     /// record whose directory is gone goes, because the record of a key that exists wins.
     async fn reuse(
@@ -1682,8 +1794,9 @@ impl Exec<'_> {
         (invocation, observed): (B3, B3),
         key: B3,
         access: Access,
+        proof: Option<B3>,
     ) -> Result<Option<Reused>, Failure> {
-        if access == Access::Read {
+        if access == Access::Read || proof.is_some() {
             cx.get::<Digest>(&self.store.result_path(&key)).await?;
         }
         let store = self.store.clone();
@@ -1697,6 +1810,13 @@ impl Exec<'_> {
         else {
             return Ok(None);
         };
+        if let Some(tree) = proof
+            && (recorded.tree != tree
+                || recorded.publication_key(&invocation, &self.workspace) != Some(key)
+                || !self.independent(cx, index, &recorded).await?)
+        {
+            return Ok(None);
+        }
         if self.tool == Some(index)
             && let Some((name, digest)) = recorded.artifacts.first()
         {
