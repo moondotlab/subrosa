@@ -201,10 +201,10 @@ fn begun_in(boot: &str) -> String {
     format!("{boot}-{:x}-{:x}-0", now.as_nanos(), std::process::id())
 }
 
-const GATE_FILES: &[&str] = &["app/src/main.rs", "gate/subrosa.toml", "gate/src/lib.rs"];
+pub(super) const GATE_FILES: &[&str] = &["app/src/main.rs", "gate/subrosa.toml", "gate/src/lib.rs"];
 
 /// Copy the workspace manifests, the library, and the selected sources into a second worktree.
-fn copy_workspace(scratch: &Scratch, to: &Path, extra: &[&str]) {
+pub(super) fn copy_workspace(scratch: &Scratch, to: &Path, extra: &[&str]) {
     for file in [
         "subrosa.toml",
         "util/subrosa.toml",

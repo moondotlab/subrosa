@@ -653,6 +653,144 @@ fn compiles_of_equal_inputs_share_success_and_retry_a_failed_holder() {
     }
 }
 
+/// Canceling the first editor must preserve the compile that another editor needs.
+/// A restart can give the correct fix and hide a lost compile. Only the first compiler holds the gate after it closes.
+/// Each draft has one job, so the open claim identifies the compile at the gate.
+/// Only macOS runs procedural macros in drafts. The machine lease covers the blocked compiler.
+#[cfg(target_os = "macos")]
+#[test]
+fn machine_lease_canceling_the_first_editor_preserves_the_shared_compile() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let scratch = Scratch::new("editor-cancel");
+    let mut gate = Gate::new(&scratch);
+    // The macro inspects the ancestors of the gate. Keep them outside the saved workspace.
+    let project = scratch.0.with_extension("project");
+    super::store::copy_workspace(&scratch, &project, super::store::GATE_FILES);
+    let path = "util/src/lib.rs";
+    let file = fs::canonicalize(project.join(path)).unwrap();
+    let saved = fs::read(&file).unwrap();
+    let input = scratch.0.with_extension("rs");
+    fs::write(&input, "gate::pause!();\npub fn value() -> u32 { let mut n = 1; n }\n").unwrap();
+    let output = |version| scratch.0.with_extension(format!("{version}.out"));
+    let trace = |version| scratch.0.with_extension(format!("{version}.trace"));
+    let start = |version| {
+        let request = format!(r#"{{"path":"{path}","version":{version}}}"#);
+        let child = scratch
+            .command(&[
+                "-j",
+                "1",
+                "--trace",
+                trace(version).to_str().unwrap(),
+                "editor",
+                "check",
+                &request,
+            ])
+            .current_dir(&project)
+            .stdin(fs::File::open(&input).unwrap())
+            .stdout(fs::File::create(output(version)).unwrap())
+            .spawn()
+            .unwrap();
+        reaped::Reaped(Some(child))
+    };
+    let mut first = start(1);
+    gate.reached();
+    let claim = held_claim(&scratch);
+    let mut reader = start(2);
+    let waiting = reader.0.as_mut().unwrap();
+    let pid = waiting.id().to_string();
+    // A private copy alone does not prove that the second editor reached the same claim.
+    super::await_until(
+        || {
+            let open = super::bounded(
+                Command::new("/usr/sbin/lsof")
+                    .args(["-nP", "-a", "-t", "-p", &pid])
+                    .arg(&claim),
+            );
+            assert!(matches!(open.status.code(), Some(0 | 1)), "{open:?}");
+            assert!(open.stderr.is_empty(), "{}", String::from_utf8_lossy(&open.stderr));
+            String::from_utf8(open.stdout).unwrap().trim() == pid
+        },
+        waiting,
+        &output(2),
+    );
+    let owner = first.0.take().unwrap();
+    super::signal(owner.id(), "INT");
+    assert_eq!(super::exit_of(owner, "first editor").signal(), Some(libc::SIGINT));
+    assert_eq!(fs::read(output(1)).unwrap(), b"");
+    let original = gate.reached.as_ref().unwrap().try_lock();
+    gate.open();
+
+    let answer = |mut client: reaped::Reaped, version| {
+        let status = super::exit_of(client.0.take().unwrap(), "editor check");
+        let text = fs::read_to_string(output(version)).unwrap();
+        assert_eq!(status.code(), Some(0), "{text}");
+        let records: Vec<_> = text.lines().map(Json::parse).collect();
+        let [warning, end] = records.as_slice() else {
+            panic!("{text}")
+        };
+        for record in &records {
+            assert_eq!(Path::new(record.get("path").text()), file);
+            assert_eq!(record.get("version"), &Json::Number(version));
+            assert_eq!(
+                record.get("digest").text(),
+                "b3:de0f3d42a276a978fa21c0b2773a9760b8070543d01575f40d2075a249982235"
+            );
+        }
+        assert_eq!(warning.get("type").text(), "rustc");
+        assert_eq!(warning.get("message").get("code").get("code").text(), "unused_mut");
+        let [group] = warning.get("suggestions").items() else {
+            panic!("{text}")
+        };
+        let [edit] = group.get("edits").items() else {
+            panic!("{text}")
+        };
+        let span = edit.get("span");
+        assert_eq!(Path::new(span.get("file").text()), file);
+        assert_eq!(
+            (span.get("start"), span.get("end")),
+            (&Json::Number(44), &Json::Number(48))
+        );
+        assert_eq!(edit.get("replacement"), &Json::Text(String::new()));
+        assert_eq!(end.get("type").text(), "editor-check");
+        assert_eq!(end.get("passed"), &Json::Bool(true));
+        assert_eq!(fs::read(&file).unwrap(), saved);
+    };
+    answer(reader, 2);
+    answer(start(3), 3);
+    let attempts = |version| {
+        fs::read_to_string(trace(version))
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(r#""name":"attempt","cat":"execution""#))
+            .map(|line| {
+                line.split_once(r#""invocation":""#)
+                    .unwrap()
+                    .1
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(attempts(3).is_empty(), "the fresh editor compiled a verified draft");
+    let starts = [attempts(1), attempts(2)];
+    let mut seen = std::collections::BTreeSet::new();
+    for invocation in starts.iter().flatten() {
+        assert!(
+            seen.insert(invocation),
+            "the editors restarted {invocation}: {starts:?}"
+        );
+    }
+    // Both the library and its macro have a normal compile and a test compile.
+    assert_eq!(seen.len(), 4, "{starts:?}");
+    assert!(
+        matches!(original, Err(fs::TryLockError::WouldBlock)),
+        "the original compiler left the gate: {original:?}"
+    );
+}
+
 /// A gate in the first compile of `util`: the proc macro `gate::pause!()` waits until the test opens the gate, and
 /// each later compile goes at once. Each compile opens `turn`, `first`, `waits`, and `mark` to read, because its write
 /// rule keeps the store read-only to it. The first takes the lock of `turn`, then the lock of `waits`, and waits for a
