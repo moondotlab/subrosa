@@ -594,6 +594,39 @@ fn native_lint_comparison_reads_cargo_flags() {
     }
 }
 
+/// A source warning activates the project warnings group. Losing either origin attributes the denial to an allowance.
+/// A cap changes the winning flag but must preserve the source range.
+#[test]
+fn native_lint_comparison_keeps_the_source_that_enables_warnings() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-warning-origin").unwrap());
+    scratch.write(
+        "Cargo.toml",
+        "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.clippy]\nnegative_feature_names='allow'\n",
+    );
+    scratch.write("src/lib.rs", "#![warn(clippy::negative_feature_names)]");
+    for (flags, setting, level, outcome) in [
+        ("'-Dwarnings'", "warnings", "deny", "denied"),
+        ("'-Dwarnings','--cap-lints=warn'", "cap-lints", "warn", "warning"),
+        ("'-Awarnings'", "warnings", "allow", "allowed"),
+    ] {
+        scratch.write(".cargo/config.toml", &format!("[build]\nrustflags=[{flags}]\n"));
+        let (code, out) = scratch.sr_in("shared", &COMPARE);
+        assert_eq!(code, Some(0), "{out}");
+        let lines = records(&out, "lint-comparison");
+        let [line] = lines.as_slice() else { panic!("{out}") };
+        let report = Json::parse(line);
+        assert_eq!(report.get("project").text(), "allow");
+        assert_eq!(report.get("setting").text(), setting);
+        assert_eq!(report.get("origin").text(), ".cargo/config.toml");
+        assert_eq!(report.get("effective").text(), level);
+        assert_eq!(report.get("outcome").text(), outcome);
+        let directive = report.get("directive");
+        assert_eq!(directive.get("path").text(), "src/lib.rs");
+        assert_eq!(directive.get("start"), &Json::Number(8));
+        assert_eq!(directive.get("end"), &Json::Number(38));
+    }
+}
+
 /// A cap must survive a source denial. A forced warning must survive both a suppression and a cap.
 /// Compare the native manifest with the driver. Reuse one store so stale policy and severity replay fail the test.
 #[test]
@@ -793,6 +826,80 @@ fn native_lint_comparison_tracks_feature_policy() {
             out.contains("SR1005") && records(&out, "lint-comparison").is_empty(),
             "{out}"
         );
+    }
+}
+
+/// A workspace warning at the private Clippy file belongs to each invoking root.
+/// Deduplication by the original file loses the binary. A digest lookup by that file loses both edit bases.
+/// The two literal digests come from `b3sum` on the exact source bytes.
+#[test]
+fn native_lint_replay_keeps_each_invoking_root() {
+    let scratch = Scratch::new("lint-invoking-roots");
+    let pin = super::pinned::channel();
+    scratch.write(
+        "subrosa.toml",
+        &format!(
+            "[package]\nname='fixture'\nedition='2024'\n[toolchain]\nchannel='{pin}'\n[features]\nno_std=[]\n[lints.clippy]\nnegative_feature_names='warn'\n"
+        ),
+    );
+    scratch.write("src/lib.rs", "pub fn value() -> u8 { 42 }\n");
+    scratch.write("src/main.rs", "fn main() {}\n");
+    let check = ["check", "--offline", "--kind", "lib", "--kind", "bin", "--kind", "test"];
+    let human = scratch.sr(&check);
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert_eq!(human.status.code(), Some(0), "{stderr}");
+    let json = scratch.sr(&[&check[..], &["--format", "json"]].concat());
+    let stdout = String::from_utf8(json.stdout).unwrap();
+    assert_eq!(json.status.code(), Some(0), "{stdout}");
+    let editor = scratch.sr(&["editor", "check", "--offline", "--format", "json", "src/lib.rs"]);
+    let saved = String::from_utf8(editor.stdout).unwrap();
+    assert_eq!(editor.status.code(), Some(0), "{saved}");
+    let messages = records(&saved, "rustc")
+        .into_iter()
+        .map(Json::parse)
+        .collect::<Vec<_>>();
+    let reports = records(&stdout, "diagnostic")
+        .into_iter()
+        .map(Json::parse)
+        .collect::<Vec<_>>();
+    let warning = r#"the "no_" prefix in the feature name "no_std" is negative"#;
+    assert_eq!(stderr.matches(warning).count(), 2, "{stderr}");
+    assert_eq!(reports.len(), 4, "{stdout}");
+    assert_eq!(messages.len(), 2, "{saved}");
+    for (root, digest) in [
+        (
+            "lib.rs",
+            "b3:3942e2e0b8948fe31ef2b6b12b12a29b83d4bc2a8d65a0aeeeaf99766f394e19",
+        ),
+        (
+            "main.rs",
+            "b3:2d1ebfa706ba230165250f744796a92accba5e1b6fa357983b65319da33f8e93",
+        ),
+    ] {
+        assert_eq!(stderr.matches(&format!("{root}:1:1")).count(), 1, "{stderr}");
+        let path = scratch.0.join("src").join(root).canonicalize().unwrap();
+        let mut actions = Vec::new();
+        for report in &reports {
+            let source = report.get("target").get("src_path").text();
+            if std::path::Path::new(source).canonicalize().unwrap() != path {
+                continue;
+            }
+            actions.push(report.get("action"));
+            assert_eq!(report.get("reused"), &Json::Bool(true));
+            let message = report.get("message");
+            assert_eq!(message.get("message").text(), warning);
+            assert_eq!(message.get("spans").items()[0].get("file_name").text(), source);
+            assert!(messages.iter().any(|entry| entry.get("message") == message), "{saved}");
+            let [base] = report.get("sources").items() else {
+                panic!("{stdout}")
+            };
+            assert_eq!(base.get("file").text(), source);
+            assert_eq!(base.get("digest").text(), digest);
+        }
+        let [first, second] = actions.as_slice() else {
+            panic!("{stdout}")
+        };
+        assert_ne!(first, second);
     }
 }
 

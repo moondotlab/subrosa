@@ -1343,7 +1343,15 @@ fn sources(given: &Given) -> Vec<(Cow<'_, str>, B3)> {
     let Some(sources) = &given.sources else {
         return Vec::new();
     };
-    (given.reported.files().into_iter())
+    let mut files = given.reported.files();
+    // Match the displayed primary span. A source directive can already name the same root in a note.
+    if let Some((_, root)) = &given.clippy_root
+        && let Some(file) = root.to_str()
+    {
+        files.retain(|name| Path::new(&**name) != root);
+        files.insert(0, Cow::Borrowed(file));
+    }
+    (files.into_iter())
         .filter(|file| !Path::new(&**file).is_absolute())
         .filter_map(|file| {
             let name = slashed(Path::new(&*file));

@@ -16,8 +16,8 @@ use crate::{
     diagnostic::Diagnostic,
     digest::B3,
     exec::{
-        Campaign, Case, Class, Coverage, Feed, Fresh, Fuzz, Given, Harness, Merged, Minimized, Report, Run, Skipped,
-        Tested, Tests,
+        Campaign, Case, Class, Coverage, Feed, Fresh, Fuzz, Harness, Merged, Minimized, Report, Run, Skipped, Tested,
+        Tests,
     },
     format::{
         events::{End, Kind},
@@ -342,7 +342,7 @@ pub(super) async fn contexts(
                     if let Some(ci) = ci {
                         ci.cover(obligation, Some(&contexts.contexts[at]), &run);
                     }
-                    (run.report.rendered).retain(|one| given.insert(Given::identity(&one.reported, one.denied)));
+                    (run.report.rendered).retain(|one| given.insert(one.identity()));
                     once(&mut reported, &run.warnings, (format, environment), (stdout, stderr));
                     if let Some(selection) = &run.selection {
                         selected(selection, format, (stdout, stderr));

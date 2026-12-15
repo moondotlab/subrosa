@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use rsc_lint::catalog::{CHANNEL, Change, Entry, Provider, clippy_change};
+use rsc_lint::{
+    catalog::{CHANNEL, Change, Entry, Provider, clippy_change},
+    clippy::LevelLimit,
+};
 
 use super::{
     CargoMembers, Cx, Diagnostic, Failure, Lint, Load, Manifest, Policy, Query, Root, apply_native, level_name, role,
@@ -241,22 +244,25 @@ impl<'a> Scope<'a> {
                 ("allow", "warn" | "deny" | "forbid") | ("warn", "deny" | "forbid") | ("deny", "forbid")
             )
         {
-            return self.limiter(cap.1 == "warn");
+            // The compiler can silence a denial that the cap lowered to a warning.
+            if cap.1 == "warn"
+                && let Some((_, warnings)) = self.settings.get("warnings")
+                && warnings.1 == "allow"
+            {
+                return Some(*warnings);
+            }
+            return Some(*cap);
         }
         selected
     }
 
-    /// A cap can lower a source denial. A final `-A warnings` can then silence that warning.
-    pub(super) fn limiter(&self, may_silence: bool) -> Option<&'a Setting> {
-        let cap = self.settings.get("cap-lints").map(|(_, s)| *s);
-        if may_silence
-            && !cap.is_some_and(|s| s.1 == "allow")
-            && let Some((_, warnings)) = self.settings.get("warnings")
-            && warnings.1 == "allow"
-        {
-            return Some(*warnings);
-        }
-        cap
+    /// A source warning can activate a different project setting from the one in the catalog.
+    pub(super) fn limiter(&self, limit: LevelLimit) -> Option<&'a Setting> {
+        let name = match limit {
+            LevelLimit::Warnings => "warnings",
+            LevelLimit::Cap => "cap-lints",
+        };
+        self.settings.get(name).map(|(_, setting)| *setting)
     }
 
     fn selected(&self, entry: Entry<'_>) -> Option<&'a Setting> {

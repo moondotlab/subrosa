@@ -249,10 +249,9 @@ pub(crate) async fn workspace(
                 };
                 let level = directives.level(policy).ok_or_else(unresolved)?;
                 let decision = level.decision;
-                let setting = if level.limited {
-                    scope.limiter(decision == Decision::Level(Level::Allow))
-                } else {
-                    setting
+                let setting = match level.limit {
+                    Some(limit) => Some(scope.limiter(limit).ok_or_else(unresolved)?),
+                    None => setting,
                 };
                 let candidates = findings.get(entry.name);
                 let outcome = outcome(&decision, candidates.is_none());

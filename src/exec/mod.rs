@@ -1125,7 +1125,7 @@ pub(crate) async fn replay(
         }
         let sources = report.needs_sources().then(|| sources(&recorded.observed)).flatten();
         for reported in recorded.diagnostics {
-            report.diagnostic(index, reported, (unit.clone(), sources.clone()), true);
+            report.diagnostic(&root.dir, index, reported, (unit.clone(), sources.clone()), true);
         }
     }
     Ok(())
@@ -1294,7 +1294,7 @@ impl Exec<'_> {
             }
             for diagnostic in diagnostics.iter().filter(|diagnostic| diagnostic.renders()) {
                 let unit = (named.clone(), sources.clone());
-                report.diagnostic(index, diagnostic.clone(), unit, recorded.is_some());
+                report.diagnostic(&self.root, index, diagnostic.clone(), unit, recorded.is_some());
             }
         });
     }
@@ -1309,7 +1309,7 @@ impl Exec<'_> {
             for deferred in pending {
                 for diagnostic in deferred.reported {
                     let unit = (deferred.named.clone(), deferred.sources.clone());
-                    report.diagnostic(index, diagnostic, unit, deferred.reused);
+                    report.diagnostic(&self.root, index, diagnostic, unit, deferred.reused);
                 }
             }
         });
@@ -1360,7 +1360,7 @@ fn private_config(reported: &Reported) -> bool {
 
 /// Clippy puts a workspace diagnostic at line zero of our empty configuration.
 /// Compare the complete path because a project can have its own empty configuration.
-fn clippy_root(reported: &Reported, unit: &Named, store: &Store) -> Option<(usize, PathBuf)> {
+fn clippy_root(reported: &Reported, unit: &Named, root: &Path, store: &Store) -> Option<(usize, PathBuf)> {
     if !private_config(reported) || unit.source.is_some() {
         return None;
     }
@@ -1370,7 +1370,8 @@ fn clippy_root(reported: &Reported, unit: &Named, store: &Store) -> Option<(usiz
     if start != (0, 0, 1) || end != start {
         return None;
     }
-    let file = crate::sys::fs::plain(PathBuf::from(span.file));
+    // A store below the workspace can give Clippy a root-relative path.
+    let file = crate::sys::fs::plain(root.join(span.file));
     let empty = store.path(store::EMPTY).join("clippy.toml");
     if file != empty && crate::sys::fs::real(&empty).ok().as_ref() != Some(&file) {
         return None;
@@ -1401,6 +1402,7 @@ impl Report {
     /// one at once, and `rendered` each one that is no repeat.
     pub(crate) fn diagnostic(
         &mut self,
+        root: &Path,
         index: usize,
         reported: Reported,
         (named, sources): (Option<Arc<Named>>, Option<Sources>),
@@ -1428,12 +1430,11 @@ impl Report {
             }
             reported
         };
-        let repeat = !self.seen.insert(Given::identity(&reported, denied));
         let clippy_root = named
             .as_ref()
             .zip(self.operation.as_ref())
-            .and_then(|(unit, shared)| clippy_root(&reported, unit, &shared.store));
-        let given = Given {
+            .and_then(|(unit, shared)| clippy_root(&reported, unit, root, &shared.store));
+        let mut given = Given {
             clippy_root,
             action,
             reported,
@@ -1441,19 +1442,20 @@ impl Report {
             sources,
             reused,
             denied,
-            repeat,
+            repeat: false,
         };
-        if !repeat {
+        given.repeat = !self.seen.insert(given.identity());
+        if !given.repeat {
             self.denied += usize::from(denied);
         }
         match &self.feed {
             Some(feed) => {
-                if !repeat {
+                if !given.repeat {
                     self.rendered.push(given.clone());
                 }
                 feed.diagnostic(given);
             }
-            None if !repeat => self.rendered.push(given),
+            None if !given.repeat => self.rendered.push(given),
             None => {}
         }
     }

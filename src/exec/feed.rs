@@ -125,12 +125,15 @@ pub struct Given {
 }
 
 impl Given {
-    /// What tells a repeat of a diagnostic: the text of `reported`, and whether its action denies it (`denied`).
+    /// Two actions repeat a diagnostic only when the message, severity and displayed root agree.
     #[must_use]
-    pub fn identity(reported: &Reported, denied: bool) -> B3 {
+    pub fn identity(&self) -> B3 {
         let mut e = Writer::into(Hashing::new(Domain::Fingerprint));
-        e.str(reported.json());
-        e.bool(denied);
+        e.str(self.reported.json());
+        e.bool(self.denied);
+        if let Some((_, root)) = &self.clippy_root {
+            e.bytes(root.as_os_str().as_encoded_bytes());
+        }
         e.finish().finish()
     }
 }
