@@ -948,6 +948,20 @@ struct Started {
     pipes: [Option<Pipe>; 2],
 }
 
+/// Takes both output pipes. Windows needs overlapped reads so a canceled caller can leave.
+fn output_pipes(child: &mut tokio::process::Child) -> [Option<Pipe>; 2] {
+    #[cfg(windows)]
+    return [
+        child.stdout.take().map(|pipe| Box::pin(OverlappedPipe::new(pipe)) as Pipe),
+        child.stderr.take().map(|pipe| Box::pin(OverlappedPipe::new(pipe)) as Pipe),
+    ];
+    #[cfg(unix)]
+    [
+        child.stdout.take().map(|pipe| Box::pin(pipe) as Pipe),
+        child.stderr.take().map(|pipe| Box::pin(pipe) as Pipe),
+    ]
+}
+
 impl From<(Tree, tokio::process::Child)> for Started {
     fn from((tree, mut child): (Tree, tokio::process::Child)) -> Self {
         Self {
@@ -957,22 +971,7 @@ impl From<(Tree, tokio::process::Child)> for Started {
             input: child.stdin.take(),
             #[cfg(windows)]
             input: child.stdin.take().map(OverlappedPipe::new),
-            #[cfg(windows)]
-            pipes: [
-                child
-                    .stdout
-                    .take()
-                    .map(|pipe| Box::pin(OverlappedPipe::new(pipe)) as Pipe),
-                child
-                    .stderr
-                    .take()
-                    .map(|pipe| Box::pin(OverlappedPipe::new(pipe)) as Pipe),
-            ],
-            #[cfg(unix)]
-            pipes: [
-                child.stdout.take().map(|pipe| Box::pin(pipe) as Pipe),
-                child.stderr.take().map(|pipe| Box::pin(pipe) as Pipe),
-            ],
+            pipes: output_pipes(&mut child),
             #[cfg(target_os = "linux")]
             child: Running::Command(child),
             #[cfg(not(target_os = "linux"))]
