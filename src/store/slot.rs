@@ -55,7 +55,7 @@ pub(crate) struct Slot {
     pub(crate) split: Option<PathBuf>,
     /// Whether a verified snapshot supplies debug names across worktrees.
     seeded: bool,
-    /// Each file that the take settled ([`Known`]).
+    /// Each file that the take or private copy settled ([`Known`]).
     settled: Vec<Settled>,
     /// Only a verified take by rename can return its previous snapshot.
     original: Option<Original>,
@@ -78,7 +78,7 @@ struct Original {
 enum WalkKind<'a> {
     #[default]
     Read,
-    Take(&'a mut Branches),
+    Take(&'a mut Branches, &'a mut bool),
     Seal,
     Recover(&'a Branches),
 }
@@ -94,7 +94,9 @@ enum WalkKind<'a> {
 ///   directory, which moves the change time and not the bytes. So the seal knows a file of the take by its length and
 ///   modification time, and reads only the files that the compile wrote.
 ///
-/// A seed and a verify know nothing, and read each byte. So does the take of a slot with no stat record of its seal.
+/// A seed verifies every byte before the compile. A take detaches files that still share published outputs.
+/// Both record the private file identity. A second clock check covers these new files before rustc starts.
+/// A verify always reads every byte. So does the take of a slot with no stat record of its seal.
 ///
 /// A take thus trusts the tuple of a file, not its bytes (owner, 2026-11-29). A change that moves no field of the
 /// tuple stays until `sr store verify` reads the slot: a damaged block, a write through a shared mapping whose page
@@ -200,6 +202,7 @@ impl Operation {
             let saved = Snapshot::read(bytes);
             let mut paid = None;
             let mut settled = Vec::new();
+            let mut copied = false;
             let mut original = None;
             // A collection can take priority. The compile still gets its private directory.
             if let Ok(_guard) = store.snapshot_guard()
@@ -224,7 +227,7 @@ impl Operation {
                     let mut branches = Branches::default();
                     let known = Known {
                         files: &stats(&dir, saved.digest),
-                        kind: WalkKind::Take(&mut branches),
+                        kind: WalkKind::Take(&mut branches, &mut copied),
                         pins: splits && seeded,
                         floor: change_now(&lock).ok(),
                         tokens: None,
@@ -255,13 +258,22 @@ impl Operation {
                 };
                 if seeded && !restored {
                     match seed(&dir, &state, eligible, (&store, disk), splits, tokens) {
-                        Ok(Some(copy)) => paid = Some(copy),
+                        Ok(Some((charge, files))) => {
+                            copied = true;
+                            settled = files;
+                            paid = Some(charge);
+                        }
                         Ok(None) => {}
                         Err(_) => {
                             discard(&state)?;
                         }
                     }
                 }
+            }
+            // A private file has no compiler writer yet. Its creation can follow the clock check of the take.
+            if copied {
+                let floor = change_now(&lock).ok();
+                settled.retain(|(tuple, _)| floor.is_some_and(|floor| tuple.4 < floor));
             }
             let mut slot = Slot {
                 state,
@@ -515,7 +527,7 @@ fn seed(
     (store, disk): (&Store, Budgets),
     split: bool,
     tokens: Option<&Tokens>,
-) -> io::Result<Option<Charge>> {
+) -> io::Result<Option<(Charge, Vec<Settled>)>> {
     let (Some(workspace), Some(name)) = (dir.parent(), dir.file_name()) else {
         return Ok(None);
     };
@@ -550,19 +562,21 @@ fn seed(
     let Some((_, source, _held, digest, bytes)) = best else {
         return Ok(None);
     };
-    store
-        .retain_snapshot(disk, None, bytes, 0, state, |_| {
-            let known = Known {
-                pins: split,
-                tokens,
-                ..Known::default()
-            };
-            match contents(&source, name, bytes, Some(state), None, known)? {
-                (found, length, _) if (found, length) == (digest, bytes) => Ok(()),
-                _ => Err(io::ErrorKind::InvalidData.into()),
-            }
-        })
-        .map(Some)
+    let mut files = Vec::new();
+    let charge = store.retain_snapshot(disk, None, bytes, 0, state, |_| {
+        let known = Known {
+            pins: split,
+            tokens,
+            ..Known::default()
+        };
+        let (found, length, copied) = contents(&source, name, bytes, Some(state), None, known)?;
+        if (found, length) != (digest, bytes) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        files = copied;
+        Ok(())
+    })?;
+    Ok(Some((charge, files)))
 }
 
 /// Keeps stable paths for the libraries that rustc links. A new set replaces the directory under the slot lock.
@@ -623,10 +637,10 @@ fn stats(dir: &Path, tree: B3) -> Vec<Settled> {
     }
 }
 
-/// Computes the digest of the actual compiler files, with their logical bytes and each file that the walk settled.
-/// Copies into a private tree when `to` names one, and then measures no allocated bytes. With no copy, a file that
-/// `known` holds takes its digest from there ([`Known`]). The byte limit bounds file reads and copies. The nesting and
-/// entry limits bound the directory walk.
+/// Computes the digest and logical size of the compiler files. Returns each file that the walk settled.
+/// With `to`, returns stamps of the private copies for the caller to check against the volume clock.
+/// With no copy, a file in `known` takes its digest from there ([`Known`]).
+/// The byte limit bounds reads and copies. The nesting and entry limits bound the directory walk.
 pub(super) fn contents(
     dir: &Path,
     name: &std::ffi::OsStr,
@@ -721,7 +735,7 @@ impl Walk<'_> {
             entries.push((metadata(&source)?, name));
             source.pop();
         }
-        if let WalkKind::Take(branches) = &mut self.kind
+        if let WalkKind::Take(branches, _) = &mut self.kind
             && self.pins.as_deref() != Some(dir)
             && entries.iter().any(|(file, _)| file.is_dir())
         {
@@ -768,12 +782,15 @@ impl Walk<'_> {
         read: Option<(Tuple, B3)>,
     ) -> io::Result<B3> {
         let pinned = self.pinned(source);
-        // A copy stays in no place that a later walk meets, so it settles nothing.
         if let Some(target) = target {
-            return match read {
-                Some((_, digest)) => Ok(digest),
-                None => copied(source, target, metadata, pinned),
+            let (tuple, digest) = match read {
+                Some(file) => file,
+                None => copied(source, target, metadata, pinned)?,
             };
+            if !pinned {
+                self.settled.push((tuple, digest));
+            }
+            return Ok(digest);
         }
         // Windows reads the device, the file number, and the change time of a file from its open handle. The stat of
         // the walk holds them on Unix, so a known file there costs no open.
@@ -795,35 +812,26 @@ impl Walk<'_> {
         // On Windows, rustc can link already released metadata into its cache. The seal gives that name a writable
         // copy (`sys::fs::separate_names`). Before that seal, the name shares the read-only attribute and the access
         // rule of the output directory. It keeps both when the output goes first. A new file inherits the slot's rule.
-        let detach = !pinned
-            && matches!(self.kind, WalkKind::Take(_))
-            && (links > 1 || cfg!(windows) && metadata.permissions().readonly());
+        let detach = !pinned && (links > 1 || cfg!(windows) && metadata.permissions().readonly());
         if let Some((read, digest)) = read {
             self.settle(read, digest);
             return Ok(digest);
         }
-        if !detach && let Some(digest) = self.known(tuple, metadata.len()) {
-            self.settle(tuple, digest);
+        let open = || file.map_or_else(|| fs::File::open(source), Ok);
+        if detach && let WalkKind::Take(_, copied) = &mut self.kind {
+            // Remove only the private name. The open handle supplies its bytes.
+            let input = open()?;
+            fs::remove_file(source)?;
+            let (tuple, digest) = write_copy(input, source, metadata, true)?;
+            self.settled.push((tuple, digest));
+            **copied = true;
             return Ok(digest);
         }
-        let file = match file {
-            Some(file) => file,
-            None => fs::File::open(source)?,
+        let (tuple, digest) = match self.known(tuple, metadata.len()) {
+            Some(digest) => (tuple, digest),
+            None => hash_file(open()?, metadata.len(), None)?,
         };
-        let mut output = None;
-        if detach {
-            // Remove only the private name. The open handle supplies its bytes.
-            fs::remove_file(source)?;
-            output = Some(fs::File::create_new(source)?);
-        }
-        let (read, digest) = hash_file(file, metadata.len(), output.as_ref())?;
-        if let Some(output) = output {
-            output.set_times(fs::FileTimes::new().set_modified(metadata.modified()?))?;
-            output.set_permissions(crate::sys::fs::writable(metadata.permissions()))?;
-        }
-        if !detach {
-            self.settle(read, digest);
-        }
+        self.settle(tuple, digest);
         Ok(digest)
     }
 
@@ -843,9 +851,8 @@ impl Walk<'_> {
 
     /// Reads each file of `entries` of `dir` that no earlier walk settled, on the spare tokens of [`Known::tokens`] at
     /// once. A walk that copies places the copy of each file in `to` there too ([`copied`]). Gives the tuple and the
-    /// digest of each such file, in the order of `entries`, or nothing. The tuple is that after the read, or that of
-    /// the source of a copy, which settles nothing. A walk in place reads ahead only on Unix: the stat of its walk
-    /// gives the tuple of a known file there, and Windows takes that tuple from an open handle.
+    /// digest of each such file in entry order. A copy supplies the tuple of the destination.
+    /// A walk in place reads ahead only on Unix. Windows needs an open handle for the tuple.
     fn ahead(
         &self,
         dir: &Path,
@@ -886,8 +893,7 @@ impl Walk<'_> {
             let mut done = Vec::new();
             while let Some(file) = reads.get(next.fetch_add(1, Ordering::Relaxed)) {
                 let read = match &file.copy {
-                    Some((target, pinned)) => copied(&file.source, target, &file.metadata, *pinned)
-                        .map(|digest| (Metadata::of(&file.metadata).tuple, digest)),
+                    Some((target, pinned)) => copied(&file.source, target, &file.metadata, *pinned),
                     None => fs::File::open(&file.source).and_then(|input| hash_file(input, file.metadata.len(), None)),
                 };
                 done.push((file.at, read));
@@ -909,33 +915,39 @@ impl Walk<'_> {
     }
 }
 
-/// Places the private copy of the file `source` at `target`, and gives the digest of its bytes: a hard link for a
-/// pinned debug name, a clone where the volume makes one, which the digest then reads, else one bounded read that
-/// fills the copy and its digest.
-fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool) -> io::Result<B3> {
-    let mut output = None;
-    let path = if pinned {
+/// Returns the destination stamp and the digest. Read a pinned debug link or a clone directly.
+/// Otherwise fill the private file and hash its bytes in one pass.
+fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool) -> io::Result<Settled> {
+    if pinned {
         fs::hard_link(source, target)?;
-        target
     } else if crate::sys::fs::cloned(source, target)? {
         // FICLONE preserves the new inode's permissions. APFS clones the permissions with the file.
         #[cfg(target_os = "linux")]
         fs::set_permissions(target, metadata.permissions())?;
-        target
     } else {
-        output = Some(fs::File::create_new(target)?);
-        source
-    };
-    let (_, digest) = hash_file(fs::File::open(path)?, metadata.len(), output.as_ref())?;
-    if let Some(output) = output {
-        let permissions = metadata.permissions();
-        output.set_permissions(if cfg!(windows) {
-            crate::sys::fs::writable(permissions)
-        } else {
-            permissions
-        })?;
+        return write_copy(fs::File::open(source)?, target, metadata, false);
     }
-    Ok(digest)
+    hash_file(fs::File::open(target)?, metadata.len(), None)
+}
+
+/// Finish the private file before recording its identity. A detached file keeps its modification time.
+fn write_copy(input: fs::File, target: &Path, source: &fs::Metadata, detach: bool) -> io::Result<Settled> {
+    let output = fs::File::create_new(target)?;
+    let (_, digest) = hash_file(input, source.len(), Some(&output))?;
+    if detach {
+        output.set_modified(source.modified()?)?;
+    }
+    let permissions = source.permissions();
+    output.set_permissions(if detach || cfg!(windows) {
+        crate::sys::fs::writable(permissions)
+    } else {
+        permissions
+    })?;
+    let tuple = Metadata::of_file(&output)?.tuple;
+    if tuple.2 != source.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok((tuple, digest))
 }
 
 /// Hashes exactly `len` bytes and fills the optional copy in one pass.

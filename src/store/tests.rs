@@ -605,7 +605,7 @@ fn a_slot_that_cannot_be_emptied_is_no_slot() {
 /// A compiler can reuse a slot from an older installation without changing a sealed work product.
 /// Older installations kept another name for the same file in the slot.
 /// The fixture supplies hard-linked metadata from an old slot. Restoring it must leave the sealed file's
-/// contents and permissions intact.
+/// contents and permissions intact. The next compile must see the replacement in the private slot.
 #[test]
 fn a_restored_slot_detaches_a_published_work_product() {
     use super::{Budgets, Store};
@@ -661,6 +661,9 @@ fn a_restored_slot_detaches_a_published_work_product() {
     }
     assert_eq!(fs::read(&sealed).unwrap(), b"previous metadata");
     assert!(fs::metadata(sealed).unwrap().permissions().readonly());
+    op.complete_slot(&restored, None).unwrap();
+    drop(restored);
+    assert_eq!(fs::read(take().state.join("metadata.rmeta")).unwrap(), b"next metadata");
 }
 
 /// A new worktree can copy a completed compiler snapshot while another worktree reads it.
@@ -1404,6 +1407,24 @@ fn a_seal_on_spare_tokens_names_each_file_by_its_own_bytes() {
     assert_eq!(files, ["second a, longer", "kept b", "new c", "first c, longer"]);
     drop(taken);
     third.end(&store, Vec::new(), true).unwrap();
+}
+
+/// The first edit in a new worktree verifies each object once. The seal must recognize the private file
+/// that rustc can keep. A missing stamp or the source stamp costs another full read.
+/// Compare the copy record with the operating system identity of the destination and the literal bytes.
+#[test]
+fn a_verified_copy_identifies_the_object_that_rustc_can_keep() {
+    use crate::{digest::B3, sys::fs::Metadata};
+    use std::fs;
+
+    let root = crate::scratch::Scratch::new("private-object").unwrap();
+    let (source, copy) = (root.join("source"), root.join("copy"));
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("kept.o"), b"object").unwrap();
+    let (_, _, files) =
+        super::slot::contents(&source, "unit".as_ref(), 6, Some(&copy), None, Default::default()).unwrap();
+    let private = fs::File::open(copy.join("kept.o")).unwrap();
+    assert_eq!(files, [(Metadata::of_file(&private).unwrap().tuple, B3::of(b"object"))]);
 }
 
 /// Contract: a seed that copies and reads the files of a slot on the spare tokens of its root gives each file of the
