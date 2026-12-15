@@ -2004,8 +2004,9 @@ pub(super) const CODES: &[Code] = &[
 pub(in crate::cli) const LINT_CODES: &[Code] = &[
     Code {
         code: "SR8101",
-        summary: "invalid native lint policy",
-        explanation: "Use a supported definition in subrosa.rules. Set levels only for known rules.",
+        summary: "lint policy needs attention",
+        explanation: "Use supported definitions in subrosa.rules. Check unknown names and levels. \
+                      For a renamed lint, use the new name. For a removed lint, delete its setting.",
     },
     Code {
         code: "SR8102",
