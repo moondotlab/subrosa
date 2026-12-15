@@ -137,23 +137,16 @@ async fn buffer(
     (path, version): (&Path, i32),
     stdout: &mut impl Write,
 ) -> Result<(), Failed> {
-    let budget = runtime.buffers().clone();
-    let (bytes, digest) = runtime
-        .blocking(0, move || {
-            let bytes = budget.read(std::io::stdin().lock(), 0)?;
-            let digest = B3::of(&bytes);
-            Ok::<_, std::io::Error>((bytes, digest))
-        })
-        .await
-        .map_err(|error| {
-            (
-                vec![Diagnostic::error(
-                    "SR0012",
-                    format!("cannot read standard input: {error}"),
-                )],
-                EXIT_FAILED,
-            )
-        })?;
+    let bytes = crate::sys::process::draft_input(runtime).await.map_err(|error| {
+        (
+            vec![Diagnostic::error(
+                "SR0012",
+                format!("cannot read standard input: {error}"),
+            )],
+            EXIT_FAILED,
+        )
+    })?;
+    let digest = B3::of(&bytes);
     rt::coordinator::draft(path, &digest);
     let shown = digest.to_string();
     let id = (path, version, shown.as_str());

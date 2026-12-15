@@ -32,7 +32,7 @@ use std::{
     ffi::OsString,
     fs::File,
     future::{Future, poll_fn},
-    io::{self, Read, Seek, Write},
+    io::{self, IsTerminal, Read, Seek, Write},
     path::{Path, PathBuf},
     pin::Pin,
     process::{ExitStatus, Stdio},
@@ -57,7 +57,7 @@ use unix::{Tree, spool};
 #[cfg(windows)]
 use windows::{Tree, spool};
 
-use crate::sys::rt::{Budget, Charge, Context, Mutex, Reservation, Token};
+use crate::sys::rt::{self, Budget, Charge, Context, Mutex, Reservation, Token};
 
 impl Tree {
     /// Waits up to one second for the process tree to have no live members.
@@ -110,27 +110,36 @@ pub(crate) fn own() -> bool {
         )
 }
 
+/// A one-shot editor request can end before its input pipe closes. A runtime job would hold
+/// shutdown until EOF. Only this process reads its standard input.
+pub(crate) async fn draft_input(context: &Context) -> io::Result<rt::Bytes> {
+    let budget = context.buffers().clone();
+    let (sent, mut input) = rt::channel();
+    rt::io_thread().name("sr-draft-input".to_owned()).spawn(move || {
+        // Cancellation drops the receiver and the charged bytes.
+        sent.send(budget.read(io::stdin().lock(), 0));
+    })?;
+    input.next().await.ok_or(io::ErrorKind::BrokenPipe)?
+}
+
 /// Runs a private copy of this command in its own process group. Only the coordinator can cancel
-/// that worker. Anonymous files keep an interrupted caller's pipes out of the surviving worker.
+/// that worker. Private output files keep an interrupted caller's reply pipes out of the worker.
 pub(crate) async fn coordinated(
     context: &Context,
     args: &[OsString],
     id: &crate::digest::B3,
 ) -> io::Result<std::process::ExitCode> {
-    use crate::sys::rt;
-    let budget = context.buffers().clone();
-    let (sent, mut input) = rt::channel();
-    // A caller can leave before its editor closes stdin. Only this one-shot process owns the read.
-    rt::io_thread().name("sr-draft-input".to_owned()).spawn(move || {
-        let result = budget.read(io::stdin().lock(), 0);
-        // Cancellation drops the receiver and its private bytes.
-        sent.send(result);
-    })?;
-    let bytes = input.next().await.ok_or(io::ErrorKind::BrokenPipe)??;
-    let mut stdin = spool()?;
-    stdin.write_all(&bytes)?;
-    drop(bytes);
-    stdin.rewind()?;
+    // A background Unix process group cannot read its controlling terminal. Only that case
+    // needs a foreground reader. Editor pipes and files pass straight to the worker.
+    let stdin = if cfg!(unix) && io::stdin().is_terminal() {
+        let bytes = draft_input(context).await?;
+        let mut file = spool()?;
+        file.write_all(&bytes)?;
+        file.rewind()?;
+        Stdio::from(file)
+    } else {
+        Stdio::inherit()
+    };
     let mut stdout = spool()?;
     let mut stderr = spool()?;
     let mut command = tokio::process::Command::new(std::env::current_exe()?);

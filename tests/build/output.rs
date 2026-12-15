@@ -374,6 +374,86 @@ fn sr_editor_check_writes_each_rustc_diagnostic_once() {
 
 const DRAFT_APP_REFUSAL: &str = "this host cannot isolate writes for the draft of package `app`";
 
+/// An unreadable draft reports SR0012. Reading it while starting the worker incorrectly
+/// reports SR5004 and tells the editor to fix the program path. Unix permits a directory as stdin.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_editor_draft_reports_the_input_failure() {
+    let scratch = Scratch::new("draft-input");
+    let request = r#"{"version":17,"path":"app/src/main.rs"}"#;
+    let output = bounded(
+        scratch
+            .command(&["editor", "check", request])
+            .env("SUBROSA_COORDINATOR", "1")
+            .stdin(fs::File::open(&scratch.0).unwrap()),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    let cause = std::io::Error::from_raw_os_error(libc::EISDIR);
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!("error[SR0012]: cannot read standard input: {cause}\nRun `sr explain SR0012` for the explanation.\n")
+    );
+}
+
+/// Canceling a partial draft must release the reader before the editor closes the pipe.
+/// A blocking read held shutdown open. The trace identifies the reader even after its caller dies.
+#[test]
+fn canceling_a_partial_draft_does_not_wait_for_eof() {
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let cancel = |coordinated: bool| {
+        let scratch = Scratch::new("partial-draft");
+        let trace = scratch.0.join("trace.json");
+        let reply = scratch.0.join("reply");
+        let request = r#"{"version":17,"path":"app/src/main.rs"}"#;
+        let child = scratch
+            .command(&["--trace", trace.to_str().unwrap(), "editor", "check", request])
+            .env("SUBROSA_COORDINATOR", if coordinated { "1" } else { "0" })
+            .stdin(Stdio::piped())
+            .stdout(fs::File::create(&reply).unwrap())
+            .spawn()
+            .unwrap();
+        let mut guard = reaped::Reaped(Some(child));
+        let child = guard.0.as_mut().unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        // Write more than a pipe can hold. The reader starts its trace before it reads the first byte.
+        let (sent, received) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            pipe.write_all(&vec![b' '; 2 * 1024 * 1024]).unwrap();
+            sent.send(pipe).unwrap();
+        });
+        let pipe = received.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(trace.exists());
+        if coordinated {
+            child.kill().unwrap();
+        } else {
+            #[cfg(unix)]
+            super::signal(child.id(), "INT");
+        }
+        let stopped = exit_of(guard.0.take().unwrap(), "partial draft");
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&stopped),
+            Some(if coordinated { libc::SIGKILL } else { libc::SIGINT })
+        );
+        #[cfg(windows)]
+        assert_eq!(stopped.code(), Some(1));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !fs::read(&trace).unwrap().ends_with(b"\n]\n") {
+            assert!(Instant::now() < deadline, "the draft reader did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read(reply).unwrap(), b"");
+        drop(pipe);
+    };
+    #[cfg(unix)]
+    cancel(false);
+    cancel(true);
+}
+
 /// Two editors can use the same version for different bytes. Each gets its own verdict and fixes.
 /// A build script that replaces the checked text must invalidate the verdict. The saved program stays untouched.
 /// The BLAKE3 reference implementation supplies the three literal digests.
