@@ -213,7 +213,11 @@ impl<'a> Scope<'a> {
             .settings
             .get("warnings")
             .map_or(Ok(rsc_lint::Level::Warn), |(_, s)| super::level(&s.1))?;
-        Ok(rsc_lint::clippy::RulePolicy::new(entry.name, entry.groups, level, warnings).with_limits(cap, forced))
+        Ok(
+            rsc_lint::clippy::RulePolicy::new(entry.name, entry.groups, level, warnings)
+                .with_project_selector(selected.map(|setting| setting.0.as_str()))
+                .with_limits(cap, forced),
+        )
     }
 
     /// The first forbid or forced warning wins. Otherwise the last applicable flag wins.

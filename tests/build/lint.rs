@@ -511,6 +511,31 @@ const COMPARE: [&str; 6] = [
     "json",
 ];
 
+/// Only the driver can diagnose a forbidden group override. Losing the project selector rejects a valid source allowance.
+#[test]
+fn native_lint_comparison_distinguishes_a_forbidden_group_from_a_rule() {
+    let scratch = Scratch::new("lint-group-override");
+    let manifest = "[package]\nname='fixture'\n[features]\nno-std=[]\n[lints.clippy]\n";
+    scratch.write("src/lib.rs", "#![allow(clippy::negative_feature_names)]");
+    scratch.write("subrosa.toml", &format!("{manifest}cargo='forbid'\n"));
+    let (code, out) = scratch.sr_in("native", &COMPARE);
+    assert_eq!(code, Some(0), "{out}");
+    let report = Json::parse(records(&out, "lint-comparison")[0]);
+    assert_eq!(report.get("setting").text(), "clippy::cargo");
+    assert_eq!(report.get("project").text(), "forbid");
+    assert_eq!(report.get("effective").text(), "allow");
+    assert_eq!(report.get("outcome").text(), "allowed");
+    assert_eq!(
+        report.get("directive"),
+        &Json::parse(r#"{"path":"src/lib.rs","start":9,"end":39}"#)
+    );
+    scratch.write("subrosa.toml", &format!("{manifest}negative_feature_names='forbid'\n"));
+    let (code, out) = scratch.sr_in("native", &COMPARE);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("SR8102"), "{out}");
+    assert!(records(&out, "lint-comparison").is_empty(), "{out}");
+}
+
 /// Trial levels follow root Cargo flags. A cached manifest alone misses caps and forced warnings.
 #[test]
 fn native_lint_comparison_reads_cargo_flags() {
