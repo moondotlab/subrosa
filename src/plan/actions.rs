@@ -14,7 +14,7 @@ use super::{
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder, Hashing},
-    engine::{Cx, Failure, Query, inputs::Digest},
+    engine::{Cx, Failure, Query, Reads, inputs::Digest},
     format::{native, toml},
     model::{
         Id, Interner, Sym,
@@ -240,12 +240,17 @@ async fn clippy(
             members.push((slashed(dir), config));
         }
     }
-    let Some(path) = project::CLIPPY.at_root(cx, &real).await? else {
-        return Ok(Clippy {
-            driver,
-            config: false,
-            members,
-        });
+    Ok(Clippy {
+        driver,
+        config: clippy_config(cx, &real).await?.is_some(),
+        members,
+    })
+}
+
+/// Find the root configuration without selecting a driver. Only a workspace-wide `msrv` replaces every package minimum.
+pub(crate) async fn clippy_config(cx: &mut impl Reads, root: &Path) -> Result<Option<PathBuf>, Failure> {
+    let Some(path) = project::CLIPPY.at_root(cx, root).await? else {
+        return Ok(None);
     };
     let bytes = cx.read(&path).await?;
     let bytes = bytes.as_deref().map_or(&[][..], |bytes| &bytes[..]);
@@ -260,11 +265,7 @@ async fn clippy(
             .help("remove `msrv`, and set `rust-version` in the manifest of each package");
         return Err(vec![error]);
     }
-    Ok(Clippy {
-        driver,
-        config: true,
-        members,
-    })
+    Ok(Some(path))
 }
 
 /// What an action needs of another action before it starts.
