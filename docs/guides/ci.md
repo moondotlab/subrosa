@@ -270,7 +270,7 @@ Restrict that environment to the protected branches. The signing job receives th
 
 GitHub Actions can stage and publish libraries only on a push to a protected branch.
 Other jobs and developer machines can read signed results.
-Use the same 0.2.0 release or [source build](../../README.md#try-it-on-your-cargo-workspace) for each job and reader.
+Use the same 0.2.0 release or [source build](install.md#build-subrosa-from-source) for each job and reader.
 
 1. Configure `SUBROSA_REMOTE` on each machine.
 2. Give the build job read access. Set `SUBROSA_REMOTE_STAGE` to an empty directory outside the checkout.

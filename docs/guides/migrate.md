@@ -13,7 +13,7 @@ Bun's Rust workspace provides a larger example. The guide builds `bun_hpack`, co
 The `sr` executable includes the migration instructions, tool and CI references, and a template for your project's agent instructions.
 
 1. Open the Cargo checkout you want to assess. Run `sr skill install --help` to check the executable on your path.
-   Use Subrosa 0.2.0 or later. Version 0.1.0 reports `SR0001` for this command. [Build from source](../../README.md#try-it-on-your-cargo-workspace)
+   Use Subrosa 0.2.0 or later. Version 0.1.0 reports `SR0001` for this command. [Build from source](install.md#build-subrosa-from-source)
    Run `sr --format json --version` to identify your build.
 2. Install the skill in the shared project directory.
 

@@ -40,6 +40,18 @@ The command registers the skill in the project's agent instructions. [Use the mi
 To install in another directory, set `SUBROSA_INSTALL`. If `sr` is already installed, the installer updates it and
 keeps the old executable as `sr-previous`.
 
+## Build Subrosa from source
+
+1. Open a clean Subrosa checkout with the toolchain in `rust-toolchain.toml`.
+2. Build the archive for your host from the repository root.
+
+   ```sh
+   cargo xtask dist build
+   ```
+
+3. Extract the archive from `target/dist/release/`.
+4. Put `sr` on your `PATH`. On Windows, use `sr.exe`.
+
 ## Inspect Rust installations
 
 The `sr toolchain` commands in this guide require a build newer than the 0.2.0 tag.
