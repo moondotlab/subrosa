@@ -63,10 +63,10 @@ The six v0.1 archives range from 10.87 to 14.42 MiB. Each contains the native ex
 
 Each tool built the same ripgrep revision in two worktrees. Cargo used separate target directories. Subrosa reused matching outputs from its shared store.
 
-| M1 Pro, 16 GiB | Cargo | Subrosa |
-| --- | ---: | ---: |
+| M1 Pro, 16 GiB            |   Cargo | Subrosa |
+| ------------------------- | ------: | ------: |
 | Build the second worktree | 5.328 s | 0.109 s |
-| Build its first edit | 0.681 s | 0.681 s |
+| Build its first edit      | 0.681 s | 0.681 s |
 
 Each tool ran once in the v0.1 study. The first edit took the same time to three decimal places. [macOS measurements](benchmarks/README.md#macos-arm64)
 
@@ -135,11 +135,11 @@ The v0.2 benchmark used [`04f0ce2`](https://github.com/rebasedinc/subrosa/commit
 Each tool ran once per phase. The driver completed 52 of 54 commands.
 One command can time several phases. A tie means the elapsed time differs from Cargo by at most 10%.
 
-| Host | Commands completed | Faster than Cargo | Ties | Slower than Cargo |
-| --- | ---: | ---: | ---: | ---: |
-| Linux x64 | 18/18 | 14 | 17 | 0 |
-| Linux Arm64 | 18/18 | 19 | 12 | 0 |
-| Windows x64 | 16/18 | 15 | 12 | 2 |
+| Host        | Commands completed | Faster than Cargo | Ties | Slower than Cargo |
+| ----------- | -----------------: | ----------------: | ---: | ----------------: |
+| Linux x64   |              18/18 |                14 |   17 |                 0 |
+| Linux Arm64 |              18/18 |                19 |   12 |                 0 |
+| Windows x64 |              16/18 |                15 |   12 |                 2 |
 
 Each tool built ripgrep in five separate worktrees with empty targets. Subrosa shared one store.
 Elapsed time covers all five builds. CPU time adds the work across cores.
