@@ -679,9 +679,8 @@ fn an_editor_rechecks_a_saved_include_before_delivery() {
     recheck_after_save(&scratch, path, buffer, included, included);
 }
 
-/// Saves a type error after the draft takes its private copy. The pending reply must name the stale input.
-/// Only a new request can report the type error.
-fn recheck_after_save(scratch: &Scratch, path: &str, buffer: &str, changed: &str, observed: &str) {
+/// Saves a string literal after the draft takes its private copy. Returns the pending reply.
+fn save_during_check(scratch: &Scratch, path: &str, buffer: &str, changed: &str) -> (Option<i32>, String, String) {
     let seed = drafted(draft(scratch, "seed", path, buffer));
     assert_eq!(seed.0, Some(0), "{}", seed.1);
 
@@ -714,7 +713,12 @@ fn recheck_after_save(scratch: &Scratch, path: &str, buffer: &str, changed: &str
     );
     scratch.write(changed, "\"wrong\"\n");
     drop(claims);
-    let result = drafted((pending.0.take().unwrap(), trace));
+    drafted((pending.0.take().unwrap(), trace))
+}
+
+/// The pending reply must name the stale input. Only a new request can report the type error.
+fn recheck_after_save(scratch: &Scratch, path: &str, buffer: &str, changed: &str, observed: &str) {
+    let result = save_during_check(scratch, path, buffer, changed);
     assert_eq!(result.0, Some(1), "{}", result.1);
     let records: Vec<_> = result.1.lines().map(Json::parse).collect();
     let [error, end] = records.as_slice() else {
