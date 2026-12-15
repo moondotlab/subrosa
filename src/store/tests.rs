@@ -1134,6 +1134,79 @@ fn the_default_budget_holds_a_day_of_work() {
     assert_eq!(budgets, [75, 40, 110, 72]);
 }
 
+/// Cancellation must charge the private copy of a file that the last collection found shared.
+/// An added session must not hide an edit that preserves the size and modification time of a file.
+/// Another worktree can copy the intact object after cancellation.
+#[test]
+fn cancellation_returns_only_an_intact_compiler_snapshot() {
+    use std::{fs, path::Path};
+
+    let root = crate::scratch::Scratch::new("cancel-slot").unwrap();
+    let store = super::Store::new(root.join("store"));
+    let take = |op: &super::Operation, unit: &str| {
+        op.slot(
+            store.clone(),
+            (Path::new(unit), "build", true),
+            (None, false),
+            &[],
+            Default::default(),
+            None,
+        )
+        .unwrap()
+    };
+    let source = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let writer = take(&source, "one/unit");
+    fs::create_dir_all(writer.state.join("crate/old")).unwrap();
+    fs::write(writer.state.join("crate/old/object"), b"saved").unwrap();
+    source.complete_slot(&writer, None).unwrap();
+    let out = store.root().join("out/live");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("program"), [1; 65536]).unwrap();
+    let published = out.join("published");
+    fs::hard_link(writer.dir.join("crate/old/object"), &published).unwrap();
+    drop(writer);
+    source.end(&store, Vec::new(), false).unwrap();
+    let mut roots = super::Roots::default();
+    roots.workspaces.insert("one".into());
+    roots.hold(
+        "out/live".into(),
+        crate::sys::fs::nanos(std::time::SystemTime::now()),
+        true,
+    );
+    store.sweep(&roots, |_, _| u64::MAX, false, None).unwrap();
+    assert_eq!(store.growth().unwrap().written, 0);
+
+    let reader = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let cancelled = take(&reader, "one/unit");
+    fs::create_dir(cancelled.state.join("crate/new")).unwrap();
+    fs::write(cancelled.state.join("crate/new/object"), b"partial").unwrap();
+    fs::write(cancelled.state.join("crate/new.lock"), b"").unwrap();
+    drop(cancelled);
+    assert_eq!(store.growth().unwrap().written, 5);
+    let copy = take(&reader, "two/unit");
+    assert_eq!(fs::read(copy.state.join("crate/old/object")).unwrap(), b"saved");
+    assert!(!copy.state.join("crate/new").exists());
+    assert!(!copy.state.join("crate/new.lock").exists());
+    drop(copy);
+
+    let changed = take(&reader, "one/unit");
+    let path = changed.state.join("crate/old/object");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, b"wrong").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let dir = changed.dir.clone();
+    drop(changed);
+    assert_eq!(fs::read(published).unwrap(), b"saved");
+    assert!(!dir.exists());
+    assert_eq!(fs::read(dir.with_extension("lock")).unwrap(), b"");
+    assert_eq!(store.growth().unwrap().written, 0);
+}
+
 /// A changed snapshot supplies no compiler state, even when the changed file keeps its length.
 /// Both worktrees start cold. Removing the damaged snapshot leaves room for a full replacement.
 /// The fixture overwrites bytes without changing the file length. The cold restore has no cache until a new

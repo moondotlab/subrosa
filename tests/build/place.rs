@@ -682,6 +682,31 @@ fn a_library_of_a_build_script_and_a_binary_compiles_once() {
     assert_eq!(metadata(&[]), 2);
 }
 
+/// A type error must leave the last verified session available for the repair.
+/// Discarding the private directory lost every object of the last successful build.
+#[test]
+fn a_failed_compile_keeps_the_last_verified_session() {
+    let scratch = Scratch::new("repair-session");
+    let build = || scratch.sr(&["build", "-p", "util"]);
+    assert_eq!(build().status.code(), Some(0));
+    let slots = super::entries(&scratch.0.join("store/incr-v1"));
+    let slot = super::entries(&slots[0])
+        .into_iter()
+        .find(|path| path.is_dir() && path.to_string_lossy().ends_with("-build"))
+        .unwrap();
+    let before = super::basics::tree(&slot);
+    let seal = fs::read(slot.with_extension("lock")).unwrap();
+    assert!(!seal.is_empty());
+    scratch.write("util/src/lib.rs", "pub fn greet() -> &'static str { 17 }\n");
+    let failed = build();
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("E0308"));
+    assert_eq!(fs::read(slot.with_extension("lock")).unwrap(), seal);
+    assert_eq!(super::basics::tree(&slot), before);
+    scratch.write("util/src/lib.rs", "pub fn greet() -> &'static str { \"ready\" }\n");
+    assert_eq!(scratch.sr(&["run", "-p", "app"]).stdout, b"ready\n");
+}
+
 /// A Clippy check must preserve rustc's incremental files for a library that a build script links.
 /// Sharing the build slot let Clippy replace the previous rustc session.
 #[test]

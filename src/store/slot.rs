@@ -57,16 +57,30 @@ pub(crate) struct Slot {
     seeded: bool,
     /// Each file that the take settled ([`Known`]).
     settled: Vec<Settled>,
+    /// Only a verified take by rename can return its previous snapshot.
+    original: Option<Original>,
     lock: crate::sys::fs::Lock,
 }
 
-/// Only a take gives the compiler write access. Only a seal follows a compile.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum WalkKind {
+/// Rustc adds a session directory and a lock beside the old session. Keep the names in directories
+/// with subdirectories. The original digest still covers every name and byte, including the leaves.
+type Branches = FastMap<PathBuf, Vec<OsString>>;
+
+#[derive(Debug)]
+struct Original {
+    operation: String,
+    digest: B3,
+    bytes: u64,
+    branches: Branches,
+}
+
+#[derive(Debug, Default)]
+enum WalkKind<'a> {
     #[default]
     Read,
-    Take,
+    Take(&'a mut Branches),
     Seal,
+    Recover(&'a Branches),
 }
 
 /// What a walk of a slot knows of its files before it reads them ([`contents`]). A walk settles a file when the
@@ -86,11 +100,11 @@ enum WalkKind {
 /// tuple stays until `sr store verify` reads the slot: a damaged block, a write through a shared mapping whose page
 /// is dirty, and a write of Windows through a handle that stays open. At the seal the same holds for a write in
 /// place of a file of the take that sets the modification time back.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub(super) struct Known<'a> {
     /// Each file that an earlier walk settled.
     files: &'a [Settled],
-    kind: WalkKind,
+    kind: WalkKind<'a>,
     /// A split snapshot keeps immutable debug links outside the writable compiler state.
     pins: bool,
     /// The change time that the volume gave a change before this walk ([`change_now`]). A walk with none settles no
@@ -186,6 +200,7 @@ impl Operation {
             let saved = Snapshot::read(bytes);
             let mut paid = None;
             let mut settled = Vec::new();
+            let mut original = None;
             // A collection can take priority. The compile still gets its private directory.
             if let Ok(_guard) = store.snapshot_guard()
                 && let Ok(old) = store.sealed_charge(&dir, saved)
@@ -206,15 +221,22 @@ impl Operation {
                     && fs::rename(&dir, &state).is_ok()
                 {
                     let owner = dir.file_name().unwrap_or(name);
+                    let mut branches = Branches::default();
                     let known = Known {
                         files: &stats(&dir, saved.digest),
-                        kind: WalkKind::Take,
+                        kind: WalkKind::Take(&mut branches),
                         pins: splits && seeded,
                         floor: change_now(&lock).ok(),
                         tokens: None,
                     };
                     match contents(&state, owner, saved.bytes, None, None, known) {
                         Ok((digest, bytes, files)) if (digest, bytes) == (saved.digest, saved.bytes) => {
+                            original = Some(Original {
+                                operation: saved.operation.to_owned(),
+                                digest,
+                                bytes,
+                                branches,
+                            });
                             settled = files;
                             paid = Some(old);
                             true
@@ -256,6 +278,7 @@ impl Operation {
                 split: None,
                 seeded,
                 settled,
+                original,
             };
             // The Windows token names the slot by its stable path, so the state keeps its ACE from one take to the
             // next, and the grant changes no DACL after the first take.
@@ -363,6 +386,35 @@ impl Slot {
         Ok(())
     }
 
+    /// A failed attempt can return only the previous tree under its original producer.
+    /// Check full file stamps. A successful seal alone can ignore the change time of a hard link.
+    fn recover(&self, original: &Original) -> io::Result<()> {
+        if self.lock.metadata()?.len() != 0 || !metadata(&self.state)?.is_dir() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let debug = self.state.with_extension("dwo");
+        if self.seeded && debug.try_exists()? {
+            fs::rename(debug, self.state.join(DEBUG_NAMES))?;
+        }
+        let name = self.dir.file_name().ok_or(io::ErrorKind::InvalidData)?;
+        let known = Known {
+            files: &self.settled,
+            kind: WalkKind::Recover(&original.branches),
+            ..Known::default()
+        };
+        let mut physical = 0;
+        let (digest, bytes, _) = contents(&self.state, name, original.bytes, None, Some(&mut physical), known)?;
+        if (digest, bytes) != (original.digest, original.bytes) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // The take can detach a hard link whose allocation the last collection charged to another owner.
+        self.store
+            .retain_snapshot(self.disk, self.paid, bytes, physical, &self.state, |next| {
+                self.publish(&original.operation, digest, bytes, next)
+            })
+            .map(|_| ())
+    }
+
     /// Restores the debug name embedded in each reused object. Each retained name also goes into the next snapshot.
     pub(super) fn keep_split(&self, out: &Path, files: &[(String, B3)], written: &mut Vec<PathBuf>) -> io::Result<()> {
         let Some(split) = &self.split else { return Ok(()) };
@@ -420,10 +472,19 @@ impl Drop for Slot {
             && !*self.published.get_mut()
             && let Ok(_guard) = self.store.snapshot_guard()
             && let Ok(charge) = self.store.snapshot_charge(&self.state, paid)
-            && matches!(discard(&self.state), Ok(true))
         {
-            // A failed refund leaves a conservative charge until the next collection.
-            drop(self.store.refund_snapshot(charge));
+            // A collection can charge the private files of the failed attempt. Never return that charge
+            // with the previous tree. A failed recovery discards the private state as usual.
+            if paid.generation == charge.generation
+                && let Some(original) = &self.original
+                && self.recover(original).is_ok()
+            {
+                return;
+            }
+            if matches!(discard(&self.state), Ok(true)) {
+                // A failed refund leaves a conservative charge until the next collection.
+                drop(self.store.refund_snapshot(charge));
+            }
         }
     }
 }
@@ -605,7 +666,7 @@ struct Walk<'a> {
     physical: Option<&'a mut u64>,
     /// The files of [`Known`], by device and file number, with its other fields.
     known: FastMap<(u64, u64), Settled>,
-    kind: WalkKind,
+    kind: WalkKind<'a>,
     pins: Option<PathBuf>,
     floor: Option<i64>,
     tokens: Option<&'a Tokens>,
@@ -633,6 +694,18 @@ impl Walk<'_> {
             names.push(entry?.file_name());
         }
         names.sort_unstable();
+        if let WalkKind::Recover(branches) = &self.kind
+            && let Some(saved) = branches.get(dir)
+        {
+            for name in names.extract_if(.., |name| saved.binary_search(name).is_err()) {
+                let extra = dir.join(name);
+                if metadata(&extra)?.is_dir() {
+                    discard(&extra)?;
+                } else {
+                    fs::remove_file(extra)?;
+                }
+            }
+        }
         self.hash.count(names.len());
         if let Some(target) = to {
             fs::create_dir(target)?;
@@ -647,6 +720,12 @@ impl Walk<'_> {
             source.push(&name);
             entries.push((metadata(&source)?, name));
             source.pop();
+        }
+        if let WalkKind::Take(branches) = &mut self.kind
+            && self.pins.as_deref() != Some(dir)
+            && entries.iter().any(|(file, _)| file.is_dir())
+        {
+            branches.insert(dir.to_owned(), entries.iter().map(|(_, name)| name.clone()).collect());
         }
         let mut ahead = self.ahead(dir, to, &entries)?.into_iter();
         for (metadata, name) in entries {
@@ -716,8 +795,9 @@ impl Walk<'_> {
         // On Windows, rustc can link already released metadata into its cache. The seal gives that name a writable
         // copy (`sys::fs::separate_names`). Before that seal, the name shares the read-only attribute and the access
         // rule of the output directory. It keeps both when the output goes first. A new file inherits the slot's rule.
-        let detach =
-            !pinned && self.kind == WalkKind::Take && (links > 1 || cfg!(windows) && metadata.permissions().readonly());
+        let detach = !pinned
+            && matches!(self.kind, WalkKind::Take(_))
+            && (links > 1 || cfg!(windows) && metadata.permissions().readonly());
         if let Some((read, digest)) = read {
             self.settle(read, digest);
             return Ok(digest);
@@ -765,7 +845,8 @@ impl Walk<'_> {
     /// of its take by its length and modification time.
     fn known(&self, tuple: Tuple, len: u64) -> Option<B3> {
         let &(known, digest) = self.known.get(&(tuple.0, tuple.1))?;
-        ((known == tuple || self.kind == WalkKind::Seal && (known.2, known.3) == (tuple.2, tuple.3)) && tuple.2 == len)
+        ((known == tuple || matches!(self.kind, WalkKind::Seal) && (known.2, known.3) == (tuple.2, tuple.3))
+            && tuple.2 == len)
             .then_some(digest)
     }
 
