@@ -3620,7 +3620,8 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         named("second"),
     ];
     // The root package holds the workspace lints in the root `[lints]`, which cover each crate, so `lexer` takes no copy.
-    let members = domain.replacen("[\"fuzz\"]", "[\"fuzz\", \"lexer\"]", 1);
+    // The declared member precedes the separate fuzz workspace.
+    let members = domain.replacen("[\"fuzz\"]", "[\"lexer\", \"fuzz\"]", 1);
     let lexer_text = "[package]\nname = \"lexer\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = true\n";
     assert_eq!(
         (found, root, written, lexer),

@@ -2765,7 +2765,7 @@ fn an_export_gives_cargo_the_workspace_and_its_lock() {
             "Cargo.toml",
             format!(
                 "{header}{}\n[[bin]]\nname = \"root\"\npath = \"src/main.rs\"\nbench = false\n\n[lints]\nworkspace = true\n\n\
-                 [workspace]\nmembers = [\"app\", \"util\"]\ndefault-members = [\".\", \"app\", \"util\"]\nexclude = [\"fixtures\"]\nresolver = \"3\"\n\n\
+                 [workspace]\nmembers = [\"app\", \"util\"]\ndefault-members = [\"app\", \"util\", \".\"]\nexclude = [\"fixtures\"]\nresolver = \"3\"\n\n\
                  [workspace.lints.rust]\n\
                  unsafe_code = \"deny\"\n{}",
                 package("root", "0.0.0"),

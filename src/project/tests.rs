@@ -500,7 +500,7 @@ fn rule_violations_are_coded() {
         (
             "[package]\nname = \"m\"\n\n[lints]\nx = { level = \"loud\" }\n",
             "SR1003",
-            "`level` must be one of `allow`, `warn`, `deny`, `forbid`, found `loud`",
+            "`level` must be one of `allow`, `warn`, `deny`, `forbid`, `force-warn`, found `loud`",
         ),
         (
             "[package]\nname = \"m\"\n\n[lints]\nworkspace = true\n",
