@@ -9,7 +9,7 @@ use std::{
 
 use rsc_lint::{
     Level, Limits,
-    clippy::{Decision, NEGATIVE_FEATURE_NAMES, REDUNDANT_FEATURE_NAMES, workspace_features},
+    clippy::{CratePolicy, Decision, NEGATIVE_FEATURE_NAMES, REDUNDANT_FEATURE_NAMES, workspace_features},
 };
 
 use super::{
@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     engine::Reads,
-    format::toml,
+    format::{cfg::Condition, toml},
     model::Sym,
     project::{CLIPPY, CrateKind, display},
 };
@@ -153,6 +153,18 @@ fn outcome(decision: &Decision, empty: bool) -> &'static str {
     }
 }
 
+// No invocation exists here. Resolve only conditions that hold or fail independently of target facts.
+fn constant_condition(predicate: &[u8]) -> Option<bool> {
+    let text = str::from_utf8(predicate).ok()?;
+    if text.contains(['\\', '\r']) || text.contains("r#") {
+        return None;
+    }
+    let condition @ Condition::Cfg(_) = Condition::parse(&format!("cfg({text})")).ok()? else {
+        return None;
+    };
+    condition.holds("", &|_, _| None)
+}
+
 pub(crate) async fn workspace(
     cx: &mut impl Reads,
     root: &Root,
@@ -220,16 +232,17 @@ pub(crate) async fn workspace(
                 .await?
                 .ok_or_else(|| unavailable(format!("missing crate root `{source}`")))?;
             let tree = rsc_syntax::parse(&bytes, syntax(edition));
+            let unresolved = || {
+                unavailable(format!(
+                    "cannot resolve conditional or forbidden crate policy in `{source}`"
+                ))
+            };
+            let directives = CratePolicy::read(&tree, Limits::default().work, constant_condition)
+                .map_err(|error| incomplete(&path, error))?
+                .ok_or_else(unresolved)?;
             for (entry, policy) in &policies {
                 let project = decision_name(&policy.clone().decision().1);
-                let level = policy
-                    .unconditional_crate_level(&tree, Limits::default().work)
-                    .map_err(|error| incomplete(&path, error))?
-                    .ok_or_else(|| {
-                        unavailable(format!(
-                            "cannot resolve conditional or forbidden crate policy in `{source}`"
-                        ))
-                    })?;
+                let level = directives.level(policy).ok_or_else(unresolved)?;
                 let decision = level.decision;
                 let candidates = findings.get(entry.name);
                 let outcome = outcome(&decision, candidates.is_none());

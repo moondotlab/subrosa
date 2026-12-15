@@ -451,6 +451,12 @@ fn native_lint_comparison_tracks_feature_policy() {
         (
             "shared",
             "no_é-support",
+            "#![cfg_attr(test, deny(unused_variables))]\n#![cfg_attr(any(), deny(clippy::cargo))]\n#![cfg_attr(all(), cfg_attr(not(any()), allow(clippy::negative_feature_names)))]",
+            ["allowed", "warning"],
+        ),
+        (
+            "shared",
+            "no_é-support",
             "#![deny(clippy::negative_feature_names)]",
             ["denied", "warning"],
         ),
