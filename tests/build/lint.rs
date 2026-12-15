@@ -505,6 +505,7 @@ const COMPARE: [&str; 6] = [
 ];
 
 /// A Unicode key can trigger both rules. A policy change or a clean edit must invalidate the old decision.
+/// A false crate condition removes later directives. It cannot silence the manifest check itself.
 /// The private comparison never fails a project or offers a rename, even when the driver denies the feature.
 #[test]
 fn native_lint_comparison_tracks_feature_policy() {
@@ -530,6 +531,18 @@ fn native_lint_comparison_tracks_feature_policy() {
     ];
     for (store, key, source, outcomes) in [
         ("shared", "no_é-support", "", ["warning", "warning"]),
+        (
+            "shared",
+            "no_é-support",
+            "#![cfg(any())]\n#![allow(clippy::negative_feature_names)]",
+            ["warning", "warning"],
+        ),
+        (
+            "shared",
+            "no_é-support",
+            "#![allow(clippy::negative_feature_names)]\n#![cfg(any())]",
+            ["allowed", "warning"],
+        ),
         (
             "shared",
             "no_é-support",
