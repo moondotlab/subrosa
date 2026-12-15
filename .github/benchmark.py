@@ -432,14 +432,6 @@ class Project:
             shutil.copyfile(lock, self.stock / "Cargo.lock")
         require(self.host.digest(self.stock / "Cargo.lock") == [p["lock"]], "Upstream lock digest changed")
         self.original = (self.stock / "Cargo.lock").read_bytes()
-        if p["project"] == "bun":
-            self.bun()
-        prepare_probe(p, self.stock)
-        self.probes = [p["leaf"], p["deep"]]
-        if p["project"] == "ripgrep" and any(s["comparison"].endswith("test") for s in p["steps"]):
-            prepare_tests(self.stock)
-            self.probes.append("tests/util.rs")
-        self.copy(self.stock, self.native)
 
     def bun(self):
         study = read(ROOT / "benchmarks/bun/comparison.json")["workspace_codegen"]
@@ -481,6 +473,14 @@ class Project:
                            rustc=self.run([self.rustc, "-vV"]), cargo=self.run([self.cargo, "-V"]),
                            compiler_digests=self.host.digest(self.rustc, self.cargo), jobs=self.jobs)
         self.checkout()
+        if p["project"] == "bun":
+            self.bun()
+        prepare_probe(p, self.stock)
+        self.probes = [p["leaf"], p["deep"]]
+        if p["project"] == "ripgrep" and any(s["comparison"].endswith("test") for s in p["steps"]):
+            prepare_tests(self.stock)
+            self.probes.append("tests/util.rs")
+        self.copy(self.stock, self.native)
         if p["project"] == "hd-lang":
             version = (self.stock / ".node-version").read_text().strip()
             if not shutil.which("node", path=self.host.env["PATH"]):
