@@ -211,6 +211,13 @@ The native CI lanes replay the committed fuzz inputs. Run the long checks on the
    Select one soak seed with `role`. Each seed must record a comparison with a clean run.
    Find its records under `$XDG_STATE_HOME/subrosa/qualification`. The default state directory is `~/.local/state`.
    Use the same seed and `--until <step>` to replay a difference.
+4. Dispatch `migration.yml` before the release benchmarks. Select `tokio`, `oxc`, `ripgrep` or `all` with `project`.
+   Set `sha` to require the reviewed commit at the selected ref.
+   The workflow reads the lab plan and runs one project at a time on Linux x64.
+   It compares the selected product and named test under Cargo, after import and after export.
+   It checks the locked Cargo graph before and after a separate dependency update.
+   A required policy failure stops the native build. The job collects the export check separately.
+   Each project keeps its commands, inputs, logs and comparisons for 14 days. This check covers the selected release workload only.
 
 `benches/` contains the executable benchmark, pinned inputs, and reproduction commands.
 `benchmarks/` contains the current measurements and reports.
