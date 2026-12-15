@@ -421,6 +421,13 @@ fn native_lint_catalog_reports_historical_settings() {
     // A command-line migration depends on the levels that precede it. Reuse the same store after edits.
     for (policy, status, severity) in [
         ("[lints]\nrenamed_and_removed_lints='allow'\n", 0, None),
+        ("[lints]\ncap-lints={level='allow',priority=1}\n", 0, None),
+        ("[lints]\nwarnings='deny'\ncap-lints='warn'\n", 0, Some("warning")),
+        (
+            "[lints]\nrenamed_and_removed_lints='force-warn'\ncap-lints='allow'\n",
+            0,
+            Some("warning"),
+        ),
         ("[lints]\nwarnings='deny'\n", 1, Some("error")),
         ("[lints]\nwarnings={level='deny',priority=1}\n", 0, Some("warning")),
         ("[lints]\nwarnings={level='allow',priority=1}\n", 0, None),
@@ -504,7 +511,7 @@ const COMPARE: [&str; 6] = [
     "json",
 ];
 
-/// Trial levels follow root Cargo flags. A cached manifest alone misses flag edits and can hide an unsupported cap.
+/// Trial levels follow root Cargo flags. A cached manifest alone misses caps and forced warnings.
 #[test]
 fn native_lint_comparison_reads_cargo_flags() {
     let scratch = Scratch(super::scratch::Scratch::new("lint-trial-flags").unwrap());
@@ -534,9 +541,18 @@ fn native_lint_comparison_reads_cargo_flags() {
         "[build]\nrustflags=['-Aclippy::negative_feature_names','-Wclippy::cargo']",
     );
     check("warning", config);
+    scratch.write(config, "[build]\nrustflags=['--cap-lints=allow']");
+    check("allowed", config);
+    scratch.write("src/lib.rs", "#![allow(clippy::negative_feature_names)]");
+    scratch.write(
+        config,
+        "[build]\nrustflags=['--force-warn=clippy::negative_feature_names','--cap-lints=allow']",
+    );
+    check("warning", config);
+    scratch.write("src/lib.rs", "");
     for (table, flag) in [
-        ("build", "--cap-lints=allow"),
-        ("build", "--force-warn=clippy::negative_feature_names"),
+        ("build", "--force-warn=warnings"),
+        ("build", "--cap-lints=invalid"),
         ("target.'cfg(unix)'", "-Dclippy::cargo"),
     ] {
         scratch.write(config, &format!("[{table}]\nrustflags=['{flag}']"));
@@ -555,6 +571,88 @@ fn native_lint_comparison_reads_cargo_flags() {
     check("denied", ".cargo/config");
     scratch.write(".cargo/config", "");
     check("warning", "Cargo.toml");
+    // An earlier forbid survives the same flag's later allow. Keep its original file.
+    scratch.write("Cargo.toml", "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.clippy]\nnegative_feature_names='forbid'\n");
+    scratch.write(
+        ".cargo/config",
+        "[build]\nrustflags=['-Aclippy::negative_feature_names']",
+    );
+    check("denied", "Cargo.toml");
+    // Cargo treats this key as the lint `cap_lints`. Only a compiler option can set a cap.
+    scratch.write(".cargo/config", "");
+    let manifest = "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.rust]\ncap-lints='allow'\n[lints.clippy]\nnegative_feature_names=";
+    scratch.write("Cargo.toml", &format!("{manifest}'warn'\n"));
+    check("warning", "Cargo.toml");
+    for invalid in ["'force-warn'", "{level='force-warn'}"] {
+        scratch.write("Cargo.toml", &format!("{manifest}{invalid}\n"));
+        let (code, out) = scratch.sr_in("native", &COMPARE);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(
+            out.contains("SR1003") && records(&out, "lint-comparison").is_empty(),
+            "{out}"
+        );
+    }
+}
+
+/// A cap must survive a source denial. A forced warning must survive both a suppression and a cap.
+/// Compare the native manifest with the driver. Reuse one store so stale policy and severity replay fail the test.
+#[test]
+fn native_lint_comparison_reports_the_controlling_limit() {
+    let scratch = Scratch::new("lint-limits");
+    let rule = "clippy::negative_feature_names";
+    let package = format!(
+        "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[toolchain]\nchannel='{}'\n[features]\nno-std=[]\n",
+        super::pinned::channel()
+    );
+    for (cap, project, source, setting) in [
+        ("warn", "allow", "#![deny(clippy::negative_feature_names)]", "cap-lints"),
+        ("allow", "force-warn", "#![allow(clippy::negative_feature_names)]", rule),
+        ("allow", "force-warn", "#![cfg_attr(test, allow(clippy::cargo))]", rule),
+    ] {
+        scratch.write(
+            "subrosa.toml",
+            &format!("{package}[lints]\ncap-lints='{cap}'\n[lints.clippy]\nnegative_feature_names='{project}'\n"),
+        );
+        scratch.write("src/lib.rs", source);
+        let (code, out) = scratch.sr_in("limits", &COMPARE);
+        assert_eq!(code, Some(0), "{out}");
+        let reports = records(&out, "lint-comparison");
+        let [report] = reports.as_slice() else { panic!("{out}") };
+        let report = Json::parse(report);
+        assert_eq!(report.get("setting").text(), setting);
+        assert_eq!(report.get("origin").text(), "subrosa.toml");
+        assert_eq!(report.get("project").text(), project);
+        assert_eq!(report.get("effective").text(), "warn");
+        assert_eq!(report.get("outcome").text(), "warning");
+        if setting == "cap-lints" {
+            assert_eq!(report.get("directive").get("start"), &Json::Number(8));
+            assert_eq!(report.get("directive").get("end"), &Json::Number(38));
+        }
+        let (code, out) = scratch.sr_in("limits", &["check", "--offline", "--format", "json"]);
+        assert_eq!(code, Some(0), "{out}");
+        let diagnostics = records(&out, "diagnostic")
+            .into_iter()
+            .map(Json::parse)
+            .collect::<Vec<_>>();
+        let mut messages = diagnostics
+            .iter()
+            .filter(|d| d.get("reason").text() == "compiler-message" && d.get("repeat") != &Json::Bool(true))
+            .map(|d| d.get("message"))
+            .filter(|m| m.get("code").get("code").text() == rule);
+        let message = messages.next().unwrap_or_else(|| panic!("{out}"));
+        assert_eq!(message.get("level").text(), "warning");
+        assert_eq!(message.get("message"), report.get("findings").items()[0].get("message"));
+        assert!(messages.next().is_none());
+    }
+    for bad in ["warnings", "cap-lints", "'workspace::sample'"] {
+        scratch.write("subrosa.toml", &format!("{package}[lints]\n{bad}='force-warn'\n"));
+        let (code, out) = scratch.sr_in("limits", &COMPARE);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(
+            out.contains("SR1003") && records(&out, "lint-comparison").is_empty(),
+            "{out}"
+        );
+    }
 }
 
 /// A Unicode key can trigger both rules. A policy change or a clean edit must invalidate the old decision.

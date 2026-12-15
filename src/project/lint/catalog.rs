@@ -43,8 +43,8 @@ impl Query for Settings {
                 if flags.is_empty() || local {
                     packages.push(package(dir, (&cargo_lints(given)?, &file), (&[], &config)));
                 } else {
-                    let merged = import::flagged(given, &flags);
-                    let (base, extra) = merged.split_at(merged.len() - flags.len());
+                    let (merged, split) = import::flag_sources(given, &flags);
+                    let (base, extra) = merged.split_at(split);
                     packages.push(package(
                         dir,
                         (&cargo_lints(base)?, &file),
@@ -122,7 +122,7 @@ fn cargo_lints(entries: &[cargo::CargoLint]) -> Result<Vec<Lint>, Failure> {
 fn policy_level(name: &str) -> bool {
     matches!(
         name,
-        "warnings" | "renamed_and_removed_lints" | "renamed-and-removed-lints"
+        "cap-lints" | "warnings" | "renamed_and_removed_lints" | "renamed-and-removed-lints"
     )
 }
 
@@ -132,7 +132,7 @@ fn package(dir: &Path, (root, file): (&[Lint], &str), (overrides, origin): (&[Li
         .filter_map(|lint| {
             let name = match lint.tool {
                 Some("clippy") => format!("clippy::{}", lint.name.replace('-', "_")),
-                None if lint.native() => lint.name.clone(),
+                None if lint.cap() || lint.native() => lint.name.clone(),
                 None if policy_level(&lint.name) => lint.name.replace('-', "_"),
                 _ => return None,
             };
@@ -165,11 +165,9 @@ impl<'a> Scope<'a> {
     // The driver checks old names in argument order, before it reads source. The level of the old
     // rule does not set the level of the migration diagnostic. A final -A warnings silences warnings.
     fn migration(&self, setting: &Setting, change: Change, silent: bool) -> Result<Option<Diagnostic>, Failure> {
-        let level = |name: &str| self.settings.get(name).map_or("warn", |(_, s)| s.1.as_str());
-        let severity = match level("renamed_and_removed_lints") {
-            "warn" => level("warnings"),
-            other => other,
-        };
+        let selected = self.settings.get("renamed_and_removed_lints").map(|(_, s)| *s);
+        let selected = self.compiler_setting(selected, "warn");
+        let severity = selected.map_or("warn", |s| s.1.as_str());
         if severity == "allow" || (silent && severity == "warn") {
             return Ok(None);
         }
@@ -184,7 +182,7 @@ impl<'a> Scope<'a> {
                 format!("remove the setting for `{old}`"),
             ),
         };
-        let warning = severity == "warn";
+        let warning = matches!(severity, "warn" | "force-warn");
         let notice = if warning {
             Diagnostic::warning("SR8101", message)
         } else {
@@ -197,38 +195,78 @@ impl<'a> Scope<'a> {
 
     /// Keep `warnings` separate. A crate directive can change whether that group applies.
     pub(super) fn policy(&self, entry: Entry<'static>) -> Result<rsc_lint::clippy::RulePolicy<'static>, Failure> {
-        let level = self.selected(entry).map_or(Ok(entry.default), |s| super::level(&s.1))?;
+        let selected = self.selected(entry);
+        let forced = selected.is_some_and(|s| s.1 == "force-warn");
+        let level = if forced {
+            rsc_lint::Level::Warn
+        } else {
+            selected.map_or(Ok(entry.default), |s| super::level(&s.1))?
+        };
+        let cap = self
+            .settings
+            .get("cap-lints")
+            .map_or(Ok(rsc_lint::Level::Forbid), |(_, s)| super::level(&s.1))?;
         let warnings = self
             .settings
             .get("warnings")
             .map_or(Ok(rsc_lint::Level::Warn), |(_, s)| super::level(&s.1))?;
-        Ok(rsc_lint::clippy::RulePolicy::new(
-            entry.name,
-            entry.groups,
-            level,
-            warnings,
-        ))
+        Ok(rsc_lint::clippy::RulePolicy::new(entry.name, entry.groups, level, warnings).with_limits(cap, forced))
     }
 
-    /// A forbidden rule keeps its level. Otherwise the last applicable flag wins.
+    /// The first forbid or forced warning wins. Otherwise the last applicable flag wins.
     /// Only Clippy warnings take the separate rustc warnings level.
     pub(super) fn project(&self, entry: Entry<'_>) -> Option<&'a Setting> {
         let selected = self.selected(entry);
-        if entry.provider == Provider::Clippy
-            && selected.map_or_else(|| level_name(entry.default), |s| s.1.as_str()) == "warn"
+        if entry.provider == Provider::Clippy {
+            self.compiler_setting(selected, level_name(entry.default))
+        } else {
+            selected
+        }
+    }
+
+    fn compiler_setting(&self, mut selected: Option<&'a Setting>, default: &str) -> Option<&'a Setting> {
+        if selected.is_some_and(|s| s.1 == "force-warn") {
+            return selected;
+        }
+        if selected.map_or(default, |s| s.1.as_str()) == "warn"
             && let Some((_, warnings)) = self.settings.get("warnings")
             && warnings.1 != "warn"
         {
-            return Some(*warnings);
+            selected = Some(*warnings);
+        }
+        let level = selected.map_or(default, |s| s.1.as_str());
+        if let Some((_, cap)) = self.settings.get("cap-lints")
+            && matches!(
+                (cap.1.as_str(), level),
+                ("allow", "warn" | "deny" | "forbid") | ("warn", "deny" | "forbid") | ("deny", "forbid")
+            )
+        {
+            return self.limiter(cap.1 == "warn");
         }
         selected
+    }
+
+    /// A cap can lower a source denial. A final `-A warnings` can then silence that warning.
+    pub(super) fn limiter(&self, may_silence: bool) -> Option<&'a Setting> {
+        let cap = self.settings.get("cap-lints").map(|(_, s)| *s);
+        if may_silence
+            && !cap.is_some_and(|s| s.1 == "allow")
+            && let Some((_, warnings)) = self.settings.get("warnings")
+            && warnings.1 == "allow"
+        {
+            return Some(*warnings);
+        }
+        cap
     }
 
     fn selected(&self, entry: Entry<'_>) -> Option<&'a Setting> {
         entry
             .selectors()
             .filter_map(|name| self.settings.get(name))
-            .max_by_key(|(order, setting)| (setting.1 == "forbid", *order))
+            .max_by_key(|(order, setting)| {
+                let fixed = matches!(setting.1.as_str(), "forbid" | "force-warn");
+                (fixed, if fixed { usize::MAX - order } else { *order })
+            })
             .map(|(_, setting)| *setting)
     }
 }
@@ -253,6 +291,10 @@ impl<'a> Catalog<'a> {
                 name,
                 settings: BTreeMap::new(),
             };
+            // The driver applies its final cap even to notices about earlier arguments.
+            if let Some(cap) = settings.iter().rev().find(|s| s.0 == "cap-lints") {
+                scope.settings.insert("cap-lints", (0, cap));
+            }
             let silent = settings
                 .iter()
                 .rev()
@@ -260,6 +302,9 @@ impl<'a> Catalog<'a> {
                 .is_some_and(|s| s.1 == "allow");
             for (order, setting) in settings.iter().enumerate() {
                 let selector = setting.0.as_str();
+                if selector == "cap-lints" {
+                    continue;
+                }
                 if let Some(change) = clippy_change(selector) {
                     notices.extend(scope.migration(setting, change, silent)?);
                     // Only an active alias can supply a level to a Clippy entry.
@@ -276,7 +321,7 @@ impl<'a> Catalog<'a> {
                 if !scope
                     .settings
                     .get(selector)
-                    .is_some_and(|(_, previous)| previous.1 == "forbid")
+                    .is_some_and(|(_, previous)| matches!(previous.1.as_str(), "forbid" | "force-warn"))
                 {
                     scope.settings.insert(selector, (order, setting));
                 }

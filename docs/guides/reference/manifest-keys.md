@@ -18,7 +18,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `feature-groups` | Named groups of features that cannot share one build. A feature is in one group at most. |
 | `cfg` | Each custom cfg that the crates of the package read, with its values. An empty list declares a cfg with no value. |
 | `crates` | Each crate of the package, by name. Use `kind:name` when targets of different kinds share a name. |
-| `lints` | The level of each lint of rustc, Clippy, and rustdoc. The root sets each first-party crate, and a member overrides a lint by its name. |
+| `lints` | Set compiler lint levels for each first-party crate. Members can override them by name. `cap-lints` limits compiler diagnostics after source directives. A `force-warn` rule or group ignores that limit. |
 | `profile` | Each profile, by name: the codegen settings of a build. Only the root manifest takes it. |
 | `tools` | The host executables that the project locks independently. Only the root manifest takes it. |
 | `target` | The rustc flags and the test runner of each platform, by a condition such as `cfg(windows)`. Only the root manifest takes it. |
@@ -160,7 +160,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 
 | Key | What it sets |
 | --- | --- |
-| `level` | The level of the lint. Values: `allow`, `warn`, `deny`, `forbid`. |
+| `level` | The level of the lint. Values: `allow`, `warn`, `deny`, `forbid`, `force-warn`. |
 | `priority` | The order of the entry: a lower priority applies first. The default is 0. |
 
 ## `[profile.<name>]`

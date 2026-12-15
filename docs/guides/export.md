@@ -64,6 +64,7 @@ Finished export · 2 files, 0 written
 | `[toolchain] nightly` | Cargo builds each unit with one toolchain. |
 | `[toolchain] components` and `std`, with no `channel` | The export writes no `rust-toolchain.toml`, so rustup installs nothing more for Cargo. |
 | A `!` entry of `members` | Cargo never excludes a path below a member that `members` names by its path. |
+| `cap-lints` and lint levels of `force-warn` | Cargo reads the compiler flags from `.cargo/config.toml`. The export reports each omission with SR3012. |
 | `frame-pointers`, `rustflags`, the coverage instrumentation, and the flags of libFuzzer of a profile | Cargo has no key for them. It reads the `rustflags` of a profile only with `-Z profile-rustflags`. |
 | A `ui` crate that replaces no test | Cargo runs none of its cases. `sr test` runs each one. |
 | A fuzz crate | Cargo builds no fuzz crate of a package. cargo-fuzz takes its own package. |

@@ -771,13 +771,30 @@ pub struct Lint {
     pub tool: Option<&'static str>,
     /// The lint or group name.
     pub name: String,
-    /// `allow`, `warn`, `deny`, or `forbid`.
+    /// `allow`, `warn`, `deny`, `forbid`, or `force-warn`.
     pub level: &'static str,
     /// Lower priorities apply first.
     pub priority: i64,
 }
 
 impl Lint {
+    /// Compiler limits act after source directives. Cargo manifest tables cannot express them.
+    pub(crate) fn limit(&self) -> bool {
+        self.level == "force-warn" || self.cap()
+    }
+
+    pub(crate) fn cap(&self) -> bool {
+        self.tool.is_none() && self.name == "cap-lints"
+    }
+
+    pub(super) fn valid_limit(&self) -> bool {
+        self.level != "force-warn"
+            || self.tool.is_some()
+            || !matches!(self.name.as_str(), "warnings" | "cap-lints")
+                && !self.name.starts_with("workspace::")
+                && !self.name.starts_with("sr::")
+    }
+
     /// Native policy stays in the manifest. Compiler arguments and Cargo exports take only their own levels.
     fn native(&self) -> bool {
         cfg!(feature = "toolchain")

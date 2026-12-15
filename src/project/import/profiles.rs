@@ -9,7 +9,7 @@ use crate::{
     },
     project::{
         GLOBAL_CFG,
-        cargo::{CargoLint, Setting},
+        cargo::{CargoLint, LINT_LEVELS, Setting},
         manifest::{BUILTIN_PROFILES, THIRD_PARTY},
         rustflags::{Home, Placed},
     },
@@ -259,10 +259,6 @@ fn taken(
             "SR3002",
             "a profile key holds for each target, so a flag of one target has no native home",
         ),
-        (Home::Unsupported(why), ..) => {
-            committed.omitted_lint.get_or_insert_with(|| format!("{file}: {what}"));
-            gone("SR3002", why)
-        }
         (_, "cfg", _) => match placed.value.filter(|value| crate::project::rustflags::legacy(value)) {
             Some(name) => (true, Some(legacy(&GLOBAL_CFG, file, what, name))),
             None => gone(
@@ -286,13 +282,22 @@ fn taken(
         (_, "edition", _) => gone("SR3002", "the `edition` of each package holds it"),
         (Home::Manifest(_), level, None) => match lint_of(level, placed.value) {
             Some(lint) => {
-                committed
-                    .lints
-                    .retain(|prior| prior.tool != lint.tool || prior.name != lint.name);
-                committed.lints.push(lint);
+                let same = |prior: &CargoLint| prior.tool == lint.tool && prior.name == lint.name;
+                if lint.name == "cap-lints"
+                    || !committed
+                        .lints
+                        .iter()
+                        .any(|prior| same(prior) && matches!(prior.level.as_str(), "forbid" | "force-warn"))
+                {
+                    committed.lints.retain(|prior| !same(prior));
+                    committed.lints.push(lint);
+                }
                 (false, None)
             }
-            None => gone("SR3002", "native lints have no such level"),
+            None => {
+                committed.omitted_lint.get_or_insert_with(|| format!("{file}: {what}"));
+                gone("SR3002", "native lints have no such level")
+            }
         },
         (Home::Manifest(_), level, _) => {
             if lint_of(level, placed.value).is_some() {
@@ -346,14 +351,21 @@ fn profile_key(
 /// The lint of the lint option `option` of rustc with the value `value`, such as `-D warnings` or `-W clippy::all`.
 /// Return `None` for an unknown level or a missing value.
 fn lint_of(option: &str, value: Option<&str>) -> Option<CargoLint> {
+    let value = value?;
     let level = match option {
+        "cap-lints" if LINT_LEVELS.contains(&value) => value,
+        "force-warn" if value != "warnings" => "force-warn",
         "A" | "allow" => "allow",
         "W" | "warn" => "warn",
         "D" | "deny" => "deny",
         "F" | "forbid" => "forbid",
         _ => return None,
     };
-    let lint = value?.replace('-', "_");
+    let lint = if option == "cap-lints" {
+        option.to_owned()
+    } else {
+        value.replace('-', "_")
+    };
     let (tool, name) = match lint.split_once("::") {
         Some((tool, name)) => (Some(tool.to_owned()), name.to_owned()),
         None => (None, lint),

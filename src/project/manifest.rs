@@ -329,8 +329,8 @@ pub(crate) const TOP: &[ManifestKey] = &[
     ),
     key(
         "lints",
-        "The level of each lint of rustc, Clippy, and rustdoc. The root sets each first-party crate, and a member \
-         overrides a lint by its name.",
+        "Set compiler lint levels for each first-party crate. Members can override them by name. \
+         `cap-lints` limits compiler diagnostics after source directives. A `force-warn` rule or group ignores that limit.",
     ),
     key("profile", "Each profile, by name: the codegen settings of a build."),
     key("tools", "The host executables that the project locks independently."),
@@ -623,7 +623,7 @@ const REPLACES: &[ManifestKey] = &[
     key("crate", "The crate that holds the test."),
     key("test", "The name of the test."),
 ];
-pub(super) const LEVELS: &[&str] = &["allow", "warn", "deny", "forbid"];
+pub(super) const LEVELS: &[&str] = &["allow", "warn", "deny", "forbid", "force-warn"];
 /// The keys of a lint of `[lints]`, as a table.
 const LINT: &[ManifestKey] = &[
     ManifestKey {
@@ -2420,12 +2420,21 @@ impl<'d, 'a> Cx<'d, 'a> {
             }
             _ => self.read.choice(node, "lint level", LEVELS),
         }?;
-        Some(Lint {
+        let lint = Lint {
             tool,
             name: key.name.to_string(),
             level,
             priority,
-        })
+        };
+        if !lint.valid_limit() {
+            let message = format!("cannot force a warning for `{}`", key.name);
+            self.read.push(
+                self.read
+                    .error("SR1003", node.span, message, "choose an ordinary level"),
+            );
+            return None;
+        }
+        Some(lint)
     }
 
     fn profiles(&mut self, node: &'d Node<'a>) -> Vec<Profile> {
@@ -2592,12 +2601,6 @@ impl<'d, 'a> Cx<'d, 'a> {
                         .error("SR1008", span, message, "machine-local")
                         .help("set it in the machine config, so it never reaches a shared cache")
                 }
-                Home::Unsupported(why) => self.read.error(
-                    "SR1015",
-                    span,
-                    format!("cannot use `{option}` because {why}"),
-                    "unsupported lint option",
-                ),
                 Home::Sr => {
                     let message = format!("`{option}` is set by subrosa for every invocation");
                     self.read

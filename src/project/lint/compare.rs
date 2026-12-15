@@ -241,9 +241,19 @@ pub(crate) async fn workspace(
                 .map_err(|error| incomplete(&path, error))?
                 .ok_or_else(unresolved)?;
             for (entry, policy) in &policies {
-                let project = decision_name(&policy.clone().decision().1);
+                let setting = scope.project(*entry);
+                let project = if setting.is_some_and(|s| s.1 == "force-warn") {
+                    "force-warn"
+                } else {
+                    decision_name(&policy.clone().decision().1)
+                };
                 let level = directives.level(policy).ok_or_else(unresolved)?;
                 let decision = level.decision;
+                let setting = if level.limited {
+                    scope.limiter(decision == Decision::Level(Level::Allow))
+                } else {
+                    setting
+                };
                 let candidates = findings.get(entry.name);
                 let outcome = outcome(&decision, candidates.is_none());
                 let hits = if matches!(decision, Decision::Level(Level::Warn | Level::Deny | Level::Forbid)) {
@@ -257,7 +267,7 @@ pub(crate) async fn workspace(
                 reports.push(Comparison {
                     rule: entry.name,
                     scope: scope.name.to_owned(),
-                    setting: scope.project(*entry).map(|s| (s.0.clone(), s.2.clone())),
+                    setting: setting.map(|s| (s.0.clone(), s.2.clone())),
                     primary: (config.clone().unwrap_or_else(|| source.clone()), 0..0),
                     source: source.clone(),
                     project,

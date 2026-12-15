@@ -438,12 +438,13 @@ impl Persist for Lint {
     }
 
     fn decode(d: &mut Decoder<'_>) -> Option<Self> {
-        Some(Self {
+        let lint = Self {
             tool: decode_optional_word(d, TOOLS)?,
             name: Persist::decode(d)?,
             level: d.word(LEVELS)?,
             priority: d.i64()?,
-        })
+        };
+        lint.valid_limit().then_some(lint)
     }
 }
 

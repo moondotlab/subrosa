@@ -1978,14 +1978,22 @@ impl Lowering {
     /// Other compilers leave project denials to the severity query.
     fn member_levels(&self, unit: usize, rustdoc: bool, out: &mut Parts<'_, impl Sink>) {
         let clippy = !rustdoc && self.runs_clippy(unit);
-        for lint in self.member_lints(unit, rustdoc) {
-            if !clippy && lint.tool.is_none() && lint.name == "warnings" && matches!(lint.level, "warn" | "deny") {
+        let lints = self.member_lints(unit, rustdoc);
+        // A later severity query cannot reconstruct which warnings survived a compiler limit.
+        let exact = clippy || lints.iter().any(|lint| lint.limit());
+        for lint in lints {
+            if lint.cap() {
+                out.option("--cap-lints", &[lint.level]);
+                continue;
+            }
+            if !exact && lint.tool.is_none() && lint.name == "warnings" && matches!(lint.level, "warn" | "deny") {
                 continue;
             }
             let level = match lint.level {
                 "allow" => "--allow=",
                 "forbid" => "--forbid=",
-                "deny" if clippy => "--deny=",
+                "deny" if exact => "--deny=",
+                "force-warn" => "--force-warn=",
                 _ => "--warn=",
             };
             match lint.tool {
@@ -2036,7 +2044,11 @@ impl Lowering {
             }
             let mut lints = Lints::default();
             let mut deny = FastSet::default();
-            for lint in self.member_lints(unit, rustdoc) {
+            let policy = self.member_lints(unit, rustdoc);
+            if policy.iter().any(|lint| lint.limit()) {
+                continue;
+            }
+            for lint in policy {
                 if lint.tool.is_some() && !rustdoc {
                     continue;
                 }

@@ -781,15 +781,16 @@ fn cfg_text(lints: &[CargoLint], deps: &[CargoDep], file: &str, text: &mut Text,
 }
 
 /// Cargo appends these flags after the manifest in command-line order. Equal priorities would sort them by name.
-/// The final `flags.len()` entries come from the configuration file.
-pub(in crate::project) fn flagged(lints: &[CargoLint], flags: &[CargoLint]) -> Vec<CargoLint> {
+pub(super) fn flagged(lints: &[CargoLint], flags: &[CargoLint]) -> Vec<CargoLint> {
+    flag_sources(lints, flags).0
+}
+
+/// Keep an earlier forbid and the file that supplied it. The split marks the first configuration flag.
+pub(in crate::project) fn flag_sources(lints: &[CargoLint], flags: &[CargoLint]) -> (Vec<CargoLint>, usize) {
+    let same = |a: &CargoLint, b: &CargoLint| a.tool == b.tool && a.name == b.name;
     let mut result: Vec<_> = lints
         .iter()
-        .filter(|lint| {
-            !flags
-                .iter()
-                .any(|flag| flag.tool == lint.tool && flag.name == lint.name)
-        })
+        .filter(|lint| lint.level == "forbid" || !flags.iter().any(|flag| same(flag, lint)))
         .cloned()
         .collect();
     let count = i64::try_from(flags.len()).expect("a slice fits in isize");
@@ -805,12 +806,20 @@ pub(in crate::project) fn flagged(lints: &[CargoLint], flags: &[CargoLint]) -> V
         }
     }
     let mut last = result.iter().map(priority).max().unwrap_or(-1);
-    for mut flag in flags.iter().cloned() {
+    let split = result.len();
+    for flag in flags {
+        if result[..split]
+            .iter()
+            .any(|lint| lint.level == "forbid" && same(flag, lint))
+        {
+            continue;
+        }
+        let mut flag = flag.clone();
         last += 1;
         flag.priority = (last != 0).then_some(last);
         result.push(flag);
     }
-    result
+    (result, split)
 }
 
 /// `[lints]`: rustc lints at the top, and tool lints in their tables. With `apart`, `workspace = false` comes first: the

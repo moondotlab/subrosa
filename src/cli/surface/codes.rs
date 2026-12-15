@@ -228,7 +228,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1015",
         summary: "unsupported rustflags option or option with another home",
-        explanation: "A profile or target cannot pass this option through `rustflags`. Use the indicated project setting when one exists. Remove options that subrosa sets for each invocation. Project lint levels cannot reproduce `--cap-lints` or `--force-warn`. Review source directives before removing either option.",
+        explanation: "A profile or target cannot pass this option through `rustflags`. Use the indicated project setting. Remove options that subrosa sets for each invocation. In `[lints]`, use `cap-lints` to limit compiler diagnostics. Use `force-warn` on a compiler rule or group to keep a warning through source suppression.",
     },
     Code {
         code: "SR1016",

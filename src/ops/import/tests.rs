@@ -1338,7 +1338,7 @@ fn the_import_report_gives_each_line_its_class() {
 /// first in `cfg(all())`, with a SR3004 line, because Cargo takes it only where no flag of a target holds.
 /// A GNU linker option stays with its target. A `target.<platform>.runner`
 /// whose program has a path becomes the `runner` of its entry, and one that `PATH` must find is SR3003.
-/// A cap or forced warning can change a workspace diagnostic. Neither option has an equivalent project level.
+/// Preserve a cap and a forced warning after ordinary workspace levels. They affect later source directives.
 /// The load of each import passes. Catches the `crt-static` entries lost, `-D warnings` kept in `rustflags` (SR1015 at
 /// the load), a missing linker flag, the flags of `build.rustflags` after those of `cfg(all())`, a runner lost, and a
 /// runner with no path written. Oracle: by hand from the Cargo table, with the `[target]` tables of ripgrep
@@ -1418,18 +1418,6 @@ fn committed_rustflags_take_their_typed_homes() {
         lines,
         [
             line(
-                "SR3002",
-                "--cap-lints=allow` of `build.rustflags",
-                &["a project lint level cannot cap a later source directive"],
-                &[],
-            ),
-            line(
-                "SR3002",
-                "--force-warn clippy::cargo` of `build.rustflags",
-                &["a project lint level cannot force a warning through a source suppression"],
-                &[],
-            ),
-            line(
                 "SR3003",
                 "-C target-cpu=native` of `build.rustflags",
                 &["it is machine-local, so no project holds it, and subrosa has no machine key for it yet"],
@@ -1481,7 +1469,7 @@ fn committed_rustflags_take_their_typed_homes() {
         })
         .collect();
     let root = format!(
-        "[workspace]\nmembers = [\"a\"]\n\n[lints]\nwarnings = \"deny\"\n{profiles}\n[target.\"cfg(all())\"]\n\
+        "[workspace]\nmembers = [\"a\"]\n\n[lints]\nwarnings = \"deny\"\ncap-lints = {{ level = \"allow\", priority = 1 }}\n\n[lints.clippy]\ncargo = {{ level = \"force-warn\", priority = 2 }}\n{profiles}\n[target.\"cfg(all())\"]\n\
          rustflags = [\"--cfg\", \"x_unstable\", \"-Z\", \"share-generics\"]\n{POLICY}"
     );
     let member =

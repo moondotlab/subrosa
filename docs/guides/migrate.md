@@ -186,6 +186,29 @@ An import preserves Cargo's `split-debuginfo` profile setting. Each compiler use
 For an older import, replace the generated `"-Csplit-debuginfo=unpacked"` entry in the profile's `rustflags` with `split-debuginfo = "unpacked"`.
 Keep the other flags in their original order.
 
+## Keep compiler lint limits
+
+An import reads the lint flags of `build.rustflags` in the root Cargo configuration.
+It applies those flags after the manifest levels and keeps their order.
+For example, these settings keep one warning visible during a migration.
+
+```toml
+[lints]
+cap-lints = "warn"
+
+[lints.clippy]
+negative_feature_names = "force-warn"
+```
+
+The cap lowers compiler lint errors to warnings, including denials in source.
+The forced warning survives a source suppression and even a cap of `allow`.
+The first applicable `forbid` or `force-warn` flag takes precedence over later flags.
+The compiler still checks expectations.
+
+Use `force-warn` for a compiler lint or group other than `warnings`.
+The cap takes `allow`, `warn`, `deny` or `forbid`. Compiler limits do not change project rules.
+The [Cargo export](export.md) reports each limit that it omits.
+
 ## Check nested Cargo workspaces
 
 A nested workspace can keep its own lock and depend on a package in the parent workspace.

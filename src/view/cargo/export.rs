@@ -578,7 +578,7 @@ fn of_root(lint: &Lint) -> Entry<'_> {
 fn member_lints(package: &Package, root: &[Lint]) -> String {
     let root = if package.apart { &[] } else { root };
     if package.lints.is_empty() && package.cfgs.is_empty() {
-        return match root.is_empty() {
+        return match root.iter().all(Lint::limit) {
             true => String::new(),
             false => "\n[lints]\nworkspace = true\n".to_owned(),
         };
@@ -609,7 +609,11 @@ fn lint_tables(prefix: &str, lints: &[Entry<'_>], cfgs: &[(String, Vec<String>)]
             }
         })
         .collect();
-    let mut lints = lints.to_vec();
+    let mut lints: Vec<_> = lints
+        .iter()
+        .copied()
+        .filter(|(tool, name, level, _)| *level != "force-warn" && !(tool.is_none() && *name == "cap-lints"))
+        .collect();
     if !checked.is_empty()
         && !lints
             .iter()
@@ -979,6 +983,13 @@ fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
     let mut lines = Vec::new();
     let members: Vec<&Package> = view.packages.iter().filter(|package| package.member).collect();
     let exported = built.packages.iter().filter(|package| package.member).count();
+    for lint in settings.lints.iter().filter(|lint| lint.limit()) {
+        lines.push(left_out(
+            root,
+            &format!("the compiler limit for `{}`", lint.name),
+            CONFIG,
+        ));
+    }
     if exported > 1 {
         lines.push(changed(root, "the features of each dependency", UNIFIED));
     }
@@ -1123,6 +1134,15 @@ fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
     }
     for package in &members {
         let file = manifest_of(&package.dir);
+        for lint in &package.lints {
+            if lint.level == "force-warn" || lint.tool.is_none() && lint.name == "cap-lints" {
+                lines.push(left_out(
+                    &file,
+                    &format!("the compiler limit for `{}`", lint.name),
+                    CONFIG,
+                ));
+            }
+        }
         // A `ui` crate that replaces a test needs no line: `cargo test` runs the test.
         let mut sets: Vec<&str> = (package.crates.iter())
             .filter_map(|krate| krate.set.as_deref())

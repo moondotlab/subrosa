@@ -253,6 +253,9 @@ impl CargoDep {
     }
 }
 
+/// Cargo manifest levels also name the possible caps. Only a compiler flag can force a warning in Cargo.
+pub(super) const LINT_LEVELS: &[&str] = &["allow", "warn", "deny", "forbid"];
+
 /// One lint entry. `tool` is `None` for the lints of rustc.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CargoLint {
@@ -1049,19 +1052,34 @@ impl<'d, 'a> Read<'_, 'd, 'a> {
             for (name, node) in self.reader.document.entries(entries) {
                 let mut lint = CargoLint {
                     tool: (&*tool.name != "rust").then(|| tool.name.to_string()),
-                    name: name.name.to_string(),
+                    // A Cargo lint named `cap-lints` passes a lint selector, never the compiler option.
+                    name: if &*tool.name == "rust" && &*name.name == "cap-lints" {
+                        "cap_lints".to_owned()
+                    } else {
+                        name.name.to_string()
+                    },
                     level: String::new(),
                     priority: None,
                     check_cfg: Vec::new(),
                 };
                 match &node.value {
-                    Value::String(level) => lint.level = level.to_string(),
+                    Value::String(_) => {
+                        lint.level = self
+                            .reader
+                            .choice(node, "lint level", LINT_LEVELS)
+                            .unwrap_or_default()
+                            .to_owned();
+                    }
                     Value::Table(table) => {
                         let path = format!("{what}.{}.{}", tool.name, name.name);
                         for (key, node) in self.entries(table, &["level", "priority", "check-cfg"], &path) {
                             match key.as_str() {
                                 "level" => {
-                                    lint.level = self.reader.string(node, "level").unwrap_or_default().to_owned()
+                                    lint.level = self
+                                        .reader
+                                        .choice(node, "lint level", LINT_LEVELS)
+                                        .unwrap_or_default()
+                                        .to_owned()
                                 }
                                 "priority" => lint.priority = self.reader.integer(node, "priority"),
                                 _ => lint.check_cfg = self.texts(node, "check-cfg"),

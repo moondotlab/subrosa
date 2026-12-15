@@ -840,8 +840,7 @@ fn a_root_names_the_oldest_sr_that_reads_it() {
 /// Contract: the `rustflags` of a profile are read as rustc reads
 /// its command line. An option with a typed home is SR1015, which names the
 /// home. An option that subrosa sets for every invocation is SR1015.
-/// A cap or forced warning has no equivalent project level. `target-cpu=native` is SR1008.
-/// This applies in each spelling that rustc
+/// `target-cpu=native` is SR1008. This applies in each spelling that rustc
 /// accepts:
 /// - clustered short options
 /// - a value inline, or in the next argument whatever it starts with
@@ -893,14 +892,8 @@ fn rustflags_options_with_another_home_are_rejected() {
             r#""-Dwarnings", "--cap-lints", "warn", "--force-warn=clippy::cargo", "-gW", "unused""#,
             &[
                 ("SR1015", "`-D` has a typed home: `[lints]`"),
-                (
-                    "SR1015",
-                    "cannot use `--cap-lints` because a project lint level cannot cap a later source directive",
-                ),
-                (
-                    "SR1015",
-                    "cannot use `--force-warn` because a project lint level cannot force a warning through a source suppression",
-                ),
+                ("SR1015", "`--cap-lints` has a typed home: `[lints]`"),
+                ("SR1015", "`--force-warn` has a typed home: `[lints]`"),
                 ("SR1015", "`-g` has a typed home: the profile key `debug`"),
                 ("SR1015", "`-W` has a typed home: `[lints]`"),
             ],

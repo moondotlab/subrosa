@@ -136,7 +136,7 @@ The `cfg` list of a dependency passes bare cfg names, which the package of the t
 
 ## SR1015: unsupported rustflags option or option with another home
 
-A profile or target cannot pass this option through `rustflags`. Use the indicated project setting when one exists. Remove options that subrosa sets for each invocation. Project lint levels cannot reproduce `--cap-lints` or `--force-warn`. Review source directives before removing either option.
+A profile or target cannot pass this option through `rustflags`. Use the indicated project setting. Remove options that subrosa sets for each invocation. In `[lints]`, use `cap-lints` to limit compiler diagnostics. Use `force-warn` on a compiler rule or group to keep a warning through source suppression.
 
 ## SR1016: unknown configuration key
 
