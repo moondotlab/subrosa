@@ -220,12 +220,11 @@ pub(crate) fn worker(id: &B3) -> io::Result<rt::Receiver<()>> {
     Ok(stop)
 }
 
-pub(crate) fn draft(path: &Path, digest: &B3) {
+/// The invocation claim already identifies the real workspace and the relative document.
+/// A second hash of the caller's path would separate two names of the same workspace.
+pub(crate) fn draft(digest: B3) {
     if CONTROL.get().is_some() {
-        let mut hash = B3Stream::default();
-        hash.update(digest.as_bytes());
-        hash.update(path.as_os_str().as_encoded_bytes());
-        DRAFT.get_or_init(|| hash.digest());
+        DRAFT.get_or_init(|| digest);
     }
 }
 

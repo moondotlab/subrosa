@@ -147,7 +147,6 @@ async fn buffer(
         )
     })?;
     let digest = B3::of(&bytes);
-    rt::coordinator::draft(path, &digest);
     let shown = digest.to_string();
     let id = (path, version, shown.as_str());
     let mut writer = crate::format::json::Writer::new();

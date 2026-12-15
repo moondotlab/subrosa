@@ -654,6 +654,7 @@ fn compiles_of_equal_inputs_share_success_and_retry_a_failed_holder() {
 }
 
 /// Canceling the first editor must preserve the compile that another editor needs.
+/// A workspace link gives the first editor another path. Keying interest by that spelling loses the reader.
 /// A restart can give the correct fix and hide a lost compile. Only the first compiler holds the gate after it closes.
 /// Each draft has one job, so the open claim identifies the compile at the gate.
 /// Only macOS runs procedural macros in drafts. The machine lease covers the blocked compiler.
@@ -667,15 +668,17 @@ fn machine_lease_canceling_the_first_editor_preserves_the_shared_compile() {
     // The macro inspects the ancestors of the gate. Keep them outside the saved workspace.
     let project = scratch.0.with_extension("project");
     super::store::copy_workspace(&scratch, &project, super::store::GATE_FILES);
-    let path = "util/src/lib.rs";
+    let link = scratch.0.with_extension("link");
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    let path = Path::new("util/src/lib.rs");
     let file = fs::canonicalize(project.join(path)).unwrap();
     let saved = fs::read(&file).unwrap();
     let input = scratch.0.with_extension("rs");
     fs::write(&input, "gate::pause!();\npub fn value() -> u32 { let mut n = 1; n }\n").unwrap();
     let output = |version| scratch.0.with_extension(format!("{version}.out"));
     let trace = |version| scratch.0.with_extension(format!("{version}.trace"));
-    let start = |version| {
-        let request = format!(r#"{{"path":"{path}","version":{version}}}"#);
+    let start = |version, document: &Path| {
+        let request = format!(r#"{{"path":"{}","version":{version}}}"#, document.display());
         let child = scratch
             .command(&[
                 "-j",
@@ -694,10 +697,10 @@ fn machine_lease_canceling_the_first_editor_preserves_the_shared_compile() {
             .unwrap();
         reaped::Reaped(Some(child))
     };
-    let mut first = start(1);
+    let mut first = start(1, &link.join(path));
     gate.reached();
     let claim = held_claim(&scratch);
-    let mut reader = start(2);
+    let mut reader = start(2, path);
     let waiting = reader.0.as_mut().unwrap();
     let owners = [first.0.as_ref().unwrap().id(), waiting.id()].map(|pid| format!("R{pid}"));
     // Both workers must open the claim. Each worker has its own caller as its parent.
@@ -755,7 +758,7 @@ fn machine_lease_canceling_the_first_editor_preserves_the_shared_compile() {
         assert_eq!(fs::read(&file).unwrap(), saved);
     };
     answer(reader, 2);
-    answer(start(3), 3);
+    answer(start(3, path), 3);
     let mut starts = std::collections::BTreeMap::new();
     let mut completions = std::collections::BTreeMap::new();
     for version in 1..=3 {

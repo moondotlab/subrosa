@@ -79,6 +79,7 @@ pub(crate) async fn buffer(
             held: None,
             ..*request
         };
+        rt::coordinator::draft(digest);
         let answer = checked(runtime, &candidate, Some(Arc::clone(&view))).await;
         let (_, mut build) = answer.result?;
         if let Some(stale) = build.stale.take() {
