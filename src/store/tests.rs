@@ -1140,6 +1140,7 @@ fn the_default_budget_holds_a_day_of_work() {
 /// Cancellation must charge the private copy of a file that the last collection found shared.
 /// An added session must not hide an edit that preserves the size and modification time of a file.
 /// Another worktree can copy the intact object after cancellation.
+/// The interrupted operation must release its private reports and keep its recovery marker.
 #[test]
 fn cancellation_returns_only_an_intact_compiler_snapshot() {
     use std::{fs, path::Path};
@@ -1180,6 +1181,9 @@ fn cancellation_returns_only_an_intact_compiler_snapshot() {
     assert_eq!(store.growth().unwrap().written, 0);
 
     let reader = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    reader.prepare_runs().unwrap();
+    let report = reader.report("trace");
+    fs::write(&report, b"partial").unwrap();
     let cancelled = take(&reader, "one/unit");
     fs::create_dir(cancelled.state.join("crate/new")).unwrap();
     fs::write(cancelled.state.join("crate/new/object"), b"partial").unwrap();
@@ -1208,6 +1212,10 @@ fn cancellation_returns_only_an_intact_compiler_snapshot() {
     assert!(!dir.exists());
     assert_eq!(fs::read(dir.with_extension("lock")).unwrap(), b"");
     assert_eq!(store.growth().unwrap().written, 0);
+    let marker = reader.dir().join("operation.lock");
+    drop(reader);
+    assert!(!report.try_exists().unwrap());
+    assert!(marker.is_file());
 }
 
 /// A changed snapshot supplies no compiler state, even when the changed file keeps its length.

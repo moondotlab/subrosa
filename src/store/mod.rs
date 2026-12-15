@@ -571,6 +571,7 @@ impl Store {
         Ok(Operation {
             id: id.to_owned(),
             dir,
+            reports: std::sync::OnceLock::new(),
             _lock: lock,
             next: AtomicU64::new(0),
             slots: Mutex::default(),
@@ -1419,6 +1420,8 @@ impl Drop for Private {
 pub(crate) struct Operation {
     id: String,
     dir: PathBuf,
+    /// Remove reports before releasing the lock, including on cancellation.
+    reports: std::sync::OnceLock<Private>,
     _lock: crate::sys::fs::Lock,
     next: AtomicU64,
     /// Each incremental slot that the operation took, for its flush.
@@ -1430,10 +1433,11 @@ pub(crate) struct Operation {
 impl Operation {
     /// Creates the private temporary and report directories for child processes.
     pub(crate) fn prepare_runs(&self) -> io::Result<()> {
-        for made in [self.temporary(), self.reports()] {
-            fs::create_dir_all(&made).at(&made)?;
+        let reports = self.reports.get_or_init(|| Private(self.reports()));
+        for made in [&self.temporary(), &reports.0] {
+            fs::create_dir_all(made).at(made)?;
             #[cfg(windows)]
-            crate::sys::fs::grant(&made).at(&made)?;
+            crate::sys::fs::grant(made).at(made)?;
         }
         Ok(())
     }
@@ -1759,14 +1763,16 @@ impl Operation {
     /// Windows cannot remove a directory that holds an open file, so the lock goes first. Windows flushes no slot,
     /// because `link.exe` reads its objects with no write sharing, so a slot outlives no boot there.
     pub(crate) fn end(self, store: &Store, mut written: Vec<PathBuf>, background: bool) -> io::Result<()> {
-        let reports = self.reports();
         let Self {
             id,
             dir,
+            reports,
             _lock: lock,
             slots,
             ..
         } = self;
+        // The flush needs no reports. A container layer can store all 256 MiB of each sparse trace.
+        drop(reports);
         let began = gc::began(&id).unwrap_or(i64::MIN);
         let mine = |(root, at, _): &mut (PathBuf, i64, Vec<PathBuf>)| *root == store.root && *at >= began;
         let mut published = PUBLISHED.lock();
@@ -1786,12 +1792,6 @@ impl Operation {
         written.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
         written.dedup_by(|a, b| a.as_os_str() == b.as_os_str());
         if background && boot().is_some() {
-            // The records of the runs go before the flush. The flush takes only the files of `written`, which are
-            // files of the store and of its slots. A record below `reports/` is what a run wrote for this operation,
-            // which read it before its end, so no flush needs it. Each is a sparse file of 256 MiB, which an image layer
-            // stores whole, and the end of a `RUN` step of a container build ends the flush with `sr`. A failed
-            // removal leaves a record to the flush, which removes each private file at its end.
-            drop(fs::remove_dir_all(&reports));
             let kept = dir.join("operation").with_extension("lock");
             return crate::sys::fs::flush_behind(lock, &written, &kept, &dir);
         }
