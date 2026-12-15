@@ -59,6 +59,7 @@ fn conditions_parse_as_cargo_parses_them() {
         ),
         ("cfg(foo = \"bar)", ErrorKind::Unterminated, 10..14),
         ("cfg(\tfoo)", ErrorKind::Char('\t'), 4..5),
+        ("cfg(all(/* target */))", ErrorKind::Char('/'), 8..9),
         ("cfg(1foo)", ErrorKind::Char('1'), 4..5),
         ("cfg(r#1)", ErrorKind::Char('1'), 6..7),
         ("cfg(r#)", ErrorKind::End("a name"), 6..6),
@@ -86,6 +87,14 @@ fn conditions_parse_as_cargo_parses_them() {
                 found: "`)`",
             },
             8..9,
+        ),
+        (
+            "cfg(not(a,))",
+            ErrorKind::Token {
+                expected: "`)`",
+                found: "`,`",
+            },
+            9..10,
         ),
         (
             "cfg(not(a, b))",

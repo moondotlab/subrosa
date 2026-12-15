@@ -23,7 +23,7 @@ Live fuzzing also needs a C++ compiler: the Xcode command-line tools on macOS, `
 Run contributor commands with `cargo xtask`. The alias in `.cargo/config.toml` builds xtask with `--locked`.
 
 ```sh
-cargo xtask fix -p subrosa          # daily: format each workspace, then lint and fix the selected packages
+cargo xtask fix -p subrosa          # daily: format, lint and fix the selected package
 cargo xtask test -p subrosa         # daily: tests of the selected packages; accepts Nextest filters with -E
 cargo xtask gate                    # the full gate, once at the end of the work: each fix, then each check
 cargo xtask gate --check            # the same with no writes, as CI runs it
@@ -45,6 +45,9 @@ cargo run --locked -- --help        # the `sr` binary
 SUBROSA_BLESS=1 cargo test --locked --lib cli::   # rewrite CLI snapshots after an intended output change
 ```
 
+For a focused fix, use only `-p NAME` or `--package NAME` pairs. Other options and the gate format every workspace.
+Each run checks for public library items that only tests use.
+
 Select the `build`, `cli`, or `formats` integration test binary with `--test`.
 The CLI and format suites use their module names as case prefixes.
 For example, `cargo xtask test -p subrosa --test cli -E 'test(/^lock::/)'` runs the lock suite.
@@ -55,6 +58,14 @@ For a change to the private lint comparison, run the host checks in the `build` 
 cargo xtask test -p subrosa --features toolchain --test build -E 'test(native_lint_comparison)'
 ```
 
+For a new worktree, you can reuse a built `xtask` from a clean checkout with the same runner and pin.
+Run this command there. Set `worktree` to the absolute path of the worktree under test.
+
+```sh
+cargo xtask test --manifest-path "$worktree/Cargo.toml" -p subrosa --features toolchain --test build -E 'test(native_lint_comparison)'
+```
+
+Nextest builds the selected package in that worktree. Run the gate in the worktree itself.
 The trace checks that a source edit visits only its root and starts no compiler.
 For a reference check, select Clippy in project settings. A crate attribute alone does not select the driver.
 For a rule change, use `cargo xtask compare-lint` in rsc with the affected rule names.

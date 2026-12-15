@@ -32,7 +32,7 @@ const USAGE: &str = "\
 Usage: cargo xtask <command>
 
 Commands
-  fix [Cargo args]    Format each workspace, then lint and fix the selected packages
+  fix [Cargo args]    Format, lint and fix. Use only -p NAME pairs to limit formatting to those packages
   test [Nextest args] Run tests in the selected packages
   explore             Explore admission event ordering with Loom
   gate [--check]

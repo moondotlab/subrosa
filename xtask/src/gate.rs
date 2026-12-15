@@ -125,15 +125,24 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Formats each workspace, fails on a public item of the library that only tests name, then lints the selected Cargo
-/// scope of the main workspace. With `fix`, each step that can fix writes its fixes first. Else each step only checks.
+/// Only package pairs have the same meaning for the formatter and Clippy.
+/// The gate and all other scopes format every workspace. Each run checks the public items of the library.
 pub(crate) fn lint(fix: bool, scope: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), String> {
-    for manifest in WORKSPACES {
-        let mut command = cargo(&["fmt", "--all", "--manifest-path", manifest]);
-        if !fix {
-            command.arg("--check");
+    if fix
+        && !scope.is_empty()
+        && scope
+            .chunks(2)
+            .all(|pair| matches!(pair, [flag, _] if flag.as_ref() == "-p" || flag.as_ref() == "--package"))
+    {
+        step("fmt", cargo(&["fmt"]).args(scope))?;
+    } else {
+        for manifest in WORKSPACES {
+            let mut command = cargo(&["fmt", "--all", "--manifest-path", manifest]);
+            if !fix {
+                command.arg("--check");
+            }
+            step(&format!("fmt {manifest}"), &mut command)?;
         }
-        step(&format!("fmt {manifest}"), &mut command)?;
     }
     test_only::check()?;
     clippy(fix, "clippy", scope)

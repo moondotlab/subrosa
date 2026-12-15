@@ -149,9 +149,6 @@ pub const MAX_DEPTH: usize = 128;
 #[cfg(feature = "toolchain")]
 pub(crate) fn constant_condition(predicate: &[u8]) -> Option<bool> {
     let text = str::from_utf8(predicate).ok()?;
-    if text.contains('\\') || text.contains("r#") {
-        return None;
-    }
     Parser::parse(text, 0..text.len(), true).ok()?.holds(&|_, _| None)
 }
 
@@ -188,11 +185,25 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_spaces(&mut self) {
-        // Cargo accepts only spaces. Rust also accepts line breaks and tabs between tokens.
-        while let Some(&byte) = self.text.as_bytes()[..self.end].get(self.at)
-            && (byte == b' ' || self.source && byte.is_ascii_whitespace())
-        {
+        let bytes = &self.text.as_bytes()[..self.end];
+        while bytes.get(self.at) == Some(&b' ') {
             self.at += 1;
+        }
+        #[cfg(feature = "toolchain")]
+        if self.source && bytes.get(self.at).is_some_and(|&b| b == b'/' || !b.is_ascii_graphic()) {
+            use rsc_syntax::{Doc, Edition, Kind, lex};
+            // All Rust editions share the same whitespace and ordinary comments. Doc comments are attributes.
+            for token in lex(&bytes[self.at..], Edition::E2024) {
+                if token.error.is_some()
+                    || !matches!(
+                        token.kind,
+                        Kind::Whitespace | Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None)
+                    )
+                {
+                    break;
+                }
+                self.at += token.range.len();
+            }
         }
     }
 
@@ -215,11 +226,20 @@ impl<'a> Parser<'a> {
                 let Some((value, _)) = body.split_once('"') else {
                     return Err(self.error(ErrorKind::Unterminated, start..self.end));
                 };
+                if self.source
+                    && let Some(i) = value.find('\\')
+                {
+                    let at = start + 1 + i;
+                    return Err(self.error(ErrorKind::Char('\\'), at..at + 1));
+                }
                 self.at += value.len() + 2;
                 return Ok(Some((Token::String(value), start..self.at)));
             }
             c if c == '_' || c.is_ascii_alphabetic() => {
-                let (name, raw) = rest.strip_prefix("r#").map_or((rest, false), |name| (name, true));
+                let (name, raw) = match rest.strip_prefix("r#") {
+                    Some(name) if !self.source => (name, true),
+                    _ => (rest, false),
+                };
                 match name.chars().next() {
                     Some(c) if c == '_' || c.is_ascii_alphabetic() => {}
                     Some(c) => {
@@ -240,10 +260,11 @@ impl<'a> Parser<'a> {
     }
 
     fn peek(&mut self) -> Result<Option<Token<'a>>, Error> {
-        let at = self.at;
-        let token = self.next()?.map(|(token, _)| token);
-        self.at = at;
-        Ok(token)
+        // Keep the start of the token so that lookahead skips a nested comment only once.
+        Ok(self.next()?.map(|(token, span)| {
+            self.at = span.start;
+            token
+        }))
     }
 
     fn take(&mut self, token: Token<'_>) -> Result<bool, Error> {
@@ -301,6 +322,9 @@ impl<'a> Parser<'a> {
                 self.next()?;
                 self.expect(Token::Open)?;
                 let inner = self.predicate()?;
+                if self.source {
+                    self.take(Token::Comma)?;
+                }
                 self.expect(Token::Close)?;
                 Ok(Predicate::Not(Box::new(inner)))
             }

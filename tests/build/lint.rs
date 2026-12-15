@@ -715,7 +715,7 @@ fn native_lint_comparison_reports_the_controlling_limit() {
 
 /// A Unicode key can trigger both rules. A policy change or a clean edit must invalidate the old decision.
 /// A false crate condition removes later directives. It cannot silence the manifest check itself.
-/// Line breaks and tabs in a constant Rust predicate must not require compiler facts.
+/// Comments, line breaks and trailing commas in a constant Rust predicate must not require compiler facts.
 /// The private comparison never fails a project or offers a rename, even when the driver denies the feature.
 #[test]
 fn native_lint_comparison_tracks_feature_policy() {
@@ -764,6 +764,12 @@ fn native_lint_comparison_tracks_feature_policy() {
             "no_é-support",
             "#![cfg_attr(test, deny(unused_variables))]\n#![cfg_attr(\n    any(), deny(clippy::cargo))]\n#![cfg_attr(all(\t), cfg_attr(not(\n    any()\n), allow(clippy::negative_feature_names)))]",
             ["allowed", "warning"],
+        ),
+        (
+            "shared",
+            "no_é-support",
+            "#![cfg_attr(not(// C:\\src\n    any(/* outer /* r#type */ */),), allow(clippy::redundant_feature_names))]",
+            ["warning", "allowed"],
         ),
         (
             "shared",
@@ -969,6 +975,7 @@ fn native_lint_comparison_checks_the_root_clippy_configuration() {
 }
 
 /// A candidate denial must keep the command successful. The manifest key cannot replace the primary range or become an edit.
+/// An unresolved condition must identify the rule and the root without publishing a partial result.
 #[test]
 fn native_lint_comparison_keeps_the_reference_location() {
     let scratch = Scratch::new("lint-compare");
@@ -1011,7 +1018,10 @@ fn native_lint_comparison_keeps_the_reference_location() {
     let (code, out) = scratch.sr_in("native", &COMPARE);
     assert_eq!(code, Some(1), "{out}");
     assert!(
-        out.contains("SR8102") && records(&out, "lint-comparison").is_empty(),
+        out.contains("SR8102")
+            && out.contains("clippy::negative_feature_names")
+            && out.contains("src/lib.rs")
+            && records(&out, "lint-comparison").is_empty(),
         "{out}"
     );
     // Test builds change the warnings group. An explicit denial does not use that group.

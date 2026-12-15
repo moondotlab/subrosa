@@ -215,12 +215,6 @@ impl Query for RootLevels {
     type Value = Vec<Applied>;
 
     async fn compute(cx: &mut Cx<'_>, ((root, path), edition, selectors): &Self::Key) -> Result<Self::Value, Failure> {
-        let unresolved = || {
-            unavailable(format!(
-                "cannot resolve conditional or forbidden crate policy in `{}`",
-                slashed(path)
-            ))
-        };
         let bytes = cx
             .read(&root.join(path))
             .await?
@@ -228,12 +222,13 @@ impl Query for RootLevels {
         let tree = rsc_syntax::parse(&bytes, syntax(*edition));
         let directives = CratePolicy::read(&tree, Limits::default().work, constant_condition)
             .map_err(|error| incomplete(path, error))?
-            .ok_or_else(unresolved)?;
+            .ok_or_else(|| unavailable(format!("cannot read the crate lint directives in `{}`", slashed(path))))?;
         let cap = selectors.cap.as_deref().map_or(Ok(Level::Forbid), super::level)?;
         let warnings = selectors.warnings.as_deref().map_or(Ok(Level::Warn), super::level)?;
         let mut levels = Vec::with_capacity(selectors.rules.len());
         for (name, selected) in &selectors.rules {
-            let entry = rsc_lint::catalog::clippy(name).ok_or_else(unresolved)?;
+            let entry = rsc_lint::catalog::clippy(name)
+                .ok_or_else(|| unavailable(format!("missing `{name}` in the pinned Clippy catalog")))?;
             let forced = selected.as_ref().is_some_and(|s| s.1 == "force-warn");
             let initial = if forced {
                 Level::Warn
@@ -243,7 +238,12 @@ impl Query for RootLevels {
             let policy = RulePolicy::new(entry.name, entry.groups, initial, warnings)
                 .with_project_selector(selected.as_ref().map(|s| s.0.as_str()))
                 .with_limits(cap, forced);
-            let level = directives.level(&policy).ok_or_else(unresolved)?;
+            let level = directives.level(&policy).ok_or_else(|| {
+                unavailable(format!(
+                    "cannot resolve conditional or forbidden levels for `{name}` in `{}`",
+                    slashed(path)
+                ))
+            })?;
             let project = if forced {
                 "force-warn"
             } else {
