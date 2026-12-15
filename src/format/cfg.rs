@@ -98,18 +98,7 @@ impl Condition {
     /// Fails on each condition that Cargo rejects, with the bytes of the problem.
     pub fn parse(text: &str) -> Result<Self, Error> {
         if text.strip_prefix("cfg(").is_some_and(|rest| rest.ends_with(')')) {
-            let mut parser = Parser {
-                text,
-                at: "cfg(".len(),
-                end: text.len() - 1,
-                depth: 0,
-            };
-            let predicate = parser.predicate()?;
-            parser.skip_spaces();
-            if parser.at < parser.end {
-                return Err(parser.error(ErrorKind::Rest, parser.at..parser.end));
-            }
-            return Ok(Self::Cfg(predicate));
+            return Parser::parse(text, "cfg(".len()..text.len() - 1).map(Self::Cfg);
         }
         match text
             .char_indices()
@@ -165,6 +154,21 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    fn parse(text: &'a str, span: Range<usize>) -> Result<Predicate, Error> {
+        let mut parser = Self {
+            text,
+            at: span.start,
+            end: span.end,
+            depth: 0,
+        };
+        let predicate = parser.predicate()?;
+        parser.skip_spaces();
+        if parser.at < parser.end {
+            return Err(parser.error(ErrorKind::Rest, parser.at..parser.end));
+        }
+        Ok(predicate)
+    }
+
     fn error(&self, kind: ErrorKind, span: Range<usize>) -> Error {
         assert!(self.text.get(span.clone()).is_some());
         Error { kind, span }
