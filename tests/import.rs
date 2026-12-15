@@ -5748,12 +5748,8 @@ fn a_trial_serves_workspace_metadata_to_clippy() {
                 panic!("{text}")
             };
             let file = if configured {
-                Path::new(row.get("manifest_path").text())
-                    .parent()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .join("clippy.toml")
+                // Clippy reports the canonical path of the real configuration, including the Windows prefix.
+                ws.join("clippy.toml").canonicalize().unwrap()
             } else {
                 Path::new(row.get("target").get("src_path").text()).to_owned()
             };

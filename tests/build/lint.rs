@@ -877,7 +877,16 @@ fn native_lint_replay_keeps_each_invoking_root() {
     let json = scratch.sr(&[&check[..], &["--format", "json"]].concat());
     let stdout = String::from_utf8(json.stdout).unwrap();
     assert_eq!(json.status.code(), Some(0), "{stdout}");
-    let editor = scratch.sr(&["editor", "check", "--offline", "--format", "json", "src/lib.rs"]);
+    // The editor keeps the path of its caller. Give it the same root as the build, even under an 8.3 TEMP.
+    let file = super::sources::real(&scratch.0.join("src/lib.rs"));
+    let editor = scratch.sr(&[
+        "editor",
+        "check",
+        "--offline",
+        "--format",
+        "json",
+        file.to_str().unwrap(),
+    ]);
     let saved = String::from_utf8(editor.stdout).unwrap();
     assert_eq!(editor.status.code(), Some(0), "{saved}");
     let messages = records(&saved, "rustc")

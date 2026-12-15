@@ -2686,7 +2686,7 @@ fn a_build_keeps_the_write_rule_or_tells_one_time_that_the_host_has_none() {
 }
 
 /// The real path of `path`, in the form that a diagnostic names: on Windows with no `\\?\` before it.
-fn real(path: &Path) -> PathBuf {
+pub(super) fn real(path: &Path) -> PathBuf {
     let real = fs::canonicalize(path).unwrap();
     let plain = real.to_str().unwrap().strip_prefix(r"\\?\").map(PathBuf::from);
     plain.unwrap_or(real)
