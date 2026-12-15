@@ -330,25 +330,7 @@ impl Operation {
                     // A slot with no stat record of its seal costs the next take a read of each file.
                     drop(write_whole(parent, name, &record));
                 }
-                let mut frame = [0; MAX];
-                let seal = Snapshot {
-                    operation: &self.id,
-                    digest,
-                    bytes,
-                    generation: next.generation,
-                    physical: next.physical,
-                    written: next.written,
-                };
-                let record = seal.write(&mut frame).ok_or(io::ErrorKind::InvalidData)?;
-                let mut file = &*slot.lock;
-                file.rewind()
-                    .and_then(|()| file.write_all(record))
-                    .at(&slot.dir.with_extension("lock"))?;
-                if let Err(error) = fs::rename(&slot.state, &slot.dir) {
-                    file.set_len(0)?;
-                    return Err(error).at(&slot.dir);
-                }
-                slot.published.store(true, Ordering::Relaxed);
+                slot.publish(&self.id, digest, bytes, next)?;
                 self.slots.lock().push(slot.dir.clone());
                 Ok(())
             })
@@ -357,6 +339,30 @@ impl Operation {
 }
 
 impl Slot {
+    /// Installs the private directory and its record under the exclusive slot lock.
+    fn publish(&self, operation: &str, digest: B3, bytes: u64, charge: Charge) -> io::Result<()> {
+        let mut frame = [0; MAX];
+        let seal = Snapshot {
+            operation,
+            digest,
+            bytes,
+            generation: charge.generation,
+            physical: charge.physical,
+            written: charge.written,
+        };
+        let record = seal.write(&mut frame).ok_or(io::ErrorKind::InvalidData)?;
+        let mut file = &*self.lock;
+        file.rewind()
+            .and_then(|()| file.write_all(record))
+            .at(&self.dir.with_extension("lock"))?;
+        if let Err(error) = fs::rename(&self.state, &self.dir) {
+            file.set_len(0)?;
+            return Err(error).at(&self.dir);
+        }
+        self.published.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     /// Restores the debug name embedded in each reused object. Each retained name also goes into the next snapshot.
     pub(super) fn keep_split(&self, out: &Path, files: &[(String, B3)], written: &mut Vec<PathBuf>) -> io::Result<()> {
         let Some(split) = &self.split else { return Ok(()) };
