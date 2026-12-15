@@ -15,7 +15,7 @@ import tempfile
 import time
 import tomllib
 
-from benchmark_checks import (EXE, ROOT, Incorrect, apply, cases, check_cases, prepare_probe, require,
+from benchmark_checks import (EXE, LIBRARIES, ROOT, Incorrect, apply, cases, check_cases, prepare_probe, require,
                               prepare_tests, replace, verify_build, workspace_cases)
 
 
@@ -165,7 +165,7 @@ def build_args(p, phase, sr, jobs, token):
     if verb not in ("check", "test", "doc", "clippy"):
         verb = "build"
     args = [verb, "--locked", "--offline", "-j", str(jobs)]
-    if not sr and phase != "fail-check":
+    if (not sr and phase != "fail-check") or (verb == "build" and p["project"] in LIBRARIES):
         args.append("--message-format=json")
     if phase.endswith("release"):
         args.append("--release")
@@ -278,7 +278,7 @@ def public_pages(host, root, evidence):
 def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host, evidence):
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
     rebuilds = [r["target"]["name"] for r in events if r.get("reason") == "compiler-artifact" and not r["fresh"]]
-    if sr:
+    if sr and not any(r.get("reason") == "compiler-artifact" for r in events):
         rebuilds = [r["crate"] for r in events if r.get("event") == "end" and r.get("reason") == "ran"]
     warnings = diagnostics(events, tree)
     if phase.endswith("workspace-test"):
@@ -303,7 +303,7 @@ def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host, ev
         if phase == "team-release" and sr:
             require(any(r.get("type") == "remote-cache" and r.get("hits", 0) > 0 for r in events),
                     "No verified signed library hit in the fresh store")
-        output = verify_build(p, root, tree, leaf, deep, scratch, rustc, host.run)
+        output = verify_build(p, root, tree, leaf, deep, scratch, rustc, host.run, events)
         if phase.startswith("native-"):
             result = host.run([root / ("rg" + EXE), "--no-config", "--pcre2", "-o", "(?<=nee)dle", "one.txt"], scratch)
             require(result == "dle\n", "PCRE2 lookbehind produced the wrong match")

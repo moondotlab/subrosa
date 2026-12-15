@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -256,20 +257,41 @@ def product(root, name):
     return products[0]
 
 
-def library(p, root, leaf, deep, scratch, rustc, run):
+def library(p, root, tree, leaf, deep, scratch, rustc, run, events):
     name, crate = p["project"], p["product"]
     source = LIBRARIES[name]
     if leaf:
         source += f'println!("{{}}", {crate}::consumer_label());'
     (scratch / "check.rs").write_text("fn main() {" + source + "}", encoding="utf-8")
-    args = [rustc, "--edition=2021", "check.rs", "-L", f"dependency={root / 'deps'}"]
+    # The two builders can keep libraries in separate directories and split metadata from the archive.
+    outputs = [(event["target"]["name"], Path(file)) for event in events
+               if event.get("reason") == "compiler-artifact" for file in event["filenames"]
+               if Path(file).suffix in (".rlib", ".rmeta", ".so", ".dylib", ".dll")]
+    args = ["--edition=2021", "check.rs"]
+    if root.name == "release":
+        manifest = tomllib.loads((tree / "Cargo.toml").read_text(encoding="utf-8"))
+        release = manifest.get("profile", {}).get("release", {})
+        if release.get("panic") == "abort":
+            args.append("-Cpanic=abort")
+        lto = release.get("lto")
+        if lto in (True, "fat", "thin"):
+            args.append("-Clto=" + ("thin" if lto == "thin" else "fat"))
+    args.extend(f"-Ldependency={folder}" for folder in sorted({file.parent for _, file in outputs}))
     crates = [crate]
     if name in ("tokio", "rscrypto"):
         crates.append(p["dependency"])
     for package in crates:
-        args += ["--extern", f"{package}={product(root, f'lib{package}.rlib')}"]
+        files = [file for target, file in outputs if target == package and file.suffix in (".rlib", ".rmeta")]
+        kinds = [file.suffix for file in files]
+        require(kinds.count(".rlib") == 1 and kinds.count(".rmeta") <= 1, f"Invalid {package} outputs {files}")
+        for file in files:
+            require(file.is_file(), f"Missing library file {file}")
+            args += ["--extern", f"{package}={file}"]
+    # A large dependency graph can exceed the Windows command line limit.
+    require(all("\n" not in arg and "\r" not in arg for arg in args), "Line break in a compiler argument")
+    (scratch / "check.args").write_text("\n".join(args), encoding="utf-8", newline="\n")
     exe = scratch / ("check" + EXE)
-    run([*args, "-o", exe], scratch)
+    run([rustc, "@check.args", "-o", exe], scratch)
     lines = run([exe], scratch).splitlines()
     if leaf:
         check_label(lines.pop(), leaf, deep)
@@ -297,11 +319,11 @@ def uv_install(binary, scratch, run):
     return output
 
 
-def verify_build(p, root, tree, leaf, deep, scratch, rustc, run):
+def verify_build(p, root, tree, leaf, deep, scratch, rustc, run, events):
     name = p["project"]
     scratch.mkdir()
     if name in LIBRARIES:
-        return library(p, root, leaf, deep, scratch, rustc, run)
+        return library(p, root, tree, leaf, deep, scratch, rustc, run, events)
     binary = product(root, p["product"] + EXE)
     if name == "hd-lang":
         error = run([binary, "fix"], tree, expected=101, error=True).strip()
