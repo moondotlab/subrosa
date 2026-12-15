@@ -6,7 +6,7 @@ _sr() {
         word="${COMP_WORDS[i]}"
         if ((skip)); then skip=0; continue; fi
         case "$word" in
-            --format|--color|--set|--jobs|-j|--trace|--name|--package|-p|--kind|--target|--profile|--features|-F|--since|--sanitize|--message-format|--edits|--bin|--example|--junit|--seed|--shards|--weights|--partition|--plan-file|--record|--coverage|--bundle|--run-bundle|--runs|--seconds|--input|--stdin|--file|--binary|--advisory-verifier|--link-verifier|--sign-link|--link-receipt|--review-verifier|--sign-review|--publish-advisories|--output|--crate|--field|--view|--out|--advisory|--precise|--when|--registry|--path|--git|--rev|--tag|--branch|--token|--base|--mode|--fact|--lock|--agent|--component|--verifier|--site|--format-version|--manifest-path) skip=1 ;;
+            --format|--color|--set|--jobs|-j|--trace|--name|--package|-p|--kind|--target|--profile|--features|-F|--since|--sanitize|--message-format|--edits|--bin|--example|--junit|--seed|--shards|--weights|--partition|--plan-file|--record|--coverage|--bundle|--run-bundle|--runs|--seconds|--input|--stdin|--file|--binary|--advisory-verifier|--link-verifier|--sign-link|--link-receipt|--review-verifier|--sign-review|--publish-advisories|--output|--crate|--field|--view|--out|--advisory|--precise|--when|--registry|--path|--git|--rev|--tag|--branch|--token|--base|--mode|--fact|--lock|--timeout-ms|--agent|--component|--verifier|--site|--format-version|--manifest-path) skip=1 ;;
             -*) ;;
             *)
                 case "$path $word" in
@@ -74,6 +74,7 @@ _sr() {
         --mode) COMPREPLY=($(compgen -W "check build" -- "$cur")); return ;;
         --fact) COMPREPLY=($(compgen -W "unused-externs check-cfg unreachable-pub dead-code env-reads unsafe-sites loaded-externs items references retentions macro-provenance" -- "$cur")); return ;;
         --lock) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
+        --timeout-ms) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --agent) COMPREPLY=($(compgen -W "codex claude-code" -- "$cur")); return ;;
         --component) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
         --verifier) COMPREPLY=($(compgen -W "" -- "$cur")); return ;;
@@ -121,7 +122,7 @@ _sr() {
         "sr why rebuild") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr editor") words="project check --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr editor project") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr editor check") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr editor check") words="--timeout-ms --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr lock") words="--locked --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr update") words="--list --advisory --precise --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr add") words="--package -p --test --build --when --features -F --no-default-features --optional --registry --path --git --rev --tag --branch --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;

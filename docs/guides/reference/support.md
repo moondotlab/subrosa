@@ -143,7 +143,8 @@ path of the store. For each dependency that you step into, map its name to that 
 | A change of one environment variable runs each test case again. A process can read each variable with no lookup by name. | | |
 | The replay of a fuzz crate runs in each `sr test`, because libFuzzer reads the time of day in the target. | | |
 | A build script or proc macro can read native file metadata. Subrosa runs the action again when it cannot validate the reply. Windows examples include compressed file size and ANSI file attributes. Use `sr why rebuild <crate>` to see the reason. | | |
-| A versioned `sr editor check` request has 15 minutes. The caller waits up to 10 more seconds to report a timeout. | SR5004 | [Unsaved buffers](../editors.md#check-an-unsaved-buffer) |
+| A versioned `sr editor check` accepts `--timeout-ms` from 1 through 900000. The default is 15 minutes. | SR0004, SR5004 | [Unsaved buffers](../editors.md#check-an-unsaved-buffer) |
+| The caller can wait up to the same limit again to report a timeout, with a maximum of 10 seconds. | SR5004 | [Unsaved buffers](../editors.md#check-an-unsaved-buffer) |
 | A coordinated editor check can use up to 1 GiB of temporary disk space for its reply. | SR5004 | [Unsaved buffers](../editors.md#check-an-unsaved-buffer) |
 | A successful compile and a reused result show no line that rustc wrote outside its JSON. | | |
 | A change of the dependency closure makes `sr doc` document each dependency again. Cargo documents only the changed crates and their dependents. | | |

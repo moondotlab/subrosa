@@ -9,7 +9,7 @@ function __sr_path
             continue
         end
         switch $word
-            case --format --color --set --jobs -j --trace --name --package -p --kind --target --profile --features -F --since --sanitize --message-format --edits --bin --example --junit --seed --shards --weights --partition --plan-file --record --coverage --bundle --run-bundle --runs --seconds --input --stdin --file --binary --advisory-verifier --link-verifier --sign-link --link-receipt --review-verifier --sign-review --publish-advisories --output --crate --field --view --out --advisory --precise --when --registry --path --git --rev --tag --branch --token --base --mode --fact --lock --agent --component --verifier --site --format-version --manifest-path
+            case --format --color --set --jobs -j --trace --name --package -p --kind --target --profile --features -F --since --sanitize --message-format --edits --bin --example --junit --seed --shards --weights --partition --plan-file --record --coverage --bundle --run-bundle --runs --seconds --input --stdin --file --binary --advisory-verifier --link-verifier --sign-link --link-receipt --review-verifier --sign-review --publish-advisories --output --crate --field --view --out --advisory --precise --when --registry --path --git --rev --tag --branch --token --base --mode --fact --lock --timeout-ms --agent --component --verifier --site --format-version --manifest-path
                 set skip 1
             case '-*'
             case '*'
@@ -81,6 +81,7 @@ complete -c sr -l base -x -a ''
 complete -c sr -l mode -x -a 'check build'
 complete -c sr -l fact -x -a 'unused-externs check-cfg unreachable-pub dead-code env-reads unsafe-sites loaded-externs items references retentions macro-provenance'
 complete -c sr -l lock -x -a ''
+complete -c sr -l timeout-ms -x -a ''
 complete -c sr -l agent -x -a 'codex claude-code'
 complete -c sr -l component -x -a ''
 complete -c sr -l verifier -x -a ''
@@ -657,6 +658,7 @@ complete -c sr -n 'test (__sr_path) = \'sr editor project\'' -l set -d 'Override
 complete -c sr -n 'test (__sr_path) = \'sr editor project\'' -l offline -d 'Use no network, and name what the store lacks'
 complete -c sr -n 'test (__sr_path) = \'sr editor project\'' -l jobs -d 'Run at most this many actions and tool threads at once (the machine key `jobs`)'
 complete -c sr -n 'test (__sr_path) = \'sr editor project\'' -l trace -d 'Write a Chrome trace of the command to this file'
+complete -c sr -n 'test (__sr_path) = \'sr editor check\'' -l timeout-ms -d 'Limit a versioned check to 1 through 900000 milliseconds (default 900000)'
 complete -c sr -n 'test (__sr_path) = \'sr editor check\'' -l help -d 'Show help'
 complete -c sr -n 'test (__sr_path) = \'sr editor check\'' -l version -d 'Show version'
 complete -c sr -n 'test (__sr_path) = \'sr editor check\'' -l format -d 'human or json'

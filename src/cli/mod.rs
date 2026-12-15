@@ -128,15 +128,21 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
         _ => (None, args),
     };
     let mut stop = None;
-    let draft = args.iter().any(|word| word == "editor")
-        && args::parse(&SURFACE, args).is_ok_and(|parsed| {
-            !parsed.flag(surface::HELP.long)
-                && !parsed.flag(surface::VERSION.long)
-                && parsed.command_path() == "sr editor check"
-                && matches!(editor::argument(&parsed, true), Ok((_, Some(_))))
-        });
-    let mut deadline = std::pin::pin!(rt::sleep(coordinator::LIMIT));
-    if worker.is_some() || draft && std::env::var_os("SUBROSA_COORDINATOR").as_deref() == Some("1".as_ref()) {
+    // The ordinary dispatch reports argument errors before reading the input.
+    let draft = if args.iter().any(|word| word == "editor")
+        && let Ok(parsed) = args::parse(&SURFACE, args)
+        && !parsed.flag(surface::HELP.long)
+        && !parsed.flag(surface::VERSION.long)
+        && parsed.command_path() == "sr editor check"
+        && let Ok((_, draft)) = editor::argument(&parsed, true)
+    {
+        draft
+    } else {
+        None
+    };
+    let limit = draft.as_ref().map_or(coordinator::LIMIT, |draft| draft.timeout);
+    let mut deadline = std::pin::pin!(rt::sleep(limit));
+    if worker.is_some() || draft.is_some() && std::env::var_os("SUBROSA_COORDINATOR").as_deref() == Some("1".as_ref()) {
         let failed = |cause: io::Error| {
             Exit::Code(error(
                 args,
@@ -144,7 +150,11 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
             ))
         };
         if let Some(id) = worker {
-            let Some(id) = id.to_str().and_then(|value| value.parse().ok()).filter(|_| draft) else {
+            let Some(id) = id
+                .to_str()
+                .and_then(|value| value.parse().ok())
+                .filter(|_| draft.is_some())
+            else {
                 return failed(io::Error::other("invalid coordinator request"));
             };
             match coordinator::worker(&id) {
@@ -166,7 +176,7 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
             };
             match runtime.interruptible(rt::until(deadline.as_mut(), request)).await {
                 None => return Exit::Interrupted,
-                Some(Err(())) => return expired(args).await,
+                Some(Err(())) => return expired(args, limit).await,
                 Some(Ok(Some(Ok(code)))) => return Exit::Code(code),
                 Some(Ok(Some(Err(cause)))) => return failed(cause),
                 // No service accepted the request. The ordinary command still owns all its input.
@@ -192,7 +202,7 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
     let operation = run(runtime, &SURFACE, args, environment, &mut stdout);
     let output = if let Some(ref mut stop) = stop {
         Ok(rt::until(stop.next(), operation).await.ok())
-    } else if draft {
+    } else if draft.is_some() {
         runtime.interruptible(rt::until(deadline, operation)).await.transpose()
     } else {
         Ok(runtime.interruptible(operation).await)
@@ -222,7 +232,7 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
             crate::store::keep_growth();
             drop(stdout.into_parts());
             if stopped.is_err() {
-                expired(args).await
+                expired(args, limit).await
             } else {
                 Exit::Interrupted
             }
@@ -243,13 +253,15 @@ async fn editor_notice(args: &[OsString], diagnostic: Diagnostic) {
     drop(write.await);
 }
 
-async fn expired(args: &[OsString]) -> Exit {
-    let notice = editor_notice(
-        args,
-        Diagnostic::error("SR5004", "the editor request exceeded 15 minutes"),
-    );
+async fn expired(args: &[OsString], limit: std::time::Duration) -> Exit {
+    let message = if limit == rt::coordinator::LIMIT {
+        "the editor request exceeded 15 minutes".to_owned()
+    } else {
+        format!("the editor request exceeded {} ms", limit.as_millis())
+    };
+    let notice = editor_notice(args, Diagnostic::error("SR5004", message));
     // The same full pipe can also block this last notice.
-    rt::until(rt::sleep(rt::coordinator::HANDSHAKE), notice)
+    rt::until(rt::sleep(limit.min(rt::coordinator::HANDSHAKE)), notice)
         .await
         .unwrap_or_default();
     Exit::Code(ExitCode::FAILURE)

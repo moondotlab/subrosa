@@ -67,6 +67,7 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
         '--mode' = @('check', 'build')
         '--fact' = @('unused-externs', 'check-cfg', 'unreachable-pub', 'dead-code', 'env-reads', 'unsafe-sites', 'loaded-externs', 'items', 'references', 'retentions', 'macro-provenance')
         '--lock' = @()
+        '--timeout-ms' = @()
         '--agent' = @('codex', 'claude-code')
         '--component' = @()
         '--verifier' = @()
@@ -123,7 +124,7 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
             'sr why rebuild' { @('--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr editor' { @('project', 'check', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr editor project' { @('--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
-            'sr editor check' { @('--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
+            'sr editor check' { @('--timeout-ms', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr lock' { @('--locked', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr update' { @('--list', '--advisory', '--precise', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr add' { @('--package', '-p', '--test', '--build', '--when', '--features', '-F', '--no-default-features', '--optional', '--registry', '--path', '--git', '--rev', '--tag', '--branch', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }

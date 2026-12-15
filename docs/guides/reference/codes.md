@@ -444,7 +444,7 @@ A compile failed, or the `[lints]` of the project deny a warning that it reporte
 
 ## SR5004: a tool cannot start
 
-Check the program path and execute permission. The program can be a compiler, an extension, the program of `sr run`, or the `sr` of a phase of `sr import --check`. If the optional coordinator cannot accept a request, the editor checks the draft directly. A versioned editor check has 15 minutes. Close standard input and read the reply. If the caller cannot store the reply, check free space and the file size limit. If a worker stops, request a new check. If `sr doc --open` cannot open the page, the command gives a warning and keeps exit code 0. Open the generated page directly.
+Check the program path and execute permission. The program can be a compiler, an extension, the program of `sr run`, or the `sr` of a phase of `sr import --check`. If the optional coordinator cannot accept a request, the editor checks the draft directly. A versioned editor check has 15 minutes unless `--timeout-ms` sets a shorter limit. Close standard input and read the reply. If the caller cannot store the reply, check free space and the file size limit. If a worker stops, request a new check. If `sr doc --open` cannot open the page, the command gives a warning and keeps exit code 0. Open the generated page directly.
 
 ## SR5005: another tree for one key
 

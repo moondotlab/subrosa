@@ -502,6 +502,28 @@ fn an_interrupted_editor_reply_does_not_wait_for_the_reader() {
     }
 }
 
+/// The caller's timeout covers input. A fixed 15-minute wait leaves a short request
+/// pending when the editor keeps the input pipe open.
+#[test]
+fn a_draft_deadline_includes_the_wait_for_input() {
+    use std::io::Write;
+    let scratch = Scratch::new("draft-deadline");
+    let request = r#"{"version":17,"path":"app/src/main.rs"}"#;
+    for mode in ["0", "1"] {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"fn").unwrap();
+        let output = bounded(
+            scratch
+                .command(&["editor", "check", "--timeout-ms", "200", request])
+                .env("SUBROSA_COORDINATOR", mode)
+                .stdin(reader),
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout, b"");
+        assert_eq!(output.stderr, b"error[SR5004]: the editor request exceeded 200 ms\n");
+    }
+}
+
 /// Canceling a partial draft must release the reader before the editor closes the pipe.
 /// A blocking read held shutdown open. The trace identifies the reader even after its caller dies.
 #[test]

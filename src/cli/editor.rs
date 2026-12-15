@@ -4,6 +4,7 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use super::{
@@ -94,8 +95,8 @@ pub(super) async fn check(
     environment: Environment,
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Result<(), Failed> {
-    let (path, version) = argument(parsed, true)?;
-    if let Some(version) = version {
+    let (path, draft) = argument(parsed, true)?;
+    if let Some(Draft { version, .. }) = draft {
         return buffer(runtime, parsed, (format, environment), (path, version), stdout).await;
     }
     let checked = run(
@@ -259,8 +260,14 @@ async fn run<T>(
     Ok(answer)
 }
 
-/// The absolute document path and optional LSP document version. Saved requests also accept a buildfile.
-pub(super) fn argument(parsed: &Parsed, check: bool) -> Result<(PathBuf, Option<i32>), Failed> {
+/// The version identifies the reply. Only the caller uses the timeout.
+pub(super) struct Draft {
+    version: i32,
+    pub(super) timeout: Duration,
+}
+
+/// The absolute path and the draft request, if any. Saved requests also accept a buildfile.
+pub(super) fn argument(parsed: &Parsed, check: bool) -> Result<(PathBuf, Option<Draft>), Failed> {
     let (path, version) = match parsed.args.first().map(String::as_str) {
         None => (PathBuf::from("."), None),
         Some(text) if text.starts_with('{') => crate::format::edits::document(text.as_bytes(), check)
@@ -272,5 +279,29 @@ pub(super) fn argument(parsed: &Parsed, check: bool) -> Result<(PathBuf, Option<
             })?,
         Some(text) => (PathBuf::from(text), None),
     };
-    Ok((normal(&std::path::absolute(&path).unwrap_or(path)), version))
+    let timeout = match parsed.value("timeout-ms") {
+        None => rt::coordinator::LIMIT,
+        Some(_) if version.is_none() => {
+            return Err(super::fail(
+                Diagnostic::error("SR0004", "`--timeout-ms` requires a document path and version"),
+                EXIT_USAGE,
+            ));
+        }
+        Some(value) => value
+            .parse::<u64>()
+            .ok()
+            .map(Duration::from_millis)
+            .filter(|limit| !limit.is_zero() && *limit <= rt::coordinator::LIMIT)
+            .ok_or_else(|| {
+                super::fail(
+                    Diagnostic::error(
+                        "SR0004",
+                        format!("`--timeout-ms` needs 1 through 900000 milliseconds, found `{value}`"),
+                    ),
+                    EXIT_USAGE,
+                )
+            })?,
+    };
+    let draft = version.map(|version| Draft { version, timeout });
+    Ok((normal(&std::path::absolute(&path).unwrap_or(path)), draft))
 }

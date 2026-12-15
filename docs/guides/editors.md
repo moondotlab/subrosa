@@ -68,7 +68,9 @@ A `rustc` record holds a compiler message and its machine-applicable suggestions
 The final record gives `passed`. A failed check can still supply diagnostics and fixes.
 If `SR5032` reports a change to a saved input, check the current buffer again.
 
-Each versioned request has 15 minutes, including input and delivery.
+Each versioned request has 15 minutes for input, checking and delivery.
+Use `sr editor check --timeout-ms 5000` with the same JSON request for a five-second limit.
+If the request expires, discard its output. The coordinator keeps a shared compile while another client needs it.
 On `SR5004`, check that the editor closes standard input and reads the reply.
 The coordinator can use up to 1 GiB of temporary disk space for the reply.
 If temporary storage failed, check free space and the file size limit.

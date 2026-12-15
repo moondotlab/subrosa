@@ -1344,6 +1344,8 @@ Arguments
           (the current directory when none)
 
 Options
+      --timeout-ms <n>   Limit a versioned check to 1 through 900000
+                         milliseconds (default 900000)
   -h, --help             Show help
   -V, --version          Show version
       --format <format>  human or json
