@@ -14,7 +14,7 @@ mod commands;
 mod env;
 mod keys;
 
-pub(super) use codes::LINT_CODES;
+pub(super) use codes::TOOLCHAIN_CODES;
 #[cfg(feature = "toolchain")]
 pub(super) use commands::LINT;
 pub(super) use commands::LOCKED;
@@ -205,7 +205,7 @@ impl Surface {
     pub(crate) fn code(&self, code: &str) -> Option<&'static Code> {
         self.codes
             .iter()
-            .chain(LINT_CODES.iter().filter(|_| cfg!(feature = "toolchain")))
+            .chain(TOOLCHAIN_CODES.iter().filter(|_| cfg!(feature = "toolchain")))
             .find(|entry| entry.code.eq_ignore_ascii_case(code))
     }
 }

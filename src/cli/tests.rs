@@ -507,7 +507,7 @@ fn diagnostic_codes_are_documented_and_used() {
             }
         }
     }
-    let codes = SURFACE.codes.iter().chain(super::surface::LINT_CODES);
+    let codes = SURFACE.codes.iter().chain(super::surface::TOOLCHAIN_CODES);
     let documented: std::collections::BTreeSet<String> = codes.clone().map(|code| code.code.to_owned()).collect();
     assert_eq!(used, documented);
     let mut sorted: Vec<&str> = codes.map(|code| code.code).collect();
@@ -515,7 +515,7 @@ fn diagnostic_codes_are_documented_and_used() {
     sorted.dedup();
     assert_eq!(
         sorted.len(),
-        SURFACE.codes.len() + super::surface::LINT_CODES.len(),
+        SURFACE.codes.len() + super::surface::TOOLCHAIN_CODES.len(),
         "codes are unique"
     );
 }

@@ -198,6 +198,20 @@ fn a_cold_sr_fmt_rewrites_in_the_one_operation_of_its_command() {
     );
 }
 
+fn formatted(command: &mut std::process::Command, text: &[u8]) -> (Option<i32>, String, String) {
+    use std::io::Write;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(text).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    (output.status.code(), String::from_utf8(output.stdout).unwrap(), stderr)
+}
+
 /// Contract: `sr fmt --stdin <path>` prints standard input as `sr fmt` writes the file `path`: with the rustfmt of the
 /// toolchain, the edition of its crate, and the configuration of its crate root, the nearest one from the directory of
 /// the crate root up to the root, else none. A directory stands for a file in it, as
@@ -210,7 +224,6 @@ fn a_cold_sr_fmt_rewrites_in_the_one_operation_of_its_command() {
 /// `a10` in the style of the edition 2024 alone, and indents with a tab under `hard_tabs`.
 #[test]
 fn sr_fmt_stdin_prints_a_text_as_sr_fmt_writes_its_file() {
-    use std::io::Write;
     let scratch = Scratch::new("fmt-stdin");
     scratch.write("util/src/lib.rs", "mod inner;\n");
     scratch.write("util/rustfmt.toml", "hard_tabs = true\n");
@@ -218,16 +231,7 @@ fn sr_fmt_stdin_prints_a_text_as_sr_fmt_writes_its_file() {
     fs::write(scratch.0.parent().unwrap().join("rustfmt.toml"), "tab_spaces = 2\n").unwrap();
     let stdin = |dir: &str, args: &[&str], text: &str| {
         let mut command = scratch.command(&[&["fmt", "--stdin"][..], args].concat());
-        let mut child = (command.current_dir(scratch.0.join(dir)))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
-        let output = child.wait_with_output().unwrap();
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        (output.status.code(), String::from_utf8(output.stdout).unwrap(), stderr)
+        formatted(command.current_dir(scratch.0.join(dir)), text.as_bytes())
     };
     let module = "use m::{a10, a9};\npub fn x() -> u32 {\n  1\n}\n";
     let formatted = "use m::{a9, a10};\npub fn x() -> u32 {\n\t1\n}\n";

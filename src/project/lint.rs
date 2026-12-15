@@ -18,7 +18,7 @@ use rsc_lint::{CheckError, DefinitionProblem, ExampleError, Level, Limits, Origi
 use super::{
     Edition, Lint, Load, Manifest, Resolve, Root, RustSources,
     import::{CargoMember, CargoMembership},
-    role,
+    role, syntax,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -410,30 +410,10 @@ impl<'a> Policy<'a> {
     }
 }
 
-fn syntax(edition: Edition) -> rsc_syntax::Edition {
-    match edition {
-        Edition::E2015 => rsc_syntax::Edition::E2015,
-        Edition::E2018 => rsc_syntax::Edition::E2018,
-        Edition::E2021 => rsc_syntax::Edition::E2021,
-        Edition::E2024 => rsc_syntax::Edition::E2024,
-    }
-}
-
 /// Each failure names the physical range selected by rsc. An invalid encoding can still give a byte range.
 fn incomplete(path: &Path, error: CheckError<'_>) -> Failure {
-    use rsc_syntax::ParseError;
     let (range, reason) = match error {
-        CheckError::Syntax(diagnostic) => {
-            let message = match diagnostic.reason {
-                ParseError::Lexical(rsc_syntax::Error::InvalidUtf8) => "the source is not UTF-8".to_owned(),
-                ParseError::Lexical(_) => "invalid Rust token".to_owned(),
-                ParseError::Expected(item) => format!("expected {item}"),
-                ParseError::Delimiter => "unmatched delimiter".to_owned(),
-                ParseError::DepthLimit | ParseError::SizeLimit => "the source exceeds a parser limit".to_owned(),
-                ParseError::RequiresFeature(name) => format!("this syntax requires `{name}`"),
-            };
-            (diagnostic.range, message)
-        }
+        CheckError::Syntax(diagnostic) => (diagnostic.range, super::syntax_reason(diagnostic.reason)),
         CheckError::Work(range) => (range, "the check exceeds the work limit".to_owned()),
         CheckError::RuleLimit { rule, range, .. } => (range, format!("`{rule}` exceeds the work or finding limit")),
         CheckError::InvalidExpectation(range) => (range, "invalid expectation arguments".to_owned()),

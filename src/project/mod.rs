@@ -311,6 +311,29 @@ impl Edition {
     }
 }
 
+#[cfg(feature = "toolchain")]
+pub(crate) fn syntax(edition: Edition) -> rsc_syntax::Edition {
+    match edition {
+        Edition::E2015 => rsc_syntax::Edition::E2015,
+        Edition::E2018 => rsc_syntax::Edition::E2018,
+        Edition::E2021 => rsc_syntax::Edition::E2021,
+        Edition::E2024 => rsc_syntax::Edition::E2024,
+    }
+}
+
+#[cfg(feature = "toolchain")]
+pub(crate) fn syntax_reason(reason: rsc_syntax::ParseError) -> String {
+    use rsc_syntax::ParseError;
+    match reason {
+        ParseError::Lexical(rsc_syntax::Error::InvalidUtf8) => "the source is not UTF-8".to_owned(),
+        ParseError::Lexical(_) => "invalid Rust token".to_owned(),
+        ParseError::Expected(item) => format!("expected {item}"),
+        ParseError::Delimiter => "unmatched delimiter".to_owned(),
+        ParseError::DepthLimit | ParseError::SizeLimit => "the source exceeds a parser limit".to_owned(),
+        ParseError::RequiresFeature(name) => format!("this syntax requires `{name}`"),
+    }
+}
+
 /// A unit of compilation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Crate {
@@ -1410,18 +1433,22 @@ pub async fn load(runtime: &rt::Context, start: &Path) -> Result<Project, Vec<Di
 ///
 /// SR1001, SR1009, or SR1010.
 pub async fn find(runtime: &rt::Context, engine: &mut Engine, start: &Path) -> Result<Value<Root>, Vec<Diagnostic>> {
-    let start = std::path::absolute(start).map_err(|error| {
-        vec![Diagnostic::error(
-            "SR1001",
-            format!("cannot resolve `{}`: {error}", start.display()),
-        )]
-    })?;
+    let start = absolute_start(start)?;
     let root = engine.get::<Discover>(runtime, &start).await?;
     engine.root(&root.dir);
     if let Some(out) = &root.trial {
         engine.root(out);
     }
     Ok(root)
+}
+
+fn absolute_start(start: &Path) -> Result<PathBuf, Failure> {
+    std::path::absolute(start).map_err(|error| {
+        vec![Diagnostic::error(
+            "SR1001",
+            format!("cannot resolve `{}`: {error}", start.display()),
+        )]
+    })
 }
 
 /// Loads the project at `root` through `engine`, which uses again each fact

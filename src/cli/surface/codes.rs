@@ -2001,7 +2001,7 @@ pub(super) const CODES: &[Code] = &[
 ];
 
 /// The private toolchain commands explain their own codes. The release reference lists only shipped codes.
-pub(in crate::cli) const LINT_CODES: &[Code] = &[
+pub(in crate::cli) const TOOLCHAIN_CODES: &[Code] = &[
     Code {
         code: "SR8101",
         summary: "lint policy needs attention",

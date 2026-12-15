@@ -41,6 +41,18 @@ impl Query for Discover {
     type Value = Root;
 
     async fn compute(cx: &mut Cx<'_>, start: &PathBuf) -> Result<Root, Failure> {
+        Self::locate(cx, start).await?.ok_or_else(|| {
+            vec![Diagnostic::error(
+                "SR1001",
+                format!("no `subrosa.toml` in `{}` or any parent directory", start.display()),
+            )]
+        })
+    }
+}
+
+impl Discover {
+    /// An editor buffer can have no project. Propagate manifest errors separately from an absent root.
+    pub(super) async fn locate(cx: &mut impl Reads, start: &Path) -> Result<Option<Root>, Failure> {
         let mut package: Option<&Path> = None;
         for dir in start.ancestors() {
             let manifest = dir.join(crate::MANIFEST);
@@ -51,7 +63,7 @@ impl Query for Discover {
                     && cx.get::<FileDigest>(&dir.join("Cargo.toml")).await?.is_some()
                     && let Some((dir, workspace)) = (*cx.get::<CargoRoot>(&dir.to_path_buf()).await?).clone()
                 {
-                    let target = cx.get::<CargoTarget>(&(dir.clone(), start.clone())).await?;
+                    let target = cx.get::<CargoTarget>(&(dir.clone(), start.to_path_buf())).await?;
                     let out = trial_out(&dir, &target);
                     // The lowering decides the shape of the root: a package with a fuzz crate becomes a workspace. A
                     // trial that has not lowered yet takes that of Cargo.
@@ -60,12 +72,12 @@ impl Query for Discover {
                         Some(_) => (*cx.get::<Shape>(&native).await?).is_some(),
                         None => workspace,
                     };
-                    return Ok(Root {
+                    return Ok(Some(Root {
                         trial: Some(out.into()),
                         dir: dir.into(),
                         workspace,
                         deps: false,
-                    });
+                    }));
                 }
                 continue;
             }
@@ -80,7 +92,7 @@ impl Query for Discover {
                 deps: false,
             };
             let Some(package) = package else {
-                return Ok(root);
+                return Ok(Some(root));
             };
             let relative = package.strip_prefix(dir).unwrap_or(package);
             // A package below a `!` entry is a root of its own, as Cargo takes a package below an `exclude` entry.
@@ -88,7 +100,7 @@ impl Query for Discover {
                 break;
             }
             if takes(patterns, relative) {
-                return Ok(root);
+                return Ok(Some(root));
             }
             return Err(vec![
                 Diagnostic::error(
@@ -109,31 +121,26 @@ impl Query for Discover {
         // The native files of a trial with no Cargo file beside them, such as a stage of a container that copies
         // only them, make the start directory the root of that trial.
         if package.is_none() {
-            let target = cx.get::<CargoTarget>(&(start.clone(), start.clone())).await?;
+            let target = cx
+                .get::<CargoTarget>(&(start.to_path_buf(), start.to_path_buf()))
+                .await?;
             let out = trial_out(start, &target);
             let native = out.join(super::TRIAL_NATIVE);
             if cx.get::<FileDigest>(&native.join(crate::MANIFEST)).await?.is_some() {
-                return Ok(Root {
+                return Ok(Some(Root {
                     workspace: (*cx.get::<Shape>(&native).await?).is_some(),
                     trial: Some(out.into()),
-                    dir: start.as_path().into(),
+                    dir: start.into(),
                     deps: false,
-                });
+                }));
             }
         }
-        package
-            .map(|dir| Root {
-                dir: dir.into(),
-                workspace: false,
-                trial: None,
-                deps: false,
-            })
-            .ok_or_else(|| {
-                vec![Diagnostic::error(
-                    "SR1001",
-                    format!("no `subrosa.toml` in `{}` or any parent directory", start.display()),
-                )]
-            })
+        Ok(package.map(|dir| Root {
+            dir: dir.into(),
+            workspace: false,
+            trial: None,
+            deps: false,
+        }))
     }
 }
 
