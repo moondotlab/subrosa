@@ -1155,7 +1155,13 @@ impl Exec<'_> {
             if !plan.seed || !plan.through {
                 return None;
             }
-            let stable = plan.split;
+            // Rustc reads the output directory when it emits debug information, even with split debug files off.
+            // A different name in the next worktree invalidates every code generation unit of a library.
+            let u = &self.units.units[unit];
+            let stable = plan.split
+                || !self.lowering.checks(unit)
+                    && !crate::toolchain::lower::linked(u)
+                    && self.units.codegen[u.codegen.index()].debug != "none";
             #[cfg(target_os = "macos")]
             let stable = stable
                 || crate::sys::process::program().is_some()

@@ -682,6 +682,52 @@ fn a_library_of_a_build_script_and_a_binary_compiles_once() {
     assert_eq!(metadata(&[]), 2);
 }
 
+/// A library edit in another worktree must keep the compiler output path and write to a private slot.
+/// Different output names made rustc discard every unchanged object in a verified copy.
+#[test]
+fn a_library_keeps_its_output_name_across_worktrees() {
+    let scratch = Scratch::new("library-worktree");
+    let build = |name: &str| {
+        let root = scratch.0.parent().unwrap().join(name);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir(root.join("target")).unwrap();
+        fs::write(
+            root.join("subrosa.toml"),
+            format!(
+                "[package]\nname = \"example\"\n[toolchain]\nchannel = \"{}\"\n\
+                 [crates.example]\nkind = \"lib\"\ncrate-type = [\"rlib\"]\n",
+                pinned::channel()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            format!("pub fn label() -> &'static str {{ \"{name}\" }}\n"),
+        )
+        .unwrap();
+        let built = scratch.command(&["build"]).current_dir(&root).output().unwrap();
+        assert_eq!(
+            built.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let links = root.join("target/.subrosa/links");
+        let [store]: [_; 1] = super::entries(&links).try_into().unwrap();
+        let [link]: [_; 1] = super::entries(&store).try_into().unwrap();
+        let private = fs::read_link(&link).unwrap();
+        let archive = root.join("target/debug/libexample.rlib");
+        (link.strip_prefix(&root).unwrap().to_owned(), private, archive)
+    };
+    let (first, old, original) = build("first");
+    let bytes = fs::read(&original).unwrap();
+    let (second, new, edited) = build("second");
+    assert_eq!(first, second);
+    assert_ne!(old, new);
+    assert_ne!(fs::read(edited).unwrap(), bytes);
+    assert_eq!(fs::read(original).unwrap(), bytes);
+}
+
 /// A type error must leave the last verified session available for the repair.
 /// Discarding the private directory lost every object of the last successful build.
 #[test]
