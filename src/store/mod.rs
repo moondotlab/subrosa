@@ -161,6 +161,25 @@ pub(crate) struct Recorded {
 }
 
 impl Recorded {
+    /// A result that publishes no files. Its inputs still require the usual checks on reuse.
+    pub(crate) fn without_output(operation: &Operation, observed: Observed, purity: Purity, duration: u64) -> Self {
+        Self {
+            dir: String::new(),
+            tree: B3::from_bytes([0; 32]),
+            artifacts: Vec::new(),
+            shared: Vec::new(),
+            consumed: Vec::new(),
+            runs: Vec::new(),
+            observed,
+            diagnostics: Vec::new(),
+            found: None,
+            duration,
+            front: 0,
+            purity,
+            operation: operation.id().to_owned(),
+        }
+    }
+
     pub(crate) fn publication_key(&self, invocation: &B3, workspace: &str) -> Option<B3> {
         self.purity.key(key(invocation, &self.observed.digest()), workspace)
     }

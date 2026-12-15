@@ -346,21 +346,7 @@ impl Inputs<'_> {
         }
         let write = move || -> io::Result<Observed> {
             let set = observed.path_set();
-            let record = || Recorded {
-                dir: String::new(),
-                tree: B3::from_bytes([0; 32]),
-                artifacts: Vec::new(),
-                shared: Vec::new(),
-                consumed: Vec::new(),
-                runs: Vec::new(),
-                observed,
-                diagnostics: Vec::new(),
-                found: None,
-                duration: micros,
-                front: 0,
-                purity: Purity::Tracked.in_workspace(),
-                operation: operation.id().to_owned(),
-            };
+            let record = || Recorded::without_output(&operation, observed, Purity::Tracked.in_workspace(), micros);
             let observed = match self::passed(key, store.result(&key)) {
                 Some((_, saved)) => saved,
                 None => operation.record(&store, (&key, &first), record())?.0.observed,
