@@ -676,7 +676,13 @@ fn an_editor_rechecks_a_saved_include_before_delivery() {
     let included = "util/src/answer.rs";
     let buffer = "pub const ANSWER: u32 = include!(\"answer.rs\");\n";
     scratch.write(included, "7\n");
-    let seed = drafted(draft(&scratch, "seed", path, buffer));
+    recheck_after_save(&scratch, path, buffer, included, included);
+}
+
+/// Saves a type error after the draft takes its private copy. The pending reply must name the stale input.
+/// Only a new request can report the type error.
+fn recheck_after_save(scratch: &Scratch, path: &str, buffer: &str, changed: &str, observed: &str) {
+    let seed = drafted(draft(scratch, "seed", path, buffer));
     assert_eq!(seed.0, Some(0), "{}", seed.1);
 
     // Use the cold claims from the first run. The metadata file appears when the new draft opens its claim.
@@ -695,7 +701,7 @@ fn an_editor_rechecks_a_saved_include_before_delivery() {
             Some(claim)
         })
         .collect();
-    let (child, trace) = draft(&scratch, "pending", path, buffer);
+    let (child, trace) = draft(scratch, "pending", path, buffer);
     let mut pending = reaped::Reaped(Some(child));
     super::await_until(
         || {
@@ -706,7 +712,7 @@ fn an_editor_rechecks_a_saved_include_before_delivery() {
         pending.0.as_mut().unwrap(),
         &trace,
     );
-    scratch.write(included, "\"wrong\"\n");
+    scratch.write(changed, "\"wrong\"\n");
     drop(claims);
     let result = drafted((pending.0.take().unwrap(), trace));
     assert_eq!(result.0, Some(1), "{}", result.1);
@@ -715,11 +721,11 @@ fn an_editor_rechecks_a_saved_include_before_delivery() {
         panic!("{}", result.1)
     };
     assert_eq!(error.get("diagnostic").get("code").text(), "SR5032");
-    assert!(error.get("diagnostic").get("message").text().contains(included));
+    assert!(error.get("diagnostic").get("message").text().contains(observed));
     assert_eq!(end.get("type").text(), "editor-check");
     assert_eq!(end.get("passed"), &Json::Bool(false));
 
-    let fresh = drafted(draft(&scratch, "updated", path, buffer));
+    let fresh = drafted(draft(scratch, "updated", path, buffer));
     assert_eq!(fresh.0, Some(1), "{}", fresh.1);
     assert_eq!(fresh.1.matches(r#""code":"E0308""#).count(), 1, "{}", fresh.1);
 }
