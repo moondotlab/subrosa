@@ -758,33 +758,37 @@ fn machine_lease_canceling_the_first_editor_preserves_the_shared_compile() {
     };
     answer(reader, 2);
     answer(start(3), 3);
-    let attempts = |version| {
-        fs::read_to_string(trace(version))
-            .unwrap()
-            .lines()
-            .filter(|line| line.contains(r#""name":"attempt","cat":"execution""#))
-            .map(|line| {
-                line.split_once(r#""invocation":""#)
-                    .unwrap()
-                    .1
-                    .split('"')
-                    .next()
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect::<Vec<_>>()
-    };
-    assert!(attempts(3).is_empty(), "the fresh editor compiled a verified draft");
-    let starts = [attempts(1), attempts(2)];
-    let mut seen = std::collections::BTreeSet::new();
-    for invocation in starts.iter().flatten() {
-        assert!(
-            seen.insert(invocation),
-            "the editors restarted {invocation}: {starts:?}"
-        );
+    let mut starts = std::collections::BTreeMap::new();
+    let mut completions = std::collections::BTreeMap::new();
+    for version in 1..=3 {
+        let text = fs::read_to_string(trace(version)).unwrap();
+        for line in text.lines().filter(|line| line.contains(r#""cat":"execution""#)) {
+            assert_ne!(version, 3, "the fresh editor compiled a verified draft: {line}");
+            let events = if line.contains(r#""name":"attempt""#) {
+                &mut starts
+            } else {
+                assert!(line.contains(r#""name":"executed""#), "{line}");
+                &mut completions
+            };
+            let (_, args) = line.split_once(r#""args":"#).unwrap();
+            let args = Json::parse(args.trim_end_matches(',').strip_suffix('}').unwrap());
+            let Json::Number(action) = args.get("action") else {
+                panic!("{line}")
+            };
+            let invocation = args.get("invocation").text();
+            assert!(!invocation.is_empty(), "{line}");
+            let previous = events.insert(invocation.to_owned(), *action);
+            assert!(
+                previous.is_none(),
+                "repeated execution event for action {action}: {line}"
+            );
+        }
     }
     // Both the library and its macro have a normal compile and a test compile.
-    assert_eq!(seen.len(), 4, "{starts:?}");
+    let mut actions: Vec<_> = starts.values().copied().collect();
+    actions.sort_unstable();
+    assert_eq!(actions, [0, 1, 2, 3], "{starts:?}");
+    assert_eq!(completions, starts);
     assert!(
         matches!(original, Err(fs::TryLockError::WouldBlock)),
         "the original compiler left the gate: {original:?}"
