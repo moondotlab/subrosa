@@ -1933,8 +1933,14 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     self.schedule.park(index, Parked::Sealed(publication));
                 }
             }
-            Finished::Published(index, invocation, observed, Ok(Stage::Recorded(winner, tree, written, listing))) => {
+            Finished::Published(
+                index,
+                invocation,
+                observed,
+                Ok(Stage::Recorded(winner, tree, written, listing, claim)),
+            ) => {
                 self.recorded(index, (invocation, observed), (winner, tree, written), listing);
+                drop(claim);
             }
             Finished::Published(index, _, _, Err(error)) => {
                 self.unpublished.dirs[index] = None;

@@ -438,8 +438,9 @@ pub(super) struct Publication {
 pub(super) enum Stage {
     Sealed(Box<Publication>),
     /// The result stored for the key, the run's tree, and its written files. Also holds the sealed output listing
-    /// when the result is its own.
-    Recorded(Recorded, B3, Vec<PathBuf>, Option<Listing>),
+    /// when the result is its own. Keep the claim until the scheduler removes the directory from
+    /// unpublished output. Otherwise cancellation can delete a result that a reader just acquired.
+    Recorded(Recorded, B3, Vec<PathBuf>, Option<Listing>, Option<InvocationClaim>),
 }
 
 impl Publication {
@@ -580,7 +581,7 @@ impl Publication {
             drop(operation.complete_slot(slot, Some(tokens)));
         }
         let listing = sealed.listing.filter(|_| winner.dir == dir);
-        Ok(Stage::Recorded(winner, sealed.tree, written, listing))
+        Ok(Stage::Recorded(winner, sealed.tree, written, listing, miss.claim))
     }
 }
 

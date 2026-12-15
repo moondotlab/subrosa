@@ -2,6 +2,7 @@
 
 mod bank;
 mod client;
+pub(crate) mod coordinator;
 mod custody;
 mod delegation;
 #[cfg(unix)]

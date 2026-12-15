@@ -9,7 +9,7 @@ const HEADER: &[u8] = b"sr-admit\x01";
 
 /// The namespace version of the admission messages, native ledger, and shared files.
 /// Processes with different versions use separate services.
-pub const WIRE: u32 = 20;
+pub const WIRE: u32 = 21;
 
 /// The most additional case identities in one offer for a waiting local place.
 pub const CASES: usize = 64;
@@ -447,6 +447,16 @@ pub enum Message {
     Quiesce(u64),
     /// Requests the machine's native exclusive reservation in custody.
     CustodyExclusive(u64),
+    /// The caller opens a request. Its connection owns delivery.
+    Caller(B3),
+    /// This worker runs the request with this ID.
+    Worker(B3),
+    /// The worker needs the scoped claim.
+    Need(B3),
+    /// The worker acquired the native claim.
+    Hold(B3),
+    /// The worker finished waiting or released the claim.
+    Release(B3),
 }
 
 /// The canonical bytes of a bounded `message`. Returns none when a field exceeds its protocol bound.
@@ -474,6 +484,26 @@ pub fn write(message: &Message) -> Option<Vec<u8>> {
             w.u32(u32::from(*slot));
             w.u64(*memory);
             w.digest(key);
+        }
+        Message::Caller(id) => {
+            w.u8(24);
+            w.digest(id);
+        }
+        Message::Worker(id) => {
+            w.u8(25);
+            w.digest(id);
+        }
+        Message::Need(id) => {
+            w.u8(26);
+            w.digest(id);
+        }
+        Message::Hold(id) => {
+            w.u8(27);
+            w.digest(id);
+        }
+        Message::Release(id) => {
+            w.u8(28);
+            w.digest(id);
         }
         Message::Listen => w.u8(14),
         Message::Spare => w.u8(15),
@@ -594,6 +624,11 @@ pub fn read(bytes: &[u8]) -> Option<Message> {
             }
         }
         22 => Message::CaseGrant(d.u64()?, u16::try_from(d.u32()?).ok()?, d.u64()?, d.digest()?),
+        24 => Message::Caller(d.digest()?),
+        25 => Message::Worker(d.digest()?),
+        26 => Message::Need(d.digest()?),
+        27 => Message::Hold(d.digest()?),
+        28 => Message::Release(d.digest()?),
         14 => Message::Listen,
         15 => Message::Spare,
         16 => Message::Recall,

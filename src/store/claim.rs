@@ -12,7 +12,7 @@ use crate::{
     format::claim::{self, Metadata},
     sys::{
         fs::{self, At},
-        rt::{Acquisition, Lease, Mutex},
+        rt::{Acquisition, Lease, Mutex, coordinator::Interest},
     },
 };
 
@@ -21,6 +21,7 @@ use crate::{
 pub(crate) struct Held {
     primary: Lease,
     publisher: Arc<Publisher>,
+    _interest: Option<Interest>,
 }
 
 /// The metadata gate. A weak reference lets the scheduler publish while the run owns its claim.
@@ -73,6 +74,7 @@ enum Stage {
 }
 
 struct Waiting {
+    interest: Option<Interest>,
     primary: Option<fs::LockFile>,
     metadata: Option<fs::LockFile>,
     stage: Stage,
@@ -87,12 +89,14 @@ impl Store {
         offer: bool,
     ) -> io::Result<Acquisition<Acquired, impl FnOnce(&AtomicBool) -> io::Result<Acquired> + Send + 'static + use<>>>
     {
+        let interest = Interest::register(self.root(), invocation)?;
         let primary = self.open_claim(invocation)?;
         let path = self
             .root()
             .join("locks-v1")
             .join(format!("metadata-{}.lock", invocation.hex().digits(64)));
         let mut waiting = Waiting {
+            interest,
             primary: Some(primary),
             metadata: Some(fs::LockFile::at(&path).at(&path)?),
             stage: Stage::Acquire,
@@ -138,7 +142,11 @@ impl Waiting {
                     if !take(&mut self.metadata, false, cancel)? {
                         return Ok(None);
                     }
+                    if let Some(interest) = &self.interest {
+                        interest.held()?;
+                    }
                     return Ok(Some(Acquired::Held(Held {
+                        _interest: self.interest.take(),
                         primary: Lease::new(
                             self.primary
                                 .take()

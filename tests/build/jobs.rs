@@ -686,6 +686,7 @@ fn machine_lease_canceling_the_first_editor_preserves_the_shared_compile() {
                 "check",
                 &request,
             ])
+            .env("SUBROSA_COORDINATOR", "1")
             .current_dir(&project)
             .stdin(fs::File::open(&input).unwrap())
             .stdout(fs::File::create(output(version)).unwrap())
@@ -698,18 +699,15 @@ fn machine_lease_canceling_the_first_editor_preserves_the_shared_compile() {
     let claim = held_claim(&scratch);
     let mut reader = start(2);
     let waiting = reader.0.as_mut().unwrap();
-    let pid = waiting.id().to_string();
-    // A private copy alone does not prove that the second editor reached the same claim.
+    let owners = [first.0.as_ref().unwrap().id(), waiting.id()].map(|pid| format!("R{pid}"));
+    // Both workers must open the claim. Each worker has its own caller as its parent.
     super::await_until(
         || {
-            let open = super::bounded(
-                Command::new("/usr/sbin/lsof")
-                    .args(["-nP", "-a", "-t", "-p", &pid])
-                    .arg(&claim),
-            );
+            let open = super::bounded(Command::new("/usr/sbin/lsof").args(["-nP", "-FpR"]).arg(&claim));
             assert!(matches!(open.status.code(), Some(0 | 1)), "{open:?}");
             assert!(open.stderr.is_empty(), "{}", String::from_utf8_lossy(&open.stderr));
-            String::from_utf8(open.stdout).unwrap().trim() == pid
+            let records = String::from_utf8(open.stdout).unwrap();
+            owners.iter().all(|owner| records.lines().any(|line| line == owner))
         },
         waiting,
         &output(2),

@@ -110,6 +110,62 @@ pub(crate) fn own() -> bool {
         )
 }
 
+/// Runs a private copy of this command in its own process group. Only the coordinator can cancel
+/// that worker. Anonymous files keep an interrupted caller's pipes out of the surviving worker.
+pub(crate) async fn coordinated(
+    context: &Context,
+    args: &[OsString],
+    id: &crate::digest::B3,
+) -> io::Result<std::process::ExitCode> {
+    use crate::sys::rt;
+    let budget = context.buffers().clone();
+    let (sent, mut input) = rt::channel();
+    // A caller can leave before its editor closes stdin. Only this one-shot process owns the read.
+    rt::io_thread().name("sr-draft-input".to_owned()).spawn(move || {
+        let result = budget.read(io::stdin().lock(), 0);
+        // Cancellation drops the receiver and its private bytes.
+        sent.send(result);
+    })?;
+    let bytes = input.next().await.ok_or(io::ErrorKind::BrokenPipe)??;
+    let mut stdin = spool()?;
+    stdin.write_all(&bytes)?;
+    drop(bytes);
+    stdin.rewind()?;
+    let mut stdout = spool()?;
+    let mut stderr = spool()?;
+    let mut command = tokio::process::Command::new(std::env::current_exe()?);
+    command
+        .arg(rt::coordinator::WORKER)
+        .arg(id.to_string())
+        .args(args)
+        .stdin(stdin)
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
+        .kill_on_drop(false);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+    let mut child = {
+        #[cfg(target_os = "macos")]
+        let _guard = exclude_start();
+        command.spawn()?
+    };
+    let status = child.wait().await?;
+    let code = status
+        .code()
+        .and_then(|value| u8::try_from(value).ok())
+        .ok_or_else(|| io::Error::other(format!("the coordinator worker ended with {status}")))?;
+    if code == 130 {
+        return Err(io::Error::other("the coordinator stopped the worker"));
+    }
+    stdout.rewind()?;
+    stderr.rewind()?;
+    io::copy(&mut stdout, &mut io::stdout().lock())?;
+    io::copy(&mut stderr, &mut io::stderr().lock())?;
+    Ok(std::process::ExitCode::from(code))
+}
+
 /// Runs `program` in place of subrosa: the program of `sr run`, or an extension. On Unix the
 /// process becomes the program, so this returns only when the program does not start. The program gets the default
 /// signal actions and an empty signal mask. Windows instead starts the program, ignores Ctrl-C delivered by the console

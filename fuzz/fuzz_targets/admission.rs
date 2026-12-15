@@ -80,7 +80,7 @@ fn run(data: &[u8]) {
     );
     let proc = format!("MemAvailable: {} kB\n", sample.peak);
     assert_eq!(available(proc.as_bytes()), Some(sample.peak * 1024));
-    let message = match byte(0) % 22 {
+    let message = match byte(0) % 27 {
         0 => Message::Hello(u32::from(byte(2)), u32::from(byte(3)), byte(4) % 2 == 0),
         1 => Message::Welcome(u16::from(byte(2)) + 1, sample.peak, u32::from(byte(3))),
         2 => Message::Ask(
@@ -147,7 +147,12 @@ fn run(data: &[u8]) {
         ),
         19 => Message::Custody(u32::from(byte(1)) + 1, id + 1, String::new()),
         20 => Message::Quiesce(id),
-        _ => Message::CustodyExclusive(id),
+        21 => Message::CustodyExclusive(id),
+        22 => Message::Caller(sample.unit.key),
+        23 => Message::Worker(sample.unit.key),
+        24 => Message::Need(sample.unit.key),
+        25 => Message::Hold(sample.unit.key),
+        _ => Message::Release(sample.unit.key),
     };
     let bytes = write(&message).expect("generated fields fit the protocol bounds");
     assert_eq!(read(&bytes), Some(message));

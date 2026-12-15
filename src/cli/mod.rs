@@ -122,6 +122,67 @@ const RUN_ONLY: bool = cfg!(any(
 /// Runs `sr` with `args` (without the program name) and writes the result, or gives the extension that `args` names.
 /// An interrupt stops the command and discards its unwritten output. The trace ends either way.
 pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
+    use rt::coordinator;
+    let (worker, args) = match args {
+        [role, id, command @ ..] if role == coordinator::WORKER => (Some(id), command),
+        _ => (None, args),
+    };
+    let mut stop = None;
+    if worker.is_some() || std::env::var_os("SUBROSA_COORDINATOR").as_deref() == Some("1".as_ref()) {
+        let draft = args::parse(&SURFACE, args).is_ok_and(|parsed| {
+            !parsed.flag(surface::HELP.long)
+                && !parsed.flag(surface::VERSION.long)
+                && parsed.command_path() == "sr editor check"
+                && matches!(editor::argument(&parsed, true), Ok((_, Some(_))))
+        });
+        let failed = |cause: io::Error| {
+            Exit::Code(error(
+                args,
+                &Diagnostic::error("SR5004", format!("cannot run the coordinator worker: {cause}")),
+            ))
+        };
+        if let Some(id) = worker {
+            let Some(id) = id.to_str().and_then(|value| value.parse().ok()).filter(|_| draft) else {
+                return failed(io::Error::other("invalid coordinator request"));
+            };
+            match coordinator::worker(&id) {
+                Ok(receiver) => stop = Some(receiver),
+                Err(cause) => return failed(cause),
+            }
+        } else if draft && crate::sys::process::own() {
+            let request = async {
+                let client = match coordinator::client().await {
+                    Ok(client) => client,
+                    Err(cause) => {
+                        let warning = Diagnostic::warning("SR5004", format!("cannot reach the coordinator: {cause}"))
+                            .help("subrosa will check this draft without the coordinator");
+                        let mut stderr = String::new();
+                        report(
+                            &mut stderr,
+                            &mut io::stdout().lock(),
+                            &warning,
+                            format(args),
+                            environment(args),
+                        );
+                        emit(&mut io::stderr(), stderr.as_bytes());
+                        return None;
+                    }
+                };
+                Some(crate::sys::process::coordinated(runtime, args, &client.id).await)
+            };
+            match runtime
+                .interruptible(rt::until(rt::sleep(coordinator::LIMIT), request))
+                .await
+            {
+                None => return Exit::Interrupted,
+                Some(Err(())) => return failed(io::Error::other("the editor request exceeded 15 minutes")),
+                Some(Ok(Some(Ok(code)))) => return Exit::Code(code),
+                Some(Ok(Some(Err(cause)))) => return failed(cause),
+                // No service accepted the request. The ordinary command still owns all its input.
+                Some(Ok(None)) => {}
+            }
+        }
+    }
     if let Some(args) = cargo::selected(args) {
         return match runtime.interruptible(Box::pin(cargo::run(runtime, &args))).await {
             Some(exit) => Exit::Code(exit),
@@ -137,9 +198,12 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
     // Each write takes the lock of stdout, so another thread can write between two writes.
     let mut stdout = io::BufWriter::with_capacity(STDOUT_BUFFER, io::stdout());
     let trace = early_value(args, &surface::TRACE).map(|path| (path, runtime.start_trace(Path::new(path))));
-    let output = runtime
-        .interruptible(run(runtime, &SURFACE, args, environment, &mut stdout))
-        .await;
+    let operation = run(runtime, &SURFACE, args, environment, &mut stdout);
+    let output = if let Some(ref mut stop) = stop {
+        rt::until(stop.next(), operation).await.ok()
+    } else {
+        runtime.interruptible(operation).await
+    };
     let stopped = trace.and_then(|(path, started)| {
         let error = started.err().or_else(|| runtime.end_trace());
         error.map(|error| (path, error))

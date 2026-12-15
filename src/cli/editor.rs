@@ -154,6 +154,7 @@ async fn buffer(
                 EXIT_FAILED,
             )
         })?;
+    rt::coordinator::draft(path, &digest);
     let shown = digest.to_string();
     let id = (path, version, shown.as_str());
     let mut writer = crate::format::json::Writer::new();
@@ -240,7 +241,7 @@ async fn run<T>(
 }
 
 /// The absolute document path and optional LSP document version. Saved requests also accept a buildfile.
-fn argument(parsed: &Parsed, check: bool) -> Result<(PathBuf, Option<i32>), Failed> {
+pub(super) fn argument(parsed: &Parsed, check: bool) -> Result<(PathBuf, Option<i32>), Failed> {
     let (path, version) = match parsed.args.first().map(String::as_str) {
         None => (PathBuf::from("."), None),
         Some(text) if text.starts_with('{') => crate::format::edits::document(text.as_bytes(), check)

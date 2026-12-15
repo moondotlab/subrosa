@@ -29,7 +29,7 @@ use crate::{
 use super::{
     CLIENTS,
     bank::{Bank, Credits},
-    host,
+    coordinator, host,
     policy::{Key, Policy, Room},
     receive, send,
 };
@@ -67,10 +67,22 @@ struct Peer {
 }
 
 impl Peer {
-    fn new(control: host::Stream, client: usize, events: Arc<rt::Sender<Event>>) -> io::Result<Self> {
+    fn new(
+        control: host::Stream,
+        client: usize,
+        events: Arc<rt::Sender<Event>>,
+        requests: Arc<rt::Mutex<coordinator::State>>,
+    ) -> io::Result<Self> {
         let mut reader = host::copy(&control)?;
         let thread = rt::io_thread().name("sr-admission-peer".to_owned()).spawn(move || {
+            let mut first = true;
             while let Ok(message) = receive(&mut reader) {
+                if first && matches!(message, Message::Caller(_) | Message::Worker(_)) {
+                    // EOF and malformed frames both end only this connection.
+                    drop(coordinator::peer(&requests, &mut reader, &message));
+                    break;
+                }
+                first = false;
                 if !events.send(Event::Message(client, message)) {
                     break;
                 }
@@ -303,6 +315,7 @@ async fn run(
 /// before the flushes, and each watch before its claims.
 struct Service<'r> {
     peers: FastMap<usize, Peer>,
+    requests: Arc<rt::Mutex<coordinator::State>>,
     policy: Policy,
     flushes: flush::Flushes,
     /// The lease of each slot and each root that another process holds, which the service watches.
@@ -387,6 +400,7 @@ impl<'r> Service<'r> {
         flushes.recover(namespace, runtime.graph())?;
         Ok(Self {
             peers: FastMap::default(),
+            requests: Arc::new(rt::Mutex::new(coordinator::State::default())),
             policy,
             flushes,
             watching,
@@ -424,7 +438,7 @@ impl<'r> Service<'r> {
         match event {
             Event::Connected(client, stream) => {
                 if self.peers.len() < CLIENTS * 2 {
-                    let peer = Peer::new(stream, client, Arc::clone(&self.events))?;
+                    let peer = Peer::new(stream, client, Arc::clone(&self.events), Arc::clone(&self.requests))?;
                     self.peers.insert(client, peer);
                 }
             }
@@ -602,7 +616,10 @@ impl<'r> Service<'r> {
             Event::Slot(slot) => self.policy.freed(slot),
             // The loop of the service ends at `Closed` before it takes the event.
             Event::Root | Event::Wake | Event::Closed => {}
-            Event::Tick => self.memory = self.runtime.blocking(usize::MAX, host::memory).await?,
+            Event::Tick => {
+                self.requests.lock().expire();
+                self.memory = self.runtime.blocking(usize::MAX, host::memory).await?;
+            }
             Event::Flushed(batch, result) => self.runtime.release(self.flushes.ended(batch, &result)).await,
         }
         Ok(ControlFlow::Continue((trial, listener)))

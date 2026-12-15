@@ -1463,6 +1463,73 @@ fn asked(control: &mut Control, message: &[u8]) -> Option<subrosa::format::admis
     subrosa::format::admission::read(&answer.expect("the service gives no answer"))
 }
 
+/// A worker survives its caller while a live reader needs its claim. A canceled caller cannot
+/// retain another worker. A premature stop loses the original compile. A cycle leaks both workers.
+/// The third worker's exit proves that the service handled the first disconnect before the next claim.
+#[test]
+fn machine_lease_only_live_callers_keep_shared_claims_running() {
+    use std::{io::Read, sync::mpsc, time::Duration};
+    use subrosa::{
+        digest::B3,
+        format::admission::{Message, write},
+    };
+
+    let scratch = Scratch::new("shared-claims");
+    assert_eq!(scratch.sr(&["query"]).status.code(), Some(0));
+    let namespaces = admission_namespaces();
+    let namespace = namespaces
+        .iter()
+        .find(|path| {
+            fs::File::options()
+                .read(true)
+                .write(true)
+                .open(path.join("service.lock"))
+                .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
+        })
+        .expect("the running service holds its namespace lock");
+    let change = |peer: &mut Control, message| {
+        assert_eq!(asked(peer, &write(&message).unwrap()), Some(message));
+    };
+    let start = |name: &[u8]| {
+        let id = B3::of(name);
+        let mut caller = control(namespace);
+        change(&mut caller, Message::Caller(id));
+        let mut worker = control(namespace);
+        change(&mut worker, Message::Worker(id));
+        (caller, worker)
+    };
+    let stopped = |mut peer: Control| {
+        let (sent, answer) = mpsc::channel();
+        std::thread::spawn(move || {
+            sent.send(peer.read(&mut [0])).unwrap();
+        });
+        let end = answer.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(
+            matches!(end, Ok(0)) || matches!(&end, Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe),
+            "{end:?}"
+        );
+    };
+    let (owner, mut first) = start(b"first");
+    let (reader, mut second) = start(b"reader");
+    let (other, mut third) = start(b"other");
+    let shared = B3::of(b"shared");
+    let extra = B3::of(b"extra");
+    change(&mut first, Message::Need(shared));
+    change(&mut first, Message::Hold(shared));
+    change(&mut second, Message::Need(shared));
+    change(&mut third, Message::Need(extra));
+    change(&mut third, Message::Hold(extra));
+    change(&mut first, Message::Need(extra));
+    drop(other);
+    drop(owner);
+    stopped(third);
+    change(&mut first, Message::Release(extra));
+    change(&mut first, Message::Need(B3::of(b"next")));
+    drop(reader);
+    stopped(second);
+    stopped(first);
+}
+
 /// The flush contains each new invocation index, including a script whose output tree already exists.
 /// The service must also receive a mark without the sparse observation reports that would bloat a container image.
 /// Holding the flush exposes its manifest. Two script versions give different directives and the same empty output tree.

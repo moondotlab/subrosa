@@ -444,7 +444,7 @@ A compile failed, or the `[lints]` of the project deny a warning that it reporte
 
 ## SR5004: a tool cannot start
 
-A program cannot start. It is the program of an action, such as `rustc`, the program of `sr run`, or an extension. It can also be the `sr` of a phase of `sr import --check`. The message names the program and the error of the host. The browser of `sr doc --open` that cannot start or open the page gives a warning, and the exit code stays 0: the docs exist. Check the named program path and execute permission. For a browser failure, open the generated page directly.
+A program cannot start. It is the program of an action, such as `rustc`, the program of `sr run`, or an extension. It can also be the `sr` of a phase of `sr import --check`. An editor can use the optional coordinator. If the coordinator cannot accept a request, the editor checks the draft directly. If a worker stops or exceeds its deadline, request a new check. The message names the program and the error of the host. The browser of `sr doc --open` that cannot start or open the page gives a warning, and the exit code stays 0: the docs exist. Check the named program path and execute permission. For a browser failure, open the generated page directly.
 
 ## SR5005: another tree for one key
 
