@@ -129,7 +129,7 @@ impl Query for CargoWorkspace {
     type Value = String;
 
     async fn compute(cx: &mut Cx<'_>, (root, toolchain): &Self::Key) -> Result<String, Failure> {
-        let records = Records::declared(cx, root, *toolchain).await?;
+        let records = Records::declared(cx, root, *toolchain, true).await?;
         Ok(records.view(cx, &[], MISSING))
     }
 }
@@ -218,7 +218,7 @@ struct Records {
 
 impl Records {
     /// Read the workspace declarations without opening a lock or a dependency tree.
-    async fn declared(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<Self, Failure> {
+    async fn declared(cx: &mut Cx<'_>, root: &Root, toolchain: bool, declarations_only: bool) -> Result<Self, Failure> {
         let outline = cx.get::<Load>(root).await?;
         let toolchain = match toolchain {
             true => Some(project::toolchain(cx, root).await?),
@@ -234,8 +234,12 @@ impl Records {
         } else {
             (None, None)
         };
-        // A trial keeps the separate fuzz workspace for explicit builds only.
-        let domains = if root.trial.is_some() { 1 } else { outline.domains.len() };
+        // Only a no-deps query can select a separate trial workspace. Its lock never enters the root graph.
+        let domains = if root.trial.is_some() && !declarations_only {
+            1
+        } else {
+            outline.domains.len()
+        };
         let mut packages = Vec::with_capacity(outline.packages.len());
         for (dir, &domain) in outline.packages.iter().zip(&outline.package_domains) {
             if domain < domains {
@@ -243,6 +247,7 @@ impl Records {
                 packages.push((domain, package));
             }
         }
+        project::cargo_order(cx, root, &mut packages, |(_, package)| package).await?;
         Ok(Self {
             outline,
             domains,
@@ -260,7 +265,7 @@ impl Records {
     /// The records of the project at `root`, with its toolchain when `toolchain` holds. Each lock replays through
     /// `Replayed`, as a plan reads it.
     async fn read(cx: &mut Cx<'_>, root: &Root, toolchain: bool) -> Result<Self, Failure> {
-        let mut records = Self::declared(cx, root, toolchain).await?;
+        let mut records = Self::declared(cx, root, toolchain, false).await?;
         for domain in 0..records.domains {
             records.locks.push(cx.get::<Replayed>(&(root.clone(), domain)).await?);
             records.requests.push(cx.get::<Request>(&(root.clone(), domain)).await?);
@@ -1092,7 +1097,7 @@ fn dep_value(w: &mut Writer, n: &Interner, package: &Package, dep: &Dep) {
     w.key("public");
     w.bool(dep.spec().public);
     w.key("when");
-    optional(w, dep.spec().when.as_ref().map(ToString::to_string).as_deref());
+    optional(w, dep.spec().target_key());
     w.key("cfg");
     symbols(w, n, &dep.spec().cfg);
     // The keys of an artifact need are one object, so its `target` is no second key of the dependency.

@@ -188,8 +188,11 @@ impl Platforms {
     /// Whether the condition of `dep` can hold on the facts of each role: the host, then the target.
     #[must_use]
     pub fn by_role(&self, dep: &Dep) -> [bool; 2] {
-        [&self.host, &self.target]
-            .map(|facts| (dep.spec().when.as_ref()).is_none_or(|when| facts.admits(when) != Some(false)))
+        [&self.host, &self.target].map(|facts| {
+            dep.spec()
+                .condition()
+                .is_none_or(|when| facts.admits(when) != Some(false))
+        })
     }
 }
 

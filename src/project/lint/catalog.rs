@@ -8,8 +8,8 @@ use rsc_lint::{
 };
 
 use super::{
-    CargoMembers, Cx, Diagnostic, Failure, Lint, Load, Manifest, Policy, Query, Root, apply_native, level_name, role,
-    slashed,
+    CargoMembership, Cx, Diagnostic, Failure, Lint, Load, Manifest, Policy, Query, Root, apply_native, level_name,
+    role, slashed,
 };
 use crate::{
     project::{cargo, discover::display, import, manifest::LEVELS},
@@ -32,7 +32,7 @@ impl Query for Settings {
         let mut packages = Vec::new();
         if root.trial.is_some() {
             let (config, flags) = import::lint_flags(cx, &root.dir).await?;
-            let members = cx.get::<CargoMembers>(&root.dir.to_path_buf()).await?;
+            let members = cx.get::<CargoMembership>(&root.dir.to_path_buf()).await?;
             let workspace = cargo::load(cx, &root.dir, here).await?;
             for member in &members.0 {
                 let dir = Path::new(&member.dir);
@@ -196,30 +196,6 @@ impl<'a> Scope<'a> {
         if warning { Ok(Some(notice)) } else { Err(vec![notice]) }
     }
 
-    /// Keep `warnings` separate. A crate directive can change whether that group applies.
-    pub(super) fn policy(&self, entry: Entry<'static>) -> Result<rsc_lint::clippy::RulePolicy<'static>, Failure> {
-        let selected = self.selected(entry);
-        let forced = selected.is_some_and(|s| s.1 == "force-warn");
-        let level = if forced {
-            rsc_lint::Level::Warn
-        } else {
-            selected.map_or(Ok(entry.default), |s| super::level(&s.1))?
-        };
-        let cap = self
-            .settings
-            .get("cap-lints")
-            .map_or(Ok(rsc_lint::Level::Forbid), |(_, s)| super::level(&s.1))?;
-        let warnings = self
-            .settings
-            .get("warnings")
-            .map_or(Ok(rsc_lint::Level::Warn), |(_, s)| super::level(&s.1))?;
-        Ok(
-            rsc_lint::clippy::RulePolicy::new(entry.name, entry.groups, level, warnings)
-                .with_project_selector(selected.map(|setting| setting.0.as_str()))
-                .with_limits(cap, forced),
-        )
-    }
-
     /// The first forbid or forced warning wins. Otherwise the last applicable flag wins.
     /// Only Clippy warnings take the separate rustc warnings level.
     pub(super) fn project(&self, entry: Entry<'_>) -> Option<&'a Setting> {
@@ -269,7 +245,7 @@ impl<'a> Scope<'a> {
         self.settings.get(name).map(|(_, setting)| *setting)
     }
 
-    fn selected(&self, entry: Entry<'_>) -> Option<&'a Setting> {
+    pub(super) fn selected(&self, entry: Entry<'_>) -> Option<&'a Setting> {
         entry
             .selectors()
             .filter_map(|name| self.settings.get(name))

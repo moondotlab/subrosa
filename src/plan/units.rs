@@ -2322,7 +2322,7 @@ impl Walk {
         if spec.optional && !state.optional.contains(&dep.name) {
             return false;
         }
-        (spec.when.as_ref()).is_none_or(|when| {
+        spec.condition().is_none_or(|when| {
             let names = self.names.read();
             (self.facts.get(target.facts)).is_some_and(|facts| {
                 facts.holds(when, &|name, value| {
@@ -3314,7 +3314,7 @@ impl Walk {
                             DepTarget::Crate(_) | DepTarget::Member(_) => None,
                         };
                         let requirement = requirement.unwrap_or_else(|| "*".to_owned());
-                        match &dep.spec().when {
+                        match dep.spec().condition() {
                             Some(when) => format!("`{requirement}` where `{when}`"),
                             None => format!("`{requirement}`"),
                         }

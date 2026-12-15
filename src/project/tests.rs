@@ -1007,6 +1007,23 @@ fn members_are_unique_and_in_path_order() {
     assert_eq!(names, ["a", "b", "x", "y"]);
 }
 
+/// A dot can position a root package only in `workspace.members`.
+/// Changing the path grammar would also accept a virtual root, a domain member or a nested path.
+#[test]
+fn a_root_position_requires_a_workspace_package() {
+    for (package, members, extra) in [
+        ("", "'a','.'", ""),
+        ("[package]\nname='root'\n", "'a'", "[domains.other]\nmembers=['.']\n"),
+        ("[package]\nname='root'\n", "'a','!.'", ""),
+        ("[package]\nname='root'\n", "'./a'", ""),
+    ] {
+        let root = format!("{package}[workspace]\nmembers=[{members}]\n{extra}");
+        let scratch = Scratch::new(&[("subrosa.toml", &root), ("a/subrosa.toml", "[package]\nname='a'\n")]);
+        let errors = scratch.load(".").expect_err("invalid root position");
+        assert_eq!(errors.iter().map(|e| e.0).collect::<Vec<_>>(), ["SR1011"], "{root}");
+    }
+}
+
 /// Contract: a `!` entry of `members` names a directory that holds no member. No pattern
 /// takes it or a directory below it, also with a name after a `*`. Each package below it is a root of its own, as Cargo
 /// takes a package below an `exclude` entry. A `!` entry is a path of names, and a domain takes none (SR1011). A literal

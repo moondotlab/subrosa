@@ -171,7 +171,9 @@ impl Query for Request {
                 let applies = (target_role && !facts.is_empty()).then(|| {
                     (facts.iter().enumerate())
                         .filter(|(_, facts)| {
-                            (dep.spec().when.as_ref()).is_none_or(|when| facts.admits(when) != Some(false))
+                            dep.spec()
+                                .condition()
+                                .is_none_or(|when| facts.admits(when) != Some(false))
                         })
                         .map(|(index, _)| super::narrow(index))
                         .collect::<Vec<u32>>()

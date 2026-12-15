@@ -20,7 +20,7 @@ pub(crate) use compare::compare;
 use compare::{entry_dep, native_entries, never_built, reached, test_only};
 pub(crate) use members::FUZZ;
 use members::{APART, Member, glob, outside};
-pub(in crate::project) use members::{CargoMember, CargoMembers, apart};
+pub(in crate::project) use members::{CargoMember, CargoMembership, apart};
 #[cfg(feature = "toolchain")]
 pub(in crate::project) use package::flag_sources;
 use package::{flagged, lints_text, package_text};
@@ -66,6 +66,17 @@ use crate::{
     model::Interner,
     source::CRATES_IO,
 };
+
+/// The trial can also build a cargo-fuzz package outside the root workspace.
+/// A package named `fuzz` can instead be an ordinary member of that workspace.
+pub(crate) async fn separate_trial(cx: &mut impl Reads, root: &super::Root, dir: &Path) -> Result<bool, Failure> {
+    if root.trial.is_none() || dir != Path::new(FUZZ) {
+        return Ok(false);
+    }
+    let membership = cx.get::<CargoMembership>(&root.dir.to_path_buf()).await?;
+    let (members, _, visits) = membership.as_ref();
+    Ok(members.len() != visits.len())
+}
 
 /// The full revision of each short `rev`: each a URL and the hex digits of a commit.
 pub(crate) type Revisions = [(String, String)];
@@ -134,7 +145,16 @@ pub(crate) async fn cargo_lock(r: &mut impl Reads, dir: &Path) -> Result<Option<
             None => Ok(None),
         };
     };
-    crate::resolve::translate(&bytes).map(Some).map_err(|error| vec![error])
+    let membership = r.get::<CargoMembership>(&dir.to_path_buf()).await?;
+    let (members, _, visits) = membership.as_ref();
+    // The index includes a detached fuzz package. Only its own Cargo lock can name it as a member.
+    let declared = members
+        .iter()
+        .filter(|member| member.dir != FUZZ || members.len() == visits.len())
+        .map(|member| (member.name.as_str(), &member.version));
+    crate::resolve::translate(&bytes, declared)
+        .map(Some)
+        .map_err(|error| vec![error])
 }
 
 /// The full revision of each git record of `lock`, by its URL: each gives a short `rev` of that URL.
@@ -728,6 +748,7 @@ fn translate(
     inherited: Inherited<'_>,
     names: &Interner,
     revisions: &Revisions,
+    visits: &[String],
 ) -> Result<Translation, Failure> {
     let mut report = Vec::new();
     let workspace = root.workspace.as_ref();
@@ -765,7 +786,11 @@ fn translate(
     if let Some(workspace) = workspace {
         workspace_text(
             workspace,
-            (cargo_members, revisions),
+            (
+                cargo_members,
+                revisions,
+                workspace::member_dirs(names, members, visits, fuzz_dir, &mut report),
+            ),
             (fuzz_dir, defaults, shared_license),
             &mut root_text,
             &mut report,
@@ -1155,8 +1180,8 @@ pub(crate) async fn plan(
     revisions: &Revisions,
 ) -> Result<(Translation, Vec<(String, crate::engine::Value<Package>)>), Failure> {
     let root = root.to_path_buf();
-    let membership = r.get::<CargoMembers>(&root).await?;
-    let (members, defaults) = membership.as_ref();
+    let membership = r.get::<CargoMembership>(&root).await?;
+    let (members, defaults, visits) = membership.as_ref();
     let walk = walk(r, &root, members).await?;
     let configs: Vec<(&str, Document<'_>)> = (walk.configs.iter())
         .map(|read| read.document().map(|document| (&*read.file, document)))
@@ -1334,6 +1359,7 @@ pub(crate) async fn plan(
         inherited,
         &r.names().read(),
         revisions,
+        visits,
     )?;
     translation.report.extend(lines);
     (translation.report).extend(census(r, &root, (members, &packages), &whole).await?);

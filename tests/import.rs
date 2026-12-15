@@ -820,6 +820,38 @@ fn an_import_keeps_one_lock_record_for_an_external_path_package() {
     assert_eq!(fs::read_to_string(lock).unwrap(), expected);
 }
 
+/// A locked import keeps two local versions of one dependency outside a lone package's workspace.
+/// Catch duplicate member tables in the translation and Cargo adding both paths to the export.
+#[test]
+fn an_import_keeps_two_path_versions_outside_the_workspace() {
+    let dir = scratch::Scratch::new("import-two-paths").unwrap();
+    let root = dir.join("app");
+    let deps =
+        "[dependencies]\nold = { package = 'shared', path = 'old' }\nnew = { package = 'shared', path = 'new' }\n";
+    for (path, name, major, deps) in [("", "app", 1, deps), ("old", "shared", 1, ""), ("new", "shared", 2, "")] {
+        let text = format!("[package]\nname = '{name}'\nversion = '{major}.0.0'\nedition = '2021'\n{deps}");
+        write_files(&root.join(path), &[("Cargo.toml", text.as_str()), ("src/lib.rs", "")]);
+    }
+    let metadata = || {
+        let output = cargo::consumer(&root, &dir.join("cargo-home"))
+            .args(["metadata", "--offline", "--format-version", "1"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let graph = json::Json::parse(&String::from_utf8(output.stdout).unwrap());
+        assert_eq!(graph.get("workspace_members").items().len(), 1);
+        assert_eq!(graph.get("packages").items().len(), 3);
+    };
+    metadata();
+    let lock = root.join("Cargo.lock");
+    let expected = fs::read(&lock).unwrap();
+    let (code, _, stderr) = native_in(&dir, "app", &["--offline", "import"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(fs::read(&lock).unwrap(), expected);
+    metadata();
+    assert_eq!(fs::read(lock).unwrap(), expected);
+}
+
 /// The exported Cargo lock keeps a registry dependency that a root patch binds to another member.
 /// Tokio's exported crates lost these edges when they kept their registry declarations for downstream workspaces.
 #[test]

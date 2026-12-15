@@ -16,9 +16,58 @@ use crate::{
 };
 use std::{fmt::Write as _, path::Path};
 
+/// The root is implicit. Write its position only if the explicit members would move it.
+/// Cargo orders path dependencies by their original target spelling. A native condition can normalize that spelling.
+pub(super) fn member_dirs<'a>(
+    names: &crate::model::Interner,
+    packages: &[Member<'_>],
+    visits: &'a [String],
+    fuzz: Option<&str>,
+    report: &mut Vec<Line>,
+) -> Vec<&'a str> {
+    let mut dirs: Vec<_> = visits
+        .iter()
+        .map(String::as_str)
+        .filter(|dir| !dir.is_empty())
+        .collect();
+    let root = visits.iter().position(String::is_empty);
+    let conditional = packages.iter().any(|m| {
+        m.package
+            .deps
+            .iter()
+            .any(|dep| matches!(dep.target, crate::project::Target::Member(_)) && dep.spec().when.is_some())
+    });
+    if root.is_some_and(|at| at < dirs.len()) || conditional {
+        let positions = |dirs: &[&str]| {
+            let members = packages.iter().filter(|m| Some(m.dir) != fuzz).map(|m| m.package);
+            crate::project::discover::visit_order(names, members, dirs.iter().copied())
+        };
+        let mut order = positions(&dirs);
+        if let Some(at) = root
+            && order.get(Path::new("")) != Some(&at)
+        {
+            dirs.insert(at, ".");
+            order = positions(&dirs);
+        }
+        if let Some((_, changed)) = visits
+            .iter()
+            .enumerate()
+            .find(|(i, m)| order.get(Path::new(m)) != Some(i))
+        {
+            report.push(line(
+                "SR3002",
+                "Cargo.toml",
+                "the order of `workspace.members`".to_owned(),
+                &format!("the order of path dependencies changes the position of `{changed}` in Cargo metadata"),
+            ));
+        }
+    }
+    dirs
+}
+
 pub(super) fn workspace_text(
     workspace: &CargoWorkspace,
-    (members, revisions): (&[cargo::Member], &Revisions),
+    (members, revisions, dirs): (&[cargo::Member], &Revisions, Vec<&str>),
     (fuzz, defaults, shared_license): (Option<&str>, Option<&[String]>, bool),
     text: &mut Text,
     report: &mut Vec<Line>,
@@ -26,10 +75,7 @@ pub(super) fn workspace_text(
     text.item(&["workspace"]);
     text.item(&["workspace", "package"]);
     text.push_str("[workspace]\n");
-    let mut listed: Vec<String> = (members.iter())
-        .filter(|member| !member.dir.is_empty())
-        .map(|member| quote(&member.dir))
-        .collect();
+    let mut listed: Vec<_> = dirs.into_iter().chain(fuzz).map(quote).collect();
     // Each `exclude` entry is a `!` entry, which holds no member, so the export writes it back.
     for entry in &workspace.exclude {
         let dir = rooted(Path::new(""), entry);

@@ -1071,6 +1071,133 @@ fn native_lint_comparison_uses_resolved_keys() {
     assert_eq!(read(), ["no-std a/Cargo.toml", "not_b b/Cargo.toml"]);
 }
 
+/// Cargo visits a path dependency before the next listed member. The root package follows the listed members.
+/// Sorting directories gives a shared feature the wrong link and changes the order of the warnings.
+#[test]
+fn native_lint_comparison_visits_features_in_cargo_order() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-member-order").unwrap());
+    let root = "[workspace]\nmembers=['z','a']\nresolver='2'\n";
+    let package = |name: &str| {
+        format!(
+            "[package]\nname='pkg_{name}'\nversion='1.0.0'\nedition='2021'\n[features]\nno-{name}=[]\nno-shared=[]\n[lints.clippy]\nnegative_feature_names='warn'\n"
+        )
+    };
+    scratch.write("Cargo.toml", &format!("{root}{}", package("root")));
+    scratch.write("src/lib.rs", "");
+    for member in ["z", "a", "m", "x"] {
+        let mut text = package(member);
+        if member == "z" {
+            // Cargo sorts by the original target key. Formatting it first would visit x before m.
+            text.push_str("[target.'cfg( windows )'.dependencies]\npkg_m={path='../m'}\n[target.'cfg(unix)'.dependencies]\npkg_x={path='../x'}\n");
+        }
+        scratch.write(&format!("{member}/Cargo.toml"), &text);
+        scratch.write(&format!("{member}/src/lib.rs"), "");
+    }
+    let check = |file: &str, expected: [&str; 6]| {
+        let (code, out) = scratch.sr_in("trial", &COMPARE);
+        assert_eq!(code, Some(0), "{out}");
+        let reports = records(&out, "lint-comparison");
+        assert_eq!(reports.len(), 5, "{out}");
+        for line in reports {
+            let report = Json::parse(line);
+            let findings = report.get("findings").items();
+            let keys: Vec<_> = findings.iter().map(|hit| hit.get("feature").text()).collect();
+            assert_eq!(keys, expected);
+            assert_eq!(findings[0].get("manifest").get("path").text(), format!("z/{file}"));
+        }
+    };
+    check("Cargo.toml", ["no-shared", "no-z", "no-m", "no-x", "no-a", "no-root"]);
+    // The root marker moves the root without selecting a second package. Import and export must retain that order.
+    scratch.write(
+        "Cargo.toml",
+        &format!("{}{}", root.replace("'z','a'", "'z','.','a'"), package("root")),
+    );
+    scratch.write(
+        "rust-toolchain.toml",
+        &format!("[toolchain]\nchannel='{}'\n", super::pinned::channel()),
+    );
+    let expected = ["no-shared", "no-z", "no-m", "no-x", "no-root", "no-a"];
+    check("Cargo.toml", expected);
+    let (code, out) = scratch.sr_in("trial", &["import", "--offline"]);
+    assert_eq!(code, Some(0), "{out}");
+    check("subrosa.toml", expected);
+    let exported = std::fs::read_to_string(scratch.0.join("z/Cargo.toml")).unwrap();
+    assert!(exported.contains("cfg( windows )"), "{exported}");
+    for file in ["subrosa.toml", "Cargo.toml"] {
+        let text = std::fs::read_to_string(scratch.0.join(file)).unwrap();
+        assert!(
+            text.lines()
+                .any(|line| line == r#"members = ["z", "m", "x", ".", "a"]"#),
+            "{text}"
+        );
+    }
+}
+
+/// A cargo-fuzz package can own a separate Cargo workspace. A shared feature set reports the other workspace's keys.
+/// A compiler lookup at the root also gives the inner package the outer package's warning.
+#[test]
+fn native_lint_comparison_keeps_separate_cargo_workspaces() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-apart").unwrap());
+    scratch.write(
+        "rust-toolchain.toml",
+        &format!("[toolchain]\nchannel='{}'\n", super::pinned::channel()),
+    );
+    for (dir, name, extra) in [
+        ("", "outside", ""),
+        ("fuzz/", "inside", "[package.metadata]\ncargo-fuzz=true\n[workspace]\n"),
+    ] {
+        scratch.write(
+            &format!("{dir}Cargo.toml"),
+            &format!(
+                "[package]\nname='{name}'\nversion='1.0.0'\nedition='2021'\npublish=false\n{extra}\
+                 [features]\nno-{name}=[]\n[lints.clippy]\nnegative_feature_names='warn'\n"
+            ),
+        );
+        scratch.write(&format!("{dir}src/lib.rs"), "");
+    }
+    for file in ["Cargo.toml", "subrosa.toml"] {
+        if file == "subrosa.toml" {
+            let (code, out) = scratch.sr_in("apart", &["import", "--offline"]);
+            assert_eq!(code, Some(0), "{out}");
+        }
+        let (code, out) = scratch.sr_in("apart", &COMPARE);
+        assert_eq!(code, Some(0), "{out}");
+        let mut keys = Vec::new();
+        for line in records(&out, "lint-comparison") {
+            let report = Json::parse(line);
+            let [hit] = report.get("findings").items() else {
+                panic!("{out}")
+            };
+            keys.push(format!(
+                "{} {}",
+                hit.get("feature").text(),
+                hit.get("manifest").get("path").text()
+            ));
+        }
+        keys.sort();
+        assert_eq!(keys, [format!("no-inside fuzz/{file}"), format!("no-outside {file}")]);
+        let (code, out) = scratch.sr_in("apart", &["check", "--workspace", "--offline", "--format", "json"]);
+        assert_eq!(code, Some(0), "{out}");
+        let mut warnings = Vec::new();
+        for line in records(&out, "diagnostic")
+            .into_iter()
+            .filter(|line| line.contains("compiler-message"))
+        {
+            let report = Json::parse(line);
+            let name = report.get("target").get("name").text();
+            let message = report.get("message");
+            assert_eq!(message.get("code").get("code").text(), COMPARE[2]);
+            assert_eq!(
+                message.get("message").text(),
+                format!("the \"no-\" prefix in the feature name \"no-{name}\" is negative")
+            );
+            warnings.push(name.to_owned());
+        }
+        warnings.sort();
+        assert_eq!(warnings, ["inside", "outside"]);
+    }
+}
+
 /// Each selected rule keeps the crate policy. Two affixes on one key must keep both links to its first definition.
 #[test]
 fn native_lint_comparison_shares_feature_links() {
@@ -1086,6 +1213,7 @@ fn native_lint_comparison_shares_feature_links() {
     scratch.write("b/src/lib.rs", "#![expect(clippy::cargo)]");
     let negative = "clippy::negative_feature_names";
     let redundant = "clippy::redundant_feature_names";
+    let trace = scratch.0.parent().unwrap().join("compare-trace.json");
     let run = |last| {
         scratch.sr_in(
             "native",
@@ -1100,11 +1228,29 @@ fn native_lint_comparison_shares_feature_links() {
                 "--offline",
                 "--format",
                 "json",
+                "--trace",
+                trace.to_str().unwrap(),
             ],
         )
     };
-    let (code, out) = run(negative);
-    assert_eq!(code, Some(0), "{out}");
+    let check = |roots, workspaces| {
+        let (code, out) = run(negative);
+        assert_eq!(code, Some(0), "{out}");
+        let log = std::fs::read_to_string(&trace).unwrap();
+        assert!(!log.contains(r#""cat":"process""#), "{log}");
+        assert_eq!(
+            log.matches(r#""name":"LintRootLevels","cat":"query""#).count(),
+            roots,
+            "{log}"
+        );
+        assert_eq!(
+            log.matches(r#""name":"LintWorkspaceFeatures","cat":"query""#).count(),
+            workspaces,
+            "{log}"
+        );
+        out
+    };
+    let out = check(2, 1);
     let reports = records(&out, "lint-comparison")
         .into_iter()
         .map(Json::parse)
@@ -1146,6 +1292,32 @@ fn native_lint_comparison_shares_feature_links() {
         r#"consider renaming the feature to "x-support""#
     );
     assert_eq!(last.get("help").text(), r#"consider renaming the feature to "with-x""#);
+    // Reuse both facts until their own inputs change. An edit to one root must never reparse the other.
+    assert_eq!(check(0, 0), out);
+    scratch.write("a/src/lib.rs", "#![allow(clippy::cargo)]");
+    let edited = check(1, 0);
+    assert_eq!(
+        Json::parse(records(&edited, "lint-comparison")[0])
+            .get("outcome")
+            .text(),
+        "allowed"
+    );
+    scratch.write("a/src/lib.rs", "");
+    assert_eq!(check(1, 0), out);
+    scratch.write("a/Cargo.toml", &app.replace("no-std-support", "no-alloc-support"));
+    let renamed = check(0, 1);
+    assert!(
+        renamed.contains("no-alloc-support") && !renamed.contains("no-std-support"),
+        "{renamed}"
+    );
+    scratch.write("a/Cargo.toml", &app.replace("'deny'", "'warn'"));
+    let changed = check(1, 1);
+    assert_eq!(
+        Json::parse(records(&changed, "lint-comparison")[0])
+            .get("outcome")
+            .text(),
+        "warning"
+    );
     let (code, out) = run("clippy::unknown");
     assert_eq!(code, Some(1), "{out}");
     assert!(

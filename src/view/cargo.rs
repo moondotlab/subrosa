@@ -3,7 +3,7 @@
 
 use std::{
     borrow::Cow,
-    collections::hash_map::Entry,
+    collections::{BTreeSet, hash_map::Entry},
     ffi::OsString,
     fmt::Write as _,
     io::Write,
@@ -271,7 +271,19 @@ pub fn serve(args: &[OsString]) -> Option<u8> {
             } else {
                 let cwd =
                     std::env::current_dir().map_err(|error| format!("cannot read the current directory: {error}"))?;
-                ask.at(manifest, &cwd, &view)?
+                let mut ask = ask.at(manifest, &cwd, &view)?;
+                // Clippy runs at the workspace root. Its package can belong to a separate Cargo workspace.
+                if manifest.is_none()
+                    && let Ask::Metadata { deps: false, at, .. } = &mut ask
+                    && at.is_empty()
+                    && std::env::var_os("CLIPPY_CONF_DIR").is_some()
+                    && let Some(dir) = std::env::var_os("CARGO_MANIFEST_DIR")
+                    && let Some(relative) = relative(&view.root, Path::new(&dir))
+                    && view.packages.iter().any(|p| p.separate && p.dir == relative)
+                {
+                    *at = relative;
+                }
+                ask
             };
             let text = answer(&view, &ask, &view.root)?;
             let printed = std::io::stdout().lock().write_all(text.as_bytes());
@@ -558,7 +570,7 @@ fn resolve(
                     extern_name(target, dep),
                     pkg,
                     kind(dep),
-                    dep.when.as_deref(),
+                    dep.condition(),
                 )
             })
             .collect();
@@ -824,7 +836,7 @@ fn dependency(w: &mut Writer, view: &View, (package, dir): (&Package, &Path), de
     w.key("features");
     w.strings(&dep.features);
     w.key("target");
-    super::optional(w, dep.when.as_deref());
+    super::optional(w, dep.condition());
     // Cargo names the registry of a dependency that its manifest names, as the URL of its index.
     w.key("registry");
     match source {
@@ -1240,8 +1252,19 @@ fn membership(view: &View) -> String {
             .map(|p| if p.dir.is_empty() { "." } else { p.dir.as_str() });
         writeln!(text, "default-members = {}", toml::string_array(dirs)).unwrap_or_default();
     }
-    if !view.exclude.is_empty() {
-        writeln!(text, "exclude = {}", toml::string_array(&view.exclude)).unwrap_or_default();
+    // Cargo adds in-tree path dependencies to a workspace unless the root excludes them.
+    let mut paths = BTreeSet::new();
+    for dep in members().flat_map(|package| &package.deps) {
+        if let Target::External(_, _, Source::Path(path)) = &dep.target
+            && matches!(Path::new(path).components().next(), Some(Component::Normal(_)))
+            && !view.exclude.iter().any(|dir| Path::new(path).starts_with(dir))
+        {
+            paths.insert(path);
+        }
+    }
+    if !view.exclude.is_empty() || !paths.is_empty() {
+        let exclude = view.exclude.iter().chain(paths);
+        writeln!(text, "exclude = {}", toml::string_array(exclude)).unwrap_or_default();
     }
     text
 }
@@ -1381,7 +1404,7 @@ fn manifest(package: &Package, entry: impl Fn(&Dep) -> String) -> String {
     let mut table = None;
     for dep in deps {
         let name = ["dependencies", "dev-dependencies", "build-dependencies"][usize::from(kind(dep))];
-        let header = match &dep.when {
+        let header = match dep.target_key() {
             Some(when) => format!("[target.{}.{name}]", toml::key(when)),
             None => format!("[{name}]"),
         };
@@ -1626,7 +1649,7 @@ impl Edge<'_> {
         w.key("default_features");
         w.bool(self.dep.default_features);
         w.key("target");
-        super::optional(w, self.dep.when.as_deref());
+        super::optional(w, self.dep.condition());
         w.key("kind");
         w.string(self.kind);
         w.key("registry");

@@ -507,7 +507,7 @@ impl<I: Index> Render<'_, I> {
                         return String::new();
                     };
                     let wanted = format!("`{} {}`", self.text(name), shown(wanted));
-                    match &requirement.dep.spec().when {
+                    match requirement.dep.spec().condition() {
                         Some(when) => format!("{wanted} where `{when}` at `{}`", requirement.entry),
                         None => format!("{wanted} at `{}`", requirement.entry),
                     }

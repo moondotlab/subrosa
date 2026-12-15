@@ -14,8 +14,8 @@ manifest = "sha256:251b48e5cd409d500cb30d6fccee1515b4f773c3dd45c88ecc8b17ea83bb1
 [member.subrosa]
 dir = ""
 requires.deps = [
- { key = "deps.rsc-lint", path = "../../rsc/native-linter/crates/rsc-lint", optional = true },
- { key = "deps.rsc-syntax", path = "../../rsc/native-linter/crates/rsc-syntax", optional = true },
+ { key = "deps.rsc-lint", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
+ { key = "deps.rsc-syntax", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false },
  { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["adler32", "blake3", "crc32", "ed25519", "hmac", "rapidhash", "sha2", "siphash", "std", "xxh32"], default-features = false },
  { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["aes-gcm", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hkdf", "hmac", "ml-kem", "p256-ecdh", "p384-ecdh", "rsa", "sha2", "x25519"], default-features = false },
@@ -147,28 +147,27 @@ deps = [
  "rstypes",
 ]
 
-[package."rsc-analysis 0.1 (path ../../rsc/native-linter/crates/rsc-analysis)"]
+[package."rsc-analysis 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-requires = [
- { key = "deps.rsc-syntax", version = "^0.1.0", path = "../../rsc/native-linter/crates/rsc-syntax" },
-]
+revision = "sha1:d1437204f05c26b929143597ba944ce68a73f8fa"
+dir = "crates/rsc-analysis"
 deps = [
  "rsc-syntax",
 ]
 
-[package."rsc-lint 0.1 (path ../../rsc/native-linter/crates/rsc-lint)"]
+[package."rsc-lint 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-requires = [
- { key = "deps.rsc-analysis", version = "^0.1.0", path = "../../rsc/native-linter/crates/rsc-analysis" },
- { key = "deps.rsc-syntax", version = "^0.1.0", path = "../../rsc/native-linter/crates/rsc-syntax" },
-]
+revision = "sha1:d1437204f05c26b929143597ba944ce68a73f8fa"
+dir = "crates/rsc-lint"
 deps = [
  "rsc-analysis",
  "rsc-syntax",
 ]
 
-[package."rsc-syntax 0.1 (path ../../rsc/native-linter/crates/rsc-syntax)"]
+[package."rsc-syntax 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
+revision = "sha1:d1437204f05c26b929143597ba944ce68a73f8fa"
+dir = "crates/rsc-syntax"
 
 [package."rscrypto 0.12 (git https://github.com/loadingalias/rscrypto branch main)"]
 version = "0.12.0"

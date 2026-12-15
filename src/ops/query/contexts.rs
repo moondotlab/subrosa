@@ -526,7 +526,7 @@ impl Contexts {
                             .and_then(|krate| package.crates.get(krate as usize))
                             .map(|krate| (names.text(krate.name).to_owned(), krate.kind)),
                         alias: names.text(dep.name).to_owned(),
-                        when: dep.spec().when.clone(),
+                        when: dep.spec().condition().cloned(),
                     };
                     let enabling = dep.spec().optional.then(|| {
                         (package.features.iter())

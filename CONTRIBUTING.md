@@ -49,6 +49,18 @@ Select the `build`, `cli`, or `formats` integration test binary with `--test`.
 The CLI and format suites use their module names as case prefixes.
 For example, `cargo xtask test -p subrosa --test cli -E 'test(/^lock::/)'` runs the lock suite.
 
+For a change to the private lint comparison, run the host checks in the `build` binary.
+
+```sh
+cargo xtask test -p subrosa --features toolchain --test build -E 'test(native_lint_comparison)'
+```
+
+The trace checks that a source edit visits only its root and starts no compiler.
+For a reference check, select Clippy in project settings. A crate attribute alone does not select the driver.
+For a rule change, use `cargo xtask compare-lint` in rsc with the affected rule names.
+For shared feature inputs, use `cargo xtask compare-lint --feature-corpus "$capture" --targets "$targets"` instead.
+It includes the feature fixture and replays recorded invocations without rebuilding the projects.
+
 `fix`, `test`, and `gate` share one implementation. Doctests run in the gate.
 
 `cargo check` does not run Clippy. A `#[cfg]` condition can remove the last use of a value on another target.

@@ -23,11 +23,7 @@ use std::{
 };
 
 // Expand a Cargo workspace in declaration order. A path can occur under several patterns.
-async fn listed(
-    cx: &mut Cx<'_>,
-    root: &Path,
-    workspace: &cargo::CargoWorkspace,
-) -> Result<Vec<String>, Failure> {
+async fn listed(cx: &mut Cx<'_>, root: &Path, workspace: &cargo::CargoWorkspace) -> Result<Vec<String>, Failure> {
     let mut queue = Vec::new();
     // A partial workspace cannot answer a workspace build.
     for pattern in &workspace.members {
@@ -50,37 +46,40 @@ async fn listed(
     Ok(queue)
 }
 
-/// The packages that the import takes at an absolute root: each member of the Cargo workspace, and the package of
-/// `cargo fuzz init` at `fuzz/` that is the root of its own workspace. Each has its directory
-/// (relative to the root) and its package name, sorted by directory. Member globs select directories with a
-/// `Cargo.toml`. As in Cargo, `exclude` removes directories under an entry, except explicit members. Path dependencies
-/// inside the root are also members. A lone package is its own member, and its path dependencies stay outside.
-/// The second result gives the default package names when import must write a selection.
+/// Collect each Cargo member in a single walk. Keep the directory index sorted for dependency lookup.
+/// The second result names the default packages. The third keeps the first visits in Cargo metadata.
+/// A separate cargo-fuzz workspace joins the index after the walk. Its features stay local to that workspace.
 #[derive(Debug)]
-pub(in crate::project) struct CargoMembers;
+pub(in crate::project) struct CargoMembership;
 
-impl Query for CargoMembers {
-    const NAME: &'static str = "CargoMembers";
+impl Query for CargoMembership {
+    const NAME: &'static str = "CargoMembership";
     type Key = PathBuf;
-    type Value = (Vec<cargo::Member>, Option<Vec<String>>);
+    type Value = (Vec<cargo::Member>, Option<Vec<String>>, Vec<String>);
 
     async fn compute(cx: &mut Cx<'_>, root: &PathBuf) -> Result<Self::Value, Failure> {
         let manifest = load(cx, root, Path::new("")).await?;
         let workspace = manifest.workspace.as_ref();
-        let excluded = |dir: &str| workspace.is_some_and(|workspace| workspace.excludes(dir));
         let mut queue: Vec<String> = Vec::new();
         if manifest.package.is_some() {
             queue.push(String::new());
         }
         if let Some(workspace) = workspace {
-            queue.extend(listed(cx, root, workspace).await?);
+            queue.extend(listed(cx, root, workspace).await?.into_iter().rev());
         }
         let mut members = BTreeMap::new();
+        let mut visits = Vec::new();
         while let Some(dir) = queue.pop() {
             if members.contains_key(&dir) {
                 continue;
             }
-            let member = load(cx, root, Path::new(&dir)).await?;
+            let loaded;
+            let member = if dir.is_empty() {
+                &manifest
+            } else {
+                loaded = load(cx, root, Path::new(&dir)).await?;
+                &loaded
+            };
             let Some(package) = &member.package else {
                 if dir.is_empty() {
                     continue;
@@ -93,15 +92,24 @@ impl Query for CargoMembers {
                     "the native manifest cannot represent this member path",
                 ));
             }
-            let paths = (member.deps.iter())
-                .filter_map(|dep| cargo::path_of(dep, cargo::shared(dep, workspace), (Path::new(&dir), Path::new(""))));
-            for path in paths {
-                let path = crate::project::inside(cx, root, &path).await?;
-                if workspace.is_some() && !outside(&path) && !excluded(&path) {
-                    queue.push(path);
+            if let Some(workspace) = workspace {
+                let mut paths = Vec::new();
+                for dep in &member.deps {
+                    let shared = cargo::shared(dep, Some(workspace));
+                    if let Some(path) = cargo::path_of(dep, shared, (Path::new(&dir), Path::new(""))) {
+                        paths.push((dep.platform.as_ref().map(|(text, _)| text), dep.class, &dep.name, path));
+                    }
+                }
+                paths.sort_unstable();
+                for (_, _, _, path) in paths.into_iter().rev() {
+                    let path = crate::project::inside(cx, root, &path).await?;
+                    if !outside(&path) && !workspace.excludes(&path) {
+                        queue.push(path);
+                    }
                 }
             }
             let version = package.version(workspace, &display(Path::new(&dir), "Cargo.toml"))?;
+            visits.push(dir.clone());
             members.insert(dir, (package.name.clone(), version));
         }
         // The package of `cargo fuzz init` joins the import also as the root of its own workspace.
@@ -135,7 +143,7 @@ impl Query for CargoMembers {
             .into_iter()
             .map(|(dir, (name, version))| cargo::Member { dir, name, version })
             .collect();
-        Ok((members, defaults))
+        Ok((members, defaults, visits))
     }
 }
 
@@ -373,7 +381,7 @@ impl Query for CargoMember {
         (root, dir, config): &(PathBuf, String, Option<String>),
     ) -> Result<Package, Failure> {
         let root_manifest = load(cx, root, Path::new("")).await?;
-        let members = cx.get::<CargoMembers>(root).await?;
+        let members = cx.get::<CargoMembership>(root).await?;
         let manifest = load(cx, root, Path::new(dir)).await?;
         let config = match config {
             Some(file) => {

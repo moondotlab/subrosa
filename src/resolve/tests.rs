@@ -674,7 +674,7 @@ fn a_duplicate_names_each_bucket_once() {
         package("syn", "2.0.1", registry) + &format!("checksum = \"{}\"\n", "2".repeat(64)),
     ]
     .join("\n");
-    let translated = super::translate(lock.as_bytes()).unwrap();
+    let translated = super::translate(lock.as_bytes(), []).unwrap();
     assert_eq!(
         super::duplicates(&translated),
         [
@@ -695,7 +695,8 @@ fn a_duplicate_names_each_bucket_once() {
 /// no source gives a member with its edges. Catches a translation that keeps versions alone, so the next resolve
 /// decides each edge again and can move one (clap, 2026-11-21: `bindgen` moved from `itertools 0.12.1` to `0.11.0`).
 /// Also catches an edge to the first package of a name, an edge of a member that is lost, and an edge to a package of
-/// the workspace. Oracle: the `Cargo.lock` below and the identity `<name> <bucket>` of a record, by hand.
+/// the workspace. An external path can have the same name as a member. Only the member supplies its edges.
+/// Oracle: the `Cargo.lock` below and the identity `<name> <bucket>` of a record, by hand.
 #[test]
 fn a_translation_keeps_each_edge_of_cargo() {
     let registry = "registry+https://github.com/rust-lang/crates.io-index";
@@ -717,6 +718,7 @@ fn a_translation_keeps_each_edge_of_cargo() {
         package("app", "0.1.0", None, &["base 1.0.0", "helper", "narrow", &both]),
         package("base", "1.0.0", Some(registry), &[]),
         package("base", "2.0.0", Some(registry), &[]),
+        package("helper", "1.0.0", None, &["base 2.0.0"]),
         package("helper", "0.1.0", None, &[]),
         package("narrow", "0.3.1", Some(registry), &["base 2.0.0"]),
         // `wide 1.0.0` is in two registries, so only its source names one package. The other registry gives no record.
@@ -724,7 +726,11 @@ fn a_translation_keeps_each_edge_of_cargo() {
         package("wide", "1.0.0", Some(other), &[]),
     ]
     .join("\n");
-    let translated = super::translate(lock.as_bytes()).unwrap();
+    let translated = super::translate(
+        lock.as_bytes(),
+        [("app", &Version::new(0, 1, 0)), ("helper", &Version::new(0, 1, 0))],
+    )
+    .unwrap();
     let edges = |deps: &[String]| deps.join(", ");
     let records: Vec<(String, String)> = (translated.packages.iter())
         .map(|package| (package.identity.clone(), edges(&package.deps)))
@@ -1718,7 +1724,7 @@ fn an_index_line_lowers_as_a_cargo_manifest() {
                 dep.class,
                 spec.optional,
                 spec.default_features,
-                spec.when.as_ref().map(ToString::to_string),
+                spec.condition().map(ToString::to_string),
             )
         })
         .collect();
@@ -3644,7 +3650,7 @@ fn a_cargo_lock_translates_into_the_records_of_crates_io_and_git() {
         ),
     ]
     .concat();
-    let translated = super::translate(lock.as_bytes()).unwrap();
+    let translated = super::translate(lock.as_bytes(), [("app", &Version::new(1, 0, 0))]).unwrap();
     let records: Vec<(&str, Option<&str>)> = (translated.packages.iter())
         .map(|package| (package.identity.as_str(), package.revision.as_deref()))
         .collect();

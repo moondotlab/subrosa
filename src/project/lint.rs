@@ -17,7 +17,7 @@ use rsc_lint::{CheckError, DefinitionProblem, ExampleError, Level, Limits, Origi
 
 use super::{
     Edition, Lint, Load, Manifest, Resolve, Root, RustSources,
-    import::{CargoMember, CargoMembers},
+    import::{CargoMember, CargoMembership},
     role,
 };
 use crate::{
@@ -60,7 +60,7 @@ impl Query for Check {
         let native;
         let cargo;
         let dirs: Vec<&Path> = if trial {
-            cargo = cx.get::<CargoMembers>(&root.dir.to_path_buf()).await?;
+            cargo = cx.get::<CargoMembership>(&root.dir.to_path_buf()).await?;
             cargo.0.iter().map(|member| Path::new(&member.dir)).collect()
         } else {
             native = cx.get::<Load>(root).await?;

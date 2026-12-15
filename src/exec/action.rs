@@ -1426,7 +1426,16 @@ impl Exec<'_> {
                 self.served = Some(self.place_facts(cx, facts, &operation.reports()).await?);
             }
         }
-        if self.served.is_none() && !run && self.lowering.runs_clippy(unit) {
+        // The root lock omits the separate trial workspace. Its declarations still answer Clippy.
+        if run || !self.lowering.runs_clippy(unit) {
+            return Ok(None);
+        }
+        let fuzz = self.names.read().text(self.units.units[unit].dir) == crate::project::import::FUZZ;
+        if self.served.is_none()
+            || fuzz
+                && crate::project::import::separate_trial(cx, &self.project, Path::new(crate::project::import::FUZZ))
+                    .await?
+        {
             if self.workspace_view.is_none() {
                 let facts = cx.get::<view::CargoWorkspace>(&(self.project.clone(), true)).await?;
                 self.workspace_view = Some(Arc::new(self.private_view(cx, operation, facts).await?));

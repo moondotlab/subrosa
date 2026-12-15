@@ -223,7 +223,7 @@ pub(super) fn sr(solution: &resolve::Solution, request: &ResolveRequest, names: 
         (
             names.text(dep.name).to_owned(),
             class,
-            dep.spec().when.as_ref().map(ToString::to_string),
+            dep.spec().condition().map(ToString::to_string),
             identity(target),
         )
     };

@@ -1792,7 +1792,12 @@ fn deps(
             default_features: dep.keeps_defaults(shared, edition),
             optional: dep.optional,
             public: dep.public,
-            when: dep.platform.as_ref().map(|(_, condition)| condition.clone()),
+            when: dep.platform.as_ref().map(|(key, condition)| {
+                Box::new(super::DependencyTarget {
+                    key: key.clone(),
+                    condition: condition.clone(),
+                })
+            }),
             cfg: Vec::new(),
             artifact,
         };
@@ -2183,8 +2188,16 @@ pub(crate) fn published(
             Some(kind) => return Err(Unread::Unsupported(format!("the dependency kind `{kind}` of `{name}`"))),
         };
         let version = VersionReq::parse(&dep.req).map_err(|_| format!("the requirement `{}` of `{name}`", dep.req))?;
-        let when = (dep.target.as_deref())
-            .map(|target| Condition::parse(target).map_err(|_| format!("the target `{target}` of `{name}`")))
+        let when = dep
+            .target
+            .as_deref()
+            .map(|target| {
+                let condition = Condition::parse(target).map_err(|_| format!("the target `{target}` of `{name}`"))?;
+                Ok::<_, String>(Box::new(super::DependencyTarget {
+                    key: target.to_owned(),
+                    condition,
+                }))
+            })
             .transpose()?;
         let source = match dep.registry.as_deref() {
             None => Source::Registry(registry.into()),

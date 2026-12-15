@@ -149,6 +149,21 @@ impl Persist for Condition {
     }
 }
 
+// Keep the existing single string. Parsing on read recovers the condition without changing the target key.
+impl Persist for super::DependencyTarget {
+    fn encode(&self, e: &mut Writer<'_, impl Sink>) {
+        e.allocation(self.condition.allocated());
+        self.key.encode(e);
+    }
+
+    fn decode(d: &mut Decoder<'_>) -> Option<Self> {
+        let key = String::decode(d)?;
+        d.allocation(key.len().checked_mul(1 + 3 * size_of::<Predicate>())?)?;
+        let condition = Condition::parse(&key).ok()?;
+        Some(Self { key, condition })
+    }
+}
+
 impl Persist for VersionReq {
     fn encode(&self, e: &mut Writer<'_, impl Sink>) {
         e.allocation(self.allocated());

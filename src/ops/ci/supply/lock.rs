@@ -517,7 +517,7 @@ impl Graph {
                 let names = cx.names().read();
                 let mut admitted = BTreeSet::new();
                 for dep in &package.deps {
-                    let selected = match &dep.spec().when {
+                    let selected = match dep.spec().condition() {
                         Some(when) if when.never() => continue,
                         Some(when) if !targets.is_empty() => targets.iter().any(|(facts, configured)| {
                             // Cargo Deny sets only the platform and the listed CPU features.

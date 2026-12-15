@@ -2485,12 +2485,17 @@ pub(crate) fn cargo_edges(locked: &[lock::cargo::Locked]) -> Vec<Vec<usize>> {
 }
 
 /// The translation of the `Cargo.lock` `bytes`: a lock without inputs, which `sr import` writes as `subrosa.lock`.
-/// It holds a record for each package from crates-io and from git, with the edges of Cargo, and a member for each
-/// package with no source, with the records that Cargo binds to it. The next resolve prefers its versions, keeps its
+/// Keep Cargo's registry and Git records and the edges of each workspace member.
+/// A path dependency has no source either. Only the declared name and version identify a member.
+/// The next resolve prefers its versions, keeps its
 /// edges, and retains the revision of each git source. A git source without a reference uses `branch = "HEAD"`. A short
 /// `rev` expands to its record's full revision, as import writes in the manifest. A dependency that names no one
 /// package of the file gives no edge. SR6007 for a `Cargo.lock` that does not read.
-pub(crate) fn translate(bytes: &[u8]) -> Result<Lock, Diagnostic> {
+pub(crate) fn translate<'a>(
+    bytes: &[u8],
+    declared: impl IntoIterator<Item = (&'a str, &'a Version)>,
+) -> Result<Lock, Diagnostic> {
+    let workspace: FastMap<_, _> = declared.into_iter().collect();
     let locked = lock::cargo::read(bytes).map_err(|error| unreadable("Cargo.lock", bytes, &error))?;
     let records: Vec<_> = locked.iter().map(cargo_source).collect();
     let identities: Vec<Option<String>> = (locked.iter().zip(&records))
@@ -2523,13 +2528,15 @@ pub(crate) fn translate(bytes: &[u8]) -> Result<Lock, Diagnostic> {
                 deps,
                 binds: Vec::new(),
             }),
-            // A package with no source is a member or a path package. A git record with a revision that does not read
-            // gives no record.
-            _ if package.source.is_none() => members.push(Member {
-                name: package.name.clone(),
-                deps,
-                ..Member::default()
-            }),
+            _ if package.source.is_none()
+                && workspace.get(package.name.as_str()).copied() == Some(&package.version) =>
+            {
+                members.push(Member {
+                    name: package.name.clone(),
+                    deps,
+                    ..Member::default()
+                })
+            }
             _ => {}
         }
     }
@@ -3691,8 +3698,8 @@ fn use_parts(dep: &Dep, names: &Interner, parts: &mut Vec<String>) {
             parts.push(text.to_owned());
         }
     }
-    if let Some(when) = &spec.when {
-        parts.push(format!("when = {}", toml::quote(&when.to_string())));
+    if let Some(when) = spec.target_key() {
+        parts.push(format!("when = {}", toml::quote(when)));
     }
     if !spec.cfg.is_empty() {
         parts.push(format!("cfg = {}", listed(&spec.cfg)));

@@ -448,7 +448,8 @@ const PACKAGE: &[ManifestKey] = &[
 const WORKSPACE: &[ManifestKey] = &[
     key(
         "members",
-        "The directories of the members. A `*` segment matches one directory. An entry that starts with `!` names a \
+        "The root package belongs to the workspace automatically. A `.` places it in the member order. \
+         A `*` segment matches one directory. An entry that starts with `!` names a \
          directory that holds no member.",
     ),
     key(
@@ -1790,8 +1791,14 @@ impl<'d, 'a> Cx<'d, 'a> {
                 "public" => dep.spec.public = self.read.boolean(node, "public").unwrap_or(false),
                 // Its names are checked once the `[cfg]` of the package is known.
                 "when" => {
-                    dep.spec.when = (self.read.string(node, "when")).and_then(|text| self.condition(text, node.span));
-                    if let Some(Condition::Cfg(predicate)) = &dep.spec.when {
+                    dep.spec.when = self.read.string(node, "when").and_then(|text| {
+                        let condition = self.condition(text, node.span)?;
+                        Some(Box::new(super::DependencyTarget {
+                            key: text.to_owned(),
+                            condition,
+                        }))
+                    });
+                    if let Some(Condition::Cfg(predicate)) = dep.spec.condition() {
                         self.whens.push((predicate.clone(), node.span));
                     }
                 }
@@ -3372,6 +3379,7 @@ impl<'d, 'a> Cx<'d, 'a> {
     /// `[workspace] members` that starts with `!` names a directory that holds no member, as a path of names.
     /// A domain takes no such entry.
     fn patterns(&mut self, node: &'d Node<'a>, workspace: bool) -> Vec<String> {
+        let root_package = workspace && self.read.document.get(self.read.document.root(), "package").is_some();
         let mut patterns = Vec::new();
         for (text, span) in self.read.strings(node, "members").unwrap_or_default() {
             let bang = text.starts_with('!');
@@ -3379,7 +3387,10 @@ impl<'d, 'a> Cx<'d, 'a> {
                 (true, false) => {
                     format!("`{text}` is no pattern of a domain: a `!` entry belongs in `[workspace] members`")
                 }
-                _ if entry(&text) => {
+                (false, true) if text == "." && !root_package => {
+                    "`.` in `workspace.members` requires a root package".to_owned()
+                }
+                _ if entry(&text, root_package) => {
                     patterns.push(text);
                     continue;
                 }
@@ -3472,12 +3483,11 @@ pub(super) fn relative(path: &str, glob: bool) -> bool {
         })
 }
 
-/// Whether `text` is an entry of `[workspace] members`: a pattern, or a `!` and a path of names. Each
-/// reader of the entries takes only these.
-pub(super) fn entry(text: &str) -> bool {
+/// Each reader accepts the same member patterns. Only `workspace.members` can position a root package.
+pub(super) fn entry(text: &str, root_package: bool) -> bool {
     match text.strip_prefix('!') {
         Some(path) => relative(path, false),
-        None => relative(text, true),
+        None => root_package && text == "." || relative(text, true),
     }
 }
 

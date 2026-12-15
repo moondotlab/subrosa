@@ -104,7 +104,7 @@ fn crates_of(package: &Package, names: &Interner, built: impl Fn(&str) -> bool, 
 
 /// The dependencies of `package` as text, each short `rev` with the full revision that `revisions` gives.
 fn deps_of(package: &Package, names: &Interner, revisions: &Revisions) -> Vec<String> {
-    let entries = (package.deps.iter()).filter(|dep| !dep.spec().when.as_ref().is_some_and(Condition::never));
+    let entries = (package.deps.iter()).filter(|dep| !dep.spec().condition().is_some_and(Condition::never));
     let mut deps = Vec::with_capacity(package.deps.len());
     for dep in entries {
         let spec = dep.spec();
@@ -158,7 +158,7 @@ fn deps_of(package: &Package, names: &Interner, revisions: &Revisions) -> Vec<St
             spec.default_features,
             spec.optional,
             spec.public,
-            spec.when.as_ref().map(ToString::to_string)
+            spec.condition().map(ToString::to_string)
         ));
     }
     deps.sort();
@@ -201,7 +201,7 @@ pub(super) fn never_built(package: &Package, names: &Interner, name: &str) -> bo
     let mut entries = (package.deps.iter())
         .filter(|dep| names.text(dep.name) == name && dep.class != DepClass::Test)
         .peekable();
-    entries.peek().is_some() && entries.all(|dep| dep.spec().when.as_ref().is_some_and(Condition::never))
+    entries.peek().is_some() && entries.all(|dep| dep.spec().condition().is_some_and(Condition::never))
 }
 
 /// Each feature of `package` that the feature `start` reaches through the features that it enables, `start` too.

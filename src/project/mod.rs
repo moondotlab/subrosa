@@ -31,8 +31,8 @@ use std::{
 };
 
 pub(crate) use discover::{
-    CLIPPY, CargoForm, CargoRoot, CargoTarget, Inside, Membership, RUSTFMT, bang_entry, cargo_project, display, inside,
-    lexical, names_member, takes,
+    CLIPPY, CargoForm, CargoRoot, CargoTarget, Inside, Membership, RUSTFMT, bang_entry, cargo_order, cargo_project,
+    display, inside, lexical, names_member, takes,
 };
 use discover::{Discover, Globbed, Layout, Members, Shape};
 pub(crate) use manifest::{
@@ -644,8 +644,8 @@ pub struct DepSpec {
     pub optional: bool,
     /// Appears in this package's public API.
     pub public: bool,
-    /// Where it applies.
-    pub when: Option<Condition>,
+    /// The target table that declares the dependency.
+    pub when: Option<Box<DependencyTarget>>,
     /// `--cfg` names passed to the dependency.
     pub cfg: Vec<Sym>,
     /// Built files that this dependency supplies.
@@ -663,7 +663,23 @@ pub struct Artifacts {
     pub lib: bool,
 }
 
+/// Cargo visits dependencies in the order of the written target keys. Selection uses the parsed condition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DependencyTarget {
+    key: String,
+    condition: Condition,
+}
+
 impl DepSpec {
+    /// The condition for this dependency, independent of its spelling.
+    pub fn condition(&self) -> Option<&Condition> {
+        self.when.as_ref().map(|target| &target.condition)
+    }
+
+    pub(crate) fn target_key(&self) -> Option<&str> {
+        self.when.as_ref().map(|target| target.key.as_str())
+    }
+
     /// Whether this entry supplies an ordinary Rust dependency.
     pub(crate) fn links(&self) -> bool {
         self.artifact.as_ref().is_none_or(|artifact| artifact.lib)
@@ -1636,7 +1652,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<cargo::Dependency>(),
     Kind::of::<crate::source::Acquired>(),
     // The lowering of a trial and of `sr import` keeps its facts in the state too, so a later load knows each kind.
-    Kind::of::<import::CargoMembers>(),
+    Kind::of::<import::CargoMembership>(),
     Kind::of::<import::CargoMember>(),
     Kind::of::<import::CargoPaths>(),
     Kind::of::<import::TrialLowering>(),
@@ -1664,6 +1680,10 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<RustSources>(),
     #[cfg(feature = "toolchain")]
     Kind::of::<lint::catalog::Settings>(),
+    #[cfg(feature = "toolchain")]
+    Kind::of::<lint::compare::RootLevels>(),
+    #[cfg(feature = "toolchain")]
+    Kind::of::<lint::compare::WorkspaceFeatures>(),
     #[cfg(feature = "toolchain")]
     Kind::of::<lint::Check>(),
     #[cfg(feature = "toolchain")]

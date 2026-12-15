@@ -1853,7 +1853,7 @@ pub(super) fn lint_comparison(report: &crate::project::lint::compare::Comparison
             location(w, &report.primary.0, &report.primary.1);
             w.key("manifest");
             match &hit.manifest {
-                Some((file, range)) => location(w, file, range),
+                Some((file, range)) => location(w, file, &range.range()),
                 None => w.null(),
             }
             w.object_end();

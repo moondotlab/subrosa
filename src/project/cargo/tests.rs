@@ -43,7 +43,7 @@ fn lower(files: &[(&str, &str)]) -> Result<[Vec<String>; 5], Vec<String>> {
                 };
                 let spec = dep.spec();
                 let features: Vec<&str> = spec.features.iter().map(|&feature| names.text(feature)).collect();
-                let when = spec.when.as_ref().map(ToString::to_string);
+                let when = spec.condition().map(ToString::to_string);
                 let version = requirement.version.as_ref().map(ToString::to_string);
                 let defaults = if spec.default_features { "" } else { " no-defaults" };
                 let path = match &requirement.source {

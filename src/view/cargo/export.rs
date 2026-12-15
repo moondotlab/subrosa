@@ -561,7 +561,7 @@ fn root(view: &View, members: &Members<'_>, inputs: &Inputs<'_>, old: bool) -> R
 type Key<'d> = (&'d str, Option<&'d str>, &'d str);
 
 fn key(dep: &Dep) -> Key<'_> {
-    (dep.class.as_str(), dep.when.as_deref(), dep.name.as_str())
+    (dep.class.as_str(), dep.target_key(), dep.name.as_str())
 }
 
 /// One lint: its tool (`None` for rustc), its name, its level, and its priority.

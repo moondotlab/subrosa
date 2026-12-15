@@ -5,6 +5,7 @@
 //! member. Thus a new member never causes a scan of the repository.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -267,10 +268,11 @@ impl Query for Shape {
                         return Ok(document.get(document.root(), "workspace").map(|_| Vec::new()));
                     };
                     let mut patterns = Vec::new();
+                    let root_package = document.get(document.root(), "package").is_some();
                     if let Ok(Some(members)) = document.array(workspace, "members") {
                         for item in document.items(members) {
                             if let toml::Value::String(pattern) = &item.value
-                                && super::manifest::entry(pattern)
+                                && super::manifest::entry(pattern, root_package)
                             {
                                 patterns.push(pattern.to_string());
                             }
@@ -309,7 +311,8 @@ impl Query for Members {
             .map(|workspace| workspace.members.clone())
             .unwrap_or_default();
         let mut found = Vec::new();
-        for pattern in patterns.iter().filter(|entry| !entry.starts_with('!')) {
+        // Load reads the root once. Its position in Cargo metadata adds no directory.
+        for pattern in patterns.iter().filter(|entry| *entry != "." && !entry.starts_with('!')) {
             let literal = !pattern.split('/').any(|segment| segment == "*");
             if literal && let Some(entry) = bang_entry(&patterns, Path::new(pattern)) {
                 let message = format!(
@@ -387,6 +390,84 @@ impl Query for Members {
     }
 }
 
+/// The order of first visits in Cargo metadata. Package lookup keeps its independent path order.
+/// A member contributes its path dependencies before the next listed member. The root comes last
+/// unless a member entry or a dependency already selected it.
+pub(crate) async fn cargo_order<T>(
+    cx: &mut impl Reads,
+    root: &Root,
+    members: &mut [T],
+    package: fn(&T) -> &super::Package,
+) -> Result<(), Failure> {
+    if members.len() < 2 {
+        return Ok(());
+    }
+    let dir = root.dir.to_path_buf();
+    let order = if root.trial.is_some() {
+        let membership = cx.get::<super::import::CargoMembership>(&dir).await?;
+        let (_, _, visits) = membership.as_ref();
+        visits
+            .iter()
+            .enumerate()
+            .map(|(i, dir)| (PathBuf::from(dir), i))
+            .collect()
+    } else {
+        let entries = cx.get::<Shape>(&dir).await?;
+        let listed = entries.as_ref().iter().flatten().map(String::as_str);
+        visit_order(&cx.names().read(), members.iter().map(package), listed)
+    };
+    // A separate trial workspace follows all the packages of its parent.
+    members.sort_by_cached_key(|member| order.get(&package(member).dir).copied().unwrap_or(usize::MAX));
+    Ok(())
+}
+
+pub(super) fn visit_order<'a, 'e>(
+    names: &crate::model::Interner,
+    packages: impl Iterator<Item = &'a super::Package>,
+    entries: impl Iterator<Item = &'e str>,
+) -> BTreeMap<PathBuf, usize> {
+    let paths: BTreeMap<_, _> = packages.map(|package| (package.dir.as_path(), package)).collect();
+    let by_name: BTreeMap<_, _> = paths.values().map(|&package| (package.name, package)).collect();
+    let mut order = BTreeMap::new();
+    let mut pending = Vec::new();
+    let mut edges = Vec::new();
+    // Visit each package once. The stack holds at most one entry per member edge and one starting package.
+    let mut visit = |first: &'a super::Package| {
+        pending.push(first);
+        while let Some(package) = pending.pop() {
+            if order.contains_key(&package.dir) {
+                continue;
+            }
+            order.insert(package.dir.clone(), order.len());
+            for dep in &package.deps {
+                if let super::Target::Member(target) = dep.target
+                    && let Some(&next) = by_name.get(&target)
+                {
+                    edges.push((dep, next));
+                }
+            }
+            // Cargo visits the unconditional tables before the tables of each target.
+            edges.sort_unstable_by_key(|(dep, _)| (dep.spec().target_key(), dep.class, names.text(dep.name)));
+            pending.extend(edges.drain(..).rev().map(|(_, next)| next));
+        }
+    };
+    for entry in entries.filter(|entry| !entry.starts_with('!')) {
+        if entry.contains('*') {
+            for (&dir, &package) in &paths {
+                if pattern_takes(entry, dir) {
+                    visit(package);
+                }
+            }
+        } else if let Some(&package) = paths.get(Path::new(if entry == "." { "" } else { entry })) {
+            visit(package);
+        }
+    }
+    for package in paths.values() {
+        visit(package);
+    }
+    order
+}
+
 /// The `members` and the `exclude` of the root `Cargo.toml` of a workspace, and each `!` entry with no Cargo form.
 /// The export and the served view write them. Cargo never excludes a path below a string of `members` that
 /// names a directory. So a pattern keeps its `*` where a `!` entry lies below a member that the pattern takes through a
@@ -428,12 +509,31 @@ impl Query for CargoForm {
         }
         others.sort();
         others.dedup();
-        let members = (literal.iter().map(|dir| slashed(dir))).chain(globs.iter().map(|glob| (*glob).to_owned()));
+        // Expand each glob in place. Keep a glob that protects an excluded child.
+        let mut members = Vec::new();
+        let mut written = BTreeSet::new();
+        let mut take = |dir| {
+            if written.insert(dir) {
+                members.push(slashed(dir));
+            }
+        };
+        for entry in entries.iter().filter(|entry| !entry.starts_with('!')) {
+            let dir = Path::new(entry);
+            if entry.contains('*') && !globs.contains(&entry.as_str()) {
+                for &matched in &dirs {
+                    if pattern_takes(entry, matched) {
+                        take(matched);
+                    }
+                }
+            } else if !(below(dir) && globbed(dir)) {
+                take(dir);
+            }
+        }
         let exclude = bangs.iter().map(|bang| (*bang).to_owned()).chain(others);
         let unexcluded = (bangs.iter())
             .filter(|bang| literal.iter().any(|dir| Path::new(bang).starts_with(dir)))
             .map(|bang| format!("!{bang}"));
-        Ok((members.collect(), exclude.collect(), unexcluded.collect()))
+        Ok((members, exclude.collect(), unexcluded.collect()))
     }
 }
 

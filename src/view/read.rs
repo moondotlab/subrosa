@@ -157,8 +157,8 @@ pub(crate) struct Dep {
     pub(crate) features: Vec<String>,
     pub(crate) default_features: bool,
     pub(crate) optional: bool,
-    /// Its platform condition, as `cfg(…)` or a target name.
-    pub(crate) when: Option<String>,
+    /// Cargo sorts by the written key and reports the normalized condition.
+    pub(crate) when: Option<Box<(String, String)>>,
     /// Whether it needs built files of its package.
     pub(crate) artifact: bool,
     /// The crate whose `deps` declare it, or `None` for a table of the package.
@@ -519,6 +519,15 @@ fn krate(reader: &mut Reader<'_>) -> Option<Crate> {
     Some(krate)
 }
 
+impl Dep {
+    pub(crate) fn target_key(&self) -> Option<&str> {
+        self.when.as_ref().map(|target| target.0.as_str())
+    }
+    pub(crate) fn condition(&self) -> Option<&str> {
+        self.when.as_ref().map(|target| target.1.as_str())
+    }
+}
+
 /// The rest of a dependency, after its `{`.
 fn dep(reader: &mut Reader<'_>) -> Option<Dep> {
     let mut dep = Dep {
@@ -548,7 +557,12 @@ fn dep(reader: &mut Reader<'_>) -> Option<Dep> {
             "features" => dep.features = reader.next_strings()?,
             "default-features" => dep.default_features = boolean(reader)?,
             "optional" => dep.optional = boolean(reader)?,
-            "when" => dep.when = reader.next_nullable()?,
+            "when" => {
+                if let Some(key) = reader.next_nullable::<String>()? {
+                    let condition = crate::format::cfg::Condition::parse(&key).ok()?;
+                    dep.when = Some(Box::new((key, condition.to_string())));
+                }
+            }
             "crate" => dep.scope = reader.next_nullable()?,
             "public" => dep.public = boolean(reader)?,
             "cfg" => dep.cfg = reader.next_strings()?,

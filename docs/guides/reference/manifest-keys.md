@@ -60,7 +60,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 
 | Key | What it sets |
 | --- | --- |
-| `members` | The directories of the members. A `*` segment matches one directory. An entry that starts with `!` names a directory that holds no member. |
+| `members` | The root package belongs to the workspace automatically. A `.` places it in the member order. A `*` segment matches one directory. An entry that starts with `!` names a directory that holds no member. |
 | `default-members` | The packages, by name, that plain `sr build`, `sr check`, and `sr test` select. The default selects each member. |
 | `deps` | The shared requirement of each dependency, by name. A member entry that writes no source takes it. |
 | `metadata` | A table for other tools. subrosa reads none of it, and it sets no default of a member. |

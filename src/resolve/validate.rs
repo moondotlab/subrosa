@@ -255,7 +255,7 @@ pub(super) fn together(a: &Requirement, b: &Requirement) -> bool {
         && scoped
         && match (&a.targets, &b.targets) {
             (Some(x), Some(y)) => x.iter().any(|target| y.contains(target)),
-            (None, None) => x.spec().when == y.spec().when,
+            (None, None) => x.spec().condition() == y.spec().condition(),
             _ => false,
         }
 }
