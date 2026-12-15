@@ -2919,6 +2919,17 @@ impl Exec<'_> {
             None if failed || matches!(self.runs(index), Runs::Doc(_)) => depinfo::DepInfo::default(),
             None => return Err(unreadable(Path::new("dep-info"), &"rustc wrote none")),
         };
+        // Expansion can fail before rustc writes dep-info. The invocation still declares its relative crate root.
+        // Require the trace to confirm that read. Each other undeclared read still binds the result to its copy.
+        if failed && info.paths.is_empty() && self.draft_compile(index) && self.bound(index) {
+            let unit = &self.units.units[self.lowering.unit(index).0];
+            let names = self.names.read();
+            if crate::toolchain::lower::package_dir(&names, unit, None).0 == Symbol::Root {
+                info.paths.push(crate::sys::fs::slashed(
+                    &Path::new(names.text(unit.dir)).join(names.text(unit.path)),
+                ));
+            }
+        }
         // An enforced compiler reads only its frozen package, keyed tools and declared libraries.
         // A local fallback still uses the trace of its ordinary invocation.
         let enforced = miss

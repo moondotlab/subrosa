@@ -730,6 +730,32 @@ fn recheck_after_save(scratch: &Scratch, path: &str, buffer: &str, changed: &str
     assert_eq!(fresh.1.matches(r#""code":"E0308""#).count(), 1, "{}", fresh.1);
 }
 
+/// A syntax error stops rustc before it writes dep-info. The invocation still names the crate root.
+/// Treating that read as an unknown macro input repeats both checks in every private copy.
+/// Only macOS permits a draft to run a procedural macro.
+#[cfg(target_os = "macos")]
+#[test]
+fn equal_drafts_share_a_syntax_error_before_macro_expansion() {
+    let scratch = editor_scratch("editor-syntax");
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[deps]\nderive = true\n",
+    );
+    let path = "app/src/main.rs";
+    let buffer = "#[derive(derive::Nothing)] pub struct Marker;\nfn main() {\n";
+    let first = drafted(draft(&scratch, "first", path, buffer));
+    assert_eq!((first.0, started(&first.2, "app")), (Some(1), 2), "{}", first.1);
+    assert!(first.1.contains("unclosed delimiter"), "{}", first.1);
+    assert_eq!(first.1.matches(r#""code":"SR5003""#).count(), 1, "{}", first.1);
+    let _held = hold_first_slot(&scratch);
+    let again = drafted(draft(&scratch, "again", path, buffer));
+    assert_eq!((again.0, &again.1), (Some(1), &first.1));
+    assert_eq!(started(&again.2, "app"), 0);
+    let fixed = drafted(draft(&scratch, "fixed", path, &format!("{buffer}}}\n")));
+    assert_eq!((fixed.0, started(&fixed.2, "app")), (Some(0), 2), "{}", fixed.1);
+    assert_eq!(Json::parse(fixed.1.trim()).get("passed"), &Json::Bool(true));
+}
+
 /// Contract: no key holds the path of the private copy of a draft, so a compile that observed that path serves its
 /// copy alone. `named` holds the directory of the package, which `CARGO_MANIFEST_DIR` gives. `included` includes a
 /// file below the working directory by its absolute path, as a template macro does. The request of `util` holds its
