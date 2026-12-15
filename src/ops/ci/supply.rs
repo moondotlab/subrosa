@@ -365,7 +365,7 @@ pub(in crate::ops) async fn admit(
     }
 }
 
-fn resolve_expiries<'a>(
+pub(in crate::ops) fn resolve_expiries<'a>(
     policy: &'a Supply,
     snapshot: &advisory::Snapshot,
 ) -> Result<std::borrow::Cow<'a, Supply>, Diagnostic> {

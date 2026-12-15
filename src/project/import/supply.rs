@@ -5,7 +5,7 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{Failure, Reads},
     format::toml::{self, Document, Node, Table, Value, quote},
-    project::{Root, Settings},
+    project::{Root, Settings, supply::Exception},
 };
 use std::fmt::Write as _;
 
@@ -13,14 +13,16 @@ pub(super) const DENY: [&str; 4] = ["deny.toml", ".deny.toml", ".cargo/deny.toml
 pub(super) const AUDIT: &str = ".cargo/audit.toml";
 
 /// Return the converted policy, unsupported keys and exceptions that still need review.
-pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>, Vec<Line>) {
+pub(super) fn convert(
+    inputs: [Option<(&str, &[u8])>; 2],
+    exceptions: &mut Exceptions<'_>,
+) -> (String, Vec<Line>, Vec<Line>) {
     let mut text = String::from("\n[policy.supply-chain]\nscope = \"full-lock\"\nregistry-advisories-only = true\n");
     if inputs[1].is_some() {
         text.push_str("audit-full-lock = true\n");
     }
     let mut report = Vec::new();
     let mut audit = crate::project::supply::Audit::default();
-    let mut exceptions = Vec::new();
     let mut reviews = Vec::new();
     let mut skipped = Vec::new();
     let mut advisory_sources = std::collections::BTreeSet::new();
@@ -569,15 +571,10 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>,
                                     } else {
                                         None
                                     };
-                                    exceptions.push(exception(
-                                        file,
-                                        name,
-                                        version.as_deref(),
-                                        "std-replacements",
-                                        reason,
-                                        None,
-                                    ));
-                                    reviews.push(review(file, &at));
+                                    if exceptions.push(file, name, version.as_deref(), "std-replacements", reason, None)
+                                    {
+                                        reviews.push(review(file, &at));
+                                    }
                                 }
                                 continue;
                             }
@@ -618,12 +615,12 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>,
                         for (i, entry) in doc.items(list).enumerate() {
                             let at = format!("{path}[{i}]");
                             let converted = match key.name.as_ref() {
-                                "exceptions" => {
-                                    license_exceptions(&doc, entry, file, &at, &mut report).map(|imported| {
-                                        reviews.push(review(file, &at));
-                                        exceptions.extend(imported);
-                                    })
-                                }
+                                "exceptions" => license_exceptions(&doc, entry, file, &at, &mut report, exceptions)
+                                    .map(|pending| {
+                                        if pending {
+                                            reviews.push(review(file, &at));
+                                        }
+                                    }),
                                 "deny" => denied_package(&doc, entry, file, &at, &mut report).map(|row| rows.push(row)),
                                 _ => feature_rule(&doc, entry, file, &at, &mut report).map(|row| rows.push(row)),
                             };
@@ -643,8 +640,8 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>,
                         };
                         for (index, item) in doc.items(items).enumerate() {
                             let at = format!("{path}[{index}]");
-                            if let Some((row, needs_review)) = ignored(&doc, item, file, default_expiry.as_deref()) {
-                                exceptions.push(row);
+                            if let Some(needs_review) = ignored(&doc, item, file, default_expiry.as_deref(), exceptions)
+                            {
                                 if needs_review {
                                     reviews.push(review(file, &at));
                                 }
@@ -668,8 +665,8 @@ pub(super) fn convert(inputs: [Option<(&str, &[u8])>; 2]) -> (String, Vec<Line>,
     if !skipped.is_empty() {
         writeln!(text, "skip-duplicates = [{}]", skipped.join(", ")).unwrap_or_default();
     }
-    if !exceptions.is_empty() {
-        writeln!(text, "exceptions = [{}]", exceptions.join(", ")).unwrap_or_default();
+    if !exceptions.rows.is_empty() {
+        writeln!(text, "exceptions = [{}]", exceptions.rows.join(", ")).unwrap_or_default();
     }
     if !advisory_sources.is_empty() {
         writeln!(text, "advisory-sources = {}", toml::string_array(advisory_sources)).unwrap_or_default();
@@ -851,11 +848,14 @@ pub(in crate::project) fn scan(doc: &Document<'_>) -> Result<Option<Box<crate::p
     Ok((level("executables", "deny")? != "allow").then(|| Box::new(scan)))
 }
 
+/// Original paths and policy text in cargo-deny and cargo-audit order.
+type CargoFiles<'a> = [Option<(&'a str, &'a str)>; 2];
+
 /// Keep the original text out of the cached build settings and lock identity.
 pub(in crate::project) fn originals<'d, 'a>(
     doc: &'d Document<'a>,
     table: &Table<'a>,
-) -> Result<[Option<(&'d str, &'d str)>; 2], String> {
+) -> Result<CargoFiles<'d>, String> {
     let mut files = [None, None];
     let Some(files_table) = doc
         .table(table, "cargo-policy")
@@ -918,39 +918,64 @@ pub(crate) async fn vet(
     ))
 }
 
+fn refused(why: String) -> Vec<Diagnostic> {
+    vec![
+        Diagnostic::error("SR3014", why)
+            .help("reconcile the Cargo policy files and `[policy.supply-chain]` before export"),
+    ]
+}
+
+fn policy_document(bytes: Option<&[u8]>) -> Result<Document<'_>, Vec<Diagnostic>> {
+    let bytes = bytes.ok_or_else(|| refused("missing native policy".into()))?;
+    toml::parse(bytes).map_err(|_| refused("cannot read the native policy".into()))
+}
+
+fn cargo_files<'d>(doc: &'d Document<'_>) -> Result<CargoFiles<'d>, Vec<Diagnostic>> {
+    let table = section(doc).ok_or_else(|| refused("missing supply-chain policy".into()))?;
+    originals(doc, table).map_err(refused)
+}
+
+pub(crate) fn has_cargo_policy(bytes: Option<&[u8]>) -> Result<bool, Vec<Diagnostic>> {
+    Ok(cargo_files(&policy_document(bytes)?)? != [None, None])
+}
+
+/// Import can report a pending review. Only a checked export requires every original file on disk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PolicyAction {
+    Import,
+    Write,
+    Check,
+}
+
 /// Compare the rules after translating the original files again. Independent edits must never overwrite each other.
 pub(crate) async fn export_policy(
     reads: &mut impl Reads,
     root: &Root,
     settings: &Settings,
-    check: bool,
+    action: PolicyAction,
 ) -> Result<Vec<(String, String)>, Failure> {
     let Some(native) = settings.supply.as_deref() else {
         return Ok(Vec::new());
     };
-    let refused = |why: String| {
-        vec![
-            Diagnostic::error("SR3014", why)
-                .help("reconcile the Cargo policy files and `[policy.supply-chain]` before export"),
-        ]
-    };
     if native.cargo_vet {
         vet(reads, &root.dir).await?.map_err(refused)?;
     }
-    let bytes = reads
-        .read(&root.native().join(crate::MANIFEST))
-        .await?
-        .ok_or_else(|| refused("missing native policy".into()))?;
-    let doc = toml::parse(&bytes).map_err(|_| refused("cannot read the native policy".into()))?;
-    let table = section(&doc).ok_or_else(|| refused("missing supply-chain policy".into()))?;
-    let original = originals(&doc, table).map_err(refused)?;
+    let bytes = reads.read(&root.native().join(crate::MANIFEST)).await?;
+    let doc = policy_document(bytes.as_deref().map(|b| &b[..]))?;
+    let original = cargo_files(&doc)?;
     if original == [None, None] {
         return Ok(Vec::new());
     }
-    let (text, mut lines, reviews) = convert(original.map(|f| f.map(|(path, text)| (path, text.as_bytes()))));
+    let mut exceptions = Exceptions {
+        reviewed: &native.exceptions,
+        ..Exceptions::default()
+    };
+    let (text, mut lines, reviews) = convert(
+        original.map(|f| f.map(|(path, text)| (path, text.as_bytes()))),
+        &mut exceptions,
+    );
     lines.retain(|line| line.diagnostic.code != "SR3006");
-    // Import renders the original files. A checked export must also enforce the review requirement.
-    if check {
+    if action != PolicyAction::Import {
         lines.extend(reviews);
     }
     if !lines.is_empty() {
@@ -959,6 +984,14 @@ pub(crate) async fn export_policy(
     let translated = toml::parse(text.as_bytes()).map_err(|_| refused("cannot translate the Cargo policy".into()))?;
     let table = section(&translated).ok_or_else(|| refused("missing translated policy".into()))?;
     let mut expected = crate::project::supply::read(&translated, table).map_err(refused)?;
+    // Keep the typed deadline. An advisory duration depends on the verified publication day.
+    for (index, review) in exceptions.deadlines {
+        let Some(row) = expected.exceptions.get_mut(index) else {
+            return Err(refused("missing translated exception".into()));
+        };
+        row.expires = review.expires;
+        row.relative = review.relative;
+    }
     // An independent Subrosa archive pin and its expiry have no Cargo equivalent.
     expected.snapshot.clone_from(&native.snapshot);
     expected.snapshot_expires = native.snapshot_expires;
@@ -986,7 +1019,7 @@ pub(crate) async fn export_policy(
             if crate::view::cargo::export::digest(&bytes) != crate::view::cargo::export::digest(text.as_bytes()) {
                 return Err(refused(format!("Cargo policy file `{path}` changed after import")));
             }
-        } else if check {
+        } else if action == PolicyAction::Check {
             return Err(refused(format!("missing Cargo policy file `{path}`. Run `sr export`")));
         }
         files.push((path.to_owned(), text.to_owned()));
@@ -1019,15 +1052,15 @@ fn sources<'a>(list: Vec<&'a str>, git: bool, file: &str, path: &str, report: &m
     converted
 }
 
-/// The native exceptions of the entry `entry` of `licenses.exceptions`: one for each license that it allows.
-/// `None` for an entry that does not convert.
+/// Add one row per license. The source entry needs review until the last row has a reason and an expiry.
 fn license_exceptions(
     doc: &Document<'_>,
     entry: &Node<'_>,
     file: &str,
     at: &str,
     report: &mut Vec<Line>,
-) -> Option<Vec<String>> {
+    exceptions: &mut Exceptions<'_>,
+) -> Option<bool> {
     let Value::Table(table) = &entry.value else { return None };
     let (name, version) = spec(doc, entry)?;
     more(
@@ -1039,9 +1072,12 @@ fn license_exceptions(
         report,
     );
     let allow = strings(doc, doc.get(table, "allow")?)?;
-    let reason = doc.string(table, "reason").ok().flatten();
-    let rule = |id| exception(file, name, version.as_deref(), &format!("license:{id}"), reason, None);
-    Some(allow.into_iter().map(rule).collect())
+    let reason = doc.string(table, "reason").ok()?;
+    let mut pending = false;
+    for id in allow {
+        pending |= exceptions.push(file, name, version.as_deref(), &format!("license:{id}"), reason, None);
+    }
+    Some(pending)
 }
 
 /// The native row of the entry `entry` of `bans.deny`: a package spec, or a table with its reason and its wrappers.
@@ -1253,7 +1289,7 @@ fn review(file: &str, path: &str) -> Line {
         "SR3003",
         file,
         path.to_owned(),
-        "review each imported exception and set its reason and expiry in the native policy",
+        "review each exception and supply the missing reason or expiry in the native policy",
     )
 }
 
@@ -1274,10 +1310,16 @@ fn expiry_date(text: &str) -> Option<String> {
     Some(date.to_string())
 }
 
-fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str, default_expiry: Option<&str>) -> Option<(String, bool)> {
+fn ignored(
+    doc: &Document<'_>,
+    item: &Node<'_>,
+    file: &str,
+    default_expiry: Option<&str>,
+    exceptions: &mut Exceptions<'_>,
+) -> Option<bool> {
     let id = |s: &str| s.starts_with("RUSTSEC-") || s.starts_with("CVE-");
     match &item.value {
-        Value::String(s) if id(s) => Some((exception(file, "*", None, s, None, None), true)),
+        Value::String(s) if id(s) => Some(exceptions.push(file, "*", None, s, None, None)),
         Value::Table(t) if file != AUDIT && doc.get(t, "id").is_some() => {
             if doc
                 .entries(t)
@@ -1289,15 +1331,12 @@ fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str, default_expiry: Opti
             if !id(advisory) {
                 return None;
             }
-            let reason = doc.string(t, "reason").ok()?.filter(|s| !s.trim().is_empty());
+            let reason = doc.string(t, "reason").ok()?;
             let expiry = match doc.string(t, "expiry").ok()? {
                 None => default_expiry.map(str::to_owned),
                 Some(text) => Some(expiry_date(text)?),
             };
-            Some((
-                exception(file, "*", None, advisory, reason, expiry.as_deref()),
-                reason.is_none() || expiry.is_none(),
-            ))
+            Some(exceptions.push(file, "*", None, advisory, reason, expiry.as_deref()))
         }
         _ if file != AUDIT => {
             let (name, version) = spec(doc, item)?;
@@ -1317,27 +1356,60 @@ fn ignored(doc: &Document<'_>, item: &Node<'_>, file: &str, default_expiry: Opti
             } else {
                 None
             };
-            Some((exception(file, name, Some(&version), "yanked", reason, None), true))
+            Some(exceptions.push(file, name, Some(&version), "yanked", reason, None))
         }
         _ => None,
     }
 }
 
-fn exception(
-    file: &str,
-    package: &str,
-    version: Option<&str>,
-    rule: &str,
-    reason: Option<&str>,
-    expires: Option<&str>,
-) -> String {
-    let expires = reason.and(expires).unwrap_or("1970-01-01");
-    let version = version.map(|v| format!(", version = {}", quote(v))).unwrap_or_default();
-    let reason = reason.map_or_else(|| format!("imported from {file}. Review before use"), str::to_owned);
-    format!(
-        "{{ package = {}{version}, rule = {}, reason = {}, expires = {expires} }}",
-        quote(package),
-        quote(rule),
-        quote(&reason)
-    )
+/// Import has no reviews. Export compares every typed row in order after filling only the gaps in the Cargo entry.
+#[derive(Default)]
+pub(super) struct Exceptions<'a> {
+    deadlines: Vec<(usize, &'a Exception)>,
+    rows: Vec<String>,
+    reviewed: &'a [Exception],
+}
+
+impl Exceptions<'_> {
+    /// Return whether this exception still needs review. A missing reason also disables a supplied expiry.
+    fn push(
+        &mut self,
+        file: &str,
+        package: &str,
+        version: Option<&str>,
+        rule: &str,
+        reason: Option<&str>,
+        expires: Option<&str>,
+    ) -> bool {
+        let index = self.rows.len();
+        let native = self.reviewed.get(index);
+        let reason = reason
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| native.map(|e| e.reason.as_str()));
+        let mut pending = reason.is_none_or(placeholder);
+        if expires.is_none() {
+            if let Some(row) = native.filter(|e| e.relative || e.expires != 0) {
+                self.deadlines.push((index, row));
+            } else {
+                pending = true;
+            }
+        }
+        let expires = expires.filter(|_| !pending).unwrap_or("1970-01-01");
+        let version = version.map(|v| format!(", version = {}", quote(v))).unwrap_or_default();
+        let reason = reason.map_or_else(|| format!("imported from {file}. Review before use"), str::to_owned);
+        self.rows.push(format!(
+            "{{ package = {}{version}, rule = {}, reason = {}, expires = {expires} }}",
+            quote(package),
+            quote(rule),
+            quote(&reason)
+        ));
+        pending
+    }
+}
+
+pub(in crate::project) fn placeholder(reason: &str) -> bool {
+    reason
+        .strip_prefix("imported from ")
+        .and_then(|s| s.strip_suffix(". Review before use"))
+        .is_some_and(|file| file == AUDIT || DENY.contains(&file))
 }

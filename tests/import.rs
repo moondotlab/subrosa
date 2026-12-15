@@ -6941,3 +6941,144 @@ fn cargo_policy_round_trip_refuses_drift() {
     fs::write(manifest, changed).unwrap();
     run(&["export", "--check"], 1);
 }
+
+/// Only a complete review can activate a license exception. Each license keeps its scope and the original Cargo bytes.
+#[test]
+fn license_review_survives_export_without_granting_a_different_exception() {
+    let dir = scratch::Scratch::new("license-review").unwrap();
+    let ws = dir.join("ws");
+    let policy = "# owner\r\n[licenses]\r\nallow=['MIT']\r\nexceptions=[{crate='app',allow=['ISC','Zlib']}]\r\n";
+    write_files(
+        &ws,
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname='app'\nversion='1.0.0'\nedition='2024'\nlicense='ISC'\n",
+            ),
+            ("src/lib.rs", ""),
+            ("deny.toml", policy),
+        ],
+    );
+    let run = |args: &[&str], error: Option<&str>| {
+        let (code, out, err) = native(&dir, args);
+        assert_eq!(code, Some(i32::from(error.is_some())), "{out} {err}");
+        if let Some(why) = error {
+            assert!(err.contains(why), "{err}");
+        }
+    };
+    run(&["import"], None);
+    let manifest = ws.join("subrosa.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    let marker = "imported from deny.toml. Review before use";
+    let reviewed = original
+        .replace(marker, "Reviewed the license of app")
+        .replace("1970-01-01", "2999-01-01");
+    fs::write(&manifest, &reviewed).unwrap();
+    run(&["export", "--check"], None);
+    fs::remove_file(ws.join("deny.toml")).unwrap();
+    run(&["export"], None);
+    assert_eq!(fs::read(ws.join("deny.toml")).unwrap(), policy.as_bytes());
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), reviewed);
+    fs::write(
+        &manifest,
+        reviewed.replacen("package = \"app\"", "package = \"other\"", 1),
+    )
+    .unwrap();
+    run(&["export"], Some("SR3014"));
+    fs::write(&manifest, reviewed.replacen("2999-01-01", "2000-01-01", 1)).unwrap();
+    run(&["export", "--check"], Some("expired"));
+    run(&["export"], Some("expired"));
+    fs::write(
+        &manifest,
+        original
+            .replacen("1970-01-01", "2999-01-01", 1)
+            .replace(marker, "Reviewed ISC"),
+    )
+    .unwrap();
+    run(&["export"], Some("licenses.exceptions[0]"));
+    assert_eq!(fs::read(ws.join("deny.toml")).unwrap(), policy.as_bytes());
+}
+
+/// A later date cannot turn the importer's request for a reason into approval for a build.
+#[test]
+fn build_refuses_a_license_review_with_only_a_new_date() {
+    let dir = scratch::Scratch::new("pending-reason").unwrap();
+    let ws = dir.join("ws");
+    write_files(
+        &ws,
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname='app'\nversion='1.0.0'\nedition='2024'\nlicense='ISC'\n",
+            ),
+            ("src/lib.rs", ""),
+            ("deny.toml", "[licenses]\nexceptions=[{crate='app',allow=['ISC']}]\n"),
+        ],
+    );
+    let (code, out, err) = native(&dir, &["import"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    let manifest = ws.join("subrosa.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(ws.join("fixed.gz"), include_bytes!("fixtures/advisory/fixed.tar.gz")).unwrap();
+    let snapshot = "snapshot = { source = 'fixed.gz', sha256 = '653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f' }";
+    fs::write(
+        &manifest,
+        format!("{}\n{snapshot}\n", text.replace("1970-01-01", "2999-01-01")),
+    )
+    .unwrap();
+    let pin = format!("toolchains.stable={}", pinned::sysroot());
+    let (code, out, err) = native(&dir, &["--set", &pin, "build", "--offline", "--locked"]);
+    assert_eq!(code, Some(1), "{out} {err}");
+    assert!(err.contains("replace the imported reason"), "{err}");
+}
+
+/// Export must retain a supplied reason and the inclusive last day of a Cargo ignore when the reviewer fills the gap.
+#[test]
+fn advisory_review_preserves_the_supplied_fields() {
+    let dir = scratch::Scratch::new("review-advisory").unwrap();
+    let ws = dir.join("ws");
+    let policy = "[advisories]\nignore=[{id='RUSTSEC-2026-9999',reason='No parser'},{id='RUSTSEC-2026-9998',expiry='2998-12-31'},'legacy@1.0.1']\n[bans.std-replacements]\nignore=[{crate='once_cell@1.21.4',reason='Fallible API'}]\n";
+    write_files(
+        &ws,
+        &[
+            ("Cargo.toml", "[package]\nname='app'\nversion='1.0.0'\nedition='2024'\n"),
+            ("src/lib.rs", ""),
+            ("deny.toml", policy),
+        ],
+    );
+    let (code, out, err) = native(&dir, &["import"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    let manifest = ws.join("subrosa.toml");
+    let reviewed = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("imported from deny.toml. Review before use", "Feature disabled")
+        .replace("1970-01-01", "2999-01-01");
+    fs::write(&manifest, &reviewed).unwrap();
+    let (code, out, err) = native(&dir, &["export", "--check"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    for change in [
+        reviewed.replace("reason = \"No parser\"", "reason = \"Other\""),
+        reviewed.replace(
+            "Feature disabled\", expires = 2999-01-01",
+            "Feature disabled\", expires = 2999-01-02",
+        ),
+    ] {
+        fs::write(&manifest, change).unwrap();
+        let (code, out, err) = native(&dir, &["export"]);
+        assert_eq!(code, Some(1), "{out} {err}");
+        assert!(err.contains("SR3014"), "{err}");
+    }
+    // The fixture dates the advisory on 2026-01-01. One day after publication has passed.
+    fs::write(
+        ws.join("affected.gz"),
+        include_bytes!("fixtures/advisory/affected.tar.gz"),
+    )
+    .unwrap();
+    let snapshot = "snapshot = { source = 'affected.gz', sha256 = 'e9f1a49561884c9027bf77ac9ca7268b844d91dc5e4ed6df36cf07cd795d71ad' }";
+    let relative = reviewed.replacen("2999-01-01", "\"P1D\"", 1);
+    fs::write(&manifest, format!("{relative}\n{snapshot}\n")).unwrap();
+    let (code, out, err) = native(&dir, &["export", "--check", "--offline"]);
+    assert_eq!(code, Some(1), "{out} {err}");
+    assert!(err.contains("RUSTSEC-2026-9999` expired"), "{err}");
+    assert_eq!(fs::read_to_string(ws.join("deny.toml")).unwrap(), policy);
+}

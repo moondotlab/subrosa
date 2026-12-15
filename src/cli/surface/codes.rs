@@ -501,10 +501,10 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR3003",
-        summary: "key imported later",
-        explanation: "subrosa does not import the key of Cargo yet, so `sr import` names it and writes nothing for it. \
-                      A URL-scoped patch stops import and export before either writes a Cargo file. \
-                      Keep the Cargo configuration for builds that depend on this setting. For a blocked import, review the named patch.",
+        summary: "a Cargo setting needs review",
+        explanation: "Subrosa names each setting it cannot import as written. Keep the Cargo configuration for builds that depend on unsupported settings. \
+                      An incomplete exception stays inactive. Review its scope and supply the missing reason or expiry in the native policy before export. \
+                      A URL-scoped patch stops import and export before either writes a Cargo file. Review the named patch.",
     },
     Code {
         code: "SR3004",
@@ -602,12 +602,11 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR3014",
         summary: "the project has no Cargo form",
-        explanation: "`sr export` writes nothing when an item of the native files has no Cargo form at all: a \
-                      package with two library crates, two domains that bind two versions of one compatibility \
-                      line of a package, or two entries of one dependency of a package that differ. \
-                      Export also refuses conflicting changes to imported Cargo policy files. \
-                      Compare the original files in `cargo-policy` with the native rules and the files on disk. \
-                      Apply the change in the diagnostic to the named item. Run `sr export` again.",
+        explanation: "`sr export` writes nothing if Cargo cannot represent a native item. Examples include two library crates in one package and conflicting dependency entries. \
+                      Two domains can also bind different versions of one compatibility line. \
+                      Export refuses expired exceptions and conflicting changes to imported Cargo policies. \
+                      Compare the original text in `cargo-policy` with the native rules and the files on disk. \
+                      Correct the named item and run `sr export` again.",
     },
     Code {
         code: "SR3015",

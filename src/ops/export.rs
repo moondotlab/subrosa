@@ -11,7 +11,7 @@ use crate::{
     },
     format::state::{Decoder, Persist, Writer},
     model::hash::FastSet,
-    project::{self, Load, Root, TestTable},
+    project::{self, Load, Root, TestTable, import::PolicyAction},
     resolve::Replayed,
     sys::{
         fs::{Edit, slashed},
@@ -59,7 +59,7 @@ pub(super) async fn render<T>(
 ) -> Answer<T> {
     Session::found(runtime, request, async |session, root| {
         session.lend_resolves(request.locked);
-        match rendered(session, runtime, root).await {
+        match rendered(session, runtime, root, PolicyAction::Import).await {
             Ok(export) => write(session, export).await,
             Err(errors) => Err(errors),
         }
@@ -69,7 +69,7 @@ pub(super) async fn render<T>(
 
 /// The run of [`export`] for the project at `root`, in `session`.
 async fn written(session: &mut Session, runtime: &rt::Context, root: &Root) -> Result<Exported, Vec<Diagnostic>> {
-    let export = rendered(session, runtime, root).await?;
+    let export = rendered(session, runtime, root, PolicyAction::Write).await?;
     let (mut edits, mut files) = (Vec::new(), Vec::new());
     for (path, text) in export.files {
         let at = root.dir.join(&path);
@@ -134,7 +134,12 @@ pub(super) async fn confined(runtime: &rt::Context, dir: &Path, paths: Vec<Strin
 /// # Errors
 ///
 /// The errors of an input that the export reads, and SR3014 for an item with no Cargo form.
-async fn rendered(session: &mut Session, runtime: &rt::Context, root: &Root) -> Result<form::Export, Vec<Diagnostic>> {
+async fn rendered(
+    session: &mut Session,
+    runtime: &rt::Context,
+    root: &Root,
+    action: PolicyAction,
+) -> Result<form::Export, Vec<Diagnostic>> {
     let outline = session.engine.get::<Load>(runtime, root).await?;
     let policies = project::import::export_policy(
         &mut crate::engine::At {
@@ -143,9 +148,12 @@ async fn rendered(session: &mut Session, runtime: &rt::Context, root: &Root) -> 
         },
         root,
         &outline.settings,
-        false,
+        action,
     )
     .await?;
+    if action == PolicyAction::Write && !policies.is_empty() {
+        check_reviews(session, runtime, root, &outline.settings, action).await?;
+    }
     let test = session.engine.get::<TestTable>(runtime, root).await?;
     let mut locks = Vec::with_capacity(outline.domains.len());
     for domain in 0..outline.domains.len() {
@@ -271,7 +279,7 @@ impl Query for Fresh {
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Checked, Failure> {
         let tracked = cx.get::<vcs::Tracked>(&root.dir).await;
         let outline = cx.get::<Load>(root).await?;
-        project::import::export_policy(cx, root, &outline.settings, true).await?;
+        project::import::export_policy(cx, root, &outline.settings, PolicyAction::Check).await?;
         let dirs: Vec<String> = (outline.packages.iter())
             .filter(|dir| !dir.as_os_str().is_empty())
             .map(slashed)
@@ -357,8 +365,59 @@ pub async fn check(runtime: &rt::Context, request: &Request<'_>) -> Answer<(Chec
     // Git keeps its notes in the store, and runs no hook of it.
     Session::stored(runtime, request, "check the export", async |session, root, _| {
         session.lend_resolves(request.locked);
-        let checked = session.engine.get::<Fresh>(runtime, root).await;
-        checked.map(|checked| ((*checked).clone(), request.counts.git()))
+        let checked = session.engine.get::<Fresh>(runtime, root).await?;
+        let outline = session.engine.get::<Load>(runtime, root).await?;
+        check_reviews(session, runtime, root, &outline.settings, PolicyAction::Check).await?;
+        Ok(((*checked).clone(), request.counts.git()))
     })
     .await
+}
+
+/// Time and advisory evidence can change while the file comparison in `Fresh` stays valid.
+async fn check_reviews(
+    session: &mut Session,
+    runtime: &rt::Context,
+    root: &Root,
+    settings: &project::Settings,
+    action: PolicyAction,
+) -> Result<(), Vec<Diagnostic>> {
+    let Some(policy) = settings.supply.as_deref().filter(|p| !p.exceptions.is_empty()) else {
+        return Ok(());
+    };
+    let now = crate::resolve::instant();
+    if policy.exceptions.iter().all(|e| !e.relative && e.expires > now) {
+        return Ok(());
+    }
+    // Native-only exceptions have no Cargo file. Read the original only when a cached check needs a deadline.
+    if action == PolicyAction::Check {
+        let bytes = session
+            .engine
+            .read(runtime, &root.native().join(crate::MANIFEST))
+            .await?;
+        if !project::import::has_cargo_policy(bytes.as_deref().map(|b| &b[..]))? {
+            return Ok(());
+        }
+    }
+    let resolved;
+    let policy = if policy.exceptions.iter().any(|e| e.relative) {
+        let store = crate::store::Store::new(session.store("check exception dates")?);
+        let snapshot = session
+            .snapshot(runtime, root, &store, Some(policy), false, false)
+            .await
+            .map_err(|e| vec![e])?;
+        resolved = super::ci::supply::resolve_expiries(policy, &snapshot).map_err(|e| vec![e])?;
+        resolved.as_ref()
+    } else {
+        policy
+    };
+    if let Some(e) = policy.exceptions.iter().find(|e| e.expires <= now) {
+        return Err(vec![
+            Diagnostic::error(
+                "SR3014",
+                format!("the exception for `{}` rule `{}` expired", e.package, e.rule),
+            )
+            .help("review the reason and expiry before exporting the Cargo policy"),
+        ]);
+    }
+    Ok(())
 }

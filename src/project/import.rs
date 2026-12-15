@@ -1128,10 +1128,13 @@ async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<Option<(String
     if !vet && deny.is_none() && audit.is_none() {
         return Ok(None);
     }
-    let (mut policy, mut lines, reviews) = supply::convert([
-        deny.as_ref().map(|(path, bytes)| (*path, &bytes[..])),
-        audit.as_deref().map(|bytes| (supply::AUDIT, &bytes[..])),
-    ]);
+    let (mut policy, mut lines, reviews) = supply::convert(
+        [
+            deny.as_ref().map(|(path, bytes)| (*path, &bytes[..])),
+            audit.as_deref().map(|bytes| (supply::AUDIT, &bytes[..])),
+        ],
+        &mut supply::Exceptions::default(),
+    );
     lines.extend(reviews);
     if vet {
         policy.push_str("cargo-vet = true\n");
@@ -1372,7 +1375,7 @@ pub(crate) async fn plan(
 
 mod nextest;
 pub(super) mod supply;
-pub(crate) use supply::{export_policy, vet};
+pub(crate) use supply::{PolicyAction, export_policy, has_cargo_policy, vet};
 pub(crate) mod table;
 #[cfg(test)]
 mod tests;

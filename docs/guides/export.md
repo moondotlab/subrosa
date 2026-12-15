@@ -20,6 +20,11 @@ Check the policy files before removing the native manifests. Cargo does not run 
 
 When import converts all rules, `cargo-policy` in `[policy.supply-chain]` keeps each original file and its path.
 Review the stored text, including comments, before you commit it. Keep the original files when import reports SR3003.
+If SR3003 names an exception, review the package, version and rule in `[policy.supply-chain]`.
+Supply the missing reason or expiry for each approved entry. Replace the placeholder reason before you change the date.
+Keep any reason or expiry that Cargo supplied. See [how to convert the last day](supply-chain/policy.md#verify-a-migration).
+Both export commands reject incomplete or expired reviews. Export keeps review details in Subrosa and restores the original Cargo bytes.
+
 A native archive pin, its expiry and the machine trust settings apply only to Subrosa.
 Keep `supply-chain/config.toml`, `supply-chain/audits.toml` and `supply-chain/imports.lock` under version control.
 Export checks the [Cargo Vet history](supply-chain/reviews.md#keep-a-cargo-vet-audit-history) in place.

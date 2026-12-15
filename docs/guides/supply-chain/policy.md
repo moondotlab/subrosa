@@ -165,15 +165,18 @@ Subrosa retains fractional ages in `maximum-db-staleness`. Both `P1.5D` and `P1D
 Import maps `disable-yank-checking = true` to `yanked = "allow"`. This disables registry yank checks.
 An advisory ignore with a reason and an absolute expiry date includes that last day in cargo-deny.
 An individual date takes precedence over `ignore-expiry`. Import sets the native expiry to the next midnight UTC.
-An ignore without a reason or expiry requires review and stays inactive.
+Import disables an incomplete exception with `expires = 1970-01-01`.
+If Cargo supplies only the last day, replace the placeholder reason and restore the corresponding native expiry.
+For example, a last day of `2028-02-29` needs `expires = 2028-03-01`. Keep a supplied duration unchanged.
+Review each license separately when one Cargo entry permits several licenses.
 
 For `.cargo/audit.toml`, check `advisories.ignore`, `target.os`, `target.arch`, `yanked.enabled` and `output.deny`.
 A target filter applies to cargo-audit's advisories. It cannot remove an independent cargo-deny finding.
 If you specify `[output]`, set `quiet` to `true` or `false`. A missing value stops the Cargo workspace audit with SR3003.
-Subrosa keeps the other supported settings when an exception needs review. The exception stays inactive and blocks checked export.
+Subrosa keeps the other supported settings when an exception needs review. The exception blocks export until you complete the review.
 Cargo's output preferences stay in the original file for export. Use `--format json` for Subrosa automation.
 Keep cargo-audit for consumers that require its exact JSON or SARIF output.
-Set a reason and expiry for each waiver that needs review. CI rejects expired waivers.
+Run `sr audit` after each review. CI rejects expired exceptions.
 
 ## Next
 

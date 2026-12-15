@@ -254,9 +254,9 @@ A coverage run instruments each unit of a member with `-C instrument-coverage`, 
 
 A key of a Cargo manifest has no native home, so `sr import` does not write it: for example `badges`, `package.metadata`, or a profile value that native profiles lack. A key that Cargo does not read gives SR3002 too. So does a setting that a Cargo build inherits and subrosa does not support, such as `RUSTFLAGS`, or a configuration file of a member or outside the root. The note gives the reason and the way of subrosa. Of two forms of one configuration file, the import reads the one that Cargo or rustup reads. Review each omitted setting before adopting the native manifest. Apply the replacement in its note when available.
 
-## SR3003: key imported later
+## SR3003: a Cargo setting needs review
 
-subrosa does not import the key of Cargo yet, so `sr import` names it and writes nothing for it. A URL-scoped patch stops import and export before either writes a Cargo file. Keep the Cargo configuration for builds that depend on this setting. For a blocked import, review the named patch.
+Subrosa names each setting it cannot import as written. Keep the Cargo configuration for builds that depend on unsupported settings. An incomplete exception stays inactive. Review its scope and supply the missing reason or expiry in the native policy before export. A URL-scoped patch stops import and export before either writes a Cargo file. Review the named patch.
 
 ## SR3004: the meaning changes between Cargo and subrosa
 
@@ -300,7 +300,7 @@ A file or a `metadata` table of the project configures a tool that builds throug
 
 ## SR3014: the project has no Cargo form
 
-`sr export` writes nothing when an item of the native files has no Cargo form at all: a package with two library crates, two domains that bind two versions of one compatibility line of a package, or two entries of one dependency of a package that differ. Export also refuses conflicting changes to imported Cargo policy files. Compare the original files in `cargo-policy` with the native rules and the files on disk. Apply the change in the diagnostic to the named item. Run `sr export` again.
+`sr export` writes nothing if Cargo cannot represent a native item. Examples include two library crates in one package and conflicting dependency entries. Two domains can also bind different versions of one compatibility line. Export refuses expired exceptions and conflicting changes to imported Cargo policies. Compare the original text in `cargo-policy` with the native rules and the files on disk. Correct the named item and run `sr export` again.
 
 ## SR3015: Cargo needs a package that the lock lacks
 
