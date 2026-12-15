@@ -667,6 +667,63 @@ fn equal_invalid_drafts_share_errors_until_an_input_changes() {
     assert_eq!(fs::read(scratch.0.join(path)).unwrap(), saved);
 }
 
+/// An editor must reject a verdict when a saved input changes after the private copy.
+/// A check of only the draft bytes lets an old success clear a new type error.
+#[test]
+fn an_editor_rechecks_a_saved_include_before_delivery() {
+    let scratch = Scratch::new("editor-include");
+    let path = "util/src/lib.rs";
+    let included = "util/src/answer.rs";
+    let buffer = "pub const ANSWER: u32 = include!(\"answer.rs\");\n";
+    scratch.write(included, "7\n");
+    let seed = drafted(draft(&scratch, "seed", path, buffer));
+    assert_eq!(seed.0, Some(0), "{}", seed.1);
+
+    // Use the cold claims from the first run. The metadata file appears when the new draft opens its claim.
+    let store = scratch.0.join("store");
+    let old = scratch.0.with_extension("seed");
+    super::settled(&store);
+    fs::rename(&store, &old).unwrap();
+    let locks = store.join("locks-v1");
+    fs::create_dir_all(&locks).unwrap();
+    let claims: Vec<_> = entries(&old.join("locks-v1"))
+        .into_iter()
+        .filter_map(|file| {
+            let name = file.file_name()?.to_str()?.strip_prefix("metadata-")?;
+            let claim = fs::File::create_new(locks.join(format!("claim-{name}"))).unwrap();
+            claim.try_lock().unwrap();
+            Some(claim)
+        })
+        .collect();
+    let (child, trace) = draft(&scratch, "pending", path, buffer);
+    let mut pending = reaped::Reaped(Some(child));
+    super::await_until(
+        || {
+            entries(&locks)
+                .iter()
+                .any(|file| file.file_name().unwrap().to_string_lossy().starts_with("metadata-"))
+        },
+        pending.0.as_mut().unwrap(),
+        &trace,
+    );
+    scratch.write(included, "\"wrong\"\n");
+    drop(claims);
+    let result = drafted((pending.0.take().unwrap(), trace));
+    assert_eq!(result.0, Some(1), "{}", result.1);
+    let records: Vec<_> = result.1.lines().map(Json::parse).collect();
+    let [error, end] = records.as_slice() else {
+        panic!("{}", result.1)
+    };
+    assert_eq!(error.get("diagnostic").get("code").text(), "SR5032");
+    assert!(error.get("diagnostic").get("message").text().contains(included));
+    assert_eq!(end.get("type").text(), "editor-check");
+    assert_eq!(end.get("passed"), &Json::Bool(false));
+
+    let fresh = drafted(draft(&scratch, "updated", path, buffer));
+    assert_eq!(fresh.0, Some(1), "{}", fresh.1);
+    assert_eq!(fresh.1.matches(r#""code":"E0308""#).count(), 1, "{}", fresh.1);
+}
+
 /// Contract: no key holds the path of the private copy of a draft, so a compile that observed that path serves its
 /// copy alone. `named` holds the directory of the package, which `CARGO_MANIFEST_DIR` gives. `included` includes a
 /// file below the working directory by its absolute path, as a template macro does. The request of `util` holds its

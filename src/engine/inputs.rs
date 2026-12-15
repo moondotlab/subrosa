@@ -906,6 +906,44 @@ impl Candidate {
             .is_some_and(|(_, relative)| Self::capture(&self.saved.join(relative)).ok() != Some(self.original))
     }
 
+    /// A private copy can stay unchanged after a save in another editor.
+    /// Compare the inputs of this revision with their saved values before delivery, including failed lookups.
+    /// The saved queries share the engine's stamps. A digest checks file contents without retaining a second copy.
+    pub(crate) async fn check_inputs(&self, engine: &mut Engine, runtime: &rt::Context) -> Result<(), Failure> {
+        if self.document.is_none() {
+            return Ok(());
+        }
+        // Bound the walk before adding saved inputs. Each reader checks its own private revision, even on reuse.
+        for id in super::NodeId::range(engine.nodes()) {
+            let record = &engine.records[id];
+            if record.verified_at != engine.revision || !record.stamped() {
+                continue;
+            }
+            let Some(path) = engine.path_of(record) else {
+                continue;
+            };
+            let Some(saved) = self.unchanged(&path) else {
+                continue;
+            };
+            if engine.own(&path) {
+                continue;
+            }
+            let source = match engine.kinds[usize::from(record.kind)].name {
+                FileDigest::NAME | Digest::NAME => engine.node::<Digest>(runtime, &saved)?,
+                PathKind::NAME => engine.node::<PathKind>(runtime, &saved)?,
+                DirEntries::NAME => engine.node::<DirEntries>(runtime, &saved)?,
+                Rights::NAME => engine.node::<Rights>(runtime, &saved)?,
+                Executable::NAME => engine.node::<Executable>(runtime, &saved)?,
+                _ => continue,
+            };
+            engine.verify(runtime, source, None).await?;
+            if engine.fingerprint_of(runtime, id).await != engine.fingerprint_of(runtime, source).await {
+                return Err(vec![stale(&saved, Some(&self.saved))]);
+            }
+        }
+        Ok(())
+    }
+
     /// Reports a read through a saved name or an alias of the saved document. A native no-follow call examines the link itself.
     pub(crate) fn alias(&self, private: &Path, name: &OsStr, look: crate::store::Look) -> Option<Diagnostic> {
         let path = private.join(name);
