@@ -265,6 +265,27 @@ struct PendingFailure {
     unsaid: Vec<String>,
 }
 
+/// Reports names that the compiler or build script read without receiving a value.
+fn omitted(cx: &Cx<'_>, run: bool, missing: &[String]) -> Option<String> {
+    let names: Vec<_> = missing
+        .iter()
+        .filter(|name| cx.has_variable(name))
+        .take(trace::REFUSED)
+        .map(|name| format!("`{}`", name.escape_debug()))
+        .collect();
+    (!names.is_empty()).then(|| {
+        let help = if run {
+            "Declare each required variable with `cargo::rerun-if-env-changed` before reading it."
+        } else {
+            "Set each required variable in the root `[env]` table."
+        };
+        format!(
+            "The build environment omitted shell variables that the process read ({}). {help}",
+            names.join(", ")
+        )
+    })
+}
+
 /// The longest remaining path from each action. A metadata edge takes only the time before the producer releases its metadata.
 /// Visit each consumer before its producers. A chain can cross any number of build-script runs.
 fn priorities(weights: &[u64], fronts: &[u64], dependents: &[Vec<(usize, bool)>]) -> Result<Vec<u64>, Vec<usize>> {
@@ -2052,25 +2073,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             report(self.cx, |report| report.ran += 1);
         }
         let (unit, run) = self.exec.lowering.unit(index);
-        let missing = || {
-            let names: Vec<_> = missing
-                .iter()
-                .filter(|name| self.cx.has_variable(name))
-                .take(trace::REFUSED)
-                .map(|name| format!("`{}`", name.escape_debug()))
-                .collect();
-            (!names.is_empty()).then(|| {
-                let help = if run {
-                    "Declare each required variable with `cargo::rerun-if-env-changed` before reading it."
-                } else {
-                    "Set each required variable in the root `[env]` table."
-                };
-                format!(
-                    "The build environment omitted shell variables that the process read ({}). {help}",
-                    names.join(", ")
-                )
-            })
-        };
+        let missing = || omitted(self.cx, run, &missing);
         let failure = match ended {
             Ok(result)
                 if self.exec.gives(index, result.status)
