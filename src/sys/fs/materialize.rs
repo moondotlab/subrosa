@@ -1,7 +1,5 @@
 //! The share of a final file of the store with a target directory.
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-use super::cloned;
 use super::{Stat, Tuple, boot, copy, digest_note, links, metadata, note, rename_over, same, writable, write_note};
 use crate::format::native;
 use std::{fs, io, path::Path};
@@ -115,15 +113,20 @@ pub(crate) fn share(source: &Path, target: &Path, notes: &Path, (sealed, holder)
     if rewritten(source, sealed)? {
         return Ok(false);
     }
+    // An earlier Linux clone can have a valid note but lack the execute bits of the stored file.
     if let Ok(current) = metadata(target)
+        && current.stat().2 == sealed.2
         && (noted_final(notes, (source, target), current.tuple) || same(source, target))
     {
         return Ok(true);
     }
     let mut linked = false;
     place_final(source, target, Some(notes), |temporary| {
-        if cloned(source, temporary)? {
-            return fs::set_permissions(temporary, writable(fs::metadata(temporary)?.permissions()));
+        #[cfg(unix)]
+        if super::cloned(source, temporary)? {
+            use std::os::unix::fs::PermissionsExt;
+            // FICLONE shares the data blocks but leaves the permissions of the new file in place.
+            return fs::set_permissions(temporary, writable(fs::Permissions::from_mode(sealed.2)));
         }
         linked = link(source, temporary, holder)?;
         if linked {
