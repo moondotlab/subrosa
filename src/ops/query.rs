@@ -29,7 +29,7 @@ pub(in crate::ops) use machine::machine_of;
 use session::RunOptions;
 pub(in crate::ops) use session::Session;
 pub(in crate::ops) use storage::state_path;
-use storage::{Storage, discard, log, newest, save, unsaved};
+use storage::{StateWriter, Storage, discard, log, newest, unsaved};
 
 use std::{
     path::{Path, PathBuf},

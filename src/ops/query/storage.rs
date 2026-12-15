@@ -210,18 +210,24 @@ fn read_save(file: &fs::File, prefix: &mut Vec<u8>) -> Option<state::Saved> {
     state::saved(prefix)
 }
 
-/// Replaces state only while the file still holds the save `seen`: its generation and the checksum of its
-/// body. `None` takes a missing or unreadable file. The lock covers the check and replacement. A busy writer never
-/// waits.
-pub(super) fn save(bytes: &[u8], path: &Path, seen: Option<state::Saved>) -> Result<bool, Unreplaced> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|error| (error, None))?;
+/// Permission to replace exactly the state that this session opened.
+#[derive(Debug)]
+pub(super) struct StateWriter {
+    path: PathBuf,
+    _lock: crate::sys::fs::Lock,
+}
+
+impl StateWriter {
+    /// Take the nonblocking lock before encoding. A new generation or a different checksum wins the race.
+    pub(super) fn take(path: PathBuf, seen: Option<state::Saved>) -> io::Result<Option<Self>> {
+        let lock = crate::sys::fs::lock(&path)?;
+        Ok((saved(&path) == seen).then_some(Self { path, _lock: lock }))
     }
-    let _lock = crate::sys::fs::lock(path).map_err(|error| (error, None))?;
-    if saved(path) != seen {
-        return Ok(false);
+
+    /// Keep the lock until the atomic replacement finishes, even if the client cancels its wait.
+    pub(super) fn replace(self, bytes: &[u8]) -> Result<(), Unreplaced> {
+        crate::sys::fs::replace(&self.path, bytes)
     }
-    crate::sys::fs::replace(path, bytes).map(|()| true)
 }
 
 /// SR0014: the answer stands, but the next run cannot reuse the work of this run.
@@ -237,10 +243,9 @@ pub(super) fn unsaved(path: &Path, error: &io::Error, remains: Option<&Path>) ->
 }
 
 /// Removes a stale state file unless another writer owns or replaces it.
-pub(super) fn discard(path: &Path, seen: Option<state::Saved>) {
-    if let Ok(_lock) = crate::sys::fs::lock(path)
-        && saved(path) == seen
-    {
-        fs::remove_file(path).unwrap_or_default();
+pub(super) fn discard(path: PathBuf, seen: Option<state::Saved>) {
+    // A failed removal leaves the old file for the next sweep.
+    if let Ok(Some(writer)) = StateWriter::take(path, seen) {
+        fs::remove_file(&writer.path).unwrap_or_default();
     }
 }

@@ -549,6 +549,52 @@ fn reads_on_worker_threads_match_each_file() {
     assert_eq!(files_read, ["FileDigest(R/crates/p037/subrosa.toml)"]);
 }
 
+/// When two clients read a crate root, only the winner encodes the workspace state.
+/// Catch a second allocation and checksum after another command already saved the same revision.
+#[test]
+fn a_second_reader_keeps_the_answer_without_encoding_a_stale_state() {
+    // A state larger than 64 KiB allocates its buffer and computes its checksum on the compute worker.
+    let lint = format!(
+        "#![allow(unused_crate_dependencies, reason = \"{}\")]",
+        "x".repeat(65536)
+    );
+    let scratch = Scratch::new(&[("subrosa.toml", "[package]\nname = \"app\"\n"), ("src/lib.rs", &lint)]);
+    let file = scratch.root.join("src/lib.rs");
+    let trace = scratch.root.join("close.json");
+    rt::Runtime::new().unwrap().run(async |runtime| {
+        let held = Held::default();
+        for hold in [Some(&held), None] {
+            let request = Request {
+                held: hold,
+                ..scratch.request()
+            };
+            let answer = Session::found(runtime, &request, async |session, _| {
+                let value = session.engine.get::<project::CratePrelude>(runtime, &file).await?;
+                Ok((*value).clone())
+            })
+            .await;
+            assert_eq!(answer.result.unwrap(), (vec![lint.clone()], None));
+            assert_eq!(answer.run.state, State::Fresh);
+            assert!(answer.warnings.is_empty());
+        }
+        let state = state_path(&scratch.root.join("store/state"), &scratch.root, &crate::store::build());
+        let saved = fs::read(&state).unwrap();
+        assert!(saved.len() > 65536);
+        runtime.start_trace(&trace).unwrap();
+        let (warnings, result) = held.close(runtime).await;
+        result.unwrap();
+        assert!(warnings.is_empty());
+        assert!(runtime.end_trace().is_none());
+        assert_eq!(fs::read(state).unwrap(), saved);
+    });
+    let spans = rt::tests::spans(&fs::read(trace).unwrap());
+    assert!(
+        !spans
+            .iter()
+            .any(|span| span.category == "job" && span.name == "compute")
+    );
+}
+
 /// A conditional state commit rejects busy and stale writers without changing the file. A stale writer saw another save
 /// at its start: no file, or a file that a later save replaced, also when the new file takes the same generation again.
 /// The lock holder replaces an orphaned temporary file and removes a failed write. Catches a skipped lock, an
@@ -572,26 +618,27 @@ fn conditional_state_commits_preserve_the_winner_and_clean_failed_writes() {
         file
     };
     let (first, second, other) = (bytes(1, b"first"), bytes(2, b"second"), bytes(1, b"other"));
-    assert!(save(&first, &path, None).unwrap());
+    let writer = |seen| StateWriter::take(path.clone(), seen);
+    writer(None).unwrap().unwrap().replace(&first).unwrap();
     let seen = state::saved(&first);
     let temporary = path.with_extension("tmp");
     fs::write(&temporary, b"orphan").unwrap();
 
     let held = crate::sys::fs::lock(&path).unwrap();
-    let (error, _) = save(&second, &path, seen).unwrap_err();
+    let error = writer(seen).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert_eq!(fs::read(&path).unwrap(), first);
     assert_eq!(fs::read(&temporary).unwrap(), b"orphan");
     drop(held);
 
-    assert!(!save(&second, &path, None).unwrap());
+    assert!(writer(None).unwrap().is_none());
     assert_eq!(fs::read(&path).unwrap(), first);
     // A sweep removes the file, and a new state takes generation 1 again.
     fs::remove_file(&path).unwrap();
-    assert!(save(&other, &path, None).unwrap());
-    assert!(!save(&second, &path, seen).unwrap());
+    writer(None).unwrap().unwrap().replace(&other).unwrap();
+    assert!(writer(seen).unwrap().is_none());
     assert_eq!(fs::read(&path).unwrap(), other);
-    assert!(save(&second, &path, state::saved(&other)).unwrap());
+    writer(state::saved(&other)).unwrap().unwrap().replace(&second).unwrap();
     assert_eq!(fs::read(&path).unwrap(), second);
     assert!(!temporary.exists());
 
@@ -599,7 +646,11 @@ fn conditional_state_commits_preserve_the_winner_and_clean_failed_writes() {
     let blocked = scratch.root.join("blocked.state");
     fs::create_dir(&blocked).unwrap();
     fs::write(blocked.join("kept"), b"kept").unwrap();
-    save(&first, &blocked, None).expect_err("cannot replace a directory with a file");
+    StateWriter::take(blocked.clone(), None)
+        .unwrap()
+        .unwrap()
+        .replace(&first)
+        .expect_err("cannot replace a directory with a file");
     assert_eq!(fs::read(blocked.join("kept")).unwrap(), b"kept");
     assert!(!blocked.with_extension("tmp").exists());
 }
