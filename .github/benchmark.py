@@ -257,7 +257,25 @@ def diagnostics(events, tree):
     return sorted(result)
 
 
-def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host):
+def public_pages(host, root, evidence):
+    """Keep the public HTML. In shared pages the last rustdoc writer can name any documented crate."""
+    pages = host.inventory(root, (p for p in root.rglob("*.html")
+                                  if p.relative_to(root).parts[:2] != (".subrosa", "base")))
+    crates = {Path(p).parent.name for p in pages if len(Path(p).parts) == 2 and Path(p).name == "index.html"}
+    require(crates, "Missing project documentation")
+    save(evidence / "html.json", pages)
+    if len(crates) > 1:
+        shared = {p: (root / p).read_bytes() for p in ("help.html", "settings.html")}
+        save(evidence / "shared.json", {p: data.decode("utf-8") for p, data in shared.items()})
+        for page, data in shared.items():
+            values = re.findall(rb' data-current-crate="([^"]*)"', data)
+            require(len(values) == 1 and (not values[0] or values[0].decode() in crates),
+                    f"Invalid current crate in {page}")
+            pages[page] = data.replace(b' data-current-crate="' + values[0] + b'"', b' data-current-crate=""', 1)
+    return pages
+
+
+def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host, evidence):
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
     rebuilds = [r["target"]["name"] for r in events if r.get("reason") == "compiler-artifact" and not r["fresh"]]
     if sr:
@@ -279,10 +297,7 @@ def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host):
                 "Missing check completion")
         output = None
     elif phase.endswith("doc"):
-        root = tree / "target/doc"
-        pages = host.inventory(root, root.rglob("*.html"))
-        require(any(Path(page).name == "index.html" for page in pages), "Missing project documentation")
-        output = pages
+        output = public_pages(host, tree / "target/doc", evidence)
     else:
         root = tree / "target" / ("release" if phase.endswith("release") else "debug")
         if phase == "team-release" and sr:
@@ -781,7 +796,7 @@ class Project:
                 if (code or phase.endswith("workspace-test")) and (dest / f"{i}.stderr").exists():
                     text += (dest / f"{i}.stderr").read_text(encoding="utf-8")
                 result, rebuilds = inspect_build(self.p, phase, sr, text, tree, *edits[i],
-                                                 private / f"probe-{phase}-{i}", self.rustc, self.host)
+                                                 private / f"probe-{phase}-{i}", self.rustc, self.host, dest)
                 if timed:
                     row[arm]["rebuilt"].append(rebuilds)
             output.append(result)

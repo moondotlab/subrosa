@@ -181,6 +181,11 @@ Differences up to 10% in either direction count as ties.
 A slower edit can still miss parity. One pair gives no estimate of variation.
 The report requires 760 verified pairs with complete counters for full coverage.
 
+The documentation check compares all public HTML. It omits the private `.subrosa/base` cache.
+In a multi-crate build, the last rustdoc writer can change `data-current-crate` in `help.html` and `settings.html`.
+The check accepts an empty value or the name of a documented crate. All other bytes must match.
+The driver keeps the original page digests in `html.json` and both shared pages in `shared.json`.
+
 ## Prepare release evidence
 
 1. Collect the release host directories for one candidate and one driver. The publisher rejects local studies.
