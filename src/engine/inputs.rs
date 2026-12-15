@@ -19,7 +19,7 @@ use std::{
     vec::IntoIter,
 };
 
-use super::{Counts, Cx, Engine, Failure, Kind, Query, Value, resource};
+use super::{Counts, Cx, Engine, Failure, Kind, NodeId, Query, Value, resource};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder, Sink},
@@ -909,12 +909,20 @@ impl Candidate {
     /// A private copy can stay unchanged after a save in another editor.
     /// Compare the inputs of this revision with their saved values before delivery, including failed lookups.
     /// The saved queries share the engine's stamps. A digest checks file contents without retaining a second copy.
-    pub(crate) async fn check_inputs(&self, engine: &mut Engine, runtime: &rt::Context) -> Result<(), Failure> {
+    /// Only the discovery query `Q` can accept a different listing when its result stays the same.
+    pub(crate) async fn check_inputs<Q: Query>(
+        &self,
+        engine: &mut Engine,
+        runtime: &rt::Context,
+        unchanged: impl AsyncFn(&Self, &mut Engine, &rt::Context, Q::Key) -> Result<bool, Failure>,
+    ) -> Result<(), Failure> {
         let Some((private, document)) = &self.document else {
             return Ok(());
         };
+        // Check specific files before their directories. A missing include can change both.
+        let mut listings = runtime.graph().empty();
         // Bound the walk before adding saved inputs. Each reader checks its own private revision, even on reuse.
-        for id in super::NodeId::range(engine.nodes()) {
+        for id in NodeId::range(engine.nodes()) {
             let record = &engine.records[id];
             if record.verified_at != engine.revision || !record.stamped() {
                 continue;
@@ -965,11 +973,64 @@ impl Candidate {
                     (Some(before), None, Some(name)) => before.into_iter().map(|entry| entry.name).eq([name]),
                     _ => false,
                 };
-                if same {
-                    continue;
+                if !same {
+                    rt::Charge::grow(&mut listings, 1).map_err(resource)?;
+                    listings.push((id, false));
                 }
+                continue;
             }
             return Err(vec![stale(&saved, Some(&self.saved))]);
+        }
+        if listings.is_empty() {
+            return Ok(());
+        }
+        self.check_listings::<Q>(engine, runtime, private, &mut listings, unchanged)
+            .await
+    }
+
+    /// Check each changed listing against all its readers in this revision, including failed actions.
+    /// Only discovery can use the same targets and skipped names from a different listing.
+    async fn check_listings<Q: Query>(
+        &self,
+        engine: &mut Engine,
+        runtime: &rt::Context,
+        private: &Path,
+        listings: &mut [(NodeId, bool)],
+        unchanged: impl AsyncFn(&Self, &mut Engine, &rt::Context, Q::Key) -> Result<bool, Failure>,
+    ) -> Result<(), Failure> {
+        let changed = |engine: &Engine, id| {
+            let path = engine
+                .path_of(&engine.records[id])
+                .expect("a listing watches its directory");
+            vec![stale(&path, Some(private))]
+        };
+        for reader in NodeId::range(engine.nodes()) {
+            super::cooperate(&mut engine.turn).await;
+            let record = &engine.records[reader];
+            if record.verified_at != engine.revision {
+                continue;
+            }
+            // The input walk gives listings in node order. Check each reader once, even for several changes.
+            let mut affected = None;
+            for input in &engine.deps[record.deps.range()] {
+                if let Ok(at) = listings.binary_search_by_key(input, |entry| entry.0) {
+                    listings[at].1 = true;
+                    affected = Some(*input);
+                }
+            }
+            let Some(id) = affected else { continue };
+            if engine.kinds[usize::from(record.kind)].name == Q::NAME
+                && record.valued()
+                && let Some(key) = super::decode_key::<Q>(engine.keys.resolve(record.key))
+                && unchanged(self, engine, runtime, key).await?
+            {
+                continue;
+            }
+            return Err(changed(engine, id));
+        }
+        // A listing without a recorded reader has no proof that its new entries are irrelevant.
+        if let Some(&(id, _)) = listings.iter().find(|(_, read)| !read) {
+            return Err(changed(engine, id));
         }
         Ok(())
     }

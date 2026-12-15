@@ -737,6 +737,27 @@ fn recheck_after_save(scratch: &Scratch, path: &str, buffer: &str, changed: &str
     assert_eq!(fresh.1.matches(r#""code":"E0308""#).count(), 1, "{}", fresh.1);
 }
 
+/// An unused sibling changes the source directory but leaves the targets and compiler inputs intact.
+/// A raw comparison loses the reply. A target comparison must account for a new library in the draft.
+#[test]
+fn an_unused_sibling_preserves_the_pending_editor_check() {
+    for (path, buffer) in [
+        ("app/src/main.rs", "fn main() {}\n"),
+        ("app/src/lib.rs", "pub fn new() {}\n"),
+    ] {
+        let scratch = Scratch::new("editor-unused");
+        let result = save_during_check(&scratch, path, buffer, "app/src/other.rs");
+        assert_eq!(result.0, Some(0), "{}", result.1);
+        let end = Json::parse(result.1.trim());
+        assert_eq!(end.get("type").text(), "editor-check");
+        assert_eq!(end.get("version"), &Json::Number(7));
+        assert_eq!(end.get("passed"), &Json::Bool(true));
+
+        let fresh = drafted(draft(&scratch, "updated", path, buffer));
+        assert_eq!((fresh.0, fresh.1, started(&fresh.2, "app")), (Some(0), result.1, 0));
+    }
+}
+
 /// A macro that lists the draft's directory must see a new sibling on the next check.
 /// Ignoring the directory with the draft lets the old result clear the new error.
 /// Only macOS permits a draft to run a procedural macro.

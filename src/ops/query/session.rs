@@ -1479,9 +1479,10 @@ impl Session {
     ) -> Answer<T> {
         let result = match result {
             Ok(value) => match self.stale(runtime, root.map(|root| &*root.dir), None).await {
-                Ok(None) if let Some(view) = self.engine.candidate.clone() => {
-                    view.check_inputs(&mut self.engine, runtime).await.map(|()| value)
-                }
+                Ok(None) if let Some(view) = self.engine.candidate.clone() => view
+                    .check_inputs::<project::Layout>(&mut self.engine, runtime, project::Layout::unchanged)
+                    .await
+                    .map(|()| value),
                 Ok(None) => Ok(value),
                 Ok(Some(stale)) => Err(vec![stale]),
                 Err(errors) => Err(errors),

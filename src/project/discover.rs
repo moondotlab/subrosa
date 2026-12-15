@@ -14,15 +14,15 @@ use super::{Crate, CrateKind, Edition, Manifest, Role, Root, Source, read::is_cr
 use crate::{
     diagnostic::Diagnostic,
     engine::{
-        Cx, Failure, Query, Reads,
-        inputs::{DirEntries, EnvOs, FileDigest, Home, PathKind, RealPath},
+        Cx, Engine, Failure, Query, Reads,
+        inputs::{Candidate, DirEntries, EnvOs, FileDigest, Home, PathKind, RealPath},
         resource,
     },
     format::toml,
     model::Names,
     sys::{
         fs::{Entries, EntryKind, Paths, slashed},
-        rt::INPUT_BATCH,
+        rt::{self, INPUT_BATCH},
     },
 };
 
@@ -634,7 +634,7 @@ pub(super) fn layouts_ahead(cx: &mut Cx<'_>, dirs: impl Iterator<Item = PathBuf>
 /// Crates declared by native conventions for the package at an absolute directory, and each
 /// crate file that it skips. Uses the package name and the kinds that discovery finds. See [`layout`].
 #[derive(Debug)]
-pub(super) struct Layout;
+pub(crate) struct Layout;
 
 impl Query for Layout {
     const NAME: &'static str = "Layout";
@@ -651,6 +651,40 @@ impl Query for Layout {
             cargo_tests: *cargo_tests,
         };
         layout(cx, dir, package, &conventions).await
+    }
+}
+
+impl Layout {
+    /// A changed directory can leave the same targets and skipped names. A new document can supply
+    /// one target in the private copy. Only that target can be absent from the saved package.
+    pub(crate) async fn unchanged(
+        view: &Candidate,
+        engine: &mut Engine,
+        runtime: &rt::Context,
+        mut key: <Self as Query>::Key,
+    ) -> Result<bool, Failure> {
+        let Some((private, document)) = &view.document else {
+            return Ok(false);
+        };
+        let Ok(package) = key.0.strip_prefix(private) else {
+            return Ok(false);
+        };
+        let before = engine.get::<Self>(runtime, &key).await?;
+        let added = document.strip_prefix(package).ok().filter(|_| view.original.is_none());
+        key.0 = view.saved.join(package);
+        let now = match engine.get::<Self>(runtime, &key).await {
+            // A newly invalid target invalidates the old result. A fresh check reports the discovery error.
+            Err(errors) if errors.iter().any(|error| error.code == "SR1005") => return Ok(false),
+            result => result?,
+        };
+        let Some(added) = added else { return Ok(*before == *now) };
+        let names = engine.names().read();
+        Ok(before.1 == now.1
+            && before
+                .0
+                .iter()
+                .filter(|krate| Path::new(names.text(krate.path)) != added)
+                .eq(&now.0))
     }
 }
 
