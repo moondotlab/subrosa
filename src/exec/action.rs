@@ -171,6 +171,9 @@ pub(super) struct Exec<'p> {
     pub(super) identities: RefCell<FastMap<usize, Arc<super::Named>>>,
     /// The sources of each running action for JSON records, from the digests that keying took from the newest path set.
     pub(super) bases: FastMap<usize, super::Sources>,
+    /// Draft compiles that reported source errors, with the names missing from the compiler environment.
+    /// The scheduler builds each caller's note when it accepts the failure.
+    pub(super) rejected: FastMap<usize, Vec<String>>,
     /// The diagnostics of each compile of a compile-fail case that has a result in this build, which its run unit
     /// compares.
     pub(super) cases: FastMap<usize, Vec<Reported>>,
@@ -585,6 +588,36 @@ impl Publication {
     }
 }
 
+/// The names that a compiler queried without a value. Each caller checks its own shell.
+pub(super) fn absent(observed: Observed) -> Vec<String> {
+    observed
+        .env
+        .into_iter()
+        .filter_map(|(name, value)| value.is_none().then_some(name))
+        .collect()
+}
+
+/// Every error must point to source bytes that the compiler read. A process failure cannot stand for a source error.
+fn source_errors(diagnostics: &[Reported], observed: &Observed) -> bool {
+    let files: FastSet<_> = observed
+        .paths
+        .iter()
+        .filter(|(_, look, digest)| *look == Look::Content && digest.is_some())
+        .map(|(name, _, _)| Path::new(name))
+        .collect();
+    let mut found = false;
+    for diagnostic in diagnostics.iter().filter(|d| d.is_error()) {
+        let Some(span) = diagnostic.source_error() else {
+            return false;
+        };
+        if !files.contains(Path::new(&span.file)) {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
 /// Whether a discovered value or a warning of the run of a build script holds the name of its output directory `dir`.
 /// Only the first occurrence of the directory in a value becomes a symbol (`run::part`), and a warning keeps its text.
 fn names(found: &Found, diagnostics: &[Reported], dir: &str) -> bool {
@@ -759,7 +792,12 @@ impl Exec<'_> {
                 prediction = key;
             }
             for key in [key, store::local(&key, &self.workspace)] {
-                let Some(reused) = self.reuse(cx, index, (invocation, observed), key, access, None).await? else {
+                // A cached source error needs the same draft alias checks as a successful result.
+                let Some(reused) = self
+                    .reuse(cx, index, (invocation, observed), key, access, None)
+                    .await
+                    .transpose()
+                else {
                     continue;
                 };
                 let now = if let Some(view) = &self.candidate {
@@ -779,6 +817,7 @@ impl Exec<'_> {
                 } else {
                     now
                 };
+                let reused = reused?;
                 if recovered {
                     let operation = self.begun(cx).await?;
                     let (store, lines, set) = (self.store.clone(), self.text(index), set.clone());
@@ -1585,6 +1624,15 @@ impl Exec<'_> {
         }
     }
 
+    /// Only a versioned editor check can share source errors. Its invocation keys the saved workspace and document.
+    pub(super) fn draft_compile(&self, index: usize) -> bool {
+        if self.lowering.mode != Mode::Check || self.candidate.as_ref().is_none_or(|view| view.document.is_none()) {
+            return false;
+        }
+        let (unit, run) = self.lowering.unit(index);
+        !run && !self.ui(index) && !self.lowering.runs_clippy(unit)
+    }
+
     /// Whether action `index` can run build-time code: a run of a build script, or a compile that needs a trace. It gets
     /// the facts and `$CARGO`. The tracer of an outer run changes neither.
     fn asks(&self, index: usize) -> bool {
@@ -1606,6 +1654,9 @@ impl Exec<'_> {
         for name in names {
             if let Some(now) = self.current(cx, index, name, &mut unkeyed).await? {
                 env.push((name.clone(), now));
+            } else if self.draft_compile(index) {
+                // A failed draft also records absent variables. The invocation keys any explicit assignment.
+                env.push((name.clone(), None));
             }
         }
         Ok(env)
@@ -1907,6 +1958,22 @@ impl Exec<'_> {
         else {
             return Ok(None);
         };
+        if recorded.dir.is_empty() {
+            if access == Access::Read
+                || !self.draft_compile(index)
+                || recorded.purity != Purity::Tracked
+                || recorded.publication_key(&invocation, &self.workspace) != Some(key)
+                || !source_errors(&recorded.diagnostics, &recorded.observed)
+            {
+                return Ok(None);
+            }
+            if !self.kept(cx, &key, &recorded, false).await? {
+                return Ok(None);
+            }
+            self.rendered(cx, index, &recorded.diagnostics, Some(&recorded.observed));
+            self.rejected.insert(index, absent(recorded.observed));
+            return Err(Vec::new());
+        }
         if let Some(tree) = proof
             && (recorded.tree != tree
                 || recorded.publication_key(&invocation, &self.workspace) != Some(key)
@@ -1955,6 +2022,54 @@ impl Exec<'_> {
             key,
             tree,
         }))
+    }
+
+    /// Publish only diagnostics. Keep the claim until both records exist. The scheduler discards the failed output.
+    pub(super) async fn record_errors(
+        &mut self,
+        runtime: &rt::Context,
+        index: usize,
+        miss: Miss,
+        mut observed: Observed,
+        diagnostics: Vec<Reported>,
+        duration: u64,
+    ) -> Result<(), Failed> {
+        if !source_errors(&diagnostics, &observed) {
+            return Ok(());
+        }
+        // Only names enter the record. The caller's shell can differ even when rustc got identical inputs.
+        let Some(missing) = self.rejected.get(&index) else {
+            return Ok(());
+        };
+        for name in missing {
+            if !observed.env.iter().any(|(known, _)| known == name) {
+                observed.env.push((name.clone(), None));
+            }
+        }
+        observed.env.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let store = self.store.clone();
+        let write = move || -> std::io::Result<_> {
+            let _claim = miss.claim;
+            let operation = &miss.operation;
+            let key = store::key(&miss.invocation, &observed.digest());
+            let sets = (miss.sets, observed.path_set());
+            let index = operation.observe(&store, &miss.invocation, sets, &miss.lines)?;
+            let record = Recorded {
+                diagnostics,
+                consumed: miss.consumed,
+                runs: miss.runs,
+                ..Recorded::without_output(operation, observed, Purity::Tracked, duration)
+            };
+            let (_, path) = operation.record(&store, (&key, &miss.invocation), record)?;
+            Ok((index, path))
+        };
+        let (index, path) = runtime
+            .blocking(0, write)
+            .await
+            .map_err(|error| vec![store_error(&error)])?;
+        self.written.extend(index);
+        self.written.push(path);
+        Ok(())
     }
 
     /// The result of action `index` that `recorded` holds, for its invocation and its observed digests. A record in the
@@ -2016,13 +2131,15 @@ impl Exec<'_> {
         recorded: &Recorded,
         ran: bool,
     ) -> Result<bool, Failure> {
-        let dir = self.store.path(&recorded.dir);
-        let listed = match ran {
-            true => cx.renew::<DirEntries>(&dir).await?,
-            false => cx.get::<DirEntries>(&dir).await?,
-        };
-        if listed.is_none() {
-            return Ok(false);
+        if !recorded.dir.is_empty() {
+            let dir = self.store.path(&recorded.dir);
+            let listed = match ran {
+                true => cx.renew::<DirEntries>(&dir).await?,
+                false => cx.get::<DirEntries>(&dir).await?,
+            };
+            if listed.is_none() {
+                return Ok(false);
+            }
         }
         for run in &recorded.runs {
             if cx.get::<DirEntries>(&self.store.path(run)).await?.is_none() {

@@ -155,6 +155,15 @@ impl Emitted {
     }
 }
 
+/// A source error can precede publication of a dependency. Keep its claim and release the CPU token while it waits.
+#[derive(Debug)]
+struct Rejection {
+    miss: Miss,
+    observed: store::Observed,
+    diagnostics: Vec<Reported>,
+    duration: u64,
+}
+
 /// A step of the engine lane, for one action.
 enum Step {
     /// Key an action: take an earlier result, or prepare its run.
@@ -162,6 +171,7 @@ enum Step {
     /// Read the run's observations. Publish beside the lane with its token, diagnostics, artifacts, process duration,
     /// time before metadata, and process output.
     Observe(usize, Box<Miss>, (Emitted, (u64, u64)), (ProcessResult, Token)),
+    Reject(usize, Box<Rejection>),
     /// Take the record that wins the published run's key, with the run's invocation and observed digests. Read its
     /// output directory for each consumer.
     Adopt(usize, (B3, B3), Box<Recorded>, Option<Box<Listing>>),
@@ -179,6 +189,7 @@ impl Step {
         match self {
             Self::Prepare(index, ..)
             | Self::Observe(index, ..)
+            | Self::Reject(index, _)
             | Self::Adopt(index, ..)
             | Self::Failed(index, ..)
             | Self::Doc(index, _)
@@ -197,6 +208,7 @@ enum Stepped<'r> {
     Miss(usize, Miss, Why),
     /// The publication of the run of the action, beside the lane.
     Publish(usize, Beside<'r>),
+    Reject(usize, Box<Rejection>),
     /// The run of a build script declared a variable that subrosa has and that it did not get. It runs again at once with
     /// it, in its emptied output directory, with its token.
     Again(usize, Miss, Token),
@@ -246,10 +258,10 @@ impl Finished {
     }
 }
 
-/// What an action keeps while it waits for a producer that released it to publish: an earlier result, or its sealed
-/// run.
+/// An action keeps its result or failure until each producer that released it publishes.
 #[derive(Debug)]
 enum Parked {
+    Reject(Box<Rejection>),
     Reused(Done),
     Sealed(Box<Publication>),
     Failed(PendingFailure),
@@ -1003,6 +1015,7 @@ impl<'p> Schedule<'p> {
                 exec.closures.borrow_mut()[index] = [None; 2];
                 exec.sizes.borrow_mut()[index] = [None; 2];
                 exec.bases.remove(&index);
+                exec.rejected.remove(&index);
                 exec.deferred.borrow_mut().remove(&index);
                 let identity = exec.identity(index);
                 exec.impure.remove(&identity);
@@ -1657,6 +1670,13 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 self.schedule.nodes[index].phase = Phase::Queued(Box::new(miss));
                 self.schedule.queue_action(self.exec, index);
             }
+            Stepped::Reject(index, rejection) => {
+                if record {
+                    self.schedule.lane.push_front(Step::Reject(index, rejection));
+                } else {
+                    self.schedule.park(index, Parked::Reject(rejection));
+                }
+            }
             Stepped::Publish(index, work) => {
                 self.schedule.nodes[index].phase = if record { Phase::Publishing } else { Phase::Sealing };
                 self.beside.push(Some(index), work);
@@ -1685,10 +1705,14 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             Stepped::Given => {}
             Stepped::Doc(index, next) => self.doc(index, next),
             Stepped::Failed(index, failure) => {
+                let rejected = self.exec.rejected.remove(&index);
                 let failure = PendingFailure {
+                    process: rejected.is_some(),
                     errors: failure,
-                    process: false,
-                    unsaid: Vec::new(),
+                    unsaid: rejected
+                        .and_then(|names| omitted(self.cx, false, &names))
+                        .into_iter()
+                        .collect(),
                 };
                 self.schedule.failure(index, failure, self.exec.speculative[index] != 0);
                 self.discard(index);
@@ -2073,28 +2097,46 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             report(self.cx, |report| report.ran += 1);
         }
         let (unit, run) = self.exec.lowering.unit(index);
-        let missing = || omitted(self.cx, run, &missing);
-        let failure = match ended {
-            Ok(result)
-                if self.exec.gives(index, result.status)
-                    || result.status == Status::Exited(1)
-                        && !run
-                        && self.exec.lowering.checks(unit)
-                        && self.exec.lowering.runs_clippy(unit)
-                        && self.exec.needs_trace(index)
-                        && !result.memory.oom
-                        && result.stderr.complete()
-                        && refused.is_empty()
-                        && missing().is_none()
-                        && emitted.lint_failure() =>
+        // A failed check can supply diagnostics only for the kind of check that ran.
+        let rejected = |result: &ProcessResult| {
+            if result.status != Status::Exited(1)
+                || run
+                || result.memory.oom
+                || !result.stderr.complete()
+                || !refused.is_empty()
             {
+                return false;
+            }
+            if self.exec.draft_compile(index) {
+                return result.cleaned
+                    && !result.leaked
+                    && emitted.said.0.is_empty()
+                    && emitted.said.1 == 0
+                    && emitted.rendered.iter().any(Reported::is_error);
+            }
+            self.exec.lowering.checks(unit)
+                && self.exec.lowering.runs_clippy(unit)
+                && self.exec.needs_trace(index)
+                && omitted(self.cx, false, &missing).is_none()
+                && emitted.lint_failure()
+        };
+        let failure = match ended {
+            Ok(result) if self.exec.gives(index, result.status) || rejected(&result) => {
+                if result.status == Status::Exited(1) && self.exec.draft_compile(index) {
+                    self.exec.rejected.insert(index, missing);
+                }
                 let heard = (emitted, timing);
                 let step = Step::Observe(index, Box::new(miss), heard, (result, token));
                 self.schedule.lane.push_back(step);
                 return;
             }
             Ok(result) if run => {
-                let step = Step::Failed(index, Box::new(miss), (result, refused, missing()), token);
+                let step = Step::Failed(
+                    index,
+                    Box::new(miss),
+                    (result, refused, omitted(self.cx, true, &missing)),
+                    token,
+                );
                 self.schedule.lane.push_back(step);
                 return;
             }
@@ -2110,7 +2152,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     .or_else(|| emitted.unsaid(result.status))
                     .into_iter()
                     .chain(self.exec.refusal(index, &refused))
-                    .chain(missing())
+                    .chain(omitted(self.cx, false, &missing))
                     .collect(),
             },
         };
@@ -2172,6 +2214,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
     fn resumed(&mut self) {
         while let Some((index, parked)) = self.schedule.resumed.pop() {
             match parked {
+                Parked::Reject(rejection) => self.schedule.lane.push_back(Step::Reject(index, rejection)),
                 Parked::Reused(done) => {
                     self.exec.flush_diagnostics(self.cx, index);
                     self.exec.done[index] = Some(done);
@@ -2217,6 +2260,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         for (index, left) in std::mem::take(&mut self.schedule.doomed) {
             self.grants.retain(|grant| grant.index != index);
             self.exec.deferred.borrow_mut().remove(&index);
+            self.exec.rejected.remove(&index);
             let schedule = &mut self.schedule;
             // A cancelled process keeps its script until the native work returns.
             if !matches!(left, Phase::Running { .. })
@@ -2920,6 +2964,7 @@ impl<'p> Exec<'p> {
             },
             Step::Observe(index, miss, (emitted, timing), (result, token)) => {
                 let (rendered, artifacts) = (emitted.rendered, emitted.artifacts);
+                let rejected = result.status == Status::Exited(1) && self.draft_compile(index);
                 let observed = match self.lowering.unit(index).1 {
                     true => match self.ran(cx, index, &miss, result).await {
                         Ok(Ok((observed, said))) => {
@@ -2954,9 +2999,21 @@ impl<'p> Exec<'p> {
                 match observed {
                     Ok((observed, rendered, found, drifted)) => {
                         self.asked(cx, index, &observed.0);
-                        let (invocation, digest) = (miss.invocation, observed.0.digest());
                         let verified = drifted.is_none();
                         self.drift.extend(drifted.map(|(path, moved)| (index, path, moved)));
+                        if rejected {
+                            if !verified || observed.1 != store::Purity::Tracked {
+                                return Stepped::Failed(index, Vec::new());
+                            }
+                            let rejection = Rejection {
+                                miss: *miss,
+                                observed: observed.0,
+                                diagnostics: rendered,
+                                duration: timing.0,
+                            };
+                            return Stepped::Reject(index, Box::new(rejection));
+                        }
+                        let (invocation, digest) = (miss.invocation, observed.0.digest());
                         let released = (self.released[index].as_ref())
                             .filter(|released| released.dir == miss.dir)
                             .map(|released| (released.name.clone(), released.digest));
@@ -2979,6 +3036,18 @@ impl<'p> Exec<'p> {
                     Err(failure) => Stepped::Failed(index, failure),
                 }
             }
+            Step::Reject(index, rejection) => {
+                let Rejection {
+                    miss,
+                    observed,
+                    diagnostics,
+                    duration,
+                } = *rejection;
+                let saved = self
+                    .record_errors(runtime, index, miss, observed, diagnostics, duration)
+                    .await;
+                Stepped::Failed(index, saved.err().unwrap_or_default())
+            }
             Step::Failed(index, miss, (result, refused, missing), token) => {
                 match self.failed_run(cx, index, &miss, result, (&refused, missing)).await {
                     Ok(again) => self.again(runtime, cx, index, (miss, token), again).await,
@@ -2992,6 +3061,12 @@ impl<'p> Exec<'p> {
             }
             Step::Adopt(index, (invocation, observed), winner, listing) => {
                 let mut winner = *winner;
+                // A concurrent source rejection can never supply a consumer with compiler output.
+                if winner.dir.is_empty() {
+                    self.rendered(cx, index, &winner.diagnostics, Some(&winner.observed));
+                    self.rejected.insert(index, super::action::absent(winner.observed));
+                    return Stepped::Failed(index, Vec::new());
+                }
                 let since = cx.mark();
                 // The seal listed the output directory, so the outcome takes that listing and lists it no more.
                 if let Some(listing) = listing {

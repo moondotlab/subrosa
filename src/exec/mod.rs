@@ -960,6 +960,7 @@ async fn scope<'p>(
         impure: FastMap::default(),
         identities: std::cell::RefCell::default(),
         bases: FastMap::default(),
+        rejected: FastMap::default(),
         cases: FastMap::default(),
         docs: None,
     };

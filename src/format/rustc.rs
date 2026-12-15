@@ -325,6 +325,11 @@ impl Reported {
         self.error
     }
 
+    /// An ordinary source error has a primary span. An internal compiler error has a different level.
+    pub(crate) fn source_error(&self) -> Option<Span> {
+        (self.string("level").as_deref() == Some("error")).then(|| self.primary())?
+    }
+
     /// The first primary span of its top level: the location that rustc names after `-->`. `None` when it has none,
     /// or when its spans have another shape than in rustc.
     pub fn primary(&self) -> Option<Span> {

@@ -572,6 +572,7 @@ fn draft(scratch: &Scratch, turn: &str, path: &str, buffer: &str) -> (std::proce
     let request = format!(r#"{{"path":"{path}","version":7}}"#);
     let mut child = scratch
         .command(&["--trace", trace.to_str().unwrap(), "editor", "check", &request])
+        .env("SR_EDITOR_CALLER", "private-caller-value")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -629,6 +630,41 @@ fn equal_editor_drafts_share_each_compile_between_private_copies() {
     assert_eq!(started(&left.2, "app") + started(&right.2, "app"), 2);
     let other = drafted(draft(&scratch, "other", path, "fn main() { println!(); }\n"));
     assert_eq!((other.0, started(&other.2, "app")), (Some(0), 2), "{}", other.1);
+}
+
+/// Equal invalid drafts share the binary and harness checks. Discarding a source error runs each check twice.
+/// Treating its record as success hides the error. A repaired input must invalidate it even with unchanged draft bytes.
+#[test]
+fn equal_invalid_drafts_share_errors_until_an_input_changes() {
+    let scratch = Scratch::new("editor-invalid");
+    let path = "app/src/main.rs";
+    let saved = fs::read(scratch.0.join(path)).unwrap();
+    let buffer = "fn main() { let _ = option_env!(\"SR_EDITOR_CALLER\"); let _: u32 = include!(\"number.rs\"); }\n";
+    scratch.write("app/src/number.rs", "\"wrong\"\n");
+    let pair = [
+        draft(&scratch, "left", path, buffer),
+        draft(&scratch, "right", path, buffer),
+    ];
+    let [left, right] = pair.map(drafted);
+    assert_eq!((left.0, right.0), (Some(1), Some(1)), "{left:?} {right:?}");
+    assert_eq!(left.1, right.1);
+    assert_eq!(left.1.matches(r#""code":"E0308""#).count(), 1, "{}", left.1);
+    assert_eq!(left.1.matches(r#""code":"SR5003""#).count(), 1, "{}", left.1);
+    assert!(!left.1.contains("private-caller-value"));
+    let end = Json::parse(left.1.lines().last().unwrap());
+    assert_eq!(end.get("passed"), &Json::Bool(false));
+    assert_eq!(started(&left.2, "app") + started(&right.2, "app"), 2);
+
+    let _held = hold_first_slot(&scratch);
+    let again = drafted(draft(&scratch, "again", path, buffer));
+    assert_eq!((again.0, &again.1, started(&again.2, "app")), (Some(1), &left.1, 0));
+    scratch.write("app/src/number.rs", "7\n");
+    let fixed = drafted(draft(&scratch, "fixed", path, buffer));
+    assert_eq!((fixed.0, started(&fixed.2, "app")), (Some(0), 2), "{}", fixed.1);
+    let end = Json::parse(fixed.1.trim());
+    assert_eq!(end.get("type").text(), "editor-check");
+    assert_eq!(end.get("passed"), &Json::Bool(true));
+    assert_eq!(fs::read(scratch.0.join(path)).unwrap(), saved);
 }
 
 /// Contract: no key holds the path of the private copy of a draft, so a compile that observed that path serves its

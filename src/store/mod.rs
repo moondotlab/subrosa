@@ -130,7 +130,7 @@ pub(crate) struct Store {
 /// What a result record holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Recorded {
-    /// The output directory, relative to the store: `out/<name>`, or empty for a run with no output: a test case.
+    /// The output directory relative to the store. Test passes and draft source errors publish no files.
     pub(crate) dir: String,
     pub(crate) tree: B3,
     /// Each artifact that the action reported, by its name in the directory.
