@@ -182,16 +182,21 @@ impl Scratch {
     /// Runs a command with at most `files` open descriptors in its child.
     #[cfg(unix)]
     fn limited(&self, args: &[&str], files: u32) -> Output {
-        let command = self.command(args);
-        Command::new("sh")
-            .args(["-c", &format!("ulimit -n {files} && exec \"$0\" \"$@\"")])
+        self.under_limit(&self.command(args), &format!("ulimit -n {files}")).output().unwrap()
+    }
+
+    /// Runs the same command after the shell sets a resource limit for its process.
+    #[cfg(unix)]
+    fn under_limit(&self, command: &Command, limit: &str) -> Command {
+        let mut shell = Command::new("sh");
+        shell
+            .args(["-c", &format!("{limit} && exec \"$0\" \"$@\"")])
             .arg(command.get_program())
             .args(command.get_args())
             .current_dir(&self.0)
             .env_clear()
-            .envs(command.get_envs().filter_map(|(name, value)| Some((name, value?))))
-            .output()
-            .unwrap()
+            .envs(command.get_envs().filter_map(|(name, value)| Some((name, value?))));
+        shell
     }
 
     /// Traces stay outside the workspace, so a trace cannot change an input listing.
