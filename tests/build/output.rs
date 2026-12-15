@@ -396,6 +396,81 @@ fn an_unreadable_editor_draft_reports_the_input_failure() {
     );
 }
 
+/// A closed pipe must preserve the verdict. The caller reported SR5004 for a successful worker.
+/// A direct check lost a compiler failure when the diagnostic exceeded its output buffer.
+#[test]
+fn a_closed_editor_pipe_preserves_the_worker_result() {
+    let scratch = Scratch::new("closed-editor");
+    let errors = scratch.0.join("stderr");
+    let message = "x".repeat(128 * 1024);
+    scratch.write(
+        "target/bad.rs",
+        &format!(r#"compile_error!("{message}"); fn main() {{}}"#),
+    );
+    for (mode, source, code) in [
+        ("1", "app/src/main.rs", 0),
+        ("0", "target/bad.rs", 1),
+        ("1", "target/bad.rs", 1),
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let child = scratch
+            .command(&["editor", "check", r#"{"version":2,"path":"app/src/main.rs"}"#])
+            .env("SUBROSA_COORDINATOR", mode)
+            .stdin(fs::File::open(scratch.0.join(source)).unwrap())
+            .stdout(writer)
+            .stderr(fs::File::create(&errors).unwrap())
+            .spawn()
+            .unwrap();
+        let status = exit_of(child, "closed editor");
+        assert_eq!(
+            (status.code(), fs::read_to_string(&errors).unwrap()),
+            (Some(code), String::new())
+        );
+    }
+}
+
+/// The first interrupt must end a check even when the editor stops reading a diagnostic.
+/// A synchronous write to the full pipe prevented the runtime from receiving the interrupt.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_editor_reply_does_not_wait_for_the_reader() {
+    use std::{io::Read, os::unix::process::ExitStatusExt, process::Stdio, time::Duration};
+    let scratch = Scratch::new("blocked-editor");
+    let note = "x".repeat(256 * 1024);
+    scratch.write(
+        "target/draft.rs",
+        &format!("#[deprecated(note=\"{note}\")] fn old() {{}}\nfn main() {{ old(); }}\n"),
+    );
+    for mode in ["0", "1"] {
+        let trace = scratch.0.join(format!("trace-{mode}"));
+        let request = r#"{"version":3,"path":"app/src/main.rs"}"#;
+        let child = scratch
+            .command(&["--trace", trace.to_str().unwrap(), "editor", "check", request])
+            .env("SUBROSA_COORDINATOR", mode)
+            .stdin(fs::File::open(scratch.0.join("target/draft.rs")).unwrap())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut guard = reaped::Reaped(Some(child));
+        let child = guard.0.as_mut().unwrap();
+        let mut reader = child.stdout.take().unwrap();
+        let (sent, pending) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let mut start = [0; 16];
+            reader.read_exact(&mut start).unwrap();
+            sent.send((start, reader)).unwrap();
+        });
+        let (start, reader) = pending.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!(&start, br#"{"type":"rustc","#);
+        super::signal(child.id(), "INT");
+        let status = exit_of(guard.0.take().unwrap(), "blocked editor");
+        assert_eq!(status.signal(), Some(libc::SIGINT));
+        assert!(fs::read(trace).unwrap().ends_with(b"\n]\n"));
+        drop(reader);
+    }
+}
+
 /// Canceling a partial draft must release the reader before the editor closes the pipe.
 /// A blocking read held shutdown open. The trace identifies the reader even after its caller dies.
 #[test]

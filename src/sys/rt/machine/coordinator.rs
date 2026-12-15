@@ -24,7 +24,7 @@ pub(crate) const WORKER: &str = "--sr-coordinator-worker";
 const CLIENTS: usize = 64;
 const CLAIMS: usize = 4096;
 pub(crate) const LIMIT: Duration = Duration::from_secs(15 * 60);
-const HANDSHAKE: Duration = Duration::from_secs(10);
+pub(crate) const HANDSHAKE: Duration = Duration::from_secs(10);
 
 struct Request {
     caller: Option<host::Stream>,
@@ -216,9 +216,14 @@ pub(crate) fn worker(id: &B3) -> io::Result<rt::Receiver<()>> {
 /// The invocation claim already identifies the real workspace and the relative document.
 /// A second hash of the caller's path would separate two names of the same workspace.
 pub(crate) fn draft(digest: B3) {
-    if CONTROL.get().is_some() {
+    if is_worker() {
         DRAFT.get_or_init(|| digest);
     }
+}
+
+/// The worker writes to private files. Only the caller can block on the editor's pipe.
+pub(crate) fn is_worker() -> bool {
+    CONTROL.get().is_some()
 }
 
 /// An interest covers the native wait and, for a holder, publication.

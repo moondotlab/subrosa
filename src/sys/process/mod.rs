@@ -163,11 +163,21 @@ pub(crate) async fn coordinated(
     if code == 130 {
         return Err(io::Error::other("the coordinator stopped the worker"));
     }
-    stdout.rewind()?;
-    stderr.rewind()?;
-    io::copy(&mut stdout, &mut io::stdout().lock())?;
-    io::copy(&mut stderr, &mut io::stderr().lock())?;
-    Ok(std::process::ExitCode::from(code))
+    // Keep the interrupt and deadline active even when the editor stops reading.
+    rt::request_io("sr-draft-reply", move || {
+        stdout.rewind()?;
+        stderr.rewind()?;
+        let copied = io::copy(&mut stdout, &mut io::stdout().lock())
+            .and_then(|_| io::copy(&mut stderr, &mut io::stderr().lock()));
+        // A closed editor pipe discards the reply. The worker still owns the verdict.
+        if let Err(error) = copied
+            && error.kind() != io::ErrorKind::BrokenPipe
+        {
+            return Err(error);
+        }
+        Ok(std::process::ExitCode::from(code))
+    })
+    .await
 }
 
 /// Runs `program` in place of subrosa: the program of `sr run`, or an extension. On Unix the

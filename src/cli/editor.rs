@@ -96,7 +96,7 @@ pub(super) async fn check(
 ) -> Result<(), Failed> {
     let (path, version) = argument(parsed, true)?;
     if let Some(version) = version {
-        return buffer(runtime, parsed, (format, environment), (&path, version), stdout).await;
+        return buffer(runtime, parsed, (format, environment), (path, version), stdout).await;
     }
     let checked = run(
         runtime,
@@ -134,7 +134,7 @@ async fn buffer(
     runtime: &rt::Context,
     parsed: &Parsed,
     rendering: (Format, Environment),
-    (path, version): (&Path, i32),
+    (path, version): (PathBuf, i32),
     stdout: &mut impl Write,
 ) -> Result<(), Failed> {
     let bytes = crate::sys::process::draft_input(runtime).await.map_err(|error| {
@@ -147,16 +147,30 @@ async fn buffer(
         )
     })?;
     let digest = B3::of(&bytes);
-    let file = path.to_path_buf();
+    let file = path.clone();
     let checked = run(
         runtime,
         parsed,
         rendering,
-        ("Checking", path),
+        ("Checking", &path),
         async move |runtime, request| editor::buffer(runtime, request, file, bytes, digest).await,
     )
     .await;
-    reply(stdout, path, version, digest, checked)
+    if rt::coordinator::is_worker() || crate::sys::process::program().is_none() {
+        return reply(stdout, &path, version, digest, checked);
+    }
+    // Only the one-shot command owns the editor's streams. An interrupt can discard
+    // the result while a write waits for the editor to read it.
+    rt::request_io("sr-draft-reply", move || {
+        Ok(reply(&mut std::io::stdout().lock(), &path, version, digest, checked))
+    })
+    .await
+    .map_err(|error| {
+        super::fail(
+            Diagnostic::error("SR5004", format!("cannot start the editor reply: {error}")),
+            EXIT_FAILED,
+        )
+    })?
 }
 
 /// Identifies each record by the document, its version and the digest of the input.
@@ -170,43 +184,45 @@ fn reply(
     let shown = digest.to_string();
     let id = (path, version, shown.as_str());
     let mut writer = crate::format::json::Writer::new();
-    let mut errors = Vec::new();
-    let mut exit = EXIT_FAILED;
-    match checked {
-        Err((failed, code)) => {
-            errors.extend(failed);
-            exit = code;
-        }
+    let mut messages = None;
+    let (errors, exit) = match checked {
+        Err(failed) => failed,
         Ok(answer) => {
-            errors.extend(answer.warnings);
+            let mut errors = answer.warnings;
             match answer.result {
                 Err(failed) => errors.extend(failed),
                 Ok((root, build)) => {
                     errors.extend(build.warnings);
-                    for given in &build.report.rendered {
-                        let line = records::editor_record((stdout, &mut writer), id, "rustc", |w| {
-                            records::buffer_message(w, given, &root, path);
-                        });
-                        if line.is_err() {
-                            return Ok(());
-                        }
-                    }
                     errors.extend(build.outcome.err().unwrap_or_default());
                     errors.extend(failed_crates(&build.report));
+                    messages = Some((root, build.report.rendered));
                 }
             }
+            (errors, EXIT_FAILED)
         }
-    }
+    };
+    // The editor can close its pipe at any record. Keep the verdict of the check.
     let passed = !errors
         .iter()
         .any(|error| error.severity == crate::diagnostic::Severity::Error);
+    let verdict = if passed { Ok(()) } else { Err((Vec::new(), exit)) };
+    if let Some((root, rendered)) = messages {
+        for given in rendered {
+            let line = records::editor_record((stdout, &mut writer), id, "rustc", |w| {
+                records::buffer_message(w, &given, &root, path);
+            });
+            if line.is_err() {
+                return verdict;
+            }
+        }
+    }
     for error in &errors {
         let line = records::editor_record((stdout, &mut writer), id, "diagnostic", |w| {
             w.key("diagnostic");
             super::render::write_json(w, error);
         });
         if line.is_err() {
-            return Ok(());
+            return verdict;
         }
     }
     // A client that closed its output already discarded this request.
@@ -214,7 +230,7 @@ fn reply(
         w.key("passed");
         w.bool(passed);
     }));
-    if passed { Ok(()) } else { Err((Vec::new(), exit)) }
+    verdict
 }
 
 /// Runs the command from the directory that holds the editor path. A Cargo checkout with no `subrosa.toml` there stops

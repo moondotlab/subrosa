@@ -128,13 +128,15 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
         _ => (None, args),
     };
     let mut stop = None;
-    if worker.is_some() || std::env::var_os("SUBROSA_COORDINATOR").as_deref() == Some("1".as_ref()) {
-        let draft = args::parse(&SURFACE, args).is_ok_and(|parsed| {
+    let draft = args.iter().any(|word| word == "editor")
+        && args::parse(&SURFACE, args).is_ok_and(|parsed| {
             !parsed.flag(surface::HELP.long)
                 && !parsed.flag(surface::VERSION.long)
                 && parsed.command_path() == "sr editor check"
                 && matches!(editor::argument(&parsed, true), Ok((_, Some(_))))
         });
+    let mut deadline = std::pin::pin!(rt::sleep(coordinator::LIMIT));
+    if worker.is_some() || draft && std::env::var_os("SUBROSA_COORDINATOR").as_deref() == Some("1".as_ref()) {
         let failed = |cause: io::Error| {
             Exit::Code(error(
                 args,
@@ -149,33 +151,22 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
                 Ok(receiver) => stop = Some(receiver),
                 Err(cause) => return failed(cause),
             }
-        } else if draft && crate::sys::process::own() {
+        } else if crate::sys::process::own() {
             let request = async {
                 let client = match coordinator::client().await {
                     Ok(client) => client,
                     Err(cause) => {
                         let warning = Diagnostic::warning("SR5004", format!("cannot reach the coordinator: {cause}"))
                             .help("subrosa will check this draft without the coordinator");
-                        let mut stderr = String::new();
-                        report(
-                            &mut stderr,
-                            &mut io::stdout().lock(),
-                            &warning,
-                            format(args),
-                            environment(args),
-                        );
-                        emit(&mut io::stderr(), stderr.as_bytes());
+                        editor_notice(args, warning).await;
                         return None;
                     }
                 };
                 Some(crate::sys::process::coordinated(runtime, args, &client.id).await)
             };
-            match runtime
-                .interruptible(rt::until(rt::sleep(coordinator::LIMIT), request))
-                .await
-            {
+            match runtime.interruptible(rt::until(deadline.as_mut(), request)).await {
                 None => return Exit::Interrupted,
-                Some(Err(())) => return failed(io::Error::other("the editor request exceeded 15 minutes")),
+                Some(Err(())) => return expired(args).await,
                 Some(Ok(Some(Ok(code)))) => return Exit::Code(code),
                 Some(Ok(Some(Err(cause)))) => return failed(cause),
                 // No service accepted the request. The ordinary command still owns all its input.
@@ -200,16 +191,18 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
     let trace = early_value(args, &surface::TRACE).map(|path| (path, runtime.start_trace(Path::new(path))));
     let operation = run(runtime, &SURFACE, args, environment, &mut stdout);
     let output = if let Some(ref mut stop) = stop {
-        rt::until(stop.next(), operation).await.ok()
+        Ok(rt::until(stop.next(), operation).await.ok())
+    } else if draft {
+        runtime.interruptible(rt::until(deadline, operation)).await.transpose()
     } else {
-        runtime.interruptible(operation).await
+        Ok(runtime.interruptible(operation).await)
     };
     let stopped = trace.and_then(|(path, started)| {
         let error = started.err().or_else(|| runtime.end_trace());
         error.map(|error| (path, error))
     });
     match output {
-        Some(mut output) => {
+        Ok(Some(mut output)) => {
             if let Some((path, error)) = stopped {
                 let warning = Diagnostic::warning("SR0015", format!("cannot write the trace `{path}`: {error}"));
                 report(&mut output.stderr, &mut stdout, &warning, format, environment);
@@ -224,13 +217,42 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
                 None => Exit::Code(code),
             }
         }
-        None => {
+        stopped => {
             // The bytes that the command wrote into its store count for the next sweep.
             crate::store::keep_growth();
             drop(stdout.into_parts());
-            Exit::Interrupted
+            if stopped.is_err() {
+                expired(args).await
+            } else {
+                Exit::Interrupted
+            }
         }
     }
+}
+
+/// The reader can stop on either stream. Keep a failed stream out of the other stream's path.
+async fn editor_notice(args: &[OsString], diagnostic: Diagnostic) {
+    let (format, environment) = (format(args), environment(args));
+    let write = rt::request_io("sr-draft-notice", move || {
+        let mut stderr = String::new();
+        report(&mut stderr, &mut io::stdout(), &diagnostic, format, environment);
+        emit(&mut io::stderr(), stderr.as_bytes());
+        Ok(())
+    });
+    // An unavailable stream cannot report the failure. Keep the command status.
+    drop(write.await);
+}
+
+async fn expired(args: &[OsString]) -> Exit {
+    let notice = editor_notice(
+        args,
+        Diagnostic::error("SR5004", "the editor request exceeded 15 minutes"),
+    );
+    // The same full pipe can also block this last notice.
+    rt::until(rt::sleep(rt::coordinator::HANDSHAKE), notice)
+        .await
+        .unwrap_or_default();
+    Exit::Code(ExitCode::FAILURE)
 }
 
 /// Gives the extension `program`, with each word of `args` as it is. `SUBROSA` names the subrosa that runs, and
