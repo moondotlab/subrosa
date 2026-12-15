@@ -450,11 +450,27 @@ pub async fn fmt(runtime: &rt::Context, request: &Request<'_>, check: bool) -> A
 /// with the rustfmt of its toolchain, and the edition and the configuration of the crate root that holds `path`, in the
 /// nearest directory above it. `path` is absolute and lexical, and a directory stands for a file in it. SR5001 when no
 /// store is configured, and SR4003 when no crate root holds `path`.
+/// With `toolchain`, a standalone buffer uses the native formatter and the nearest settings without a store.
 pub async fn fmt_text(
     runtime: &rt::Context,
     request: &Request<'_>,
     (path, text): (&Path, Vec<u8>),
 ) -> Answer<crate::sys::rt::Bytes> {
+    #[cfg(feature = "toolchain")]
+    {
+        let mut engine = Engine::new(runtime, request.env.clone());
+        let mut cx = crate::engine::At {
+            runtime,
+            engine: &mut engine,
+        };
+        match project::buffer_settings(&mut cx, request.start).await {
+            Ok(Some(settings)) => {
+                return Answer::done(crate::exec::format_buffer(runtime, (path, text), settings).await);
+            }
+            Err(errors) => return Answer::failed(errors),
+            Ok(None) => {}
+        }
+    }
     Session::stored(runtime, request, "format", async |session, root, store| {
         session.fmt_text(runtime, (root, &store), (path, text)).await
     })

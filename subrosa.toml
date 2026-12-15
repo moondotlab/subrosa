@@ -173,10 +173,11 @@ name = "subrosa"
 version = "0.2.0"
 
 [features]
-toolchain = ["dep:rsc-lint", "dep:rsc-syntax"]
+toolchain = ["dep:rsc-fmt", "dep:rsc-lint", "dep:rsc-syntax"]
 
 # Approved in the dependency ledger (overview §13.5). Runtime dependencies stay in `sys/`.
 [deps]
+rsc-fmt = { git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true }
 rsc-lint = { git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true }
 rsc-syntax = { git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true }
 rsasync = { git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false }

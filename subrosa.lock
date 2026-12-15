@@ -14,6 +14,7 @@ manifest = "sha256:251b48e5cd409d500cb30d6fccee1515b4f773c3dd45c88ecc8b17ea83bb1
 [member.subrosa]
 dir = ""
 requires.deps = [
+ { key = "deps.rsc-fmt", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsc-lint", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsc-syntax", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false },
@@ -149,15 +150,23 @@ deps = [
 
 [package."rsc-analysis 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:d1437204f05c26b929143597ba944ce68a73f8fa"
+revision = "sha1:4e664fae28d02b599b0b839fdadea7d7c635aa39"
 dir = "crates/rsc-analysis"
+deps = [
+ "rsc-syntax",
+]
+
+[package."rsc-fmt 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
+version = "0.1.0"
+revision = "sha1:4e664fae28d02b599b0b839fdadea7d7c635aa39"
+dir = "crates/rsc-fmt"
 deps = [
  "rsc-syntax",
 ]
 
 [package."rsc-lint 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:d1437204f05c26b929143597ba944ce68a73f8fa"
+revision = "sha1:4e664fae28d02b599b0b839fdadea7d7c635aa39"
 dir = "crates/rsc-lint"
 deps = [
  "rsc-analysis",
@@ -166,7 +175,7 @@ deps = [
 
 [package."rsc-syntax 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
 version = "0.1.0"
-revision = "sha1:d1437204f05c26b929143597ba944ce68a73f8fa"
+revision = "sha1:4e664fae28d02b599b0b839fdadea7d7c635aa39"
 dir = "crates/rsc-syntax"
 
 [package."rscrypto 0.12 (git https://github.com/loadingalias/rscrypto branch main)"]

@@ -1009,6 +1009,74 @@ pub(crate) const RUSTFMT: ToolConfig = ToolConfig {
     note: "subrosa formats each crate with the nearest configuration from the directory of its root up to the root",
 };
 
+/// Return settings only for a file outside a project. A broken manifest still belongs to discovery.
+#[cfg(feature = "toolchain")]
+pub(crate) async fn buffer_settings(
+    cx: &mut impl Reads,
+    start: &Path,
+) -> Result<Option<(Edition, rsc_fmt::Options)>, Failure> {
+    use rsc_fmt::StyleEdition;
+    let start = super::absolute_start(start)?;
+    if let Some(root) = Discover::locate(cx, &start).await? {
+        if root.trial.is_some() {
+            return Err(vec![cargo_project(&root.dir)]);
+        }
+        return Ok(None);
+    }
+
+    let mut edition = None;
+    let mut style = None;
+    for dir in start.ancestors() {
+        let Some(path) = RUSTFMT.at_root(cx, dir).await? else {
+            continue;
+        };
+        let file = path.display().to_string();
+        let Some(bytes) = cx.read(&path).await? else {
+            return Err(vec![Diagnostic::error("SR1001", format!("cannot read `{file}`"))]);
+        };
+        let source = text(&file, &bytes)?;
+        let doc = parse(&file, source).map_err(|error| vec![error])?;
+        for (key, node) in doc.entries(doc.root()) {
+            let invalid = |span, reason: &str| {
+                vec![
+                    Diagnostic::error("SR8202", format!("`{}` in `{file}` {reason}", key.name))
+                        .with_source(&file, source)
+                        .label(span, reason),
+                ]
+            };
+            let target = match key.name.as_ref() {
+                "edition" => &mut edition,
+                "style_edition" => &mut style,
+                _ => return Err(invalid(key.span.range(), "has no native formatter setting")),
+            };
+            let value = match &node.value {
+                toml::Value::String(value) => Edition::parse(value),
+                _ => None,
+            };
+            *target = match value {
+                Some(Edition::E2015 | Edition::E2018) => {
+                    return Err(invalid(node.span.range(), "requires rustfmt for this edition"));
+                }
+                Some(edition) => Some(edition),
+                None => {
+                    return Err(invalid(
+                        node.span.range(),
+                        "must be an edition string such as `\"2024\"`",
+                    ));
+                }
+            };
+        }
+        break;
+    }
+    let edition = edition.unwrap_or(Edition::E2024);
+    let style_edition = if style.unwrap_or(edition) == Edition::E2021 {
+        StyleEdition::E2021
+    } else {
+        StyleEdition::E2024
+    };
+    Ok(Some((edition, rsc_fmt::Options { style_edition })))
+}
+
 pub(crate) const CLIPPY: ToolConfig = ToolConfig {
     names: [".clippy.toml", "clippy.toml"],
     tool: "Clippy",

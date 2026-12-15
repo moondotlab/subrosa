@@ -465,6 +465,29 @@ pub(crate) fn holder<'a>(roots: &'a [Format], path: &str) -> Option<&'a Format> 
     })
 }
 
+/// A standalone editor buffer needs only its text, language and style.
+#[cfg(feature = "toolchain")]
+pub(crate) async fn format_buffer(
+    runtime: &rt::Context,
+    (path, source): (&Path, Vec<u8>),
+    (edition, options): (project::Edition, rsc_fmt::Options),
+) -> Result<rt::Bytes, Failure> {
+    let budget = runtime.buffers().clone();
+    let format = move || {
+        let tree = rsc_syntax::parse(&source, project::syntax(edition));
+        let output = rsc_fmt::format(&tree, options).map_err(|error| match error {
+            rsc_fmt::FormatError::Syntax(d) => (d.range.clone(), project::syntax_reason(d.reason)),
+            rsc_fmt::FormatError::Unqualified(range) => (range, "no verified layout for this range".to_owned()),
+        })?;
+        budget
+            .read(output.as_ref(), output.len() as u64)
+            .map_err(|error| (0..source.len(), error.to_string()))
+    };
+    runtime.compute(format).await.map_err(|(range, reason)| {
+        vec![Diagnostic::error("SR8201", format!("{} at {range:?} — {reason}", slashed(path))).label(range, reason)]
+    })
+}
+
 /// Formats `text`, the bytes of a file of the crate root `format`, as [`rewrite`] formats the files of the crate root.
 /// Gives what rustfmt printed.
 ///

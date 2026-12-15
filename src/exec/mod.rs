@@ -47,6 +47,8 @@ pub use coverage::{Counts, Coverage, Merged};
 pub(crate) use doc::page;
 pub(crate) use editor::Editor;
 pub use feed::{Ended, Feed, Given, Header, Named, Sources};
+#[cfg(feature = "toolchain")]
+pub(crate) use fmt::format_buffer;
 pub(crate) use fmt::{Configured, Formatted, holder, rewrite, text};
 pub use fmt::{Format, Formats};
 pub(crate) use layout::{CARGO_TESTS, Notice, TestLayout};

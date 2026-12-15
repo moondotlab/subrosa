@@ -260,6 +260,70 @@ fn sr_fmt_stdin_prints_a_text_as_sr_fmt_writes_its_file() {
     );
 }
 
+/// An unsaved file outside a project takes only its buffer and nearest settings. No toolchain or store is available.
+/// Rust 2021 permits `gen`. Only the 2024 style sorts a9 before a10. Errors must leave the editor with no replacement.
+#[cfg(feature = "toolchain")]
+#[test]
+fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
+    let dir = super::scratch::Scratch::new("standalone-stdin").unwrap();
+    let run = |args: &[&str], source: &[u8]| {
+        let mut command = super::support::sr(&dir);
+        formatted(command.args(["--offline", "fmt", "--stdin"]).args(args), source)
+    };
+    let source = b"use m::{a10,a9};\nfn f(){}";
+    let output = "use m::{a9, a10};\nfn f() {}\n";
+    let (code, text, error) = run(&["."], source);
+    assert_eq!((code, text.as_str()), (Some(0), output), "{error}");
+    fs::create_dir(dir.join("child")).unwrap();
+    fs::write(dir.join("rustfmt.toml"), "edition = '2021'").unwrap();
+    let older = b"use m::{a10,a9};\nfn gen(){}";
+    let (code, text, error) = run(&["child/untitled.rs"], older);
+    assert_eq!(
+        (code, text.as_str()),
+        (Some(0), "use m::{a10, a9};\nfn gen() {}\n"),
+        "{error}"
+    );
+    let settings = dir.join("child/.rustfmt.toml");
+    fs::write(&settings, "style_edition = '2024'\nedition = '2021'").unwrap();
+    let (code, text, error) = run(&["child", "--format", "json"], older);
+    let record = "{\"type\":\"formatted\",\"path\":\"child\",\"text\":\"use m::{a9, a10};\\nfn gen() {}\\n\"}\n";
+    assert_eq!((code, text.as_str()), (Some(0), record), "{error}");
+    fs::write(dir.join("child/rustfmt.toml"), "hard_tabs = true").unwrap();
+    fs::write(&settings, "edition = '2024'\nstyle_edition = '2021'").unwrap();
+    let (code, text, error) = run(&["child/untitled.rs"], source);
+    assert_eq!(
+        (code, text.as_str()),
+        (Some(0), "use m::{a10, a9};\nfn f() {}\n"),
+        "{error}"
+    );
+    for source in [b"fn f( {".as_slice(), b"//\xff"] {
+        let (code, text, error) = run(&["child/untitled.rs"], source);
+        assert_eq!((code, text.as_str()), (Some(1), ""), "{error}");
+        assert!(error.contains("SR8201") && error.contains("untitled.rs"), "{error}");
+    }
+    for (config, key, reason) in [
+        ("hard_tabs = true", "hard_tabs", "no native formatter setting"),
+        ("edition = '2018'", "edition", "requires rustfmt"),
+        ("style_edition = 2024", "style_edition", "edition string"),
+    ] {
+        fs::write(&settings, config).unwrap();
+        let (code, text, error) = run(&["child"], source);
+        assert_eq!((code, text.as_str()), (Some(1), ""), "{error}");
+        assert!(
+            error.contains("SR8202")
+                && error.contains(reason)
+                && error.contains(key)
+                && error.contains(".rustfmt.toml"),
+            "{error}"
+        );
+    }
+    fs::write(dir.join("subrosa.toml"), "[broken").unwrap();
+    let (code, text, error) = run(&["child/untitled.rs"], source);
+    assert_eq!((code, text.as_str()), (Some(1), ""), "{error}");
+    assert!(error.contains("SR1001") && error.contains("subrosa.toml"), "{error}");
+    assert!(!dir.join("child/untitled.rs").exists());
+}
+
 /// Contract: where the root `[lints]` has a `clippy` table, also an empty one, `sr check` runs the
 /// `clippy-driver` of the toolchain for each compile of a member, and `sr build` runs none. A warm check runs no
 /// driver. A root `clippy.toml` checks again, also code that did not change, because the key holds the configuration. A

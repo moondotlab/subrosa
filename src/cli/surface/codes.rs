@@ -2023,4 +2023,15 @@ pub(in crate::cli) const TOOLCHAIN_CODES: &[Code] = &[
         summary: "native lint example mismatch",
         explanation: "Name an enabled rule. Give its exact byte ranges in source order. Omit all ranges for a negative example.",
     },
+    Code {
+        code: "SR8201",
+        summary: "native formatter could not format the buffer",
+        explanation: "Check the reported source range. Fix syntax errors. Keep the original text for unavailable layouts.",
+    },
+    Code {
+        code: "SR8202",
+        summary: "unsupported native formatter setting",
+        explanation: "Standalone buffers support edition and style_edition as strings. Use 2021 or 2024. \
+                      Use rustfmt directly for other configurations.",
+    },
 ];
