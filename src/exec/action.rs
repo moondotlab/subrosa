@@ -1841,15 +1841,21 @@ impl Exec<'_> {
         let root = self.source(index);
         let mut seen = false;
         for (path, look, expected) in &recorded.observed.paths {
-            // Recall checked each failed lookup, including the alternate file of a module. It supplied no bytes.
-            if expected.is_none() && matches!(look, Look::Content | Look::Kind) {
-                continue;
-            }
-            if *look != Look::Content {
-                return Ok(false);
+            // Recall verified each lookup. A kind or a failed read supplied no source bytes.
+            match look {
+                Look::Kind => continue,
+                Look::Content if expected.is_none() => continue,
+                Look::Content => {}
+                _ => return Ok(false),
             }
             let path = trace::path(&self.root, path);
-            seen |= path == root;
+            // Without attributes or macros, only the crate root can have a name outside the usual module paths.
+            // The compiler can also read host libraries, such as Windows DLLs.
+            if path == root {
+                seen = true;
+            } else if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rs")) {
+                continue;
+            }
             let Some((digest, bytes)) = cx.take_hashed(&path).await? else {
                 return Ok(false);
             };

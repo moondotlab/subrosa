@@ -868,6 +868,7 @@ fn an_edit_rebuilds_and_the_edit_back_reuses_the_earlier_result() {
 
 /// An edit to an unused dependency or its private input must spare an independent consumer.
 /// A comment, a string or a longer name can mention the producer without using the crate.
+/// On Windows, the compiler also reads system libraries. Scanning them as source would force an extra compile.
 /// The relay still reads the producer. Reusing its caller would give rustc an incompatible library.
 /// The shared offset must trigger compilation through scale even after reuse skips an edit to bias.
 /// An earlier skipped edit must not hide the file that starts using the producer.
@@ -7657,7 +7658,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (439, "17de4fe9bcc5b216b423de4ec13e6fedc75f63d145cebc39eecd58a4223ddb71");
+    const PINNED: (u32, &str) = (451, "639b6d3beba34645bd7a465fcb9b54aa12303bdde164c36ef0f546dbeade1d66");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
