@@ -816,25 +816,11 @@ impl Walk<'_> {
             fs::remove_file(source)?;
             output = Some(fs::File::create_new(source)?);
         }
-        let mut input = file.take(metadata.len());
-        let mut hash = crate::digest::B3Stream::default();
-        crate::digest::absorb(&mut input, |bytes| {
-            if let Some(file) = &mut output {
-                file.write_all(bytes)?;
-            }
-            hash.update(bytes);
-            Ok(())
-        })?;
-        // The digest is of the file that the read opened, so it takes the tuple of that file after the read.
-        let read = Metadata::of_file(input.get_ref())?.tuple;
-        if input.limit() != 0 || read.2 != metadata.len() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+        let (read, digest) = hash_file(file, metadata.len(), output.as_ref())?;
         if let Some(output) = output {
             output.set_times(fs::FileTimes::new().set_modified(metadata.modified()?))?;
             output.set_permissions(crate::sys::fs::writable(metadata.permissions()))?;
         }
-        let digest = hash.digest();
         if !detach {
             self.settle(read, digest);
         }
@@ -902,7 +888,7 @@ impl Walk<'_> {
                 let read = match &file.copy {
                     Some((target, pinned)) => copied(&file.source, target, &file.metadata, *pinned)
                         .map(|digest| (Metadata::of(&file.metadata).tuple, digest)),
-                    None => read(&file.source, file.metadata.len()),
+                    None => fs::File::open(&file.source).and_then(|input| hash_file(input, file.metadata.len(), None)),
                 };
                 done.push((file.at, read));
             }
@@ -940,18 +926,7 @@ fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool) -
         output = Some(fs::File::create_new(target)?);
         source
     };
-    let mut input = fs::File::open(path)?.take(metadata.len());
-    let mut hash = crate::digest::B3Stream::default();
-    crate::digest::absorb(&mut input, |bytes| {
-        if let Some(file) = &mut output {
-            file.write_all(bytes)?;
-        }
-        hash.update(bytes);
-        Ok(())
-    })?;
-    if input.limit() != 0 || Metadata::of_file(input.get_ref())?.tuple.2 != metadata.len() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
+    let (_, digest) = hash_file(fs::File::open(path)?, metadata.len(), output.as_ref())?;
     if let Some(output) = output {
         let permissions = metadata.permissions();
         output.set_permissions(if cfg!(windows) {
@@ -960,18 +935,26 @@ fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool) -
             permissions
         })?;
     }
-    Ok(hash.digest())
+    Ok(digest)
 }
 
-/// The tuple after the read and the digest of the file at `path`, as [`Walk::file`] reads a file with no copy.
-fn read(path: &Path, len: u64) -> io::Result<(Tuple, B3)> {
-    let mut input = fs::File::open(path)?.take(len);
-    let digest = B3::read(&mut input)?;
+/// Hashes exactly `len` bytes and fills the optional copy in one pass.
+/// Take the tuple from the open file after the read.
+fn hash_file(file: fs::File, len: u64, mut output: Option<&fs::File>) -> io::Result<Settled> {
+    let mut input = file.take(len);
+    let mut hash = crate::digest::B3Stream::default();
+    crate::digest::absorb(&mut input, |bytes| {
+        if let Some(file) = &mut output {
+            file.write_all(bytes)?;
+        }
+        hash.update(bytes);
+        Ok(())
+    })?;
     let read = Metadata::of_file(input.get_ref())?.tuple;
     if input.limit() != 0 || read.2 != len {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok((read, digest))
+    Ok((read, hash.digest()))
 }
 
 /// Refuses Windows reparse points, including directory junctions, before descending or copying.
