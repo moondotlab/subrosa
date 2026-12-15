@@ -147,9 +147,6 @@ async fn buffer(
         )
     })?;
     let digest = B3::of(&bytes);
-    let shown = digest.to_string();
-    let id = (path, version, shown.as_str());
-    let mut writer = crate::format::json::Writer::new();
     let file = path.to_path_buf();
     let checked = run(
         runtime,
@@ -159,6 +156,20 @@ async fn buffer(
         async move |runtime, request| editor::buffer(runtime, request, file, bytes, digest).await,
     )
     .await;
+    reply(stdout, path, version, digest, checked)
+}
+
+/// Identifies each record by the document, its version and the digest of the input.
+fn reply(
+    stdout: &mut impl Write,
+    path: &Path,
+    version: i32,
+    digest: B3,
+    checked: Result<Answer<(PathBuf, crate::ops::query::Build)>, Failed>,
+) -> Result<(), Failed> {
+    let shown = digest.to_string();
+    let id = (path, version, shown.as_str());
+    let mut writer = crate::format::json::Writer::new();
     let mut errors = Vec::new();
     let mut exit = EXIT_FAILED;
     match checked {

@@ -151,17 +151,10 @@ pub(crate) struct Client {
 }
 
 pub(crate) async fn client() -> io::Result<Client> {
-    let (ready, mut pending) = rt::channel();
-    rt::io_thread()
-        .name("sr-coordinator-connect".to_owned())
-        .spawn(move || {
-            // The receiver leaves on a timeout or interruption.
-            ready.send(super::reached(register));
-        })?;
-    rt::until(rt::sleep(HANDSHAKE), pending.next())
+    let connect = rt::request_io("sr-coordinator-connect", || super::reached(register));
+    rt::until(rt::sleep(HANDSHAKE), connect)
         .await
         .map_err(|()| io::Error::from(io::ErrorKind::TimedOut))?
-        .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?
 }
 
 fn register() -> io::Result<Client> {

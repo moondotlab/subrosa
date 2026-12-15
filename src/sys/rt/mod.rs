@@ -81,6 +81,19 @@ pub(crate) fn io_thread() -> std::thread::Builder {
     thread
 }
 
+/// Runs one blocking operation for a command that owns its process. A runtime job would
+/// hold shutdown open if the peer stopped responding. Cancellation drops the receiver.
+pub(crate) async fn request_io<T: Send + 'static>(
+    name: &'static str,
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let (sent, mut pending) = channel();
+    io_thread().name(name.to_owned()).spawn(move || {
+        sent.send(work());
+    })?;
+    pending.next().await.ok_or(io::ErrorKind::BrokenPipe)?
+}
+
 /// The worker count for input reads on the reference host.
 const WORKERS: usize = 2;
 /// Heavy computations cannot occupy the two blocking workers.

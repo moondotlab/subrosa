@@ -114,12 +114,7 @@ pub(crate) fn own() -> bool {
 /// shutdown until EOF. Only this process reads its standard input.
 pub(crate) async fn draft_input(context: &Context) -> io::Result<rt::Bytes> {
     let budget = context.buffers().clone();
-    let (sent, mut input) = rt::channel();
-    rt::io_thread().name("sr-draft-input".to_owned()).spawn(move || {
-        // Cancellation drops the receiver and the charged bytes.
-        sent.send(budget.read(io::stdin().lock(), 0));
-    })?;
-    input.next().await.ok_or(io::ErrorKind::BrokenPipe)?
+    rt::request_io("sr-draft-input", move || budget.read(io::stdin().lock(), 0)).await
 }
 
 /// Runs a private copy of this command in its own process group. Only the coordinator can cancel
