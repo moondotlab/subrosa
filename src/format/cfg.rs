@@ -98,7 +98,7 @@ impl Condition {
     /// Fails on each condition that Cargo rejects, with the bytes of the problem.
     pub fn parse(text: &str) -> Result<Self, Error> {
         if text.strip_prefix("cfg(").is_some_and(|rest| rest.ends_with(')')) {
-            return Parser::parse(text, "cfg(".len()..text.len() - 1).map(Self::Cfg);
+            return Parser::parse(text, "cfg(".len()..text.len() - 1, false).map(Self::Cfg);
         }
         match text
             .char_indices()
@@ -144,9 +144,21 @@ impl Token<'_> {
 /// The deepest nesting of `all`, `any`, and `not`. Each level costs a frame of the parser and of each walk.
 pub const MAX_DEPTH: usize = 128;
 
-/// The text between `cfg(` and the last `)`, read from `at` to `end`.
+/// Evaluate a Rust predicate only when its result is independent of the compiler invocation.
+/// A raw identifier or an escape can have a different meaning in Cargo.
+#[cfg(feature = "toolchain")]
+pub(crate) fn constant_condition(predicate: &[u8]) -> Option<bool> {
+    let text = str::from_utf8(predicate).ok()?;
+    if text.contains('\\') || text.contains("r#") {
+        return None;
+    }
+    Parser::parse(text, 0..text.len(), true).ok()?.holds(&|_, _| None)
+}
+
+/// A predicate in a Cargo condition or a Rust attribute, read from `at` to `end`.
 struct Parser<'a> {
     text: &'a str,
+    source: bool,
     at: usize,
     end: usize,
     /// The `all`, `any`, and `not` that enclose the next predicate.
@@ -154,9 +166,10 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn parse(text: &'a str, span: Range<usize>) -> Result<Predicate, Error> {
+    fn parse(text: &'a str, span: Range<usize>, source: bool) -> Result<Predicate, Error> {
         let mut parser = Self {
             text,
+            source,
             at: span.start,
             end: span.end,
             depth: 0,
@@ -175,12 +188,15 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_spaces(&mut self) {
-        while self.text.as_bytes()[..self.end].get(self.at) == Some(&b' ') {
+        // Cargo accepts only spaces. Rust also accepts line breaks and tabs between tokens.
+        while let Some(&byte) = self.text.as_bytes()[..self.end].get(self.at)
+            && (byte == b' ' || self.source && byte.is_ascii_whitespace())
+        {
             self.at += 1;
         }
     }
 
-    /// The next token and its bytes. Only the space separates tokens, as in Cargo.
+    /// The next token and its bytes.
     fn next(&mut self) -> Result<Option<(Token<'a>, Range<usize>)>, Error> {
         self.skip_spaces();
         // Each position is on a character boundary: tokens end on ASCII bytes, and strings end on a `"`.

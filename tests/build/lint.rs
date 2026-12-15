@@ -715,6 +715,7 @@ fn native_lint_comparison_reports_the_controlling_limit() {
 
 /// A Unicode key can trigger both rules. A policy change or a clean edit must invalidate the old decision.
 /// A false crate condition removes later directives. It cannot silence the manifest check itself.
+/// Line breaks and tabs in a constant Rust predicate must not require compiler facts.
 /// The private comparison never fails a project or offers a rename, even when the driver denies the feature.
 #[test]
 fn native_lint_comparison_tracks_feature_policy() {
@@ -761,7 +762,7 @@ fn native_lint_comparison_tracks_feature_policy() {
         (
             "shared",
             "no_é-support",
-            "#![cfg_attr(test, deny(unused_variables))]\n#![cfg_attr(any(), deny(clippy::cargo))]\n#![cfg_attr(all(), cfg_attr(not(any()), allow(clippy::negative_feature_names)))]",
+            "#![cfg_attr(test, deny(unused_variables))]\n#![cfg_attr(\n    any(), deny(clippy::cargo))]\n#![cfg_attr(all(\t), cfg_attr(not(\n    any()\n), allow(clippy::negative_feature_names)))]",
             ["allowed", "warning"],
         ),
         (

@@ -24,7 +24,7 @@ use crate::{
     digest::Sink,
     engine::{Cx, Query, Reads, Value},
     format::{
-        cfg::Condition,
+        cfg::constant_condition,
         state::{Decoder, Persist, Writer, persist},
         toml,
     },
@@ -194,18 +194,6 @@ fn outcome(decision: &Decision, empty: bool) -> &'static str {
         Decision::Level(Level::Warn) => "warning",
         Decision::Level(Level::Deny | Level::Forbid) => "denied",
     }
-}
-
-// No invocation exists here. Resolve only conditions that hold or fail independently of target facts.
-fn constant_condition(predicate: &[u8]) -> Option<bool> {
-    let text = str::from_utf8(predicate).ok()?;
-    if text.contains(['\\', '\r']) || text.contains("r#") {
-        return None;
-    }
-    let condition @ Condition::Cfg(_) = Condition::parse(&format!("cfg({text})")).ok()? else {
-        return None;
-    };
-    condition.holds("", &|_, _| None)
 }
 
 /// Only the winning selectors can change the source decision. A feature edit changes the
