@@ -903,6 +903,36 @@ fn native_lint_replay_keeps_each_invoking_root() {
     }
 }
 
+/// Check the root policy before comparison. A member file can hide an invalid root setting during a local search.
+#[test]
+fn native_lint_comparison_checks_the_root_clippy_configuration() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-root-config").unwrap());
+    scratch.write("Cargo.toml", "[workspace]\nmembers=['a']\nresolver='3'\n");
+    scratch.write("a/Cargo.toml", "[package]\nname='a'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.clippy]\nnegative_feature_names='warn'\n");
+    scratch.write("a/src/lib.rs", "");
+    scratch.write("a/clippy.toml", "disallowed-names=['foo']\n");
+    for config in ["clippy.toml", ".clippy.toml"] {
+        scratch.write(config, "# minimum\n\"msrv\" = \"1.83\"\n");
+        let (code, out) = scratch.sr_in("native", &COMPARE);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(records(&out, "lint-comparison").is_empty(), "{out}");
+        let errors = records(&out, "diagnostic");
+        let [line] = errors.as_slice() else { panic!("{out}") };
+        let error = Json::parse(line);
+        assert_eq!(error.get("code").text(), "SR1021");
+        assert_eq!(error.get("source").text(), config);
+        let label = &error.get("labels").items()[0];
+        assert_eq!(label.get("start"), &Json::Number(10));
+        assert_eq!(label.get("end"), &Json::Number(16));
+    }
+    scratch.write(".clippy.toml", "");
+    let (code, out) = scratch.sr_in("native", &COMPARE);
+    assert_eq!(code, Some(0), "{out}");
+    let report = Json::parse(records(&out, "lint-comparison")[0]);
+    let finding = &report.get("findings").items()[0];
+    assert_eq!(finding.get("primary").get("path").text(), "a/clippy.toml");
+}
+
 /// A candidate denial must keep the command successful. The manifest key cannot replace the primary range or become an edit.
 #[test]
 fn native_lint_comparison_keeps_the_reference_location() {

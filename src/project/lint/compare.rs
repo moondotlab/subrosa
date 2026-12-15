@@ -123,8 +123,8 @@ async fn findings(
     Ok(hits.into_iter().map(|(name, hits)| (name, hits.into())).collect())
 }
 
-async fn configuration(cx: &mut impl Reads, root: &Root, dir: &Path) -> Result<Option<String>, Failure> {
-    for at in dir.ancestors() {
+async fn member_config(cx: &mut impl Reads, root: &Root, dir: &Path) -> Result<Option<String>, Failure> {
+    for at in dir.ancestors().filter(|at| !at.as_os_str().is_empty()) {
         if let Some(config) = CLIPPY.at_root(cx, &root.dir.join(at)).await? {
             let path = config
                 .strip_prefix(&root.dir)
@@ -174,6 +174,12 @@ pub(crate) async fn workspace(
     let definitions = cx.read(&root.dir.join(DEFINITIONS)).await?;
     let bytes: &[u8] = definitions.as_deref().map_or(&[], |bytes| bytes);
     let catalog = Catalog::read(bytes, &packages)?;
+    let root_config = crate::plan::clippy_config(cx, &root.dir).await?.map(|path| {
+        slashed(
+            path.strip_prefix(&root.dir)
+                .expect("configuration at the workspace root"),
+        )
+    });
     let entries = rules
         .iter()
         .map(|name| rsc_lint::catalog::clippy(name).expect("pinned comparison rule"))
@@ -194,7 +200,7 @@ pub(crate) async fn workspace(
             .iter()
             .map(|&entry| Ok((entry, scope.policy(entry)?)))
             .collect::<Result<Vec<_>, Failure>>()?;
-        let config = configuration(cx, root, dir).await?;
+        let config = member_config(cx, root, dir).await?.or_else(|| root_config.clone());
         let manifest = display(dir, if trial { "Cargo.toml" } else { crate::MANIFEST });
         work = work
             .checked_sub(package.features.len())

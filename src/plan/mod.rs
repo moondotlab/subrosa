@@ -10,6 +10,8 @@ pub(crate) mod profile;
 mod units;
 
 pub(crate) use actions::Lowered;
+#[cfg(feature = "toolchain")]
+pub(crate) use actions::clippy_config;
 pub use actions::{Artifact, Contract, Key, Need};
 pub(crate) use contexts::{Compiler, unread_edition};
 pub use contexts::{
