@@ -1390,6 +1390,30 @@ impl Store {
     }
 }
 
+/// A directory that belongs to one operation. An interrupt also releases it.
+#[derive(Debug)]
+pub(crate) struct Private(pub(crate) PathBuf);
+
+impl Private {
+    /// Removes the directory now. Gives its path and the error of a removal that leaves a file.
+    pub(crate) fn remove(mut self) -> Option<(PathBuf, io::Error)> {
+        let dir = std::mem::take(&mut self.0);
+        match crate::sys::fs::remove_protected(&dir) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Some((dir, error)),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            // Store collection can remove any remaining files after the operation releases its lock.
+            drop(crate::sys::fs::remove_protected(&self.0));
+        }
+    }
+}
+
 /// The private files of one operation and its crash-released lock.
 #[derive(Debug)]
 pub(crate) struct Operation {

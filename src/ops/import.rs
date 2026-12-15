@@ -313,7 +313,7 @@ pub(crate) async fn preview(
     let operation = Arc::new(crate::exec::Shared::new(crate::store::Store::new(store)));
     let begun = Arc::clone(&operation);
     let private = (runtime.blocking(0, move || begun.dir()).await)
-        .map(|dir| Private(dir.join("import")))
+        .map(|dir| crate::store::Private(dir.join("import")))
         .map_err(|error| vec![unwritten(format!("cannot begin an operation of the store: {error}"))])?;
     let mut checked = checked(runtime, (&start, &private.0), env, set, timed).await;
     let (removed, ended) = runtime
@@ -329,30 +329,6 @@ pub(crate) async fn preview(
     }
     ended.map_err(|error| vec![error])?;
     checked
-}
-
-/// The private directory of a check. It goes at the end of the check, and also when an interrupt drops
-/// the check.
-struct Private(PathBuf);
-
-impl Private {
-    /// Removes the directory now. Gives its path and the error of a removal that leaves a file.
-    fn remove(mut self) -> Option<(PathBuf, io::Error)> {
-        let dir = std::mem::take(&mut self.0);
-        match crate::sys::fs::remove_protected(&dir) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Some((dir, error)),
-            _ => None,
-        }
-    }
-}
-
-impl Drop for Private {
-    fn drop(&mut self) {
-        if !self.0.as_os_str().is_empty() {
-            // The private copy has no readers after the import. Drop has no caller for a cleanup error.
-            drop(crate::sys::fs::remove_protected(&self.0));
-        }
-    }
 }
 
 /// The import of [`check`] into `private`, with an optional empty timing store in `store/`, and the
