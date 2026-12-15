@@ -1,7 +1,7 @@
 //! The profiles of the native manifests: from the profiles of Cargo and the flags of rustc of its configuration.
 
 use super::table;
-use super::{APART, Line, Text, flagged, legacy, line, row_line, words};
+use super::{APART, Line, Text, legacy, line, row_line, words};
 use crate::{
     format::{
         cfg::{self, Condition},
@@ -48,6 +48,8 @@ pub(super) struct Committed {
     pub(super) keys: Vec<(&'static str, String, bool)>,
     /// The lints of `build.rustflags`, which the root `[lints]` take.
     pub(super) lints: Vec<CargoLint>,
+    /// A trial cannot compare the original project if import omits a lint option.
+    pub(super) omitted_lint: Option<String>,
     /// The cfgs that `--check-cfg` declares, which the `[cfg]` of each package takes.
     pub(super) checks: Vec<String>,
 }
@@ -257,7 +259,10 @@ fn taken(
             "SR3002",
             "a profile key holds for each target, so a flag of one target has no native home",
         ),
-        (_, "cap-lints", _) => gone("SR3008", "subrosa caps the lints of dependencies itself"),
+        (Home::Unsupported(why), ..) => {
+            committed.omitted_lint.get_or_insert_with(|| format!("{file}: {what}"));
+            gone("SR3002", why)
+        }
         (_, "cfg", _) => match placed.value.filter(|value| crate::project::rustflags::legacy(value)) {
             Some(name) => (true, Some(legacy(&GLOBAL_CFG, file, what, name))),
             None => gone(
@@ -281,15 +286,23 @@ fn taken(
         (_, "edition", _) => gone("SR3002", "the `edition` of each package holds it"),
         (Home::Manifest(_), level, None) => match lint_of(level, placed.value) {
             Some(lint) => {
-                committed.lints = flagged(&committed.lints, &[lint]);
+                committed
+                    .lints
+                    .retain(|prior| prior.tool != lint.tool || prior.name != lint.name);
+                committed.lints.push(lint);
                 (false, None)
             }
             None => gone("SR3002", "native lints have no such level"),
         },
-        (Home::Manifest(_), ..) => gone(
-            "SR3002",
-            "the root `[lints]` hold for each target, so a lint flag of one target has no native home",
-        ),
+        (Home::Manifest(_), level, _) => {
+            if lint_of(level, placed.value).is_some() {
+                committed.omitted_lint.get_or_insert_with(|| format!("{file}: {what}"));
+            }
+            gone(
+                "SR3002",
+                "the root `[lints]` hold for each target, so a lint flag of one target has no native home",
+            )
+        }
         (Home::Sr, ..) => gone("SR3008", "subrosa sets it for each invocation"),
         (Home::Machine, ..) => {
             let why = "it is machine-local, so no project holds it, and subrosa has no machine key for it yet";
@@ -331,7 +344,7 @@ fn profile_key(
 }
 
 /// The lint of the lint option `option` of rustc with the value `value`, such as `-D warnings` or `-W clippy::all`.
-/// `None` for a level that native lints do not have: `--force-warn`.
+/// Return `None` for an unknown level or a missing value.
 fn lint_of(option: &str, value: Option<&str>) -> Option<CargoLint> {
     let level = match option {
         "A" | "allow" => "allow",

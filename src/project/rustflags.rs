@@ -100,6 +100,8 @@ pub(super) enum Home {
     Profile(&'static str),
     /// Another manifest place, in prose.
     Manifest(&'static str),
+    /// A compiler option that no project setting can reproduce.
+    Unsupported(&'static str),
     /// subrosa sets it for every invocation.
     Sr,
     /// The machine config: `target-cpu=native`.
@@ -335,9 +337,9 @@ fn classify(dashes: &str, name: &str, value: Option<(&str, usize)>, at: usize) -
     let home = match name {
         "cfg" => Home::Manifest("a dependency's `cfg` list"),
         "check-cfg" => Home::Manifest("`[cfg]`"),
-        "A" | "allow" | "W" | "warn" | "force-warn" | "D" | "deny" | "F" | "forbid" | "cap-lints" => {
-            Home::Manifest("`[lints]`")
-        }
+        "A" | "allow" | "W" | "warn" | "D" | "deny" | "F" | "forbid" => Home::Manifest("`[lints]`"),
+        "cap-lints" => Home::Unsupported("a project lint level cannot cap a later source directive"),
+        "force-warn" => Home::Unsupported("a project lint level cannot force a warning through a source suppression"),
         "edition" => Home::Manifest("`edition`"),
         "O" => Home::Profile("opt-level"),
         "g" => Home::Profile("debug"),
@@ -397,6 +399,10 @@ pub(crate) fn ignored(flags: &str) -> Option<Diagnostic> {
         let home = match home {
             Home::Profile(key) => format!("the profile key `{key}`"),
             Home::Manifest(home) => home.to_owned(),
+            Home::Unsupported(why) => {
+                warning = warning.note(format!("cannot use `{option}` because {why}"));
+                continue;
+            }
             Home::Sr => "nowhere: subrosa sets it for each invocation".to_owned(),
             Home::Machine => "the machine config".to_owned(),
         };

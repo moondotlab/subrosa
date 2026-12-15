@@ -28,6 +28,7 @@ impl Query for Settings {
         let here = Path::new("");
         let mut packages = Vec::new();
         if root.trial.is_some() {
+            let (config, flags) = import::lint_flags(cx, &root.dir).await?;
             let members = cx.get::<CargoMembers>(&root.dir.to_path_buf()).await?;
             let workspace = cargo::load(cx, &root.dir, here).await?;
             for member in &members.0 {
@@ -37,28 +38,19 @@ impl Query for Settings {
                 let owner = if local { &manifest } else { &workspace };
                 let inherited = matches!(manifest.lints, Some(cargo::Field::Inherited));
                 let origin = if inherited && !local { here } else { dir };
-                let mut lints = Vec::new();
-                for lint in import::given_lints(&manifest, owner.workspace.as_ref()) {
-                    let tool = match lint.tool.as_deref() {
-                        Some("clippy") => Some("clippy"),
-                        None if policy_level(&lint.name) => None,
-                        _ => continue,
-                    };
-                    let level = LEVELS.iter().find(|&&word| word == lint.level).ok_or_else(|| {
-                        vec![Diagnostic::error(
-                            "SR8101",
-                            format!("invalid level `{}` for `{}`", lint.level, lint.name),
-                        )]
-                    })?;
-                    lints.push(Lint {
-                        tool,
-                        name: lint.name.clone(),
-                        level,
-                        priority: lint.priority.unwrap_or(0),
-                    });
-                }
+                let given = import::given_lints(&manifest, owner.workspace.as_ref());
                 let file = display(origin, "Cargo.toml");
-                packages.push(package(dir, &[], &lints, &file));
+                if flags.is_empty() || local {
+                    packages.push(package(dir, (&cargo_lints(given)?, &file), (&[], &config)));
+                } else {
+                    let merged = import::flagged(given, &flags);
+                    let (base, extra) = merged.split_at(merged.len() - flags.len());
+                    packages.push(package(
+                        dir,
+                        (&cargo_lints(base)?, &file),
+                        (&cargo_lints(extra)?, &config),
+                    ));
+                }
             }
         } else {
             let loaded = cx.get::<Load>(root).await?;
@@ -90,7 +82,7 @@ impl Query for Settings {
                 let mut native = BTreeMap::new();
                 apply_native(&mut native, root_lints)?;
                 apply_native(&mut native, own)?;
-                packages.push(package(dir, root_lints, own, &draft.file));
+                packages.push(package(dir, (root_lints, crate::MANIFEST), (own, &draft.file)));
             }
         }
         if packages.is_empty() {
@@ -103,6 +95,30 @@ impl Query for Settings {
     }
 }
 
+fn cargo_lints(entries: &[cargo::CargoLint]) -> Result<Vec<Lint>, Failure> {
+    let mut lints = Vec::new();
+    for lint in entries {
+        let tool = match lint.tool.as_deref() {
+            Some("clippy") => Some("clippy"),
+            None if policy_level(&lint.name) => None,
+            _ => continue,
+        };
+        let level = LEVELS.iter().find(|&&word| word == lint.level).ok_or_else(|| {
+            vec![Diagnostic::error(
+                "SR8101",
+                format!("invalid level `{}` for `{}`", lint.level, lint.name),
+            )]
+        })?;
+        lints.push(Lint {
+            tool,
+            name: lint.name.clone(),
+            level,
+            priority: lint.priority.unwrap_or(0),
+        });
+    }
+    Ok(lints)
+}
+
 fn policy_level(name: &str) -> bool {
     matches!(
         name,
@@ -110,8 +126,8 @@ fn policy_level(name: &str) -> bool {
     )
 }
 
-fn package(dir: &Path, root: &[Lint], member: &[Lint], file: &str) -> (String, Vec<Setting>) {
-    let settings = ordered_lints(root, member, false, true)
+fn package(dir: &Path, (root, file): (&[Lint], &str), (overrides, origin): (&[Lint], &str)) -> (String, Vec<Setting>) {
+    let settings = ordered_lints(root, overrides, false, true)
         .into_iter()
         .filter_map(|lint| {
             let name = match lint.tool {
@@ -120,11 +136,7 @@ fn package(dir: &Path, root: &[Lint], member: &[Lint], file: &str) -> (String, V
                 None if policy_level(&lint.name) => lint.name.replace('-', "_"),
                 _ => return None,
             };
-            let origin = if root.is_empty() || member.contains(lint) {
-                file
-            } else {
-                crate::MANIFEST
-            };
+            let origin = if overrides.contains(lint) { origin } else { file };
             Some((name, lint.level.to_owned(), origin.to_owned()))
         })
         .collect();

@@ -1338,6 +1338,7 @@ fn the_import_report_gives_each_line_its_class() {
 /// first in `cfg(all())`, with a SR3004 line, because Cargo takes it only where no flag of a target holds.
 /// A GNU linker option stays with its target. A `target.<platform>.runner`
 /// whose program has a path becomes the `runner` of its entry, and one that `PATH` must find is SR3003.
+/// A cap or forced warning can change a workspace diagnostic. Neither option has an equivalent project level.
 /// The load of each import passes. Catches the `crt-static` entries lost, `-D warnings` kept in `rustflags` (SR1015 at
 /// the load), a missing linker flag, the flags of `build.rustflags` after those of `cfg(all())`, a runner lost, and a
 /// runner with no path written. Oracle: by hand from the Cargo table, with the `[target]` tables of ripgrep
@@ -1401,7 +1402,7 @@ fn committed_rustflags_take_their_typed_homes() {
     let flags = "[build]\nrustflags = [\"-C\", \"force-frame-pointers=yes\", \"-C\", \"debuginfo=0\", \"-D\", \"warnings\", \
                  \"--cfg\", \
                  \"x_unstable\", \"-C\", \"target-cpu=native\", \"-Z\", \"share-generics\", \"--crate-type\", \"lib\", \
-                 \"--check-cfg\", \"cfg(x_unstable)\"]\n";
+                 \"--check-cfg\", \"cfg(x_unstable)\", \"--cap-lints=allow\", \"--force-warn\", \"clippy::cargo\"]\n";
     let (lines, written) = import(
         "workspace",
         &[
@@ -1416,6 +1417,18 @@ fn committed_rustflags_take_their_typed_homes() {
     assert_eq!(
         lines,
         [
+            line(
+                "SR3002",
+                "--cap-lints=allow` of `build.rustflags",
+                &["a project lint level cannot cap a later source directive"],
+                &[],
+            ),
+            line(
+                "SR3002",
+                "--force-warn clippy::cargo` of `build.rustflags",
+                &["a project lint level cannot force a warning through a source suppression"],
+                &[],
+            ),
             line(
                 "SR3003",
                 "-C target-cpu=native` of `build.rustflags",
@@ -1474,6 +1487,34 @@ fn committed_rustflags_take_their_typed_homes() {
     let member =
         "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = []\n\n[cfg]\nx_unstable = []\n";
     assert_eq!(written, [root, member.to_owned()]);
+    // Two tied manifest levels leave no larger integer. Keep the tie and apply both flags in order.
+    let (lines, written) = import(
+        "ordered",
+        &[
+            (
+                "Cargo.toml",
+                &format!(
+                    "{}[lints.clippy]\nall = {{ level = 'warn', priority = 9223372036854775807 }}\npedantic = {{ level = 'warn', priority = 9223372036854775807 }}\n",
+                    package("ordered")
+                ),
+            ),
+            ("src/lib.rs", ""),
+            (
+                ".cargo/config.toml",
+                "[build]\nrustflags = ['-Wclippy::cargo', '-Aclippy::negative_feature_names']\n",
+            ),
+        ],
+        &["subrosa.toml"],
+    );
+    assert_eq!(lines, []);
+    assert!(
+        written[0].contains(
+            "[lints.clippy]\nall = { level = \"warn\", priority = 0 }\npedantic = { level = \"warn\", priority = 0 }\n\
+         cargo = { level = \"warn\", priority = 1 }\nnegative_feature_names = { level = \"allow\", priority = 2 }\n"
+        ),
+        "{}",
+        written[0]
+    );
     // (b) The `[target]` tables of ripgrep and zed in a lone package, with `build.rustflags`.
     let tables = "[target.x86_64-pc-windows-msvc]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n\
                   [target.i686-pc-windows-msvc]\nrustflags = [\"-C\", \"target-feature=+crt-static\"]\n\n\

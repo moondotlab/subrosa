@@ -2592,6 +2592,12 @@ impl<'d, 'a> Cx<'d, 'a> {
                         .error("SR1008", span, message, "machine-local")
                         .help("set it in the machine config, so it never reaches a shared cache")
                 }
+                Home::Unsupported(why) => self.read.error(
+                    "SR1015",
+                    span,
+                    format!("cannot use `{option}` because {why}"),
+                    "unsupported lint option",
+                ),
                 Home::Sr => {
                     let message = format!("`{option}` is set by subrosa for every invocation");
                     self.read

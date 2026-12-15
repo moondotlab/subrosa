@@ -21,13 +21,16 @@ use compare::{entry_dep, native_entries, never_built, reached, test_only};
 pub(crate) use members::FUZZ;
 use members::{APART, Member, glob, outside};
 pub(in crate::project) use members::{CargoMember, CargoMembers, apart};
-use package::{flagged, lints_text, package_text};
+pub(in crate::project) use package::flagged;
+use package::{lints_text, package_text};
 use profiles::{Committed, Profiles, committed, profiles_text};
 pub(crate) use recipes::{fix_recipe, recipe};
 pub(crate) use report::{Class, Line, left, ordered, restated};
 use report::{Lines, legacy, line, row_line, setting, split, words};
 use ui::{Converted, Trybuild, cargo_test, trybuild};
 pub(in crate::project) use walk::CargoPaths;
+#[cfg(feature = "toolchain")]
+pub(in crate::project) use walk::lint_flags;
 use walk::{ALIASES, Inherited, Toolchain, set, sets, setters, variable_line, walk};
 pub(crate) use workspace::full;
 pub(super) use workspace::given_lints;

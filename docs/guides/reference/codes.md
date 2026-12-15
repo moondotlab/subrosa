@@ -134,9 +134,9 @@ A feature entry names a feature of this package (`f`) or an optional dependency 
 
 The `cfg` list of a dependency passes bare cfg names, which the package of the target must declare in its `[cfg]` (`name = []`). `[cfg]` cannot hold `feature`, because subrosa declares `cfg(feature)` from `[features]`. For another cfg of rustc, it can add values. A `when` condition names platform facts of rustc (`target_*`, `unix`, `windows`) and the declared cfgs of its package. A build name such as `debug_assertions` or `test` is not a platform fact: use a feature instead. The condition of a `[target]` entry names platform facts alone, because the entry holds for each unit of a target. Declare custom cfg names on the package that reads them. Use only platform conditions in `[target]`.
 
-## SR1015: rustflags option with another home
+## SR1015: unsupported rustflags option or option with another home
 
-The `rustflags` of a profile or of a `[target]` entry hold an option that subrosa sets for every invocation, or an option that has a typed home. A typed home is a profile key, `[lints]`, `edition`, `[cfg]`, the `cfg` list of a dependency, the built-in profile `coverage`, or `--sanitize`. Use the typed home, which scopes the flag and its rebuilds exactly, or remove the option.
+A profile or target cannot pass this option through `rustflags`. Use the indicated project setting when one exists. Remove options that subrosa sets for each invocation. Project lint levels cannot reproduce `--cap-lints` or `--force-warn`. Review source directives before removing either option.
 
 ## SR1016: unknown configuration key
 

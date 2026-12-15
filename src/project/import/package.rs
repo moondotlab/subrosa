@@ -780,15 +780,37 @@ fn cfg_text(lints: &[CargoLint], deps: &[CargoDep], file: &str, text: &mut Text,
     }
 }
 
-/// The lints `lints` with those of the flags of rustc `flags`, which win over a lint of the same tool and name, as the
-/// last flag on the command line of rustc wins.
-pub(super) fn flagged(lints: &[CargoLint], flags: &[CargoLint]) -> Vec<CargoLint> {
-    let same = |a: &CargoLint, b: &CargoLint| (&a.tool, &a.name) == (&b.tool, &b.name);
-    (lints.iter())
-        .filter(|lint| !flags.iter().any(|flag| same(flag, lint)))
-        .chain(flags)
+/// Cargo appends these flags after the manifest in command-line order. Equal priorities would sort them by name.
+/// The final `flags.len()` entries come from the configuration file.
+pub(in crate::project) fn flagged(lints: &[CargoLint], flags: &[CargoLint]) -> Vec<CargoLint> {
+    let mut result: Vec<_> = lints
+        .iter()
+        .filter(|lint| {
+            !flags
+                .iter()
+                .any(|flag| flag.tool == lint.tool && flag.name == lint.name)
+        })
         .cloned()
-        .collect()
+        .collect();
+    let count = i64::try_from(flags.len()).expect("a slice fits in isize");
+    let priority = |lint: &CargoLint| lint.priority.unwrap_or(0);
+    if result.iter().any(|lint| priority(lint) > i64::MAX - count) {
+        // Make room above the manifest without changing its order or breaking any ties.
+        let mut ranks: BTreeMap<_, _> = result.iter().map(|lint| (priority(lint), 0)).collect();
+        for (slot, rank) in ranks.values_mut().zip(0i64..) {
+            *slot = rank;
+        }
+        for lint in &mut result {
+            lint.priority = Some(ranks[&priority(lint)]);
+        }
+    }
+    let mut last = result.iter().map(priority).max().unwrap_or(-1);
+    for mut flag in flags.iter().cloned() {
+        last += 1;
+        flag.priority = (last != 0).then_some(last);
+        result.push(flag);
+    }
+    result
 }
 
 /// `[lints]`: rustc lints at the top, and tool lints in their tables. With `apart`, `workspace = false` comes first: the

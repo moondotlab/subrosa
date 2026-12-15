@@ -504,6 +504,59 @@ const COMPARE: [&str; 6] = [
     "json",
 ];
 
+/// Trial levels follow root Cargo flags. A cached manifest alone misses flag edits and can hide an unsupported cap.
+#[test]
+fn native_lint_comparison_reads_cargo_flags() {
+    let scratch = Scratch(super::scratch::Scratch::new("lint-trial-flags").unwrap());
+    scratch.write("Cargo.toml", "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[features]\nno-std=[]\n[lints.clippy]\nnegative_feature_names='warn'\n");
+    scratch.write("src/lib.rs", "");
+    let config = ".cargo/config.toml";
+    let check = |outcome: &str, origin: &str| {
+        let (code, out) = scratch.sr_in("native", &COMPARE);
+        assert_eq!(code, Some(0), "{out}");
+        let lines = records(&out, "lint-comparison");
+        let [line] = lines.as_slice() else { panic!("{out}") };
+        let result = Json::parse(line);
+        assert_eq!(result.get("origin").text(), origin);
+        assert_eq!(result.get("outcome").text(), outcome);
+    };
+    check("warning", "Cargo.toml");
+    scratch.write(config, "[build]\nrustflags=['-Aclippy::negative-feature-names']");
+    check("allowed", config);
+    // Equal manifest priorities sort by name. Flags must keep their order after the manifest.
+    scratch.write(
+        config,
+        "[build]\nrustflags=['-Wclippy::cargo','-Aclippy::negative_feature_names']",
+    );
+    check("allowed", config);
+    scratch.write(
+        config,
+        "[build]\nrustflags=['-Aclippy::negative_feature_names','-Wclippy::cargo']",
+    );
+    check("warning", config);
+    for (table, flag) in [
+        ("build", "--cap-lints=allow"),
+        ("build", "--force-warn=clippy::negative_feature_names"),
+        ("target.'cfg(unix)'", "-Dclippy::cargo"),
+    ] {
+        scratch.write(config, &format!("[{table}]\nrustflags=['{flag}']"));
+        let (code, out) = scratch.sr_in("native", &COMPARE);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(
+            out.contains("SR8102") && out.contains(flag) && records(&out, "lint-comparison").is_empty(),
+            "{out}"
+        );
+    }
+    // Cargo selects the extensionless file when both exist. Removing its flag restores the manifest.
+    scratch.write(
+        ".cargo/config",
+        "[build]\nrustflags=['--deny', 'clippy::negative_feature_names']",
+    );
+    check("denied", ".cargo/config");
+    scratch.write(".cargo/config", "");
+    check("warning", "Cargo.toml");
+}
+
 /// A Unicode key can trigger both rules. A policy change or a clean edit must invalidate the old decision.
 /// A false crate condition removes later directives. It cannot silence the manifest check itself.
 /// The private comparison never fails a project or offers a rename, even when the driver denies the feature.
@@ -685,6 +738,19 @@ fn native_lint_comparison_keeps_the_reference_location() {
     scratch.write("subrosa.toml", &manifest.replace("no-std", "std"));
     assert_eq!(read().get("outcome").text(), "unmatched");
     scratch.write("src/lib.rs", "#![cfg_attr(test, no_std, allow(clippy::cargo))]");
+    let (code, out) = scratch.sr_in("native", &COMPARE);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("SR8102") && records(&out, "lint-comparison").is_empty(),
+        "{out}"
+    );
+    // Test builds change the warnings group. An explicit denial does not use that group.
+    scratch.write("subrosa.toml", manifest);
+    scratch.write("src/lib.rs", "#![cfg_attr(test, deny(warnings))]");
+    let denied = read();
+    assert_eq!(denied.get("outcome").text(), "denied");
+    assert_eq!(denied.get("directive"), &Json::Null);
+    scratch.write("subrosa.toml", &manifest.replace("deny", "warn"));
     let (code, out) = scratch.sr_in("native", &COMPARE);
     assert_eq!(code, Some(1), "{out}");
     assert!(

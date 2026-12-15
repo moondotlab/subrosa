@@ -227,8 +227,8 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR1015",
-        summary: "rustflags option with another home",
-        explanation: "The `rustflags` of a profile or of a `[target]` entry hold an option that subrosa sets for every invocation, or an option that has a typed home. A typed home is a profile key, `[lints]`, `edition`, `[cfg]`, the `cfg` list of a dependency, the built-in profile `coverage`, or `--sanitize`. Use the typed home, which scopes the flag and its rebuilds exactly, or remove the option.",
+        summary: "unsupported rustflags option or option with another home",
+        explanation: "A profile or target cannot pass this option through `rustflags`. Use the indicated project setting when one exists. Remove options that subrosa sets for each invocation. Project lint levels cannot reproduce `--cap-lints` or `--force-warn`. Review source directives before removing either option.",
     },
     Code {
         code: "SR1016",

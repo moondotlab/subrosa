@@ -253,6 +253,26 @@ async fn chosen(
     }))
 }
 
+/// Read only the root configuration that supplies imported lint flags. Never select a toolchain here.
+#[cfg(feature = "toolchain")]
+pub(in crate::project) async fn lint_flags(
+    cx: &mut Cx<'_>,
+    root: &Path,
+) -> Result<(String, Vec<cargo::CargoLint>), Failure> {
+    let mut report = Vec::new();
+    let Some(config) = chosen(cx, (&root.join(".cargo"), Some(".cargo")), CARGO, &mut report).await? else {
+        return Ok(Default::default());
+    };
+    let flags = super::committed(&config.file, &config.document()?, &mut report);
+    if let Some(flag) = flags.omitted_lint {
+        return Err(vec![Diagnostic::error(
+            "SR8102",
+            format!("cannot determine the Cargo lint policy because import omits {flag}"),
+        )]);
+    }
+    Ok((config.file, flags.lints))
+}
+
 /// SR3002: the import takes nothing from the file `file`, for the reason `why`.
 fn unread(file: &str, why: String) -> Line {
     let diagnostic = Diagnostic::warning("SR3002", format!("`{file}` is not imported")).note(why);
