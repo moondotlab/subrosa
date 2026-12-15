@@ -68,7 +68,10 @@ pub(super) async fn run(
         }
         let operation = query::Operation::start("Comparing", format, environment, &inputs.counts);
         let answer = lint::compare(runtime, &inputs.request(), &rules).await;
-        let (reports, _) = operation.answer(answer, (stdout, stderr))?;
+        let ((reports, notices), _) = operation.answer(answer, (stdout, stderr))?;
+        for notice in &notices {
+            super::report(stderr, stdout, notice, format, environment);
+        }
         for report in reports {
             let text = if format == Format::Json {
                 records::lint_comparison(&report)
@@ -91,6 +94,9 @@ pub(super) async fn run(
         let ((packages, definitions), _) = operation.answer(answer, (stdout, stderr))?;
         let bytes: &[u8] = definitions.as_deref().map_or(&[], |bytes| bytes);
         let catalog = Catalog::read(bytes, &packages).map_err(|errors| (errors, EXIT_FAILED))?;
+        for notice in &catalog.notices {
+            super::report(stderr, stdout, notice, format, environment);
+        }
         list(&catalog, format, stdout);
         return Ok(());
     }

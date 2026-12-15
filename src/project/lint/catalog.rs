@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use rsc_lint::catalog::{Entry, Provider};
+use rsc_lint::catalog::{CHANNEL, Change, Entry, Provider, clippy_change};
 
 use super::{
     CargoMembers, Cx, Diagnostic, Failure, Lint, Load, Manifest, Policy, Query, Root, apply_native, level_name, role,
@@ -41,7 +41,7 @@ impl Query for Settings {
                 for lint in import::given_lints(&manifest, owner.workspace.as_ref()) {
                     let tool = match lint.tool.as_deref() {
                         Some("clippy") => Some("clippy"),
-                        None if lint.name == "warnings" => None,
+                        None if policy_level(&lint.name) => None,
                         _ => continue,
                     };
                     let level = LEVELS.iter().find(|&&word| word == lint.level).ok_or_else(|| {
@@ -103,13 +103,21 @@ impl Query for Settings {
     }
 }
 
+fn policy_level(name: &str) -> bool {
+    matches!(
+        name,
+        "warnings" | "renamed_and_removed_lints" | "renamed-and-removed-lints"
+    )
+}
+
 fn package(dir: &Path, root: &[Lint], member: &[Lint], file: &str) -> (String, Vec<Setting>) {
     let settings = ordered_lints(root, member, false, true)
         .into_iter()
         .filter_map(|lint| {
             let name = match lint.tool {
                 Some("clippy") => format!("clippy::{}", lint.name.replace('-', "_")),
-                None if lint.native() || lint.name == "warnings" => lint.name.clone(),
+                None if lint.native() => lint.name.clone(),
+                None if policy_level(&lint.name) => lint.name.replace('-', "_"),
                 _ => return None,
             };
             let origin = if root.is_empty() || member.contains(lint) {
@@ -133,6 +141,7 @@ fn package(dir: &Path, root: &[Lint], member: &[Lint], file: &str) -> (String, V
 pub(crate) struct Catalog<'a> {
     entries: Vec<Entry<'a>>,
     pub(crate) scopes: Vec<Scope<'a>>,
+    pub(crate) notices: Vec<Diagnostic>,
 }
 
 pub(crate) struct Scope<'a> {
@@ -141,6 +150,39 @@ pub(crate) struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
+    // The driver checks old names in argument order, before it reads source. The level of the old
+    // rule does not set the level of the migration diagnostic. A final -A warnings silences warnings.
+    fn migration(&self, setting: &Setting, change: Change, silent: bool) -> Result<Option<Diagnostic>, Failure> {
+        let level = |name: &str| self.settings.get(name).map_or("warn", |(_, s)| s.1.as_str());
+        let severity = match level("renamed_and_removed_lints") {
+            "warn" => level("warnings"),
+            other => other,
+        };
+        if severity == "allow" || (silent && severity == "warn") {
+            return Ok(None);
+        }
+        let (old, _, file) = setting;
+        let (message, help) = match change {
+            Change::Renamed(new) => (
+                format!("lint `{old}` has been renamed to `{new}`"),
+                format!("use `{new}` instead of `{old}`"),
+            ),
+            Change::Removed(reason) => (
+                format!("lint `{old}` has been removed: {reason}"),
+                format!("remove the setting for `{old}`"),
+            ),
+        };
+        let warning = severity == "warn";
+        let notice = if warning {
+            Diagnostic::warning("SR8101", message)
+        } else {
+            Diagnostic::error("SR8101", message)
+        }
+        .note(format!("setting in `{file}` for `{}` on `{CHANNEL}`", self.name))
+        .help(help);
+        if warning { Ok(Some(notice)) } else { Err(vec![notice]) }
+    }
+
     /// Keep `warnings` separate. A crate directive can change whether that group applies.
     pub(super) fn policy(&self, entry: Entry<'static>) -> Result<rsc_lint::clippy::RulePolicy<'static>, Failure> {
         let level = self.selected(entry).map_or(Ok(entry.default), |s| super::level(&s.1))?;
@@ -193,14 +235,26 @@ impl<'a> Catalog<'a> {
         let entries: Vec<_> = rules.catalog().collect();
         let known: std::collections::BTreeSet<_> = entries.iter().flat_map(|entry| entry.selectors()).collect();
         let mut scopes = Vec::new();
+        let mut notices = Vec::new();
         for (name, settings) in packages {
             let mut scope = Scope {
                 name,
                 settings: BTreeMap::new(),
             };
+            let silent = settings
+                .iter()
+                .rev()
+                .find(|s| s.0 == "warnings")
+                .is_some_and(|s| s.1 == "allow");
             for (order, setting) in settings.iter().enumerate() {
                 let selector = setting.0.as_str();
-                if selector != "warnings" && !known.contains(selector) {
+                if let Some(change) = clippy_change(selector) {
+                    notices.extend(scope.migration(setting, change, silent)?);
+                    // Only an active alias can supply a level to a Clippy entry.
+                    if !known.contains(selector) {
+                        continue;
+                    }
+                } else if !policy_level(selector) && !known.contains(selector) {
                     return Err(vec![Diagnostic::error(
                         "SR8101",
                         format!("unknown lint or group `{selector}` in `{}`", setting.2),
@@ -217,7 +271,11 @@ impl<'a> Catalog<'a> {
             }
             scopes.push(scope);
         }
-        Ok(Self { entries, scopes })
+        Ok(Self {
+            entries,
+            scopes,
+            notices,
+        })
     }
 
     pub(crate) fn rows(&self, scope: &Scope<'a>) -> impl Iterator<Item = Row<'a>> {

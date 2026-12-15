@@ -169,7 +169,7 @@ pub(crate) async fn workspace(
     cx: &mut impl Reads,
     root: &Root,
     rules: &BTreeSet<&str>,
-) -> Result<Vec<Comparison>, Failure> {
+) -> Result<(Vec<Comparison>, Vec<Diagnostic>), Failure> {
     let packages = cx.get::<Settings>(root).await?;
     let definitions = cx.read(&root.dir.join(DEFINITIONS)).await?;
     let bytes: &[u8] = definitions.as_deref().map_or(&[], |bytes| bytes);
@@ -269,5 +269,5 @@ pub(crate) async fn workspace(
             }
         }
     }
-    Ok(reports)
+    Ok((reports, catalog.notices))
 }

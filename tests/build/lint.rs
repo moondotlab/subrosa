@@ -360,6 +360,94 @@ fn native_lint_catalog_tracks_policy() {
     );
 }
 
+/// A retired selector must preserve the driver's warning without creating a rule or hiding a typo.
+/// The same manifest can also contain an active alias, a rustc move and a real feature finding.
+#[test]
+fn native_lint_catalog_reports_historical_settings() {
+    let scratch = Scratch::new("lint-history");
+    let manifest = "[package]\nname='fixture'\nversion='1.0.0'\n[features]\nno_std=[]\n";
+    let removed = "from_iter_instead_of_collect='deny'\n";
+    let clippy = "[lints.clippy]\nnegative_feature_names='warn'\n";
+    let old = format!("{clippy}{removed}blacklisted_name='deny'\ndouble_neg='warn'\n");
+    let write = |settings: &str| scratch.write("subrosa.toml", &format!("{manifest}{settings}"));
+    scratch.write("src/lib.rs", "");
+    write(&old);
+    let list = ["lint", "--list", "--offline", "--format", "json"];
+    let compare = [
+        "lint",
+        "--compare",
+        "clippy::negative_feature_names",
+        "--offline",
+        "--format",
+        "json",
+    ];
+    let removed_message = "lint `clippy::from_iter_instead_of_collect` has been removed: lint has proved problematic";
+    for args in [list.as_slice(), compare.as_slice()] {
+        let (code, out) = scratch.sr_in("history", args);
+        assert_eq!(code, Some(0), "{code:?}");
+        let warnings = records(&out, "diagnostic")
+            .into_iter()
+            .map(Json::parse)
+            .collect::<Vec<_>>();
+        assert_eq!(warnings.len(), 3);
+        for message in [
+            removed_message,
+            "lint `clippy::blacklisted_name` has been renamed to `clippy::disallowed_names`",
+            "lint `clippy::double_neg` has been renamed to `double_negations`",
+        ] {
+            let warning = warnings.iter().find(|d| d.get("message").text() == message).unwrap();
+            assert_eq!(warning.get("severity").text(), "warning");
+            assert!(warning.get("notes").items()[0].text().contains("subrosa.toml"));
+        }
+        if args == list {
+            let result = Json::parse(records(&out, "lint-catalog")[0]);
+            let rows = result.get("rules").items();
+            assert!(!rows.iter().any(|r| matches!(
+                r.get("name").text(),
+                "clippy::from_iter_instead_of_collect" | "clippy::double_neg"
+            )));
+            let rule = rows
+                .iter()
+                .find(|r| r.get("name").text() == "clippy::disallowed_names")
+                .unwrap();
+            assert_eq!(rule.get("setting").text(), "clippy::blacklisted_name");
+            assert_eq!(rule.get("level").text(), "deny");
+        } else {
+            let reports = records(&out, "lint-comparison");
+            assert_eq!(reports.len(), 1);
+            assert_eq!(Json::parse(reports[0]).get("outcome").text(), "warning");
+        }
+    }
+    // A command-line migration depends on the levels that precede it. Reuse the same store after edits.
+    for (policy, status, severity) in [
+        ("[lints]\nrenamed_and_removed_lints='allow'\n", 0, None),
+        ("[lints]\nwarnings='deny'\n", 1, Some("error")),
+        ("[lints]\nwarnings={level='deny',priority=1}\n", 0, Some("warning")),
+        ("[lints]\nwarnings={level='allow',priority=1}\n", 0, None),
+        ("", 0, Some("warning")),
+    ] {
+        write(&format!("{policy}{clippy}{removed}"));
+        let (code, out) = scratch.sr_in("history", &compare);
+        assert_eq!(code, Some(status), "{out}");
+        let notices = records(&out, "diagnostic");
+        assert_eq!(notices.len(), usize::from(severity.is_some()), "{out}");
+        if let Some(expected) = severity {
+            let notice = Json::parse(notices[0]);
+            assert_eq!(notice.get("message").text(), removed_message);
+            assert_eq!(notice.get("severity").text(), expected);
+        }
+        assert_eq!(records(&out, "lint-comparison").len(), usize::from(status == 0));
+    }
+    write(&format!("{old}from_iter_instead_of_collec='warn'\n"));
+    for args in [list.as_slice(), compare.as_slice()] {
+        let (code, out) = scratch.sr_in("history", args);
+        assert_eq!(code, Some(1));
+        assert_eq!(records(&out, "diagnostic").len(), 1);
+        assert!(out.contains("unknown lint or group `clippy::from_iter_instead_of_collec`"));
+        assert!(records(&out, "lint-catalog").is_empty() && records(&out, "lint-comparison").is_empty());
+    }
+}
+
 /// Cargo members opt into workspace levels. A later allow cannot lower a forbidden group in an inheriting member.
 #[test]
 fn native_lint_catalog_keeps_forbidden_groups() {

@@ -57,7 +57,7 @@ pub(crate) async fn compare(
     runtime: &rt::Context,
     request: &Request<'_>,
     rules: &BTreeSet<&str>,
-) -> Answer<Vec<Comparison>> {
+) -> Answer<(Vec<Comparison>, Vec<Diagnostic>)> {
     Session::found(runtime, request, async move |session, root| {
         compare::workspace(
             &mut At {
