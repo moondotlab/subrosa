@@ -721,13 +721,41 @@ fn recheck_after_save(scratch: &Scratch, path: &str, buffer: &str, changed: &str
         panic!("{}", result.1)
     };
     assert_eq!(error.get("diagnostic").get("code").text(), "SR5032");
-    assert!(error.get("diagnostic").get("message").text().contains(observed));
+    assert_eq!(
+        error.get("diagnostic").get("message").text(),
+        format!("`{observed}` changed while subrosa used it")
+    );
     assert_eq!(end.get("type").text(), "editor-check");
     assert_eq!(end.get("passed"), &Json::Bool(false));
 
     let fresh = drafted(draft(scratch, "updated", path, buffer));
     assert_eq!(fresh.0, Some(1), "{}", fresh.1);
     assert_eq!(fresh.1.matches(r#""code":"E0308""#).count(), 1, "{}", fresh.1);
+}
+
+/// A macro that lists the draft's directory must see a new sibling on the next check.
+/// Ignoring the directory with the draft lets the old result clear the new error.
+/// Only macOS permits a draft to run a procedural macro.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_editor_rechecks_the_directory_of_its_draft_before_delivery() {
+    let scratch = editor_scratch("editor-directory");
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\n\n[deps]\nderive = true\n",
+    );
+    scratch.write(
+        "derive/src/lib.rs",
+        r#"#[proc_macro]
+pub fn answer(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let mut files = std::fs::read_dir("app/src").unwrap();
+    let found = files.any(|entry| entry.unwrap().file_name() == "answer.rs");
+    if found { "false" } else { "7" }.parse().unwrap()
+}
+"#,
+    );
+    let buffer = "fn main() { let _: u32 = derive::answer!(); }\n";
+    recheck_after_save(&scratch, "app/src/main.rs", buffer, "app/src/answer.rs", "app/src");
 }
 
 /// A syntax error stops rustc before it writes dep-info. The invocation still names the crate root.

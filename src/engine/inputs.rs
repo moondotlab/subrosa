@@ -910,9 +910,9 @@ impl Candidate {
     /// Compare the inputs of this revision with their saved values before delivery, including failed lookups.
     /// The saved queries share the engine's stamps. A digest checks file contents without retaining a second copy.
     pub(crate) async fn check_inputs(&self, engine: &mut Engine, runtime: &rt::Context) -> Result<(), Failure> {
-        if self.document.is_none() {
+        let Some((private, document)) = &self.document else {
             return Ok(());
-        }
+        };
         // Bound the walk before adding saved inputs. Each reader checks its own private revision, even on reuse.
         for id in super::NodeId::range(engine.nodes()) {
             let record = &engine.records[id];
@@ -922,13 +922,15 @@ impl Candidate {
             let Some(path) = engine.path_of(record) else {
                 continue;
             };
-            let Some(saved) = self.unchanged(&path) else {
+            let Ok(relative) = path.strip_prefix(private) else {
                 continue;
             };
-            if engine.own(&path) {
+            let kind = engine.kinds[usize::from(record.kind)].name;
+            if (kind != DirEntries::NAME && document.starts_with(relative)) || engine.own(&path) {
                 continue;
             }
-            let source = match engine.kinds[usize::from(record.kind)].name {
+            let saved = self.saved.join(relative);
+            let source = match kind {
                 FileDigest::NAME | Digest::NAME => engine.node::<Digest>(runtime, &saved)?,
                 PathKind::NAME => engine.node::<PathKind>(runtime, &saved)?,
                 DirEntries::NAME => engine.node::<DirEntries>(runtime, &saved)?,
@@ -937,9 +939,37 @@ impl Candidate {
                 _ => continue,
             };
             engine.verify(runtime, source, None).await?;
-            if engine.fingerprint_of(runtime, id).await != engine.fingerprint_of(runtime, source).await {
-                return Err(vec![stale(&saved, Some(&self.saved))]);
+            if engine.fingerprint_of(runtime, id).await == engine.fingerprint_of(runtime, source).await {
+                continue;
             }
+            if kind == DirEntries::NAME {
+                // A new document can add its name and parent directories. The copy omits the target and store.
+                // Compare the remaining names and kinds, including siblings of the document.
+                let added = document.strip_prefix(relative).ok().and_then(|tail| tail.iter().next());
+                let added = added.filter(|_| self.original.is_none());
+                let copy = engine.get::<DirEntries>(runtime, &path).await?;
+                let current = engine.get::<DirEntries>(runtime, &saved).await?;
+                let visible = |entry: &Entry<'_>| {
+                    Some(entry.name) != added
+                        && !(saved == self.saved && entry.name == "target")
+                        && !engine
+                            .ownership()
+                            .0
+                            .iter()
+                            .any(|dir| dir.parent() == Some(&saved) && dir.file_name() == Some(entry.name))
+                };
+                let same = match (&*copy, &*current, added) {
+                    (Some(before), Some(now), _) => {
+                        before.into_iter().filter(visible).eq(now.into_iter().filter(visible))
+                    }
+                    (Some(before), None, Some(name)) => before.into_iter().map(|entry| entry.name).eq([name]),
+                    _ => false,
+                };
+                if same {
+                    continue;
+                }
+            }
+            return Err(vec![stale(&saved, Some(&self.saved))]);
         }
         Ok(())
     }
