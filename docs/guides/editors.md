@@ -58,12 +58,20 @@ fn main() {
    sr editor check '{"path":"src/main.rs","version":7}' < buffer.rs
    ```
 
-3. Read one JSON object per line. Each record gives the absolute document path, version, and BLAKE3 digest with the prefix `b3:`.
-4. Display a reply only when all three values match the current buffer.
-5. Apply all edits in one `suggestions` group together. Each range counts bytes from zero and excludes its end.
+3. Read one JSON object per line until the command exits.
+4. Discard an incomplete reply. Require the final `editor-check` record.
+5. Compare the absolute path, version and BLAKE3 digest in each buffer record with the current buffer.
+   The digest starts with `b3:`. Discard the reply if any value differs.
+6. Apply all edits in one `suggestions` group together. Each range counts bytes from zero and excludes its end.
 
-A `rustc` record holds a compiler message and its machine-applicable suggestions for the buffer. A `diagnostic`
-record holds a Subrosa diagnostic. The last record, `editor-check`, gives `passed`, also for a clean buffer.
+A `rustc` record holds a compiler message and its machine-applicable suggestions. A `diagnostic` record holds a Subrosa diagnostic.
+The final record gives `passed`. A failed check can still supply diagnostics and fixes.
+If `SR5032` reports a change to a saved input, check the current buffer again.
+
+Each versioned request has 15 minutes, including input and delivery.
+On `SR5004`, check that the editor closes standard input and reads the reply.
+The coordinator can use up to 1 GiB of temporary disk space for the reply.
+If temporary storage failed, check free space and the file size limit.
 
 Use only the groups in `suggestions` for automatic edits. A compiler message can still show a change that needs review.
 For example, replacing `a < b || a > b` with `a != b` changes the result when either value is NaN.

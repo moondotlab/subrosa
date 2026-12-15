@@ -396,6 +396,37 @@ fn an_unreadable_editor_draft_reports_the_input_failure() {
     );
 }
 
+/// A failed spool write must withhold the entire reply. The worker silently truncated its last record
+/// and reported success. The draft fits the file limit. Four uses produce a reply larger than the limit.
+#[cfg(unix)]
+#[test]
+fn a_full_spool_cannot_truncate_an_editor_reply() {
+    let scratch = Scratch::new("editor-spool");
+    let note = "x".repeat(64 * 1024);
+    scratch.write(
+        "target/draft.rs",
+        &format!("#[deprecated(note=\"{note}\")] fn old() {{}}\nfn main() {{ old(); old(); old(); old(); }}\n"),
+    );
+    let draft = || fs::File::open(scratch.0.join("target/draft.rs")).unwrap();
+    let mut command = scratch.command(&["editor", "check", r#"{"version":7,"path":"app/src/main.rs"}"#]);
+    command.env("SUBROSA_COORDINATOR", "1");
+    // Warm the store before the shell limits each file to 128 or 256 KiB.
+    let warm = bounded(command.stdin(draft()));
+    assert_eq!(warm.status.code(), Some(0));
+    assert!(warm.stdout.len() > 320 * 1024);
+    let limited = bounded(
+        scratch
+            .under_limit(&command, "trap '' XFSZ; ulimit -f 256")
+            .stdin(draft()),
+    );
+    assert_eq!(limited.status.code(), Some(1));
+    assert_eq!(limited.stdout, b"");
+    assert_eq!(
+        limited.stderr,
+        b"error[SR5004]: cannot run the coordinator worker: cannot capture the editor reply: File too large (os error 27)\n"
+    );
+}
+
 /// A closed pipe must preserve the verdict. The caller reported SR5004 for a successful worker.
 /// A direct check lost a compiler failure when the diagnostic exceeded its output buffer.
 #[test]

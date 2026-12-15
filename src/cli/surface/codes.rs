@@ -952,13 +952,13 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5004",
         summary: "a tool cannot start",
-        explanation: "A program cannot start. It is the program of an action, such as `rustc`, the program \
-                      of `sr run`, or an extension. It can also be the `sr` of a phase of `sr import --check`. \
-                      An editor can use the optional coordinator. If the coordinator cannot accept a request, \
-                      the editor checks the draft directly. If a worker stops or exceeds its deadline, request a new check. The \
-                      message names the program and the error of the host. The browser of `sr doc --open` that \
-                      cannot start or open the page gives a warning, and the exit code stays 0: the docs exist. \
-                      Check the named program path and execute permission. For a browser failure, open the generated page directly.",
+        explanation: "Check the program path and execute permission. The program can be a compiler, an extension, \
+                      the program of `sr run`, or the `sr` of a phase of `sr import --check`. \
+                      If the optional coordinator cannot accept a request, the editor checks the draft directly. \
+                      A versioned editor check has 15 minutes. Close standard input and read the reply. \
+                      If the caller cannot store the reply, check free space and the file size limit. \
+                      If a worker stops, request a new check. If `sr doc --open` cannot open the page, the command \
+                      gives a warning and keeps exit code 0. Open the generated page directly.",
     },
     Code {
         code: "SR5005",

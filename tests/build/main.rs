@@ -182,7 +182,9 @@ impl Scratch {
     /// Runs a command with at most `files` open descriptors in its child.
     #[cfg(unix)]
     fn limited(&self, args: &[&str], files: u32) -> Output {
-        self.under_limit(&self.command(args), &format!("ulimit -n {files}")).output().unwrap()
+        self.under_limit(&self.command(args), &format!("ulimit -n {files}"))
+            .output()
+            .unwrap()
     }
 
     /// Runs the same command after the shell sets a resource limit for its process.

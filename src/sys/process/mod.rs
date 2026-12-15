@@ -118,7 +118,7 @@ pub(crate) async fn draft_input(context: &Context) -> io::Result<rt::Bytes> {
 }
 
 /// Runs a private copy of this command in its own process group. Only the coordinator can cancel
-/// that worker. Private output files keep an interrupted caller's reply pipes out of the worker.
+/// that worker. The worker never holds the editor's reply pipes.
 pub(crate) async fn coordinated(
     context: &Context,
     args: &[OsString],
@@ -135,16 +135,14 @@ pub(crate) async fn coordinated(
     } else {
         Stdio::inherit()
     };
-    let mut stdout = spool()?;
-    let mut stderr = spool()?;
     let mut command = tokio::process::Command::new(std::env::current_exe()?);
     command
         .arg(rt::coordinator::WORKER)
         .arg(id.to_string())
         .args(args)
         .stdin(stdin)
-        .stdout(stdout.try_clone()?)
-        .stderr(stderr.try_clone()?)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(false);
     #[cfg(unix)]
     command.process_group(0);
@@ -155,7 +153,9 @@ pub(crate) async fn coordinated(
         let _guard = exclude_start();
         command.spawn()?
     };
-    let status = child.wait().await?;
+    let (status, [stdout, stderr]) = capture_reply(context, &mut child)
+        .await
+        .map_err(|error| io::Error::new(error.kind(), format!("cannot capture the editor reply: {error}")))?;
     let code = status
         .code()
         .and_then(|value| u8::try_from(value).ok())
@@ -165,8 +165,8 @@ pub(crate) async fn coordinated(
     }
     // Keep the interrupt and deadline active even when the editor stops reading.
     rt::request_io("sr-draft-reply", move || {
-        stdout.rewind()?;
-        stderr.rewind()?;
+        let mut stdout = stdout.reader()?;
+        let mut stderr = stderr.reader()?;
         let copied = io::copy(&mut stdout, &mut io::stdout().lock())
             .and_then(|_| io::copy(&mut stderr, &mut io::stderr().lock()));
         // A closed editor pipe discards the reply. The worker still owns the verdict.
@@ -178,6 +178,41 @@ pub(crate) async fn coordinated(
         Ok(std::process::ExitCode::from(code))
     })
     .await
+}
+
+/// Keep the worker's complete reply under the usual memory and disk limits. A worker
+/// cannot tell a failed private file write from an editor that closed its output.
+async fn capture_reply(context: &Context, child: &mut tokio::process::Child) -> io::Result<(ExitStatus, [Capture; 2])> {
+    let mut pipes = output_pipes(child);
+    let memory = context.capture_buffers();
+    let mut captures = [Capture::new(memory)?, Capture::new(memory)?];
+    let mut chunk = memory.vec(CHUNK)?;
+    chunk.resize(CHUNK, 0);
+    let mut read = std::pin::pin!(poll_fn(|cx| -> Poll<io::Result<()>> {
+        for (pipe, capture) in pipes.iter_mut().zip(&mut captures) {
+            drain(cx, pipe, &mut chunk, |bytes| capture.append(bytes, context.spool()))?;
+        }
+        if pipes.iter().all(Option::is_none) {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    }));
+    let status = match rt::until(child.wait(), read.as_mut()).await {
+        Ok(result) => {
+            result?;
+            child.wait().await?
+        }
+        Err(exit) => {
+            let status = exit?;
+            // An inherited pipe must not keep a finished worker's caller waiting.
+            rt::until(sleep(DRAIN), read)
+                .await
+                .map_err(|()| io::ErrorKind::TimedOut)??;
+            status
+        }
+    };
+    Ok((status, captures))
 }
 
 /// Runs `program` in place of subrosa: the program of `sr run`, or an extension. On Unix the
@@ -952,8 +987,14 @@ struct Started {
 fn output_pipes(child: &mut tokio::process::Child) -> [Option<Pipe>; 2] {
     #[cfg(windows)]
     return [
-        child.stdout.take().map(|pipe| Box::pin(OverlappedPipe::new(pipe)) as Pipe),
-        child.stderr.take().map(|pipe| Box::pin(OverlappedPipe::new(pipe)) as Pipe),
+        child
+            .stdout
+            .take()
+            .map(|pipe| Box::pin(OverlappedPipe::new(pipe)) as Pipe),
+        child
+            .stderr
+            .take()
+            .map(|pipe| Box::pin(OverlappedPipe::new(pipe)) as Pipe),
     ];
     #[cfg(unix)]
     [

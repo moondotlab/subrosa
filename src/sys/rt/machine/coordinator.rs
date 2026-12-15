@@ -221,7 +221,7 @@ pub(crate) fn draft(digest: B3) {
     }
 }
 
-/// The worker writes to private files. Only the caller can block on the editor's pipe.
+/// The worker writes to the caller. Only the caller can block on the editor's output pipe.
 pub(crate) fn is_worker() -> bool {
     CONTROL.get().is_some()
 }
