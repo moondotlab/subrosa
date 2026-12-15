@@ -180,7 +180,7 @@ fn plan(projects: &str, phases: &str, hosts: &str, against: Option<&str>) -> Res
             w.object_start();
             for (key, value) in [
                 ("project", p.name),
-                ("revision", p.rev),
+                ("revision", s.revision.unwrap_or(p.rev)),
                 ("url", p.url),
                 ("lock", s.lock),
                 ("compiler", if s.compiler.is_empty() { &pin } else { s.compiler }),

@@ -39,6 +39,44 @@ The `cold` and `trees` groups share `build`. The plan marks prerequisites with `
 For `deep` alone, the runner prepares the initial build and the leaf edit. Only the dependency edit contributes a pair.
 Each concurrent checkout gets a distinct edit and one compiler job. The report records each exit and the last exit.
 
+## Select stable releases
+
+Use the latest stable release available when you select a project. Pin its commit and lock before either tool runs.
+For each change, keep the upstream lock digest and record the replacement digest in the plan.
+The release runner copies `locks/<project>-<revision>.lock` over the upstream lock when the file exists.
+Both tools start from the same bytes. Keep the compatibility and regression controls at their original commits.
+
+The four-project selection on 2026-12-15 uses these releases. Each replacement changes one package and its checksum.
+
+| Project | Release | Original Cargo.lock SHA-256 | Benchmark change |
+| --- | --- | --- | --- |
+| oxc | [crates_v0.163.0](https://github.com/oxc-project/oxc/releases/tag/crates_v0.163.0) | `4153524b902b87e104d3591ac35d66000125330538cc9aae00f2ad9349c99ae8` | `cookie` 0.18.1 to 0.18.3 |
+| ripgrep | [16.0.0](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0) | `4216c9689e2f80812a51abde30731dbbf5f36d404fda3945bb50f10973336361` | `serde_json` 1.0.154 to 1.0.157 |
+| tokio | [tokio-1.54.2](https://github.com/tokio-rs/tokio/releases/tag/tokio-1.54.2) | `3a08281c974ee51a496f7470e68db2598d762d5198cd544926ebb9f20bfe42d3` | None |
+| hd-lang | [v0.0.11](https://github.com/HerringtonDarkholme/hd-lang/releases/tag/v0.0.11) | `2ea2f66005ff960501d553f0fbc3b733b7a7a951d397a554ab07c3437826da81` | `serde_json` 1.0.154 to 1.0.157 |
+
+The update comparison changes only `unicode-ident`. Oxc moves from 1.0.24 to 1.0.27. The other three move from 1.0.27 to 1.0.26.
+The hd-lang release edit changes the documentation parser. Check both descriptions in each summary and body across HTML, Markdown and `llms-full.txt`.
+The historical four-edit control still changes syntax highlighting.
+
+For a separate setup budget, set `SUBROSA_BENCH_SETUP_SECONDS` to the remaining allowance, up to 2,700 seconds.
+The projects share that allowance. The run budget still covers all comparisons and output checks.
+
+### Use reviewed policies
+
+Only an operator can supply `SUBROSA_BENCH_REVIEWS`. Keep that directory outside the checkouts.
+Leave it unset to run the imported rules without approvals. A pending exception can stop that project before timing.
+
+1. Create a directory named `<project>-<revision>` under the review directory.
+2. Supply a reviewed `deny.toml` only when both disposable copies need that exact change. Disclose it in the results.
+3. Copy the imported `exceptions` assignment into `original.toml`. Write the same assignment with reviewed reasons and dates in `reviewed.toml`.
+4. Put any approved `[[policy.allow.publish-age]]` entries for fresh resolution in `fresh.toml`. The locked workflows keep the original age rule.
+5. For a required [signed source](../docs/guides/supply-chain/advisories.md#verify-a-signed-advisory-set), put the public `advisory-trust` value in `trust`.
+   Supply the signed note and verified archives in that directory. Never send a signing key.
+
+The driver records the review digests and checks the full imported policy before measurement.
+A fresh resolution can select a different graph. Exclude that pair from comparisons of speed.
+
 ## Compare local development workflows
 
 Choose one host and add `--local`. The following groups extend the same plan. They add no release pairs.

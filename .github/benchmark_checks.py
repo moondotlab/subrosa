@@ -220,7 +220,8 @@ def apply(p, tree, phase, token):
             stream.write(f'\ncompile_error!("{token}");\n')
     elif phase == "deep":
         if name == "hd-lang":
-            replace(source, 'Class::Keyword => "keyword",', f'Class::Keyword => "keyword-{token}",')
+            call = "joined(src, toks, attached_above(src, toks, start, column))"
+            replace(source, call, f'let mut doc = {call};\n    if !doc.is_empty() {{ doc.insert_str(0, "{token} "); }}\n    doc')
         else:
             replace(source, 'workload_label() -> &\'static str { "original" }',
                     f'workload_label() -> &\'static str {{ "{token}" }}')
@@ -308,13 +309,20 @@ def verify_build(p, root, tree, leaf, deep, scratch, rustc, run):
         require(error == f"{prefix}: `fix` is no command of hd; `hd help` lists them", f"Incorrect diagnostic {error}")
         docs = scratch / "docs"
         docs.mkdir()
-        run([binary, "doc", "--out", docs], tree / "examples/package")
+        run([binary, "doc", "--out", docs], tree / "examples/doctests")
         pages = {file.relative_to(docs): file.read_bytes() for file in docs.rglob("*") if file.is_file()}
-        marker = ("keyword-" + deep if deep else "keyword").encode()
-        if deep:
-            require(sum(pages[Path(page)].count(marker) for page in ["index.html", "models.html", "models/user.html"]) == 18,
-                    "Expected 18 changed keywords")
-        require(pages, "Empty hd-lang documentation")
+        # Require the edited description in the summary and the body. An undo must restore both.
+        for anchor, description in [("slugify", "Turns a title into a URL slug: each space becomes a hyphen."),
+                                    ("slug_len", "The length of a slug, which is a number, not text.")]:
+            text = (deep + " " if deep else "") + description
+            for page in ["text.html", "text.md", "llms-full.txt"]:
+                data = pages.get(Path(page), b"")
+                if page == "text.html":
+                    expected = (f"<code>{anchor}</code></a>: {text}</li>", f"<p>{text}</p>")
+                else:
+                    expected = (f"](#{anchor}): {text}\n", f"\n{text}\n")
+                require(all(data.count(part.encode()) == 1 for part in expected),
+                        f"Missing or stale documentation for {anchor} in {page}")
         return error, pages
     if name == "ripgrep":
         (scratch / "one.txt").write_bytes(b"needle\nother\n")

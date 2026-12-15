@@ -82,6 +82,8 @@ class Host:
         self.resume = {}
         self.tools = {}
         self.deadline = time.monotonic() + 60 * minutes
+        self.setup_seconds = int(os.getenv("SUBROSA_BENCH_SETUP_SECONDS", "0"))
+        require(0 <= self.setup_seconds <= 2700, "The setup budget must be between 0 and 2700 seconds")
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("SUBROSA_", "RUST", "CARGO_", "DM_SOURCE_", "GIT_",
                                          "SCCACHE_", "KACHE_", "MBX_", "MITTS_"))
@@ -91,6 +93,25 @@ class Host:
                         CARGO_TERM_COLOR="never", CARGO_TERM_PROGRESS_WHEN="never")
         if "SUBROSA_BENCH_CGROUP" in os.environ:
             self.env["SUBROSA_BENCH_CGROUP"] = os.environ["SUBROSA_BENCH_CGROUP"]
+
+    @contextlib.contextmanager
+    def setup(self):
+        """Spend a separate, bounded setup allowance across the selected projects."""
+        if self.deadline <= time.monotonic():
+            raise TimeoutError("Host deadline reached")
+        if not self.setup_seconds:
+            yield
+            return
+        start = time.monotonic()
+        deadline, self.deadline = self.deadline, start + self.setup_seconds
+        try:
+            yield
+        finally:
+            elapsed = time.monotonic() - start
+            self.setup_seconds -= elapsed
+            self.deadline = deadline + elapsed
+        if self.setup_seconds < 0:
+            raise TimeoutError("Project setup deadline reached")
 
     def run(self, command, cwd=ROOT, *, seconds=120, extra=None, expected=0, error=False, log=None):
         seconds = min(seconds, self.deadline - time.monotonic())
@@ -392,6 +413,18 @@ class Project:
         self.state = {}
         self.settings = {}
         self.failed = {}
+        self.trust = []
+        self.fresh = ""
+        self.review = None
+        self.review_files = []
+        directory = os.getenv("SUBROSA_BENCH_REVIEWS")
+        if directory:
+            folder = Path(directory) / f"{p['project']}-{p['revision']}"
+            if folder.exists():
+                folder = folder.resolve(strict=True)
+                require(not folder.is_relative_to(ROOT) and not folder.is_relative_to(work),
+                        "Keep benchmark approvals outside the checkouts")
+                self.review = folder
 
     @property
     def linker(self):
@@ -413,7 +446,44 @@ class Project:
         sysroot = self.cargo.parents[1]
         return [self.host.sr, "--set", f"store={home / 'store'}", "--set", "dist=",
                 "--set", f"toolchains.stable={sysroot}", "--set", f"toolchains.{self.p['compiler']}={sysroot}",
-                "--format", "json"]
+                *self.trust, "--format", "json"]
+
+    def approvals(self):
+        """Load only operator-supplied reviews for this release. Keep their bytes in the input digests."""
+        folder = self.review
+        files = [folder / "original.toml", folder / "reviewed.toml"]
+        if (folder / "deny.toml").is_file():
+            shutil.copyfile(folder / "deny.toml", self.stock / "deny.toml")
+            self.probes.append("deny.toml")
+        if (folder / "fresh.toml").is_file():
+            files.append(folder / "fresh.toml")
+            self.fresh = files[-1].read_text(encoding="utf-8")
+            policy = tomllib.loads(self.fresh)
+            require(list(policy) == ["policy"] and list(policy["policy"]) == ["allow"] and
+                    list(policy["policy"]["allow"]) == ["publish-age"], "Expected only publication age reviews")
+        if (folder / "trust").is_file():
+            files.extend([folder / "trust", folder / "advisories.note"])
+            verifier = (folder / "trust").read_text(encoding="utf-8").strip()
+            self.trust = ["--set", f"advisory-dir={folder}", "--set", f"advisory-trust={verifier}"]
+        self.review_files = files
+
+    def fresh_lock(self, tree, sr):
+        (tree / "Cargo.lock").unlink()
+        if sr:
+            (tree / "subrosa.lock").unlink()
+            if self.fresh:
+                with (tree / "subrosa.toml").open("a", encoding="utf-8") as stream:
+                    stream.write(self.fresh)
+
+    def apply_reviews(self, tree):
+        original, reviewed = [path.read_text(encoding="utf-8") for path in self.review_files[:2]]
+        before, after = (tomllib.loads(text) for text in (original, reviewed))
+        require(list(before) == list(after) == ["exceptions"], "Expected only exception reviews")
+        for old, new in zip(before["exceptions"], after["exceptions"], strict=True):
+            for field in ("reason", "expires"):
+                old[field] = new[field]
+        require(before == after, "The review changed the scope of an exception")
+        replace(tree / "subrosa.toml", original, reviewed)
 
     def checkout(self):
         p = self.p
@@ -439,6 +509,8 @@ class Project:
         if p["project"] == "ripgrep" and any(s["comparison"].endswith("test") for s in p["steps"]):
             prepare_tests(self.stock)
             self.probes.append("tests/util.rs")
+        if self.review:
+            self.approvals()
         self.copy(self.stock, self.native)
 
     def bun(self):
@@ -507,6 +579,8 @@ class Project:
 
             if sr:
                 setup("import", ["import"])
+                if self.review:
+                    self.apply_reviews(tree)
             if arm == "mitts":
                 tool = [self.host.tools[arm]["path"]]
                 env["MITTS_CACHE_DIR"] = str(home / "cache")
@@ -528,7 +602,7 @@ class Project:
                 stage = self.work / label
                 self.copy(tree, stage)
                 if phase == "lock":
-                    (stage / ("subrosa.lock" if sr else "Cargo.lock")).unlink()
+                    self.fresh_lock(stage, sr)
                 args = resolve_args(p, phase, sr)
                 args.remove("--offline")
                 setup(label + "-prepare", args, stage)
@@ -539,7 +613,7 @@ class Project:
                              seconds=1800, log=self.out / (label + "-verify.log"))
             require((tree / "Cargo.lock").read_bytes() == self.original, "Setup changed Cargo.lock")
         self.inputs["sources"] = self.host.digest(*(self.stock / path for path in self.probes),
-                                                  self.native / "subrosa.toml", self.native / "subrosa.lock")
+                                                  self.native / "subrosa.toml", self.native / "subrosa.lock", *self.review_files)
         # Fetch notes bind registry URLs to source digests. Parsed caches can differ for identical inputs.
         indexes = (f for pattern in ("cargo/cargo/registry/index/*/.cache/**/*", "sr/store/fetches-v*/*", "mitts/cache/sources/*/Cargo.toml")
                    for f in self.seed.glob(pattern) if f.is_file())
@@ -582,9 +656,7 @@ class Project:
                 deep = history["redo"][1]
             row["edit"] = p["deep"]
         elif phase == "lock":
-            (tree / "Cargo.lock").unlink()
-            if sr:
-                (tree / "subrosa.lock").unlink()
+            self.fresh_lock(tree, sr)
         elif phase == "clippy" and sr:
             manifest = tree / "subrosa.toml"
             if "clippy" not in tomllib.loads(manifest.read_text(encoding="utf-8")).get("lints", {}):
@@ -791,7 +863,9 @@ class Project:
         todo = pending(steps, set.intersection(*done.values()))
         if not todo and not prior:
             return self.ready
-        self.prepare()
+        with self.host.setup():
+            self.prepare()
+        print(f"{self.p['project']} prepared. {max(0, self.host.deadline - time.monotonic()):.1f} run seconds left", flush=True)
         if prior:
             require(self.host.digest(self.out / "receipt.json") == [prior[0]], "Different inputs on the new host")
         roots = {}

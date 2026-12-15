@@ -13,6 +13,8 @@ use subrosa::format::json::Writer;
 
 /// A project's build, independent check, two source changes and resource estimates.
 pub(crate) struct Scope {
+    /// Release comparisons can advance while the compatibility and regression controls keep their revision.
+    pub(crate) revision: Option<&'static str>,
     pub(crate) compiler: &'static str,
     pub(crate) lock: &'static str,
     pub(crate) product: &'static str,
@@ -57,6 +59,7 @@ pub(crate) const CORPUS: &[Project] = &[
         url: "https://github.com/loadingalias/rscrypto.git",
         rev: "4b1899d17821da07a2866510036fe57e3a820e89",
         scope: Some(Scope {
+            revision: None,
             compiler: "nightly-2026-10-24",
             lock: "sha256:7abb501d65c5a523c5bcce27e0bf8874ef241d72bc11a7540bb2c83a1f1bb091",
             product: "rscrypto_rustls",
@@ -77,6 +80,7 @@ pub(crate) const CORPUS: &[Project] = &[
         url: "https://github.com/oven-sh/bun.git",
         rev: "b3072c3a40d5169b12617042107c0fdf6bab10b1",
         scope: Some(Scope {
+            revision: None,
             compiler: "nightly-2026-11-14",
             lock: "sha256:52c0aea382039a5f655f346805136ef27697d87d2cc95e7affb69c1f33e8d9ad",
             product: "bun_hpack",
@@ -97,8 +101,9 @@ pub(crate) const CORPUS: &[Project] = &[
         url: "https://github.com/oxc-project/oxc.git",
         rev: "d2db46c830012d53dc7c1e8c0814d62049d4a3b8",
         scope: Some(Scope {
+            revision: Some("fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d"),
             compiler: "1.100.1",
-            lock: "sha256:b5ef0d246cd20fd1ad43626b7cf918476720135aeea750faa73a8770e881047f",
+            lock: "sha256:0590c9212c8ce56cbba3a972dc8577313ec8967c1a038e42f7ca7a9a180cf95d",
             product: "oxc",
             packages: "oxc",
             features: "transformer,codegen,semantic",
@@ -117,6 +122,7 @@ pub(crate) const CORPUS: &[Project] = &[
         url: "https://github.com/helix-editor/helix.git",
         rev: "ffcec2edeb996a0169ca50e5d3e707cf1a1fb4b4",
         scope: Some(Scope {
+            revision: None,
             compiler: "1.90.0",
             lock: "sha256:53f4bb5a5f653dbaf8ed6fb5223e83e51b659e8fc6120bcba861e29a0aadf29b",
             product: "hx",
@@ -155,8 +161,9 @@ pub(crate) const CORPUS: &[Project] = &[
         url: "https://github.com/BurntSushi/ripgrep.git",
         rev: "e89fff89ac9af12e8d4ce9d5fd07beb408ca730f",
         scope: Some(Scope {
+            revision: Some("669cb4c755db20b26c3af3d923c042ae224c7496"),
             compiler: "",
-            lock: "sha256:7a7d39cda8a03930e578f1dbb724e055771901842eca239e03b01e19da946a64",
+            lock: "sha256:c3820624f7e8529f472fe650727f198cc740b56a6198c9498f08855b6280baf2",
             product: "rg",
             packages: "ripgrep",
             features: "",
@@ -164,7 +171,7 @@ pub(crate) const CORPUS: &[Project] = &[
             leaf: "crates/core/main.rs",
             deep: "crates/grep/src/lib.rs",
             dependency: "grep",
-            update: "1.0.27",
+            update: "1.0.26",
             minutes: 3,
             gib: 3,
         }),
@@ -175,8 +182,9 @@ pub(crate) const CORPUS: &[Project] = &[
         url: "https://github.com/tokio-rs/tokio.git",
         rev: "75fef53d0a8590c2d1dbb63672aa7b7d1ef51155",
         scope: Some(Scope {
+            revision: Some("6eb667dfcfb290b906e40949bb2eccf27a6212fc"),
             compiler: "",
-            lock: "sha256:6a36ff3c5d99cef5a50bed9d65e20ea22dc7bf5c7f5ac5c62e96e53bc9a41774",
+            lock: "sha256:3a08281c974ee51a496f7470e68db2598d762d5198cd544926ebb9f20bfe42d3",
             product: "tokio_stream",
             packages: "tokio tokio-stream",
             features: "tokio/full",
@@ -184,7 +192,7 @@ pub(crate) const CORPUS: &[Project] = &[
             leaf: "tokio-stream/src/lib.rs",
             deep: "tokio/src/lib.rs",
             dependency: "tokio",
-            update: "1.0.27",
+            update: "1.0.26",
             minutes: 4,
             gib: 5,
         }),
@@ -195,6 +203,7 @@ pub(crate) const CORPUS: &[Project] = &[
         url: "https://github.com/astral-sh/uv.git",
         rev: "46b84fd0bfec23b72f29e8e2185ba68a65052f48",
         scope: Some(Scope {
+            revision: None,
             compiler: "1.99.0",
             lock: "sha256:066aaa0f8cdbec05c25d689cfb867faac6f913b42bf3b551bbf9fd701763375b",
             product: "uv",
@@ -215,6 +224,7 @@ pub(crate) const CORPUS: &[Project] = &[
         url: "https://github.com/bevyengine/bevy.git",
         rev: "b56fc29d3016e641754765244b5ba3f9cc504671",
         scope: Some(Scope {
+            revision: None,
             compiler: "",
             lock: "sha256:9b118bf11ef4b4fde02f7199b29d954094ea30eefa02374b60f39ef4d10d0876",
             product: "bevy",
@@ -242,6 +252,7 @@ pub(crate) const CORPUS: &[Project] = &[
         url: "https://github.com/zed-industries/zed.git",
         rev: "76659a55a8c10ed355a070f8764a0b1733e3c115",
         scope: Some(Scope {
+            revision: None,
             compiler: "1.98.1",
             lock: "sha256:f65a17082a63bc0ceadc5e56e1a83fbaeea1b399f512594fcdbe0045104ed331",
             product: "zed",
@@ -262,8 +273,9 @@ pub(crate) const CORPUS: &[Project] = &[
         url: "https://github.com/HerringtonDarkholme/hd-lang.git",
         rev: "19b08b83dfe66303f7273a8d84056feb1f771183",
         scope: Some(Scope {
+            revision: Some("39820db59ba62977047d6b2c97bc7801abb224c8"),
             compiler: "1.100.1",
-            lock: "sha256:04a573b6cf224c61825210f946feaac7c996711e9f6290bcdb3f56cbd505e0f3",
+            lock: "sha256:ef8b09dc0b7185fce1a8d70666e7c9a6ef46d70dceb0aa82e45582130d7d4106",
             product: "hd",
             packages: "",
             features: "",
@@ -273,7 +285,7 @@ pub(crate) const CORPUS: &[Project] = &[
                 "limit_tests::a_leading_format_flag_moves_after_the_command",
             ],
             leaf: "crates/hd_command/src/lib.rs",
-            deep: "crates/hd_syntax/src/highlight.rs",
+            deep: "crates/hd_syntax/src/docs.rs",
             dependency: "hd_syntax",
             update: "1.0.26",
             minutes: 12,
