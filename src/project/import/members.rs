@@ -22,6 +22,34 @@ use std::{
     sync::Arc,
 };
 
+// Expand a Cargo workspace in declaration order. A path can occur under several patterns.
+async fn listed(
+    cx: &mut Cx<'_>,
+    root: &Path,
+    workspace: &cargo::CargoWorkspace,
+) -> Result<Vec<String>, Failure> {
+    let mut queue = Vec::new();
+    // A partial workspace cannot answer a workspace build.
+    for pattern in &workspace.members {
+        if outside(pattern) {
+            return Err(member_error(pattern, "the path leaves the workspace"));
+        }
+        let dirs = expand(cx, root, pattern).await?;
+        if dirs.is_empty() {
+            return Err(member_error(pattern, "the pattern matches no member path"));
+        }
+        for dir in dirs {
+            if !workspace.excludes(&dir)
+                && *cx.get::<PathKind>(&root.join(&dir)).await?
+                    != Some(crate::engine::inputs::kind_value(EntryKind::File))
+            {
+                queue.push(dir);
+            }
+        }
+    }
+    Ok(queue)
+}
+
 /// The packages that the import takes at an absolute root: each member of the Cargo workspace, and the package of
 /// `cargo fuzz init` at `fuzz/` that is the root of its own workspace. Each has its directory
 /// (relative to the root) and its package name, sorted by directory. Member globs select directories with a
@@ -44,23 +72,8 @@ impl Query for CargoMembers {
         if manifest.package.is_some() {
             queue.push(String::new());
         }
-        // A partial workspace cannot answer a workspace build.
-        for pattern in workspace.iter().flat_map(|workspace| &workspace.members) {
-            if outside(pattern) {
-                return Err(member_error(pattern, "the path leaves the workspace"));
-            }
-            let dirs = expand(cx, root, pattern).await?;
-            if dirs.is_empty() {
-                return Err(member_error(pattern, "the pattern matches no member path"));
-            }
-            for dir in dirs {
-                if !excluded(&dir)
-                    && *cx.get::<PathKind>(&root.join(&dir)).await?
-                        != Some(crate::engine::inputs::kind_value(EntryKind::File))
-                {
-                    queue.push(dir);
-                }
-            }
+        if let Some(workspace) = workspace {
+            queue.extend(listed(cx, root, workspace).await?);
         }
         let mut members = BTreeMap::new();
         while let Some(dir) = queue.pop() {
