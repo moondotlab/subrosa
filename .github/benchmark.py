@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -352,11 +353,24 @@ def discard(path):
 
 
 def snapshot(source, dest):
-    def streams(folder, entries):
-        # Process communication belongs to the live service. Only durable state survives a restart.
-        with os.scandir(folder) as files:
-            return {f.name for f in files if not (f.is_symlink() or f.is_file() or f.is_dir())}
-    shutil.copytree(source, dest, symlinks=True, ignore=streams)
+    links = {}
+
+    def copy(src, dst):
+        info = os.stat(src, follow_symlinks=False)
+        # Leave sockets and other communication endpoints with the live service.
+        if not stat.S_ISREG(info.st_mode):
+            return
+        if info.st_nlink < 2:
+            shutil.copy2(src, dst)
+            return
+        # A split debug file and its pin must name one file in each private store.
+        key = (info.st_dev, info.st_ino)
+        if key in links:
+            os.link(links[key], dst)
+        else:
+            links[key] = shutil.copy2(src, dst)
+
+    shutil.copytree(source, dest, symlinks=True, copy_function=copy)
 
 
 def failure(exc):
@@ -379,9 +393,16 @@ class Project:
         self.settings = {}
         self.failed = {}
 
+    @property
+    def linker(self):
+        return self.cargo.parent.parent / "lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
+
     def environment(self, home):
         env = {"RUSTUP_TOOLCHAIN": self.p["compiler"], "CARGO_HOME": str(home / "cargo"),
                "PATH": str(self.cargo.parent) + os.pathsep + self.host.env["PATH"]}
+        if os.name == "nt":
+            # Match Subrosa's MSVC linker. A link.exe telemetry process can outlive Cargo.
+            env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = str(self.linker)
         if self.p["project"] == "helix":
             env["HELIX_DISABLE_AUTO_GRAMMAR_BUILD"] = "1"
         return env
@@ -454,10 +475,20 @@ class Project:
         p = self.p
         self.cargo = Path(self.run(["rustup", "which", "--toolchain", p["compiler"], "cargo"]).strip())
         self.rustc = self.cargo.with_name("rustc" + EXE)
+        if os.name == "nt":
+            self.libraries["rust-lld"] = self.host.digest(self.linker)[0]
         self.inputs = dict(host=read(self.host.out / "host-run.json"), scope=p, native=self.libraries,
                            rustc=self.run([self.rustc, "-vV"]), cargo=self.run([self.cargo, "-V"]),
                            compiler_digests=self.host.digest(self.rustc, self.cargo), jobs=self.jobs)
         self.checkout()
+        if p["project"] == "hd-lang":
+            version = (self.stock / ".node-version").read_text().strip()
+            if not shutil.which("node", path=self.host.env["PATH"]):
+                raise RuntimeError(f"hd-lang needs Node.js {version} on PATH")
+            actual = self.run(["node", "--version"]).strip()
+            if actual != f"v{version}":
+                raise RuntimeError(f"hd-lang needs Node.js {version} on PATH. Found {actual}")
+            self.libraries["node"] = actual
         timings = {}
         for arm in ["cargo", "sr"] + (["mitts"] if "mitts" in self.host.tools else []):
             sr = arm == "sr"

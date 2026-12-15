@@ -58,8 +58,6 @@ impl Drop for Publishing {
 const STATE: &str = ".subrosa/state";
 /// The first line of the doc state.
 const HEADER: &str = "subrosa-doc 1";
-/// The copy of the shared entries after the cold layer, below the doc directory.
-const BASE: &str = ".subrosa/base";
 /// Rustdoc writes one index record for each crate here.
 pub(super) const PARTS: &str = ".subrosa/parts";
 
@@ -193,6 +191,8 @@ pub(super) struct Docs {
     /// The claim of the doc directory, which the build holds from before its first action to the end of its state.
     claim: Option<fs::Lock>,
     state: Option<State>,
+    /// The copy of the shared entries after the cold layer, relative to the doc directory.
+    base: &'static str,
     /// The previous invocation of each documentation unit and any reason it could not be reused.
     previous: FastMap<B3, (B3, Option<String>)>,
     /// Whether each step can run: each step of the request, and each local crate of the state, which a rebuild runs.
@@ -355,6 +355,18 @@ pub(super) async fn wanted(
     let shared: Vec<usize> = (0..steps.len())
         .filter(|&at| steps[at].shared && steps[at].requested)
         .collect();
+    // A single writer can publish the whole tree. A separate merge loses the crate name in help and settings.
+    // Keep its base distinct so a warm build cannot reuse pages from the old merger.
+    let base = if shared.is_empty()
+        && state.as_ref().is_none_or(|state| state.group.is_none())
+        && runs.iter().filter(|&&run| run).count() == 1
+    {
+        exec.doc_parts = false;
+        exec.native_doc_index = false;
+        ".subrosa/single"
+    } else {
+        ".subrosa/base"
+    };
     // A no-deps request keeps the group of the state. A build with no metadata flags of rustdoc can have published that
     // group with only the shared index of rustdoc. Then rustdoc updates that index.
     if exec.doc_parts
@@ -420,6 +432,7 @@ pub(super) async fn wanted(
     };
     exec.docs = Some(Docs {
         claim: Some(claim),
+        base,
         state,
         previous,
         runs,
@@ -841,8 +854,9 @@ async fn decide(exec: &mut Exec<'_>, cx: &mut Cx<'_>) -> Result<Next, Failed> {
         },
         (None, _) => (None, None, Vec::new()),
     };
+    let base = docs.base;
     let based = if let Some(state) = held.filter(|_| same) {
-        let base = dir.join(if parts { PARTS } else { BASE });
+        let base = dir.join(if parts { PARTS } else { base });
         let wanted = parts.then(|| {
             crates
                 .iter()
@@ -918,10 +932,10 @@ async fn decide(exec: &mut Exec<'_>, cx: &mut Cx<'_>) -> Result<Next, Failed> {
         let restored_dir = cx.runtime().blocking(usize::MAX, move || {
             remove(&to.join(STATE))?;
             if let Some(entry) = entry {
-                fs::mirror(&to.join(BASE), &to, entry)?;
+                fs::mirror(&to.join(base), &to, entry)?;
             } else {
                 // Older compilers can use a base only when it still describes the retained pages.
-                remove(&to.join(BASE))?;
+                remove(&to.join(base))?;
             }
             let mut previous = compare.then(Vec::new);
             for name in &gone {
@@ -1230,7 +1244,7 @@ fn stable_indexes(dir: &Path) -> std::io::Result<()> {
 /// Copies the shared entries of the doc directory of a rebuild of `exec` into its base.
 async fn copy_base(exec: &Exec<'_>, cx: &mut Cx<'_>) -> Result<(), Failed> {
     let (dir, entry) = (exec.doc_dir(), shared_entry(exec.docs().crates.clone()));
-    let (from, to) = (dir.clone(), dir.join(BASE));
+    let (from, to) = (dir.clone(), dir.join(exec.docs().base));
     let copied = cx.runtime().blocking(usize::MAX, move || fs::mirror(&from, &to, entry));
     copied.await.map_err(|error| vec![doc_error(&dir, &error)])
 }

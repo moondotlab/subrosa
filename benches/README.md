@@ -113,6 +113,9 @@ Set `SUBROSA_BENCH_ARCHIVE` to its archive with the adjacent `.revision` and `.s
 The driver checks both receipts and the version of the extracted executable.
 
 `SUBROSA_BENCH_DIR` selects a local source cache. The default is `~/.cache/subrosa-bench`.
+For hd-lang, put the Node.js version from its `.node-version` on `PATH`. The build script uses Node.js to prepare the host.
+On Windows x64, Cargo and the clean reference use the same `rust-lld.exe` as Subrosa.
+The project receipt records the Node.js version for hd-lang and the linker digest on Windows.
 Bun requires `SUBROSA_BENCH_BUN` with the [pinned generated inputs](../benchmarks/bun/README.md), patched vendor sources and `inputs.json`.
 The receipt contains `revision`, `codegen` and `digests` in generated-file order.
 A missing input blocks the project. Each other project keeps its original scope.

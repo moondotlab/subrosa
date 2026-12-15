@@ -341,6 +341,15 @@ mod tests {
     use super::plan;
     use crate::oracle::Json;
 
+    /// The second checkout must keep the split debug links without sharing writable files with the original store.
+    #[test]
+    fn a_private_snapshot_preserves_debug_links() -> Result<(), String> {
+        crate::run::step(
+            "restore a private benchmark store",
+            super::python("-B").arg(".github/test_benchmark_snapshot.py"),
+        )
+    }
+
     /// Resuming a missing cache comparison must keep the accepted build when a later edit needs preparation.
     #[test]
     fn resume_keeps_the_accepted_build() -> Result<(), String> {

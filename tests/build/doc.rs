@@ -275,6 +275,26 @@ fn sr_store_verify_and_gc_keep_the_results_of_sr_doc() {
     assert_eq!((warm.status.code(), processes), (Some(0), 0));
 }
 
+/// For one crate, rustdoc links its help and settings pages to that crate. A separate merge loses the name.
+/// A later workspace build must still give every page and index of a fresh workspace build.
+#[test]
+fn one_crate_keeps_its_rustdoc_links_before_a_workspace_build() {
+    let scratch = doc_fixture("doc-single", &["one", "two"]);
+    let args = ["doc", "-p", "c", "--no-deps"];
+    let dir = scratch.0.join("one/target/doc");
+    assert_eq!(doc_run(&scratch, "one", &args).0.status.code(), Some(0));
+    for page in ["help.html", "settings.html"] {
+        let html = fs::read_to_string(dir.join(page)).unwrap();
+        assert!(html.contains(r#"data-current-crate="c""#), "{page}");
+    }
+    let (warm, processes) = doc_run(&scratch, "one", &args);
+    assert_eq!((warm.status.code(), processes), (Some(0), 0));
+    for project in ["one", "two"] {
+        assert_eq!(doc_run(&scratch, project, &["doc"]).0.status.code(), Some(0));
+    }
+    assert_eq!(doc_tree(&dir), doc_tree(&scratch.0.join("two/target/doc")));
+}
+
 /// Contract. `--no-deps` documents only the root crates. Its rebuild takes the tree of
 /// the group that the state names, so the docs of each dependency stay, and each page keeps its links to them. A warm
 /// `sr doc -p c` keys each step again on each path set. It starts no process, and gives each warning of the record of
