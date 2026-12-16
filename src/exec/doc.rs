@@ -1,7 +1,8 @@
 //! The nodes of `sr doc` in the schedule: each step, then the key and the seal of the group and the decision of the doc
 //! directory. The shared steps document the crates of the store into the output directory of the group, which is one
-//! result of the store. The decision places the tree of the group in the doc directory, or keeps the pages there. Then
-//! each local step writes its pages there. The doc state follows the last local step.
+//! result of the store. The decision places the tree of the group in the doc directory, or keeps the pages there.
+//! Each local step writes its pages in dependency order. A first build with several local writers can
+//! prepare a private tree before all compiler inputs arrive. The last step publishes the tree and its state.
 
 use std::{
     fmt::Write as _,
@@ -184,12 +185,23 @@ pub(super) const fn nodes(steps: usize) -> usize {
     }
 }
 
+/// A sibling of the public directory. A successful rename publishes every writer together.
+struct Prepared(PathBuf);
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        // A failed build can leave only private pages. Cleanup cannot change its result.
+        remove(&self.0).unwrap_or_default();
+    }
+}
+
 /// A doc request while its build runs. It holds the claim of the doc directory and the
 /// state that the build read under it. It also holds the group of the shared steps, the decision, and what each step
 /// gave.
 pub(super) struct Docs {
     /// The claim of the doc directory, which the build holds from before its first action to the end of its state.
     claim: Option<fs::Lock>,
+    prepared: Option<Prepared>,
     state: Option<State>,
     /// The copy of the shared entries after the cold layer, relative to the doc directory.
     base: &'static str,
@@ -304,7 +316,7 @@ impl Docs {
 /// writes the doc directory. A build that waits for the claim gives SR5065 at once, and holds no token while it waits.
 /// It then reads the state that the other build wrote, and builds the actions that this state needs. An interrupt stops
 /// the wait.
-async fn claimed(cx: &mut Cx<'_>, exec: &Exec<'_>) -> Result<(fs::Lock, Option<State>), Failed> {
+async fn claimed(cx: &mut Cx<'_>, exec: &Exec<'_>) -> Result<(fs::Lock, Option<State>, Option<Prepared>), Failed> {
     let dir = exec.doc_dir();
     let (store, path, notices) = (exec.store.clone(), dir.clone(), cx.runtime().notices());
     let open = move || {
@@ -329,8 +341,25 @@ async fn claimed(cx: &mut Cx<'_>, exec: &Exec<'_>) -> Result<(fs::Lock, Option<S
         .into_inner();
     let path = dir.join(STATE);
     cx.get::<Written>(&path).await?;
-    let read = cx.runtime().blocking(0, move || std::fs::read_to_string(path)).await;
-    Ok((claim, read.ok().as_deref().and_then(State::parse)))
+    // A shared group publishes its own records even if a local compiler fails. Keep that decision separate.
+    let mut requested = exec.lowering.steps.iter().filter(|step| step.requested);
+    let parallel = requested.clone().nth(1).is_some() && !requested.any(|step| step.shared);
+    let (state, prepared) = cx
+        .runtime()
+        .blocking(0, move || {
+            let state = std::fs::read_to_string(&path).ok().as_deref().and_then(State::parse);
+            let mut prepared = None;
+            if parallel && state.is_none() && !dir.try_exists()? {
+                let private = fs::unique(&dir);
+                std::fs::create_dir_all(private.parent().expect("doc has a parent"))?;
+                std::fs::create_dir(&private)?;
+                prepared = Some(Prepared(private));
+            }
+            Ok::<_, std::io::Error>((state, prepared))
+        })
+        .await
+        .map_err(|error| vec![doc_error(&exec.doc_dir(), &error)])?;
+    Ok((claim, state, prepared))
 }
 
 /// Takes the claim of the doc directory of `exec` and its state ([`claimed`]), and keeps them for the build. Then gives
@@ -344,7 +373,7 @@ pub(super) async fn wanted(
     exec: &mut Exec<'_>,
     previous: Option<&Outcome>,
 ) -> Result<Vec<bool>, Failed> {
-    let (claim, state) = claimed(cx, exec).await?;
+    let (claim, state, prepared) = claimed(cx, exec).await?;
     let steps = &exec.lowering.steps;
     let held = |at: usize| {
         (state.as_ref()).is_some_and(|state| state.key(&exec.documents(at)).is_some_and(|(key, _)| key.is_some()))
@@ -432,6 +461,7 @@ pub(super) async fn wanted(
     };
     exec.docs = Some(Docs {
         claim: Some(claim),
+        prepared,
         base,
         state,
         previous,
@@ -492,6 +522,8 @@ pub(super) fn needs(exec: &Exec<'_>, node: Node) -> Vec<Need> {
         Node::Seal => (docs.shared.iter().map(|&at| end(first + at)))
             .chain([end(exec.node(Node::Key))])
             .collect(),
+        // A private tree has no pages to validate. Each writer keys its inputs when ready.
+        Node::Decision if docs.prepared.is_some() => Vec::new(),
         Node::Decision => {
             let key = (!docs.shared.is_empty()).then(|| end(exec.node(Node::Key)));
             let group = (docs.shared.iter().map(|&at| end(first + at))).chain(key);
@@ -810,7 +842,7 @@ async fn decide(exec: &mut Exec<'_>, cx: &mut Cx<'_>) -> Result<Next, Failed> {
         // The decision needs the key, which keys the group, and the seal waits for the end of the decision.
         Group::Unkeyed | Group::Sealing(..) => return Err(out_of_order("the decision out of the order of its group")),
     };
-    let (steps, first, dir) = (&exec.lowering.steps, exec.lowering.len(), exec.doc_dir());
+    let (steps, first, dir) = (&exec.lowering.steps, exec.lowering.len(), exec.public_docs());
     // The local steps that can run: each one of the request, and each crate of the state with a key that the context
     // documents.
     let local: Vec<usize> = (0..steps.len()).filter(|&at| !steps[at].shared).collect();
@@ -819,7 +851,8 @@ async fn decide(exec: &mut Exec<'_>, cx: &mut Cx<'_>) -> Result<Next, Failed> {
     // A lookup can find a record before we know whether the pages still exist. Each local step decides what to report.
     let mut changed = vec![false; steps.len()];
     let parts = exec.doc_parts;
-    for &at in runs.iter().filter(|&&at| steps[at].requested || parts) {
+    let reuse = docs.state.is_some();
+    for &at in runs.iter().filter(|&&at| reuse && (steps[at].requested || parts)) {
         let index = first + at;
         let found = exec.lookup(cx, (index, exec.invocation(index)), Access::Build).await?;
         let name = exec.documents(at);
@@ -990,23 +1023,25 @@ async fn decide(exec: &mut Exec<'_>, cx: &mut Cx<'_>) -> Result<Next, Failed> {
     for &at in &runs {
         cx.wrote(&dir.join(exec.documents(at)).join("index.html"))?;
     }
-    let to = dir.clone();
-    let publishing = Publishing::start(cx);
-    let placed = cx.runtime().blocking(usize::MAX, move || {
-        let _publishing = publishing;
-        remove(&to.join(STATE))?;
-        match tree {
-            Some(tree) => {
-                std::fs::create_dir_all(&to)?;
-                fs::copy_stored(&tree, &tree, &to)
+    if docs.prepared.is_none() {
+        let to = dir.clone();
+        let publishing = Publishing::start(cx);
+        let placed = cx.runtime().blocking(usize::MAX, move || {
+            let _publishing = publishing;
+            remove(&to.join(STATE))?;
+            match tree {
+                Some(tree) => {
+                    std::fs::create_dir_all(&to)?;
+                    fs::copy_stored(&tree, &tree, &to)
+                }
+                None => {
+                    remove(&to)?;
+                    std::fs::create_dir_all(&to)
+                }
             }
-            None => {
-                remove(&to)?;
-                std::fs::create_dir_all(&to)
-            }
-        }
-    });
-    placed.await.map_err(|error| vec![doc_error(&dir, &error)])?;
+        });
+        placed.await.map_err(|error| vec![doc_error(&dir, &error)])?;
+    }
     let docs = exec.docs_mut();
     (docs.mode, docs.named, docs.hot, docs.cold) = (Some(Mode::Rebuild), named, hot, cold);
     docs.crates = crates;
@@ -1341,9 +1376,12 @@ async fn sealed(
 /// again. A restore keeps each other crate of the old state whose step can run. A hot step of a restore that gave no
 /// run stays in the state with no key, because the doc directory can hold its pages. A rebuild ends only when each of
 /// its local steps ran, so a failed rebuild leaves no state.
-pub(super) async fn finish(cx: &mut Cx<'_>, exec: &mut Exec<'_>) -> Result<(), Failed> {
-    let dir = exec.doc_dir();
+pub(super) async fn finish(cx: &mut Cx<'_>, exec: &mut Exec<'_>, success: bool) -> Result<(), Failed> {
+    let dir = exec.public_docs();
     let docs = exec.docs();
+    if !success && docs.prepared.is_some() {
+        return Ok(());
+    }
     let mode = match docs.mode {
         None => return Ok(()),
         Some(Mode::Nothing) => {
@@ -1384,7 +1422,7 @@ pub(super) async fn finish(cx: &mut Cx<'_>, exec: &mut Exec<'_>) -> Result<(), F
             .await
             .map_err(|error| vec![store_error(&error)])?;
         let _publishing = Publishing::start(cx);
-        indexes(exec, cx, &dir, docs.crates.clone(), &token).await?;
+        indexes(exec, cx, &exec.doc_dir(), docs.crates.clone(), &token).await?;
     }
     let steps = &exec.lowering.steps;
     let documented: Vec<String> = (0..steps.len()).map(|at| exec.documents(at)).collect();
@@ -1424,10 +1462,16 @@ pub(super) async fn finish(cx: &mut Cx<'_>, exec: &mut Exec<'_>) -> Result<(), F
         pages.push(page);
     }
     state.crates.sort();
-    let (below, text) = (dir.join(".subrosa"), state.text());
+    let (below, text) = (exec.doc_dir().join(".subrosa"), state.text());
+    let prepared = exec.docs_mut().prepared.take();
+    let public = dir.clone();
     let wrote = cx.runtime().blocking(text.len(), move || {
         std::fs::create_dir_all(&below)?;
-        fs::write_whole(&below, "state", text.as_bytes())
+        fs::write_whole(&below, "state", text.as_bytes())?;
+        if let Some(private) = prepared {
+            std::fs::rename(&private.0, public)?;
+        }
+        Ok(())
     });
     wrote.await.map_err(|error| vec![doc_error(&dir, &error)])?;
     cx.renew::<Written>(&dir.join(STATE)).await?;
@@ -1570,10 +1614,16 @@ impl Exec<'_> {
             }
     }
 
-    /// The doc directory of the request: `doc` beside the directory of its final artifacts, so `target/doc` or
-    /// `target/<triple>/doc`. `Symbol::Doc` names it.
-    pub(super) fn doc_dir(&self) -> PathBuf {
+    fn public_docs(&self) -> PathBuf {
         self.target.with_file_name("doc")
+    }
+
+    /// All local writers see the same dependency pages through `Symbol::Doc`.
+    pub(super) fn doc_dir(&self) -> PathBuf {
+        match self.docs.as_ref().and_then(|docs| docs.prepared.as_ref()) {
+            Some(private) => private.0.clone(),
+            None => self.public_docs(),
+        }
     }
 
     /// The crate name of step `at`, which names its directory in the doc directory.

@@ -71,13 +71,14 @@ impl Query for LinkerEntry {
 pub(super) fn apple_drivers(
     store: &crate::store::Store,
     tools: &crate::toolchain::Xcode,
+    implicit: &Path,
     sr: &Path,
 ) -> io::Result<PathBuf> {
     use crate::digest::{Domain, Encoder};
     use crate::sys::fs::At;
     let mut key = Encoder::new(Domain::Fingerprint);
     key.str(&crate::store::build());
-    for path in [sr, &tools.clang, &tools.clangxx, &tools.sdk] {
+    for path in [sr, &tools.clang, &tools.clangxx, &tools.sdk, implicit] {
         key.bytes(path.as_os_str().as_bytes());
     }
     let tools_dir = store.toolchains("drivers").join(key.finish().hex().digits(32));
@@ -90,6 +91,7 @@ pub(super) fn apple_drivers(
         ("c", &tools.clang),
         ("cxx", &tools.clangxx),
         ("sdk", &tools.sdk),
+        ("implicit", implicit),
     ] {
         let link = dir.join(name);
         match std::os::unix::fs::symlink(target, &link) {
@@ -145,8 +147,7 @@ fn apple_cc(dir: &Path, cxx: bool, args: &[OsString]) -> io::Result<Command> {
     if sdk.as_deref() == Some(OsStr::new("macosx")) {
         command.env("SDKROOT", fs::read_link(dir.join("sdk"))?);
     } else if sdk.is_none() {
-        // The system compiler uses the unversioned SDK path for an implicit SDK.
-        command.env("SDKROOT", fs::read_link(dir.join("sdk"))?.with_file_name("MacOSX.sdk"));
+        command.env("SDKROOT", fs::read_link(dir.join("implicit"))?);
         let mut headers = true;
         let mut libraries = true;
         for arg in args {

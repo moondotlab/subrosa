@@ -2368,6 +2368,45 @@ fn locked_archive(name: &str, index: &str) -> Scratch {
     scratch
 }
 
+/// Admission must keep the saved state on an unchanged check. New evidence for an unlinked package
+/// must still prevent reuse of the compiled member.
+#[test]
+fn full_lock_reuses_facts_but_checks_current_yanks() {
+    let scratch = locked_archive("supply-repeat", super::sources::CFG_IF);
+    scratch.root(&["util"], concat!(
+        "[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='full-lock'\n",
+        "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
+    ));
+    let index = format!("index={}", scratch.0.join("registry").display());
+    let check = || scratch.sr(&["check", "--set", &index, "--format", "json"]);
+    assert_eq!(check().status.code(), Some(0));
+    age(&scratch.0);
+    assert_eq!(check().status.code(), Some(0));
+    let state = entries(&entries(&scratch.0.join("store/state"))[0])
+        .into_iter()
+        .find(|p| p.extension().is_none() && p.file_name().unwrap().to_string_lossy().starts_with("state-"))
+        .unwrap();
+    let saved = fs::read(&state).unwrap();
+    let warm = check();
+    assert_eq!(warm.status.code(), Some(0));
+    assert!(
+        String::from_utf8(warm.stdout)
+            .unwrap()
+            .contains(r#""compiled":0,"reused":1"#)
+    );
+    assert!(
+        fs::read(state).unwrap() == saved,
+        "unchanged policy evidence rewrote the state"
+    );
+    let yanked = super::sources::CFG_IF.replace(r#""yanked":false"#, r#""yanked":true"#);
+    scratch.write("registry/cf/g-/cfg-if", &yanked);
+    let refused = check();
+    let text = String::from_utf8(refused.stdout).unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{text}");
+    assert!(text.contains("package `cfg-if 1.0.4` violates `yanked`"), "{text}");
+    assert!(records(&text, "build").is_empty(), "{text}");
+}
+
 /// Full-lock CI reports a banned, yanked registry version that no build selects. A plan-only check stays clean.
 /// A local edit or a refresh replaces the yank decision. A warm audit sends no request even without an ETag.
 /// Moving the only affected record into the separate cargo-fuzz workspace must keep the refusal.

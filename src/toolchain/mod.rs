@@ -633,6 +633,37 @@ async fn sdk(cx: &mut Cx<'_>, developer: &Path) -> Result<Option<(PathBuf, Strin
     Ok(None)
 }
 
+/// Without SDKROOT, Apple's compiler launcher prefers the SDK of the host release.
+/// Try the selected developer directory before the Command Line Tools. Keep the spelling of the default link.
+#[cfg(target_os = "macos")]
+pub(crate) async fn implicit_sdk(cx: &mut Cx<'_>, selected: &Path) -> Result<PathBuf, Failure> {
+    let default = selected.with_file_name("MacOSX.sdk");
+    let Some(os) = crate::sys::host::os_version() else {
+        return Ok(default);
+    };
+    let release = os
+        .match_indices('.')
+        .nth(1)
+        .and_then(|(at, _)| os.get(..at))
+        .unwrap_or(&os);
+    let name = format!("MacOSX{release}.sdk");
+    for path in [
+        default.as_path(),
+        Path::new("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"),
+    ] {
+        if let Some(settings) = cx.take(&path.join("SDKSettings.json")).await?
+            && sdk_version(&settings).as_deref() == Some(release)
+        {
+            return Ok(path.to_owned());
+        }
+        let named = path.with_file_name(&name);
+        if *cx.get::<PathKind>(&named).await? == Some(kind_value(EntryKind::Dir)) {
+            return Ok(named);
+        }
+    }
+    Ok(default)
+}
+
 /// The value of the key `Version` of the object of the SDK settings `settings`, when it is a string.
 fn sdk_version(settings: &[u8]) -> Option<String> {
     use crate::format::json::{Event, Reader};

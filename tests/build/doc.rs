@@ -1345,6 +1345,45 @@ fn doc_files(scratch: &Scratch, name: &str) -> (PathBuf, PathBuf) {
     )
 }
 
+/// A local writer needs its own inputs. Waiting for the consumer's metadata would deadlock this build.
+/// The machine lease lets rustdoc finish while the compiler holds a slot. Only the complete tree can go public.
+#[test]
+fn machine_lease_local_docs_overlap_the_metadata_needed_by_a_consumer() {
+    let scratch = gated(
+        "doc-local-inputs",
+        &[
+            ("a", "m = true\n", "#[cfg(not(doc))] m::wait!(\"go\");\npub struct A;\n"),
+            ("b", "a = true\n", "pub fn make() -> a::A { a::A }\n"),
+        ],
+    );
+    // The compiler can read the gate, but cannot create it in the store.
+    fs::create_dir_all(scratch.0.join("store/gate")).unwrap();
+    let (out, log) = doc_files(&scratch, "local");
+    let mut child = doc_spawn(
+        &scratch,
+        ".",
+        &["doc", "--no-deps", "-p", "a", "-p", "b", "-j", "3"],
+        (&out, &log),
+    );
+    let ready = || {
+        fs::read_to_string(&out).unwrap_or_default().lines().any(|line| {
+            line.contains(r#""event":"end""#) && line.contains(r#""crate":"a""#) && line.contains(r#""reason":"ran""#)
+        })
+    };
+    await_until(ready, &mut child, &log);
+    let public = scratch.0.join("target/doc");
+    assert!(!public.join("a/index.html").exists());
+    scratch.write("store/gate/go", "");
+    assert_eq!(
+        child.wait().unwrap().code(),
+        Some(0),
+        "{}",
+        fs::read_to_string(out).unwrap()
+    );
+    let page = fs::read_to_string(public.join("b/fn.make.html")).unwrap();
+    assert!(page.contains(r#"href="../a/struct.A.html""#), "{page}");
+}
+
 /// A ready dependency writes documentation while another dependency still compiles.
 /// The public tree appears only after all shared steps succeed.
 /// The fixture holds one dependency before it finishes. Serial scheduling would prevent the ready dependency

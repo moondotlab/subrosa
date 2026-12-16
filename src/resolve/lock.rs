@@ -1698,14 +1698,13 @@ impl YankStatus {
 impl Query for YankStatus {
     const NAME: &'static str = "YankStatus";
     type Key = (Root, Vec<(String, String, Version)>, (bool, u64));
-    type Value = Vec<(Option<bool>, Vec<Version>)>;
+    type Value = (Option<B3>, Vec<(Option<bool>, Vec<Version>)>);
 
     async fn compute(
         cx: &mut Cx<'_>,
         (root, selected, (refresh, patches)): &Self::Key,
     ) -> Result<Self::Value, Failure> {
         use super::Index as _;
-        cx.get::<Drift>(&root.native().join("subrosa.toml")).await?;
         let manifest = cx.get::<project::Load>(root).await?;
         let selected = selected
             .iter()
@@ -1719,8 +1718,17 @@ impl Query for YankStatus {
         assert!(selected.len() <= Self::BATCH);
         let patches = *patches;
         let runtime = cx.runtime();
+        let mut evidence = None;
         if !refresh {
-            metadata.reuse_yanks(runtime, &selected).await;
+            let previous = cx
+                .previous::<Self>()
+                .await
+                .filter(|value| value.1.len() == selected.len());
+            let old = previous.as_ref().and_then(|value| value.0);
+            evidence = metadata.reuse_yanks(runtime, &selected, old).await;
+            if let Some(value) = previous.filter(|_| evidence.is_some() && evidence == old) {
+                return Ok(value.as_ref().clone());
+            }
         }
         let prefer = Prefer::default();
         let answer = runtime
@@ -1748,7 +1756,7 @@ impl Query for YankStatus {
                         };
                         state.push((status, available));
                     }
-                    Ok(state)
+                    Ok((evidence, state))
                 },
                 async |asks, answers| metadata.serve(cx, &prefer, asks, answers).await,
             )

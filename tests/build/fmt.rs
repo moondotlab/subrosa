@@ -363,6 +363,9 @@ fn sr_check_runs_clippy_where_the_lints_name_it() {
     let (code, ran, stderr) = runs(&["check"]);
     assert_eq!((code, ran), (Some(0), 0), "{stderr}");
     lints("");
+    // Documentation needs ordinary dependency metadata even when checks run Clippy.
+    let (code, ran, stderr) = runs(&["doc", "-p", "app", "--no-deps"]);
+    assert_eq!((code, ran), (Some(0), 0), "{stderr}");
     // rustc names each file by the crate root that it gets, which has the separator of the host, as Cargo gives it.
     let separator = std::path::MAIN_SEPARATOR;
     let needless = format!("warning: unneeded `return` statement\n --> util{separator}src{separator}lib.rs:2:5\n");

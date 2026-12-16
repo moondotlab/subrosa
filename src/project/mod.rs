@@ -1741,6 +1741,8 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::resolve::Request>(),
     Kind::of::<crate::resolve::Locked>(),
     Kind::of::<crate::resolve::Replayed>(),
+    Kind::of::<crate::resolve::YankStatus>(),
+    crate::ops::ci::supply::COVERAGE,
     Kind::of::<crate::resolve::Minimum>(),
     Kind::of::<crate::resolve::Nightly>(),
     Kind::of::<crate::resolve::Updated>(),

@@ -554,7 +554,7 @@ async fn execute(
     errors.extend(runner::refused(cx, from));
     // The doc state follows the last local step, in the same operation.
     if exec.docs.is_some()
-        && let Err(failed) = doc::finish(cx, exec).await
+        && let Err(failed) = doc::finish(cx, exec, errors.is_empty()).await
     {
         errors.extend(failed);
     }
@@ -852,10 +852,11 @@ async fn scope<'p>(
         && !lowering.runs.is_empty()
         && (!named[0] || !named[1])
     {
+        let implicit = crate::toolchain::implicit_sdk(cx, &tools.sdk).await?;
         let (store, tools, sr) = (Store::new(store.to_owned()), tools.clone(), sr.to_owned());
         Some(
             cx.runtime()
-                .blocking(0, move || link::apple_drivers(&store, &tools, &sr))
+                .blocking(0, move || link::apple_drivers(&store, &tools, &implicit, &sr))
                 .await
                 .map_err(|error| vec![store_error(&error)])?,
         )

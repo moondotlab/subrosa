@@ -825,7 +825,7 @@ impl Store {
 
     /// Writes the receipt of the tree `dir` (overview §9.4). Gives its file, for the flush.
     pub(crate) fn receipt(&self, dir: &str, registry: &str, archive: &Sha256, tree: &B3) -> io::Result<PathBuf> {
-        let path = self.area("receipts", RECEIPT).join(tree_name(dir));
+        let path = self.receipt_path(dir);
         let mut e = Encoder::into(record::start(RECEIPT));
         e.str(registry);
         e.bytes(archive.as_bytes());
@@ -853,7 +853,7 @@ impl Store {
 
     /// Gives its file, for the flush.
     pub(crate) fn git_receipt(&self, dir: &str, receipt: &GitReceipt) -> io::Result<PathBuf> {
-        let path = self.area("receipts", RECEIPT).join(tree_name(dir));
+        let path = self.receipt_path(dir);
         let mut w = Writer::into(record::start(RECEIPT));
         receipt.encode(&mut w);
         let bytes = record::seal(w.finish());
@@ -888,10 +888,12 @@ impl Store {
         package_receipt(&bytes)
     }
 
+    pub(crate) fn receipt_path(&self, dir: &str) -> PathBuf {
+        self.area("receipts", RECEIPT).join(tree_name(dir))
+    }
+
     pub(crate) fn read_git_receipt(&self, dir: &str) -> Option<GitReceipt> {
-        let bytes = fs::read(self.area("receipts", RECEIPT).join(tree_name(dir))).ok()?;
-        let mut d = Decoder::new(record::open(&bytes, RECEIPT)?);
-        GitReceipt::decode(&mut d).filter(|_| d.rest().is_empty())
+        git_receipt(&fs::read(self.receipt_path(dir)).ok()?)
     }
 
     pub(crate) fn git_cache(&self, format: &str, canonical: &str) -> PathBuf {
@@ -1390,6 +1392,11 @@ impl Persist for Publication {
     }
 }
 
+pub(crate) fn git_receipt(bytes: &[u8]) -> Option<GitReceipt> {
+    let mut d = Decoder::new(record::open(bytes, RECEIPT)?);
+    GitReceipt::decode(&mut d).filter(|_| d.rest().is_empty())
+}
+
 fn package_receipt(bytes: &[u8]) -> Option<PackageReceipt> {
     let mut d = Decoder::new(record::open(bytes, PACKAGE)?);
     PackageReceipt::decode(&mut d).filter(|_| d.rest().is_empty())
@@ -1522,8 +1529,7 @@ impl Operation {
         let aside = match known {
             None => {
                 let aside = self.file("separated");
-                crate::sys::fs::separate(&path, &aside).at(&path)?;
-                Some(aside)
+                crate::sys::fs::separate(&path, &aside).at(&path)?.then_some(aside)
             }
             Some(_) => None,
         };

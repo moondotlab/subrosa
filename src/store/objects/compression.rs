@@ -94,8 +94,15 @@ pub(super) fn write(
         return None;
     }
     let mut scratch = budget.vec::<u8>(size).ok()?;
-    let mut buffers = budget.vec(2 * (BLOCK + 1)).ok()?;
-    buffers.resize(2 * (BLOCK + 1), 0u8);
+    // A first write can fill four blocks at a time. Leave room for the raw block, offsets and header within 1 MiB.
+    let blocks = if previous.is_none() && size <= 640 * 1024 {
+        len.div_ceil(BLOCK as u64).min(4) as usize
+    } else {
+        1
+    };
+    let capacity = (blocks + 1) * (BLOCK + 1);
+    let mut buffers = budget.vec(capacity).ok()?;
+    buffers.resize(capacity, 0u8);
     let (raw, encoded) = buffers.split_at_mut(BLOCK + 1);
     raw[0] = 0xff; // Darwin's marker for a block that did not shrink.
     let mut left = usize::try_from(len).ok()?;
@@ -139,6 +146,7 @@ pub(super) fn write(
     let mut start = offset;
     offsets[..4].copy_from_slice(&offset.to_le_bytes());
     let mut used = 16;
+    let mut queued = 0;
     for entry in offsets[4..].as_chunks_mut::<4>().0 {
         let count = left.min(BLOCK);
         let bytes = &mut raw[1..=count];
@@ -162,10 +170,11 @@ pub(super) fn write(
             *entry = offset.to_le_bytes();
             continue;
         }
+        let next = encoded.get_mut(queued..=queued + count)?;
         // SAFETY: the buffers do not overlap. The encoder has its requested scratch capacity for every call.
         let n = unsafe {
             compression_encode_buffer(
-                encoded.as_mut_ptr(),
+                next.as_mut_ptr(),
                 count,
                 bytes.as_ptr(),
                 count,
@@ -173,16 +182,30 @@ pub(super) fn write(
                 LZBITMAP,
             )
         };
-        let block = if n == 0 { &raw[..=count] } else { encoded.get(..n)? };
+        let block = if n == 0 {
+            next.copy_from_slice(&raw[..=count]);
+            next
+        } else {
+            next.get_mut(..n)?
+        };
         if len <= BLOCK as u64 && used + block.len() <= header.len() {
             header[4..8].copy_from_slice(&13u32.to_le_bytes());
             used += block.len();
             header[16..used].copy_from_slice(block);
             break;
         }
-        set(FORK, block, offset)?;
+        queued += block.len();
         offset = offset.checked_add(u32::try_from(block.len()).ok()?)?;
         *entry = offset.to_le_bytes();
+        // A predecessor uses the same buffer for comparisons and contiguous copies.
+        if previous.is_some() || left == 0 || encoded.len() - queued <= left.min(BLOCK) {
+            set(
+                FORK,
+                &encoded[..queued],
+                offset.checked_sub(u32::try_from(queued).ok()?)?,
+            )?;
+            queued = 0;
+        }
     }
     if pending != 0 {
         copy(start, offset, pending, encoded)?;

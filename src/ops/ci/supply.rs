@@ -24,6 +24,8 @@ use crate::{
     toolchain::Mode,
 };
 
+pub(crate) const COVERAGE: crate::engine::Kind = crate::engine::Kind::of::<lock::Coverage>();
+
 pub(crate) struct Report {
     pub(crate) scope: &'static str,
     pub(crate) snapshot: Sha256,
@@ -797,8 +799,12 @@ async fn assess(
                 continue;
             }
             let key = (root.clone(), batch, (refresh && !session.client.offline(), patches));
-            let statuses = session.engine.get::<crate::resolve::YankStatus>(runtime, &key).await?;
-            for (package, (status, available)) in key.1.iter().zip(statuses.iter()) {
+            // Read the current evidence even when the lock and every build input still match.
+            let statuses = session
+                .engine
+                .recompute::<crate::resolve::YankStatus>(runtime, &key)
+                .await?;
+            for (package, (status, available)) in key.1.iter().zip(&statuses.1) {
                 let (registry, name, version) = package;
                 if let Some(ids) = ignored(package) {
                     let constraints = coverage

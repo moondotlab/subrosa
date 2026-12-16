@@ -121,7 +121,8 @@ impl Query for Lowered {
             };
             package.push(index);
         }
-        let clippy = match *mode == Mode::Check && abi.iter().any(|abi| abi.clippy) {
+        // Documentation needs metadata for the API rustdoc sees. Clippy sets its own cfg and can change that API.
+        let clippy = match *mode == Mode::Check && request.docs.is_none() && abi.iter().any(|abi| abi.clippy) {
             true => Some(clippy(cx, (root, &outline.packages), (&selection, &platform.toolchain)).await?),
             false => None,
         };

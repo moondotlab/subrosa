@@ -289,7 +289,7 @@ impl Store {
                     let named = || {
                         fs::read(&receipt)
                             .ok()
-                            .and_then(|bytes| self.receipt_tree(&entry, &bytes))
+                            .and_then(|bytes| Self::receipt_tree(&entry, &bytes))
                     };
                     let tree = || self.tree(&format!("{area}/{entry}")).ok();
                     if !cfg!(windows) && named().is_some_and(|named| tree() == Some(named)) {

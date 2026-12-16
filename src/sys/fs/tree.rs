@@ -934,22 +934,22 @@ pub(crate) fn clone_dir(source: &Path, target: &Path) -> io::Result<()> {
     Err(io::Error::last_os_error())
 }
 
-/// Gives each file of the output directory `dir` an inode of its own when rustc shares an object at its top with its
-/// incremental cache: one clone of `dir` to the new path `aside`, then one exchange of the two. A volume that cannot
-/// clone a directory keeps `dir` as it is, and [`protect`](super::protect) separates each shared object.
+/// Return whether `aside` holds the old directory after a swap with a clone.
+/// A swap gives each object its own inode when rustc shares it with the incremental cache.
+/// If the volume cannot clone a directory, [`protect`](super::protect) separates each shared object.
 #[cfg(target_os = "macos")]
-pub(crate) fn separate(dir: &Path, aside: &Path) -> io::Result<()> {
+pub(crate) fn separate(dir: &Path, aside: &Path) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if super::object(Path::new(&entry.file_name())) && entry.metadata()?.nlink() > 1 {
             return match clone_dir(dir, aside) {
-                Ok(()) => rename_flagged(aside, dir, SWAP),
-                Err(_) => Ok(()),
+                Ok(()) => rename_flagged(aside, dir, SWAP).map(|()| true),
+                Err(_) => Ok(false),
             };
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Copies the file `source` to `target` with its permissions. Linux asks the volume to clone the file first

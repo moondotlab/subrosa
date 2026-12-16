@@ -506,28 +506,39 @@ impl<'e> Metadata<'e> {
         }
     }
 
-    /// Seed a locked yank check from the current index bytes or a verified sparse note. A stale local digest,
-    /// missing record, staged version or checksum log needs the ordinary metadata reader.
-    pub(crate) async fn reuse_yanks(&mut self, runtime: &rt::Context, selected: &[(String, Sym, Version)]) {
-        let Some(store) = self.store.clone() else { return };
+    /// Check the sorted batch against current index bytes or verified sparse notes. Only a complete match
+    /// can reuse the previous statuses. Otherwise seed the resolver with each available record.
+    pub(crate) async fn reuse_yanks(
+        &mut self,
+        runtime: &rt::Context,
+        selected: &[(String, Sym, Version)],
+        previous: Option<B3>,
+    ) -> Option<B3> {
+        let store = self.store.clone()?;
         if !self.staged.is_empty() {
-            return;
+            return None;
         }
-        let mut keys = FastMap::default();
-        for (registry, name, _) in selected {
+        let mut keys = Vec::new();
+        let mut complete = true;
+        for group in selected.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
+            let (registry, name, _) = &group[0];
             let key = (Source::Registry(registry.as_str().into()), *name);
             if let Some(entry) = self.registry(&key)
                 && entry.log.is_none()
             {
-                keys.insert(key, (Arc::clone(&entry.name), entry.location.clone()));
+                keys.push((key, Arc::clone(&entry.name), entry.location.clone()));
+            } else {
+                complete = false;
             }
         }
         let names = Arc::clone(&self.names);
         let budget = runtime.buffers().clone();
-        let hits = runtime
+        let (evidence, hits) = runtime
             .blocking(0, move || {
-                keys.into_iter()
-                    .filter_map(|(key, (registry, location))| {
+                let count = keys.len();
+                let indexes = keys
+                    .into_iter()
+                    .filter_map(|(key, registry, location)| {
                         let path = crate::format::index::path(names.read().text(key.1));
                         let digest = match location {
                             Location::Dir(dir) => {
@@ -540,14 +551,31 @@ impl<'e> Metadata<'e> {
                                 B3::from_bytes(*note.first_chunk()?)
                             }
                         };
-                        // A failed cache read falls through to the resolver, which diagnoses unavailable evidence.
+                        Some((key, registry, digest))
+                    })
+                    .collect::<Vec<_>>();
+                // The query key binds each digest to its registry, package, versions and requested patches.
+                let evidence = (complete && indexes.len() == count).then(|| {
+                    let mut batch = Encoder::new(Domain::Fingerprint);
+                    batch.seq(&indexes, |e, (_, _, digest)| e.digest(digest));
+                    batch.finish()
+                });
+                if evidence.is_some() && evidence == previous {
+                    return (evidence, Vec::new());
+                }
+                let hits = indexes
+                    .into_iter()
+                    .filter_map(|(key, registry, digest)| {
+                        // Let the resolver diagnose missing records. It may read newer bytes on a miss.
                         let versions = recorded(&registry, &digest, &names, Some(&store), &budget).ok()??;
                         Some((key, Ok(Arc::new(versions))))
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (evidence.filter(|_| hits.len() == count), hits)
             })
             .await;
         self.answered.extend(hits);
+        evidence
     }
 
     /// Ends the service. First each read that no solve asked stops, so each request

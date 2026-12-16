@@ -247,17 +247,21 @@ impl Graph {
                 && let Some(rev) = &e.revision
             {
                 let tree = store::git_dir(rev);
+                let missing = || invalid(format!("missing Git tree for {}", e.name));
+                let store = store::Store::new(cx.store().ok_or_else(missing)?.to_path_buf());
                 let receipt = cx
-                    .store()
-                    .and_then(|p| store::Store::new(p.to_path_buf()).read_git_receipt(&tree))
+                    .read(&store.receipt_path(&tree))
+                    .await?
+                    .and_then(|bytes| store::git_receipt(&bytes))
                     .filter(|r| &r.revision == rev)
-                    .ok_or_else(|| invalid(format!("missing Git tree for {}", e.name)))?;
+                    .ok_or_else(missing)?;
                 let (_, dir, _) = receipt
                     .packages
                     .iter()
                     .find(|(name, _, _)| name == &e.name)
                     .ok_or_else(|| invalid(format!("missing Git package {}", e.name)))?;
                 e.dir = if dir.is_empty() { tree } else { format!("{tree}/{dir}") };
+                cx.get::<source::Acquired>(&e.dir).await?;
             }
         }
         Ok(())

@@ -178,9 +178,9 @@ impl Store {
     }
 
     /// The tree digest that `bytes`, the receipt of the tree `name` of `src-v1/`, gives.
-    pub(super) fn receipt_tree(&self, name: &str, bytes: &[u8]) -> Option<B3> {
+    pub(super) fn receipt_tree(name: &str, bytes: &[u8]) -> Option<B3> {
         match name.starts_with("git-") {
-            true => self.read_git_receipt(name).map(|receipt| receipt.tree),
+            true => super::git_receipt(bytes).map(|receipt| receipt.tree),
             // A receipt of a registry tree ends with the version of its normalization, then the tree digest.
             false => (record::open(bytes, super::RECEIPT))
                 .and_then(|body| body.split_last_chunk::<33>())
@@ -355,10 +355,7 @@ impl Check<'_> {
         for path in self.entries(&receipts)?.into_iter().filter(|path| !path.is_dir()) {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let bytes = self.read(&path)?;
-            let tree = self
-                .store
-                .receipt_tree(&name, &bytes)
-                .ok_or_else(|| self.broken(&path))?;
+            let tree = Store::receipt_tree(&name, &bytes).ok_or_else(|| self.broken(&path))?;
             self.verified.records += 1;
             let dir = format!("src-v1/{name}");
             if !cfg!(windows) && self.store.path(&dir).is_dir() {
