@@ -7,7 +7,9 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import tomllib
 
 from benchmark import stop
@@ -87,9 +89,12 @@ def build(row, tree, cargo, sr, env, cutoff):
             execute([*command, "build", "--locked"], directory, 1800, env)
             row[tool] = "pass"
         except TimeoutError as error:
+            row["unavailable"] = True
             row[tool] = "timeout"
             row["issues"].append({"stage": tool, "error": str(error)})
         except (OSError, RuntimeError) as error:
+            if isinstance(error, OSError):
+                row["unavailable"] = True
             row[tool] = "failed" if isinstance(error, RuntimeError) else "unavailable"
             row["issues"].append({"stage": tool, "error": str(error)})
 
@@ -101,7 +106,10 @@ def compare(plan, operation, project, sysroot, jobs):
             work = Path(temp).resolve()
             tree = source(plan, project, work)
             cargo = sysroot / "bin" / ("cargo" + EXE)
-            env = ENV | {"PATH": str(cargo.parent) + os.pathsep + ENV["PATH"], "CARGO_HOME": str(work / "home"),
+            home = work / "home"
+            home.mkdir()
+            env = ENV | {"PATH": str(cargo.parent) + os.pathsep + ENV["PATH"], "CARGO_HOME": str(home / ".cargo"),
+                         "HOME": str(home), "USERPROFILE": str(home),
                          "CARGO_BUILD_JOBS": str(jobs), "SUBROSA_JOBS": str(jobs)}
             sr = [ROOT / "target/debug" / ("sr" + EXE), "--set", f"store={work / 'store'}", "--set", "dist=",
                   "--set", f"toolchains.stable={sysroot}", "--set", f"toolchains.{CHANNEL}={sysroot}"]
@@ -110,16 +118,14 @@ def compare(plan, operation, project, sysroot, jobs):
             else:
                 # Import reports Cargo and rustup overrides as project settings. Give both tools a private
                 # default home. The explicit sysroot above still supplies the pinned compiler.
-                home = work / "home"
-                home.mkdir()
-                env["CARGO_HOME"] = str(home / ".cargo")
                 native = {k: v for k, v in env.items() if not k.startswith(("CARGO_", "RUSTUP_", "SUBROSA_"))}
-                native.update(HOME=str(home), USERPROFILE=str(home))
 
                 def run(command, cwd):
                     return execute(command, cwd, env=env if command[0] == cargo else native)
 
                 results = migrate(tree, cargo, sr, run)
+                if any(item.get("unavailable") for item in results):
+                    row["unavailable"] = True
                 for stage in ("imported", "exported", "equivalent"):
                     row[stage] = all(item.get(stage, False) for item in results)
                 row["issues"] = [item for item in results if item["issues"]]
@@ -131,22 +137,58 @@ def compare(plan, operation, project, sysroot, jobs):
     return row
 
 
-def packages(plan, operation, projects, out):
+def isolated(plan, operation, project, sysroot, jobs):
+    """Keep each Linux project under its own user. Only the parent writes the report."""
+    inputs = {key: plan[key] for key in ("published", "repository") if key in plan}
+    paths = [".github", "rust-toolchain.toml", "target/debug/sr", "target/debug/xtask"]
+    mounts = [f"{ROOT / path}:/opt/check/{path}" for path in paths] + [f"{sysroot}:/opt/rust"]
+    command = [
+        "sudo", "-n", "/usr/bin/systemd-run", "--wait", "--pipe", "--quiet", "--collect",
+        "-p", "DynamicUser=yes", "-p", "PrivateTmp=yes", "-p", "ProtectHome=tmpfs",
+        "-p", "ProtectSystem=strict", "-p", "ProtectProc=invisible", "-p", "PrivateDevices=yes",
+        "-p", "InaccessiblePaths=-/run/docker.sock -/run/containerd -/run/credentials",
+        "-p", "IPAddressDeny=link-local 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7",
+        "-p", "RuntimeMaxSec=5400", "-p", "BindReadOnlyPaths=" + " ".join(mounts),
+        "--setenv=HOME=/tmp", "/usr/bin/python3", "-B", "/opt/check/.github/project_worker.py",
+        json.dumps(inputs), operation, project, str(jobs),
+    ]
+    row = json.loads(execute(command, seconds=5450))
+    if row["project"] != project:
+        raise ValueError("The isolated worker returned a different project")
+    return row
+
+
+def packages(plan, operation, projects, out, *, local, hosted):
+    # Leave time to upload partial results before the job ends. Each command also has its own deadline.
+    deadline = time.monotonic() + (310 if hosted and not local else 1350) * 60
     execute(["cargo", "build", "--locked", "--quiet", "--workspace", "--bin", "xtask", "--bin", "sr"], seconds=1800)
     sysroot = Path(execute(["rustc", "--print", "sysroot"]))
     cores = os.cpu_count() or 1
     workers = min(len(projects), max(1, cores // 2), 8)
+    run = isolated if sys.platform == "linux" and not local else compare
+
+    def check(project):
+        if time.monotonic() >= deadline:
+            return None
+        try:
+            return run(plan, operation, project, sysroot, cores // workers)
+        except (OSError, RuntimeError, ValueError, KeyError) as error:
+            return dict(project=project, unavailable=True, issues=[dict(stage="worker", error=str(error))])
+
     unavailable = 0
     with (out / "rows.jsonl").open("w", encoding="utf-8") as log, ThreadPoolExecutor(workers) as pool:
-        pending = [pool.submit(compare, plan, operation, project, sysroot, cores // workers) for project in projects]
+        pending = [pool.submit(check, project) for project in projects]
         for count, future in enumerate(as_completed(pending), 1):
             row = future.result()
+            if row is None:
+                unavailable += 1
+                continue
             unavailable += int(row.get("unavailable", False))
             print(json.dumps(row, separators=(",", ":")), file=log, flush=True)
             if count % 25 == 0 or count == len(projects):
                 print(f"{operation} completed {count} of {len(projects)}", flush=True)
     if unavailable:
-        raise RuntimeError(f"Cannot prepare {unavailable} projects. See the report for the affected inputs.")
+        raise RuntimeError(f"Could not complete {unavailable} comparisons. See the report for the affected inputs.")
 
 
 def resolution(plan, out):
@@ -169,3 +211,8 @@ def resolution(plan, out):
                 shutil.copyfile(work / "summary.json", out / "summary.json")
                 with (work / "differences.jsonl").open("rb") as src, gzip.open(out / "differences.jsonl.gz", "wb") as dst:
                     shutil.copyfileobj(src, dst)
+
+
+if __name__ == "__main__":
+    inputs, operation, project, jobs = sys.argv[1:]
+    print(json.dumps(compare(json.loads(inputs), operation, project, Path("/opt/rust"), int(jobs))))

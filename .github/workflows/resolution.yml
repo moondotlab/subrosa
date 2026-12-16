@@ -3,12 +3,12 @@ on:
   workflow_dispatch:
     inputs:
       projects:
-        description: All non-yanked versions (all), top:N or a comma-separated list of crates
+        description: Projects (all, top:N or crate list)
         type: string
         required: true
         default: all
       platform:
-        description: Index host
+        description: Linux host
         type: choice
         options: [linux-arm64, linux-x64]
         default: linux-arm64

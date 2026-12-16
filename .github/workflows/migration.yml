@@ -3,13 +3,20 @@ on:
   workflow_dispatch:
     inputs:
       projects:
-        description: Crate, crate@version, comma-separated list, top:N or github:OWNER/REPO@REF
+        description: Projects (crate, top:N or github:owner/repo@ref)
         type: string
         required: true
         default: tokio
       platform:
-        description: linux-x64, linux-arm64, windows-x64, macos-arm64, a comma-separated list or all
-        type: string
+        description: Platform
+        type: choice
+        options:
+          - linux-x64
+          - linux-arm64
+          - windows-x64
+          - macos-arm64
+          - linux-x64,linux-arm64
+          - all
         default: linux-x64
         required: true
 

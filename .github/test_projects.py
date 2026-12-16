@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from projects import assigned, collect, matrix
+from projects import assigned, collect, matrix, report
 
 
 class Projects(unittest.TestCase):
@@ -41,6 +41,45 @@ class Projects(unittest.TestCase):
             path.write_text(first + first)
             with self.assertRaisesRegex(ValueError, "Duplicate"):
                 collect(plan, jobs, root, root / "out")
+
+    def test_public_build_hosts(self):
+        """A build must never inherit the release environment or a caller-supplied runner label."""
+        self.assertEqual(matrix("build", ["windows-x64"], 1)[0]["runner"], "windows-2025")
+        large = matrix("build", ["linux-x64"], 10000, "disposable")
+        self.assertEqual([(job["runner"], job["environment"]) for job in large],
+                         [("subrosa-projects-linux-x64", "disposable")] * 10)
+        for pool in ("rebased-ci", "test/env=rebased-ci"):
+            with self.assertRaisesRegex(ValueError, "separate RunsOn"):
+                matrix("build", ["linux-x64"], 1, pool)
+
+    def test_build_signal(self):
+        """Caller outputs must separate a Subrosa failure from an unavailable baseline."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = {"projects": ["a 1.0.0", "b 2.0.0"], "jobs": matrix("build", ["linux-x64"], 2)}
+            part = root / "part-build-linux-x64-0"
+            part.mkdir()
+            first = dict(project="a 1.0.0", cargo="pass", sr="failed", issues=["compiler error"])
+            second = dict(project="b 2.0.0", cargo="timeout", sr="pass", unavailable=True, issues=["deadline"])
+            (part / "rows.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(second))
+            with self.assertRaisesRegex(ValueError, "Incomplete comparison"):
+                report(plan, root, root / "out")
+            summary = json.loads((root / "out/summary.json").read_text())
+            self.assertEqual((summary["complete"], summary["findings"], summary["cargo_only"]), (False, 2, 1))
+            self.assertEqual(summary["results"]["build-linux-x64"]["unavailable"], ["b 2.0.0"])
+
+    def test_resolution_evidence(self):
+        """A complete summary cannot stand in for a lost graph difference."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            part = root / "part-resolution-linux-x64-0"
+            part.mkdir()
+            (part / "summary.json").write_text(json.dumps(dict(
+                selected=1, completed=1, complete=True, counts={"other versions": 1})))
+            with gzip.open(part / "differences.jsonl.gz", "wt") as stream:
+                stream.write("")
+            with self.assertRaisesRegex(ValueError, "findings disagree"):
+                collect({"projects": []}, matrix("resolution", ["linux-x64"], 0), root, root / "out")
 
 
 if __name__ == "__main__":

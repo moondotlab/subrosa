@@ -56,6 +56,8 @@ def migrate(tree, cargo, sr, execute):
             try:
                 return execute(command, root)
             except (OSError, RuntimeError, TimeoutError) as error:
+                if isinstance(error, OSError):
+                    item["unavailable"] = True
                 issues.append({"stage": stage, "error": str(error)})
                 return None
 
