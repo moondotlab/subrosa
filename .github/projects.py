@@ -1,0 +1,224 @@
+"""Freeze one selection for local checks or Actions, then account for every expected result."""
+from collections import Counter
+import csv
+import gzip
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+
+from benchmark_checks import ROOT
+from project_worker import CHANNEL, INDEX, XTASK, execute, packages, resolution
+
+HOSTS = {"linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu",
+         "windows-x64": "x86_64-pc-windows-msvc", "macos-arm64": "aarch64-apple-darwin"}
+SHARD = 1000
+
+
+def revision(url, ref):
+    if re.fullmatch("[0-9a-f]{40}", ref):
+        return ref
+    refs = ["HEAD"] if ref == "HEAD" else [f"refs/heads/{ref}", f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}"]
+    found = dict(line.split()[::-1] for line in execute(["git", "ls-remote", url, *refs], seconds=90).splitlines())
+    if ref != "HEAD" and refs[0] in found and refs[1] in found:
+        raise ValueError("Branch and tag share a name. Give a full commit.")
+    for name in reversed(refs):
+        if name in found:
+            return found[name]
+    raise ValueError(f"Cannot find {ref} in {url}")
+
+
+def matrix(operation, platforms, count):
+    operations = ["migration", "resolution", "build"] if operation == "all" else [operation]
+    jobs = []
+    for check in operations:
+        # The resolver reads all target tables in one Linux process.
+        if check == "resolution":
+            hosts = [next((h for h in platforms if h.startswith("linux-")), "linux-arm64")]
+        else:
+            hosts = platforms
+        for host in hosts:
+            if host not in HOSTS:
+                raise ValueError(f"Unknown platform {host}")
+            runner = "macos-15" if host == "macos-arm64" else f"subrosa-projects-{host}"
+            if check == "resolution":
+                runner = f"subrosa-resolve-{host}"
+            for start in range(0, 1 if check == "resolution" else count, SHARD):
+                jobs.append(dict(id=f"{check}-{host}-{start // SHARD}", operation=check, platform=host,
+                                 start=start, runner=runner, triple=HOSTS[host]))
+    if not 1 <= len(jobs) <= 256:
+        raise ValueError(f"Selection requires {len(jobs)} jobs. Select 1 to 256 jobs.")
+    return jobs
+
+
+def plan(operation, selection, platforms=None):
+    if operation not in ("migration", "resolution", "build", "all"):
+        raise ValueError("Select migration, resolution, build or all")
+    data = dict(revision=execute(["git", "rev-parse", "HEAD"]), toolchain=CHANNEL, selection=selection)
+    git = re.fullmatch(r"(?:github:|https://github.com/)([\w.-]+/[\w.-]+)/?(?:@([\w./-]+))?", selection)
+    if selection == "all":
+        if operation != "resolution":
+            raise ValueError("Use top:N or a crate list for a bounded build or migration")
+        projects = []
+    elif git and operation == "migration":
+        owner, repo = git[1].removesuffix(".git").split("/")
+        if not all(re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", part) for part in (owner, repo)):
+            raise ValueError("Invalid GitHub repository")
+        url = f"https://github.com/{owner}/{repo}.git"
+        data["repository"] = url
+        projects = [f"github:{owner}/{repo} {revision(url, git[2] or 'HEAD')}"]
+    elif operation == "migration" and platforms is None and Path(selection).is_dir():
+        data["local"] = str(Path(selection).resolve())
+        projects = [data["local"]]
+    else:
+        selector = [XTASK] if platforms is None else ["cargo", "xtask"]
+        cutoff, *projects = execute([*selector, "compat", "select", selection], seconds=2100).splitlines()
+        data["published"] = cutoff
+        if not projects or len(set(projects)) != len(projects):
+            raise ValueError("The selector returned an empty or duplicate project list")
+    if operation in ("resolution", "all"):
+        data["index"] = revision(INDEX, "HEAD")
+    if platforms is None:
+        triple = execute(["rustc", "-vV"]).split("host: ")[1].splitlines()[0]
+        hosts = [next(host for host, target in HOSTS.items() if target == triple)]
+        if os.name == "nt" and operation in ("resolution", "all"):
+            raise ValueError("The resolution comparison needs a Unix host")
+    else:
+        hosts = list(HOSTS) if platforms == "all" else [name.strip() for name in platforms.split(",")]
+        if len(set(hosts)) != len(hosts) or not set(hosts) <= HOSTS.keys():
+            raise ValueError("Select distinct platforms from " + ", ".join(HOSTS))
+    jobs = matrix(operation, hosts, len(projects))
+    if platforms is None:
+        for job in jobs:
+            job["platform"] = hosts[0]
+    return data | dict(projects=projects, jobs=jobs)
+
+
+def assigned(plan, job):
+    return plan["projects"][job["start"]:job["start"] + SHARD]
+
+
+def worker(plan, job, parts):
+    if plan["revision"] != execute(["git", "rev-parse", "HEAD"]) or plan["toolchain"] != CHANNEL:
+        raise ValueError("The worker does not match the plan")
+    out = parts / ("part-" + job["id"])
+    out.mkdir(parents=True)
+    if job["operation"] == "resolution":
+        resolution(plan, out)
+    else:
+        packages(plan, job["operation"], assigned(plan, job), out)
+
+
+def collect(plan, jobs, parts, out):
+    operation = jobs[0]["operation"]
+    out.mkdir(parents=True, exist_ok=True)
+    if operation == "resolution":
+        part = parts / ("part-" + jobs[0]["id"])
+        summary = json.loads((part / "summary.json").read_text())
+        if plan["projects"] and summary["selected"] != len(plan["projects"]):
+            raise ValueError("The resolver used another selection")
+        shutil.copyfile(part / "differences.jsonl.gz", out / "differences.jsonl.gz")
+        return summary
+
+    rows = {}
+    for job in jobs:
+        path = parts / ("part-" + job["id"]) / "rows.jsonl"
+        expected = set(assigned(plan, job))
+        if not path.is_file():
+            continue
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                row = json.loads(line)
+                project = row["project"]
+                if project in rows or project not in expected:
+                    raise ValueError(f"Duplicate or unexpected result for {project}")
+                rows[project] = row
+    missing = sorted(set(plan["projects"]) - rows.keys())
+    summary = dict(selected=len(plan["projects"]), completed=len(rows), complete=not missing)
+    if missing:
+        summary["missing"] = missing
+    issues = [row for row in rows.values() if row["issues"]]
+    summary["affected"] = len(issues)
+    if operation == "build":
+        with gzip.open(out / "results.csv.gz", "wt", newline="", encoding="utf-8") as stream:
+            table = csv.writer(stream)
+            table.writerow(["project", "cargo", "sr", "lock"])
+            outcomes = Counter()
+            for project, row in sorted(rows.items()):
+                cargo, sr = (row.get(key, "unavailable") for key in ("cargo", "sr"))
+                table.writerow([project, cargo, sr, row.get("lock", "")])
+                outcomes[f"cargo {cargo}, sr {sr}"] += 1
+            summary["counts"] = dict(outcomes)
+        with gzip.open(out / "failures.jsonl.gz", "wt", encoding="utf-8") as stream:
+            for row in issues:
+                print(json.dumps(row), file=stream)
+    else:
+        for stage in ("imported", "exported", "equivalent"):
+            summary[stage] = sum(bool(row.get(stage)) for row in rows.values())
+        with (out / "issues.jsonl").open("w", encoding="utf-8") as stream:
+            for row in issues:
+                print(json.dumps(row), file=stream)
+    return summary
+
+
+def report(plan, parts, out):
+    groups = {}
+    for job in plan["jobs"]:
+        groups.setdefault(job["operation"] + "-" + job["platform"], []).append(job)
+    summaries = {}
+    for group, jobs in groups.items():
+        try:
+            summaries[group] = collect(plan, jobs, parts, out / group if len(groups) > 1 else out)
+        except (OSError, ValueError, KeyError) as error:
+            summaries[group] = {"complete": False, "error": str(error)}
+    out.mkdir(parents=True, exist_ok=True)
+    summary = {key: value for key, value in plan.items() if key != "jobs"}
+    summary["results"] = summaries
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    lines = ["| Check | Completed | Selected | Outcomes |", "|---|---:|---:|---|"]
+    for name, item in summaries.items():
+        counts = item.get("counts", {key: item[key] for key in ("imported", "exported", "equivalent") if key in item})
+        text = ", ".join(f"{key} {value}" for key, value in counts.items())
+        if not item["complete"]:
+            text = "Incomplete. See summary.json"
+        lines.append(f"| {name} | {item.get('completed', 0)} | {item.get('selected', '?')} | {text} |")
+    print("\n".join(lines), out, sep="\n")
+    if "GITHUB_STEP_SUMMARY" in os.environ:
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+            print("\n".join(lines), file=stream)
+    if not all(item["complete"] for item in summaries.values()):
+        raise ValueError("Incomplete comparison. Keep the evidence and rerun failed jobs.")
+
+
+def main(action, *args):
+    if action == "local":
+        data = plan(*args)
+        base = ROOT / "benchmark_results/projects"
+        base.mkdir(parents=True, exist_ok=True)
+        out = Path(tempfile.mkdtemp(dir=base))
+        with tempfile.TemporaryDirectory() as temp:
+            for job in data["jobs"]:
+                worker(data, job, Path(temp))
+            report(data, Path(temp), out)
+        return
+    if action == "plan":
+        data = plan(*args)
+        Path("plan.json").write_text(json.dumps(data), encoding="utf-8")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+            print("jobs=" + json.dumps(data["jobs"]), file=stream)
+        return
+    data = json.loads(Path("plan.json").read_text(encoding="utf-8"))
+    if action == "worker":
+        job, = [item for item in data["jobs"] if item["id"] == args[0]]
+        worker(data, job, Path("parts"))
+    elif action == "report":
+        report(data, Path("parts"), Path("report"))
+    else:
+        raise ValueError("Unknown project command")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

@@ -1,137 +1,85 @@
-"""Check one pinned Cargo project in a disposable checkout, without benchmark edits or timing."""
+"""Compare the Cargo view of a disposable checkout before import and after export."""
 import json
-import os
 from pathlib import Path
-import shlex
-import sys
-import tempfile
 import tomllib
 
-from benchmark import Host, Project, build_args, check_update, graph, read, resolve_args, save
-from benchmark_checks import ROOT, Incorrect, check_cases, require, verify_build
+from benchmark import graph
 
 
 def metadata(text, tree):
     data = json.loads(text)
     members = set(data["workspace_members"])
-    packages = {}
+    result = {"members": sorted(members), "defaults": sorted(data["workspace_default_members"])}
     for package in data["packages"]:
-        if package["id"] in members:
-            targets = sorted((t["name"], t["kind"], t["crate_types"], t["test"], t["doctest"])
-                             for t in package["targets"])
-            packages[package["id"]] = {"publish": package["publish"], "targets": targets}
-    return {
-        "members": data["workspace_members"],
-        "defaults": data["workspace_default_members"],
-        "packages": packages,
-        "graph": graph(data, tree),
-    }
+        if package["id"] not in members:
+            continue
+        key = package["id"]
+        for field in ("publish", "edition", "rust_version", "links", "features"):
+            result[key + "/" + field] = package[field]
+        for field in ("targets", "dependencies"):
+            result[key + "/" + field] = sorted(package[field], key=lambda item: json.dumps(item, sort_keys=True))
+    for package, bindings in graph(data, tree).items():
+        result[package + "/bindings"] = bindings
+    return result
 
 
-def compare(project):
-    p, tree, out = project.p, project.stock, project.out
-    lock = tree / "Cargo.lock"
-    deny = tree / "deny.toml"
-    policy = deny.read_bytes() if deny.is_file() else None
-    env = project.environment(project.work)
-
-    def run(stage, native, args, **extra):
-        command = [*project.tool(project.work, native), *args]
-        with (out / "commands.txt").open("a") as commands:
-            print(stage, shlex.join(map(str, command)), file=commands)
-        print(stage, flush=True)
-        return project.run(command, tree, extra=env | extra, log=out / (stage + ".log"), seconds=900)
-
-    def cargo_graph(stage):
-        data = metadata(run(stage, False, ["metadata", "--locked", "--offline", "--format-version", "1"]), tree)
-        save(out / (stage + ".json"), data)
-        return data
-
-    def product(stage, native):
-        # Neither Cargo build can reuse the other build or an output from Subrosa.
-        target = tree / "target" if native else project.work / stage
-        extra = {} if native else {"CARGO_TARGET_DIR": str(target)}
-        run(stage + "-build", native, build_args(p, "build", native, project.jobs, ""), **extra)
-        result = verify_build(p, target / "debug", tree, "", "", project.work / (stage + "-probe"),
-                              project.cargo.with_name("rustc"), project.run)
-        text = run(stage + "-test", native, build_args(p, "test", native, project.jobs, ""), **extra)
-        events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
-        tests = check_cases(p, native, events, text, "")
-        save(out / (stage + ".json"), {"product": result, "tests": tests})
-        return result, tests
-
-    def update(stage, native):
-        args = resolve_args(p, "update", native)
-        args.remove("--offline")
-        run(stage, native, args)
-        if native:
-            run(stage + "-export", True, ["export", "--locked"])
-        check_update(project.original, lock.read_bytes(), p["unicode_ident"])
-        run(stage + "-fetch", False, ["fetch", "--locked"])
-        return cargo_graph(stage + "-graph")
-
-    run("baseline-fetch", False, ["fetch", "--locked"])
-    original = cargo_graph("baseline-graph")
-    expected = product("baseline", False)
-    updated = update("baseline-update", False)
-    lock.write_bytes(project.original)
-    project.run(["git", "diff", "--exit-code", "HEAD"], tree)
-
-    run("import", True, ["import"])
-    require(lock.read_bytes() == project.original, "Import changed Cargo.lock")
-    run("native-fetch", True, ["fetch", "--locked"])
-    settings = tomllib.loads((tree / "subrosa.toml").read_text()).get("policy", {})
-    required = "supply-chain" in settings.get("required", [])
-    if policy is not None:
-        supply = settings.get("supply-chain", {})
-        require(required and supply.get("scope") == "full-lock", "Import lost the required full-lock policy")
-        require(supply.get("cargo-policy", {}).get("deny.toml", "").encode() == policy,
-                "Import lost the original deny.toml")
-
-    # Collect both diagnostics when an unreviewed exception blocks audit and export.
-    failures = []
-    if required:
-        try:
-            run("policy", True, ["audit"])
-        except RuntimeError as error:
-            failures.append(f"Policy failed. {error}")
-    try:
-        text = run("import-export-check", True, ["export", "--check", "--offline"])
-        require(any(r["type"] == "export-check" and r["applies"] for r in map(json.loads, text.splitlines())),
-                "The export check covered no tracked file")
-    except (RuntimeError, Incorrect) as error:
-        failures.append(f"Export check failed. {error}")
-    if failures:
-        raise RuntimeError("\n".join(failures))
-
-    require(product("native", True) == expected, "The native product or named test differs from Cargo")
-    run("export", True, ["export", "--locked", "--offline"])
-    project.run(["git", "diff", "HEAD"], tree, log=out / "export.patch")
-    run("export-check", True, ["export", "--check", "--offline"])
-    require(lock.read_bytes() == project.original, "Export changed Cargo.lock")
-    if policy is not None:
-        require(deny.read_bytes() == policy, "Export changed deny.toml")
-    require(cargo_graph("export-graph") == original, "Export changed Cargo metadata")
-    require(product("returned", False) == expected, "The exported product or named test differs from Cargo")
-    require(update("native-update", True) == updated, "The exported dependency update differs from Cargo")
+def workspaces(tree):
+    """Include nested workspace roots, even when the outer workspace excludes them."""
+    manifests = sorted(tree.rglob("Cargo.toml"))
+    roots = [file.parent for file in manifests
+             if file.parent == tree or "workspace" in tomllib.loads(file.read_text(encoding="utf-8"))]
+    if not roots:
+        roots = [file.parent for file in manifests]
+    if not roots:
+        raise ValueError("No Cargo.toml in the selected project")
+    return roots
 
 
-def main(out):
-    scope, = read(out / "plan.json")["hosts"][0]["projects"]
-    host = Host(ROOT / "target/debug/xtask", out, 60)
-    host.sr = ROOT / "target/debug/sr"
-    host.jobs = min(4, len(os.sched_getaffinity(0)))
-    host.env = {k: v for k, v in host.env.items() if not k.startswith(("GITHUB_", "ACTIONS_", "RUNNER_"))}
-    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as work:
-        project = Project(host, scope, Path(work))
-        project.cargo = Path(host.run(["rustup", "which", "--toolchain", scope["compiler"], "cargo"]).strip())
-        project.inputs = dict(candidate=host.run(["git", "rev-parse", "HEAD"]).strip(), scope=scope,
-                              cargo=host.run([project.cargo, "-V"]).strip(), jobs=host.jobs)
-        project.checkout()
-        save(project.out / "inputs.json", project.inputs)
-        compare(project)
-        print(f"Cargo migration passed for {scope['project']} at {scope['revision']}")
+def migrate(tree, cargo, sr, execute):
+    results = []
+    for root in workspaces(tree):
+        item = {"workspace": root.relative_to(tree).as_posix(), "issues": []}
+        results.append(item)
+        issues = item["issues"]
 
+        def invoke(stage, command):
+            try:
+                return execute(command, root)
+            except (OSError, RuntimeError, TimeoutError) as error:
+                issues.append({"stage": stage, "error": str(error)})
+                return None
 
-if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+        def native(stage, args):
+            text = invoke(stage, [*sr, "--format", "json", *args])
+            if text is None:
+                return False
+            events = [json.loads(line) for line in text.splitlines() if line]
+            for event in events:
+                if event["type"] == "diagnostic" and event["severity"] in ("error", "warning"):
+                    issues.append({"stage": stage, "diagnostic": event})
+            if not any(event["type"] == stage and event["file"] == stage_file[stage] for event in events):
+                issues.append({"stage": stage, "error": "Missing root manifest in the command result"})
+                return False
+            return True
+
+        stage_file = {"import": "subrosa.toml", "export": "Cargo.toml"}
+        args = [cargo, "metadata", "--format-version", "1", "--all-features"]
+        locked = (root / "Cargo.lock").is_file()
+        original = invoke("baseline", [*args, "--locked"] if locked else args)
+        item["imported"] = native("import", ["import"])
+        if not item["imported"]:
+            continue
+        item["exported"] = native("export", ["export", "--locked"])
+        if not item["exported"]:
+            continue
+        exported = invoke("read export", [*args, "--locked"])
+        if original is None or exported is None:
+            continue
+        before, after = metadata(original, root), metadata(exported, root)
+        changes = [{"field": key, "before": before.get(key), "after": after.get(key)}
+                   for key in sorted(before.keys() | after.keys())
+                   if key not in before or key not in after or before[key] != after[key]]
+        item["equivalent"] = not changes
+        if changes:
+            issues.append({"stage": "compare", "changes": changes})
+    return results

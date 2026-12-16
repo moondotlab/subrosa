@@ -61,6 +61,10 @@ Commands
   mutants release [--list]  Check hashing, version selection, signed reviews and advisory indexes
   mutants --since REV       Mutation audit since REV (--jobs N, repeat --file GLOB to select files, --filter REGEX, --shard I/N, --list)
   compat list [--count N]   Write the N crates of crates.io with the most downloads (1000) to benches/compat/crates.txt
+  migrate PROJECTS          Compare Cargo metadata before import and after export. Also accepts a path or github:OWNER/REPO
+  resolve-compare [PROJECTS] Compare dependency graphs. Default to every non-yanked version on crates.io
+  compat build PROJECTS     Compare plain Cargo and Subrosa builds. Use top:N or a list such as tokio,serde@1.0.228
+  projects PROJECTS         Run all three checks against one selection
   compat run [--count N] [--jobs J] [--seconds S] [--work DIR] [NAME...]
                             The compatibility gate: compare the build and the tests of each crate of the list under subrosa
                             with those under Cargo, and give the share that builds as under Cargo
@@ -139,6 +143,9 @@ fn execute(args: Vec<OsString>) -> Result<(), String> {
     let args = text(args)?;
     match verb {
         "compat" => compat::run(&args),
+        "migrate" => compat::projects("migration", &args),
+        "resolve-compare" => compat::projects("resolution", &args),
+        "projects" => compat::projects("all", &args),
         "gate" => gate::run(&args),
         "explore" if args.is_empty() => gate::explore(),
         "tools" => toolchain::install(&args),

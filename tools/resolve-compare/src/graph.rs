@@ -252,3 +252,34 @@ pub(super) fn sr(solution: &resolve::Solution, request: &ResolveRequest, names: 
         .collect();
     json!({"records": records, "roots": roots})
 }
+
+/// The packages, active features and bindings present only on one side. Root bindings have no package record.
+pub(super) fn only(side: &Value, other: &Value) -> Value {
+    fn extra(left: &Value, right: &Value) -> Vec<Value> {
+        left.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| !right.as_array().is_some_and(|values| values.contains(item)))
+            .cloned()
+            .collect()
+    }
+    let mut result = json!({});
+    let roots = extra(&side["roots"], &other["roots"]);
+    if !roots.is_empty() {
+        result["roots"] = json!(roots);
+    }
+    for (id, record) in side["records"].as_object().into_iter().flatten() {
+        let reference = &other["records"][id];
+        if reference.is_null() {
+            result["packages"][id] = record.clone();
+        } else if reference != record {
+            for key in ["edges", "features"] {
+                let values = extra(&record[key], &reference[key]);
+                if !values.is_empty() {
+                    result["changed"][id][key] = json!(values);
+                }
+            }
+        }
+    }
+    result
+}

@@ -1,0 +1,26 @@
+name: Resolution
+on:
+  workflow_dispatch:
+    inputs:
+      projects:
+        description: All non-yanked versions (all), top:N or a comma-separated list of crates
+        type: string
+        required: true
+        default: all
+      platform:
+        description: Index host
+        type: choice
+        options: [linux-arm64, linux-x64]
+        default: linux-arm64
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    uses: ./.github/workflows/projects.yml
+    with:
+      operation: resolution
+      projects: ${{ inputs.projects }}
+      platform: ${{ inputs.platform }}

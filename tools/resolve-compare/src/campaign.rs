@@ -52,6 +52,8 @@ use subrosa::{
 
 /// What a run of the campaign takes.
 pub struct Options {
+    /// Compare only the two plain answers and keep only failures and differences.
+    pub differences: bool,
     pub index: PathBuf,
     pub output: PathBuf,
     pub threads: usize,
@@ -92,6 +94,8 @@ struct Snapshot {
     sr: FastMap<Sym, Arc<Versions>>,
     cargo: FastMap<InternedString, Vec<Summary>>,
     roots: Vec<(Sym, usize)>,
+    /// Independent count from the index lines before either resolver selects its candidates.
+    eligible: usize,
 }
 
 /// The versions of the snapshot for subrosa, as an index.
@@ -148,7 +152,8 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(&dir).expect("a readable index").flatten() {
+        for entry in fs::read_dir(&dir).expect("a readable index") {
+            let entry = entry.expect("each index entry must be readable");
             let path = entry.path();
             let name = entry.file_name();
             if name.to_string_lossy().starts_with('.') {
@@ -237,6 +242,7 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
     let names = Names::new(&graph);
     let source = crates_io();
     let (mut sr, mut cargo, mut roots) = (FastMap::default(), FastMap::default(), Vec::new());
+    let mut eligible = 0;
     for path in files(&options.index) {
         let text = fs::read_to_string(&path).expect("a readable index file");
         let (mut candidates, joining) = (Vec::new(), Joining::new(&names));
@@ -252,6 +258,15 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
             let candidate = Candidate::read(&joining, "crates-io", line.as_bytes()).expect("the names take each name");
             let package = serde_json::from_str::<IndexPackage<'_>>(line).ok();
             let yanked = package.as_ref().is_some_and(|package| package.yanked.unwrap_or(false));
+            if options.differences && !yanked {
+                match &package {
+                    Some(p) if selected.as_ref().is_none_or(|s| s.contains(&format!("{} {}", p.name, p.vers))) => {
+                        eligible += 1;
+                    }
+                    None => mismatches.push(format!("{}: unreadable index entry", path.display())),
+                    _ => {}
+                }
+            }
             let key: Option<InternedString> = package.as_ref().map(|package| package.name.as_ref().into());
             let summary = package.and_then(|package| summary(package, source));
             if let Some(candidate) = candidate {
@@ -291,10 +306,11 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
         }
         sr.insert(name, Arc::new(versions));
     }
-    if let Some(selected) = selected {
+    if let Some(selected) = selected && !options.differences {
         assert_eq!(roots.len(), selected.len(), "each requested root is present");
     }
     Snapshot {
+        eligible,
         names,
         sr,
         cargo,
@@ -632,7 +648,8 @@ fn line(
     ];
     let mut answers = Vec::new();
     let mut rules = Vec::new();
-    for (mode, (name, resolve)) in modes.iter().enumerate() {
+    let count = if options.differences { 2 } else { modes.len() };
+    for (mode, (name, resolve)) in modes.iter().take(count).enumerate() {
         let answer = match slot.earlier(mode, options.bound) {
             Some(answer) => answer,
             None if slot.mark(mode as u64, start) => resolve(),
@@ -642,6 +659,27 @@ fn line(
             rules.push(format!("{name} {reason}"));
         }
         answers.push(answer);
+    }
+    if options.differences {
+        let [sr, cargo] = answers.as_slice() else {
+            return None;
+        };
+        let class = class(sr, cargo);
+        let mut result = json!({"at": at, "class": class});
+        if class != "equal" {
+            result["root"] = json!(text);
+            match (&sr.graph, &cargo.graph) {
+                (Some(a), Some(b)) => {
+                    result["sr_only"] = graph::only(a, b);
+                    result["cargo_only"] = graph::only(b, a);
+                }
+                _ => {
+                    result["sr_error"] = json!(sr.held.as_ref().err());
+                    result["cargo_error"] = json!(cargo.held.as_ref().err());
+                }
+            }
+        }
+        return slot.mark(WRITE, start).then(|| format!("{result}\n"));
     }
     let [plain, cargo, msrv, deny] = <[Answer; 4]>::try_from(answers).expect("an answer of each mode");
     let class = if skip { "subrosa only" } else { class(&plain, &cargo) };
@@ -888,7 +926,58 @@ fn supervise(snapshot: &Snapshot, options: &Options, report: &File, slots: &[Slo
     }
 }
 
+/// Check every slot before discarding successful answers. A deadline can leave a prefix with no process error.
+fn differences(
+    options: &Options,
+    snapshot: &Snapshot,
+    finished: bool,
+    mismatches: Vec<String>,
+    candidacy: Vec<String>,
+) -> io::Result<()> {
+    let path = options.output.join("roots.jsonl");
+    let mut out = io::BufWriter::new(File::create(options.output.join("differences.jsonl"))?);
+    let mut counts = BTreeMap::<String, usize>::new();
+    let mut seen = vec![false; snapshot.roots.len()];
+    for line in BufReader::new(File::open(&path)?).lines() {
+        let mut row: Value = serde_json::from_str(&line?)?;
+        let at = row["at"].as_u64().and_then(|n| usize::try_from(n).ok());
+        let slot = at.and_then(|i| seen.get_mut(i)).ok_or_else(|| io::Error::other("unknown root"))?;
+        if std::mem::replace(slot, true) {
+            return Err(io::Error::other("duplicate root"));
+        }
+        let class = row["class"].as_str().ok_or_else(|| io::Error::other("missing resolution outcome"))?;
+        *counts.entry(class.to_owned()).or_default() += 1;
+        if class != "equal" {
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("at");
+            }
+            writeln!(out, "{row}")?;
+        }
+    }
+    for (class, records) in [("index reader", mismatches), ("candidate", candidacy)] {
+        for record in records {
+            writeln!(out, "{}", json!({"class": class, "record": record}))?;
+        }
+    }
+    out.flush()?;
+    let completed = seen.iter().filter(|&&hit| hit).count();
+    let summary = json!({
+        "selected": snapshot.eligible, "completed": completed, "counts": counts,
+        "complete": finished && completed == snapshot.eligible,
+    });
+    fs::write(options.output.join("summary.json"), summary.to_string())?;
+    fs::remove_file(path)?;
+    println!("{summary}");
+    if !finished || completed != snapshot.eligible {
+        return Err(io::Error::other("incomplete resolution campaign"));
+    }
+    Ok(())
+}
+
 pub fn run(options: &Options) -> io::Result<()> {
+    if options.differences && (!options.skip_cargo.is_empty() || options.filter.is_some()) {
+        return Err(io::Error::other("--differences takes exact --roots or the whole index"));
+    }
     if options.threads == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -899,6 +988,18 @@ pub fn run(options: &Options) -> io::Result<()> {
     let (mut mismatches, mut candidacy) = (Vec::new(), Vec::new());
     let start = Instant::now();
     let snapshot = load(options, &mut mismatches, &mut candidacy);
+    if options.differences {
+        let requested = match &options.roots {
+            Some(path) => fs::read_to_string(path)?.lines().count(),
+            None => snapshot.eligible,
+        };
+        if requested == 0 || requested != snapshot.eligible || requested != snapshot.roots.len() {
+            return Err(io::Error::other(format!(
+                "expected {requested} roots, index has {} eligible, Subrosa read {}",
+                snapshot.eligible, snapshot.roots.len()
+            )));
+        }
+    }
     let workers = options.threads.min(snapshot.roots.len());
     // SAFETY: `Slot` and `AtomicU64` accept zero bytes. Allocate before replacing a report.
     let (slots, next) = unsafe { (shared::<Slot>(workers)?, &shared::<AtomicU64>(1)?[0]) };
@@ -915,6 +1016,10 @@ pub fn run(options: &Options) -> io::Result<()> {
     fs::write(&path, "").expect("the report");
     let report = File::options().append(true).open(&path).expect("the report");
     let finished = supervise(&snapshot, options, &report, slots, next);
+    if options.differences {
+        drop(report);
+        return differences(options, &snapshot, finished, mismatches, candidacy);
+    }
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut slowest = Vec::new();
     let report = BufReader::new(File::open(&path).expect("the report reads"));

@@ -1,70 +1,25 @@
 name: Migration
-run-name: Cargo migration / ${{ inputs.project }} / ${{ github.ref_name }}
-
 on:
   workflow_dispatch:
     inputs:
-      project:
-        description: Pinned Cargo project
-        type: choice
-        options: [all, tokio, oxc, ripgrep]
-        default: all
-      sha:
-        description: Optional full commit expected at the selected ref
+      projects:
+        description: Crate, crate@version, comma-separated list, top:N or github:OWNER/REPO@REF
         type: string
+        required: true
+        default: tokio
+      platform:
+        description: linux-x64, linux-arm64, windows-x64, macos-arm64, a comma-separated list or all
+        type: string
+        default: linux-x64
+        required: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: migration
-  cancel-in-progress: false
-
 jobs:
-  cargo:
-    name: Cargo / ${{ matrix.project }}
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        project: ${{ fromJSON(inputs.project == 'all' && '["tokio","oxc","ripgrep"]' || format('["{0}"]', inputs.project)) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      PROJECT: ${{ matrix.project }}
-      CARGO_TERM_COLOR: never
-    steps:
-      - name: Verify the selected revision
-        if: inputs.sha != '' && inputs.sha != github.sha
-        run: echo "::error::The selected ref moved. Check the migration revision." && exit 1
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/rust
-        with:
-          host-triple: x86_64-unknown-linux-gnu
-
-      - name: Build the candidate and read the pinned project inputs
-        run: |
-          set -euo pipefail
-          mkdir "$RUNNER_TEMP/migration"
-          plan="$RUNNER_TEMP/migration/plan.json"
-          cargo xtask lab run "$PROJECT" build,test,update linux-x64 --plan > "$plan"
-          cargo build --locked --bin sr
-          compiler=$(jq -er '.hosts[0].projects[0].compiler' "$plan")
-          rustup toolchain install "$compiler" --profile minimal --no-self-update
-
-      - name: Compare Cargo before import, native Subrosa and Cargo after export
-        timeout-minutes: 65
-        run: .github/run-with-memory python3 -Bu .github/migration.py "$RUNNER_TEMP/migration"
-
-      - name: Keep the project inputs, commands and results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: migration-cargo-${{ matrix.project }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/migration/
-          if-no-files-found: warn
-          retention-days: 14
+  compare:
+    uses: ./.github/workflows/projects.yml
+    with:
+      operation: migration
+      projects: ${{ inputs.projects }}
+      platform: ${{ inputs.platform }}

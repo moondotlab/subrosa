@@ -1,6 +1,9 @@
 name: Install Rust
 description: Install the pinned Rust toolchain with a verified rustup-init binary.
 inputs:
+  cache:
+    description: Share the trusted registry cache
+    default: 'true'
   host-triple:
     description: The host rustup-init is built for
     required: true
@@ -8,7 +11,7 @@ runs:
   using: composite
   steps:
     - name: Enable the Runs-On S3 cache
-      if: runner.environment == 'self-hosted'
+      if: runner.environment == 'self-hosted' && inputs.cache == 'true'
       uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
 
     - name: Make room for native builds on the temporary Linux runner
@@ -81,6 +84,7 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw 'toolchain install failed' }
 
     - name: Cache locked crate downloads
+      if: inputs.cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cargo/registry/cache

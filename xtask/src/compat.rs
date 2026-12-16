@@ -29,7 +29,7 @@
 //! build them on this host. The run fails when the share is below the floor of 98%, or when a crate did not run.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     fmt::Write as _,
     fs,
@@ -106,10 +106,71 @@ const RECORD: &str = "record.json";
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     match args {
         [verb, rest @ ..] if verb == "list" => list(rest),
+        [verb, rest @ ..] if verb == "build" => projects("build", rest),
+        [verb, selector] if verb == "select" => selection(selector),
+        [verb, name, version, dir] if verb == "unpack" => {
+            let (name, version) = entry(name, version)?;
+            let dir = Path::new(dir);
+            unpack(&name, &version, dir, &dir.join("project"))
+        }
         [verb, rest @ ..] if verb == "run" => judge_all(rest),
         [verb, name, version, published, dir] if verb == "crate" => judge(name, version, published, Path::new(dir)),
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// Run the same comparison driver from a checkout and from a GitHub worker.
+pub(crate) fn projects(operation: &str, args: &[String]) -> Result<(), String> {
+    let selector = match args {
+        [] if operation == "resolution" => "all",
+        [selector] => selector,
+        _ => return Err("give one project selection, such as top:100 or tokio,serde".into()),
+    };
+    let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
+    command.arg("-B").arg(root().join(".github/projects.py"));
+    command.args(["local", operation, selector]);
+    command.env("XTASK", env::current_exe().map_err(|error| error.to_string())?);
+    run::step(operation, run::qualified(&mut command))
+}
+
+/// Write the publication cutoff and the exact roots. Never replace the committed compatibility list.
+fn selection(selector: &str) -> Result<(), String> {
+    let published = cutoff()?;
+    let mut roots = BTreeSet::new();
+    if let Some(text) = selector.strip_prefix("top:") {
+        let count: usize = number(text)?;
+        if count > 100_000 {
+            return Err("select at most 100000 crates by rank".into());
+        }
+        roots.extend(popular(count)?);
+    } else {
+        let runtime = Runtime::new().map_err(|error| error.to_string())?;
+        let net = Net::new(Config::default());
+        for item in selector.split(',').map(str::trim) {
+            let (name, version) = item.split_once('@').map_or((item, None), |(n, v)| (n, Some(v)));
+            if !valid_name(name) {
+                return Err(format!("invalid crate name `{name}`"));
+            }
+            let url = format!("{INDEX}{}", index::path(name));
+            let file = runtime.run(async |_| body(&net, &url).await)?;
+            let selected = file
+                .split(|&byte| byte == b'\n')
+                .filter_map(index::read)
+                .filter(|record| !record.yanked && record.name == name)
+                .map(|record| record.vers)
+                .filter(|v| version.map_or_else(|| v.pre.is_empty(), |exact| v.to_string() == exact))
+                .max()
+                .ok_or_else(|| format!("no eligible crates.io version for {item}"))?;
+            if !roots.insert(format!("{name} {selected}\n")) {
+                return Err(format!("duplicate selection {name} {selected}"));
+            }
+        }
+    }
+    println!("{published}");
+    for root in roots {
+        print!("{root}");
+    }
+    Ok(())
 }
 
 /// `compat list`: writes [`LIST`] from the web API of crates.io.
@@ -146,6 +207,7 @@ fn popular(count: usize) -> Result<Vec<String>, String> {
     let runtime = Runtime::new().map_err(|error| error.to_string())?;
     let net = Net::new(Config::default());
     let mut lines = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut query = format!("?page=1&per_page={PAGE}&sort=downloads");
     // A crate with no stable version takes no line, so the list can need one more page.
     for page in 0..=count.div_ceil(PAGE) {
@@ -161,7 +223,7 @@ fn popular(count: usize) -> Result<Vec<String>, String> {
         let document = Json::parse(&String::from_utf8_lossy(&body))?;
         for krate in document.get("crates").items() {
             let version = krate.get("max_stable_version").text();
-            if !version.is_empty() && lines.len() < count {
+            if !version.is_empty() && lines.len() < count && seen.insert(krate.get("name").text().to_owned()) {
                 let (name, version) = entry(krate.get("name").text(), version)?;
                 lines.push(format!("{name} {version}\n"));
             }
@@ -697,11 +759,13 @@ fn read_list() -> Result<(String, Vec<(String, Version)>), String> {
 
 /// A crate of a list: its name and its version. A name holds only ASCII letters, digits, `-`, and `_`, so it makes a
 /// safe path and URL.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && (name.bytes()).all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 pub(crate) fn entry(name: &str, version: &str) -> Result<(String, Version), String> {
-    let valid =
-        !name.is_empty() && (name.bytes()).all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
     match Version::parse(version) {
-        Ok(version) if valid => Ok((name.to_owned(), version)),
+        Ok(version) if valid_name(name) => Ok((name.to_owned(), version)),
         _ => Err(format!("`{name} {version}` is no crate of crates.io")),
     }
 }

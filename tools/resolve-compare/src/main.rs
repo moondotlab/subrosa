@@ -9,7 +9,8 @@
 //!   `rust_version` writes its three numbers, a number that it omits as 0, and `pubtime` its seconds since the Unix
 //!   epoch.
 //! - `cargo run --release --locked -- campaign <index checkout> <output> [--threads N] [--filter TEXT] [--roots FILE]
-//!   [--skip-cargo TEXT]… [--bound SECONDS] [--minutes N]`: campaign 6.5 (`campaign.rs`).
+//!   [--skip-cargo TEXT]… [--bound SECONDS] [--minutes N] [--differences]`: campaign 6.5 (`campaign.rs`).
+//!   With `--differences`, compare plain resolutions only. Keep the counts and the differences in build graphs.
 //!   The bound of one resolve is 10 s by default. With `--minutes`, the run ends after that time and reports resolved roots.
 //! - `cargo run --release --locked -- sets <index checkout> <roots> <output>` reads `name version` root lines.
 //!   Writes subrosa versions, Cargo lock versions, and Cargo build versions for comparison with `cargo tree`.
@@ -52,6 +53,7 @@ fn execute() -> Result<ExitCode, Box<dyn std::error::Error>> {
         filter: None,
         roots: None,
         skip_cargo: Vec::new(),
+        differences: false,
         bound: Duration::ZERO,
         minutes: None,
     };
@@ -74,6 +76,10 @@ fn execute() -> Result<ExitCode, Box<dyn std::error::Error>> {
             let mut rest = args.into_iter().skip(3);
             while let Some(flag) = rest.next() {
                 let flag = flag.to_str().ok_or("a flag must be Unicode")?;
+                if flag == "--differences" {
+                    options.differences = true;
+                    continue;
+                }
                 let value = rest.next().ok_or_else(|| format!("missing value for {flag}"))?;
                 if flag == "--roots" {
                     options.roots = Some(PathBuf::from(value));

@@ -1,0 +1,25 @@
+name: Build compatibility
+on:
+  workflow_dispatch:
+    inputs:
+      projects:
+        description: Crate, crate@version, comma-separated list or top:N
+        type: string
+        required: true
+        default: top:5000
+      platform:
+        description: linux-x64, linux-arm64, windows-x64, macos-arm64, a comma-separated list or all
+        type: string
+        default: linux-x64
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    uses: ./.github/workflows/projects.yml
+    with:
+      operation: build
+      projects: ${{ inputs.projects }}
+      platform: ${{ inputs.platform }}
