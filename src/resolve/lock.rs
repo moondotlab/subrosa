@@ -1696,12 +1696,22 @@ pub(crate) struct YankStatus;
 impl YankStatus {
     /// The maximum number of registry versions in one query key and one metadata request.
     pub(crate) const BATCH: usize = u64::BITS as usize;
+}
 
-    /// Read the locked version. Only an ignored advisory needs the other available versions.
-    pub(crate) fn read(records: &super::Versions, version: &Version, patches: bool) -> Withdrawal {
+/// One locked registry version and whether an advisory needs the available patches.
+#[derive(Debug)]
+pub(crate) struct YankRequest {
+    pub(crate) key: crate::source::Key,
+    version: Version,
+    patches: bool,
+}
+
+impl YankRequest {
+    /// Only an ignored advisory needs the other available versions.
+    pub(crate) fn read(&self, records: &super::Versions) -> Withdrawal {
         let candidates = records.candidates();
-        let status = candidates.iter().find(|c| c.version == *version).map(|c| c.yanked);
-        let available = if patches {
+        let status = candidates.iter().find(|c| c.version == self.version).map(|c| c.yanked);
+        let available = if self.patches {
             candidates
                 .iter()
                 .filter(|c| !c.yanked)
@@ -1725,28 +1735,34 @@ impl Query for YankStatus {
     ) -> Result<Self::Value, Failure> {
         use super::Index as _;
         let manifest = cx.get::<project::Load>(root).await?;
-        let selected = selected
-            .iter()
-            .map(|(registry, name, version)| {
-                let name = cx.intern(name)?;
-                Ok((registry.clone(), name, version.clone()))
-            })
-            .collect::<Result<Vec<_>, Failure>>()?;
-        let (mut metadata, _) = service(cx, root, &manifest.packages, &manifest.settings.registries);
-        // One bit per package requests available versions for an ignored advisory.
+        // One bit per locked version requests patches for an ignored advisory.
         assert!(selected.len() <= Self::BATCH);
-        let patches = *patches;
+        let selected: Arc<[YankRequest]> = selected
+            .iter()
+            .enumerate()
+            .map(|(i, (registry, name, version))| {
+                Ok(YankRequest {
+                    key: (Source::Registry(registry.as_str().into()), cx.intern(name)?),
+                    version: version.clone(),
+                    patches: patches & (1u64 << i) != 0,
+                })
+            })
+            .collect::<Result<_, Failure>>()?;
+        let (mut metadata, _) = service(cx, root, &manifest.packages, &manifest.settings.registries);
         let runtime = cx.runtime();
-        let mut evidence = None;
+        let mut state = vec![None; selected.len()];
         if !refresh {
             let previous = cx
                 .previous::<Self>()
                 .await
                 .filter(|value| value.1.len() == selected.len());
             let old = previous.as_ref().and_then(|value| value.0);
-            evidence = metadata.reuse_yanks(runtime, &selected, old).await;
+            let evidence = metadata.reuse_yanks(cx, &selected, old, &mut state).await?;
             if let Some(value) = previous.filter(|_| evidence.is_some() && evidence == old) {
                 return Ok(value.as_ref().clone());
+            }
+            if evidence.is_some() {
+                return Ok((evidence, state.into_iter().flatten().collect()));
             }
         }
         let prefer = Prefer::default();
@@ -1754,17 +1770,22 @@ impl Query for YankStatus {
             .ask(
                 move |asker| {
                     let mut index = Asking::new(asker);
-                    let mut state = Vec::with_capacity(selected.len());
-                    for (registry, name, _) in &selected {
-                        index.request_registry(registry, *name);
+                    for (request, known) in selected.iter().zip(&state) {
+                        if known.is_none() {
+                            index.request(&request.key);
+                        }
                     }
-                    for (i, (registry, name, version)) in selected.iter().enumerate() {
-                        let records = index
-                            .versions(&project::Source::Registry(registry.as_str().into()), *name)
-                            .map_err(|error| vec![error])?;
-                        state.push(Self::read(&records, version, patches & (1u64 << i) != 0));
+                    let mut answers = Vec::with_capacity(state.len());
+                    for (request, known) in selected.iter().zip(state) {
+                        if let Some(answer) = known {
+                            answers.push(answer);
+                            continue;
+                        }
+                        let (source, name) = &request.key;
+                        let records = index.versions(source, *name).map_err(|error| vec![error])?;
+                        answers.push(request.read(&records));
                     }
-                    Ok((evidence, state))
+                    Ok((None, answers))
                 },
                 async |asks, answers| metadata.serve(cx, &prefer, asks, answers).await,
             )

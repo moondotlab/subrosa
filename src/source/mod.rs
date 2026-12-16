@@ -49,7 +49,7 @@ use crate::{
         state::{Decoder, Persist, Writer},
     },
     model::{
-        Joining, Names, Sym,
+        Interner, Joining, Names, Sym,
         hash::{FastMap, FastSet},
     },
     project::{Dep, Dependency, Package, Root, Source, Target, names_member},
@@ -237,8 +237,8 @@ impl<'a> Asking<'a> {
     }
 
     /// Starts a linked package lookup while other reads of its batch are in flight.
-    pub(crate) fn request_registry(&mut self, registry: &str, name: Sym) {
-        self.ask(&(Source::Registry(registry.into()), name), Class::Wait, None);
+    pub(crate) fn request(&mut self, key: &Key) {
+        self.ask(key, Class::Wait, None);
     }
 
     /// Records each metadata read on the solve worker, including its wait for an answer.
@@ -506,40 +506,40 @@ impl<'e> Metadata<'e> {
         }
     }
 
-    /// Check the sorted batch against current index bytes or verified sparse notes. Only a complete match
-    /// can reuse the previous statuses. Otherwise seed the resolver with each available record.
+    /// Verify current evidence before reusing a batch. On a miss, each admitted reader holds one
+    /// decoded index at a time. Leave missing records to the registry service.
     pub(crate) async fn reuse_yanks(
-        &mut self,
-        runtime: &rt::Context,
-        selected: &[(String, Sym, Version)],
+        &self,
+        cx: &mut Cx<'_>,
+        selected: &Arc<[resolve::YankRequest]>,
         previous: Option<B3>,
-    ) -> Option<B3> {
-        let store = self.store.clone()?;
-        if !self.staged.is_empty() {
-            return None;
-        }
+        state: &mut [Option<resolve::Withdrawal>],
+    ) -> Result<Option<B3>, Failure> {
+        let Some(store) = self.store.clone().filter(|_| self.staged.is_empty()) else {
+            return Ok(None);
+        };
         let mut keys = Vec::new();
-        let mut complete = true;
-        for group in selected.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
-            let (registry, name, _) = &group[0];
-            let key = (Source::Registry(registry.as_str().into()), *name);
-            if let Some(entry) = self.registry(&key)
+        let mut start = 0;
+        for group in selected.chunk_by(|a, b| a.key == b.key) {
+            let key = &group[0].key;
+            let end = start + group.len();
+            if let Some(entry) = self.registry(key)
                 && entry.log.is_none()
             {
-                keys.push((key, Arc::clone(&entry.name), entry.location.clone()));
-            } else {
-                complete = false;
+                keys.push((start..end, key.1, Arc::clone(&entry.name), entry.location.clone()));
             }
+            start = end;
         }
+        let runtime = cx.runtime();
         let names = Arc::clone(&self.names);
         let budget = runtime.buffers().clone();
-        let (evidence, hits) = runtime
+        let count = selected.len();
+        let (evidence, indexes, store) = runtime
             .blocking(0, move || {
-                let count = keys.len();
                 let indexes = keys
                     .into_iter()
-                    .filter_map(|(key, registry, location)| {
-                        let path = crate::format::index::path(names.read().text(key.1));
+                    .filter_map(|(range, name, registry, location)| {
+                        let path = crate::format::index::path(names.read().text(name));
                         let digest = match location {
                             Location::Dir(dir) => {
                                 dir.join("config.json").is_file().then_some(())?;
@@ -551,31 +551,63 @@ impl<'e> Metadata<'e> {
                                 B3::from_bytes(*note.first_chunk()?)
                             }
                         };
-                        Some((key, registry, digest))
+                        Some((range, registry, digest))
                     })
                     .collect::<Vec<_>>();
-                // The query key binds each digest to its registry, package, versions and requested patches.
-                let evidence = (complete && indexes.len() == count).then(|| {
+                // The key binds each digest to its registry, package, versions and requested patches.
+                let complete = indexes.iter().map(|(range, ..)| range.len()).sum::<usize>() == count;
+                let evidence = complete.then(|| {
                     let mut batch = Encoder::new(Domain::Fingerprint);
                     batch.seq(&indexes, |e, (_, _, digest)| e.digest(digest));
                     batch.finish()
                 });
-                if evidence.is_some() && evidence == previous {
-                    return (evidence, Vec::new());
-                }
-                let hits = indexes
-                    .into_iter()
-                    .filter_map(|(key, registry, digest)| {
-                        // Let the resolver diagnose missing records. It may read newer bytes on a miss.
-                        let versions = recorded(&registry, &digest, &names, Some(&store), &budget).ok()??;
-                        Some((key, Ok(Arc::new(versions))))
-                    })
-                    .collect::<Vec<_>>();
-                (evidence.filter(|_| hits.len() == count), hits)
+                (evidence, indexes, store)
             })
             .await;
-        self.answered.extend(hits);
-        evidence
+        if indexes.is_empty() || evidence.is_some() && evidence == previous {
+            return Ok(evidence);
+        }
+        let jobs = cx.lent::<resolve::Report>().and_then(|report| report.jobs);
+        let capacity = runtime.tokens().count();
+        let readers = indexes.len().min(capacity).min(jobs.unwrap_or(capacity));
+        let pending = Arc::new(rt::Mutex::new(indexes.into_iter()));
+        let reads = (0..readers).map(|_| {
+            let pending = Arc::clone(&pending);
+            let selected = Arc::clone(selected);
+            let store = store.clone();
+            let budget = runtime.buffers().clone();
+            let graph = runtime.graph().clone();
+            runtime.tokens().run(move || {
+                // No symbol leaves this reader. Keep historical dependency names out of the project.
+                let mut names = Interner::new(&graph);
+                let mut hits = Vec::new();
+                for (range, registry, digest) in std::iter::from_fn(|| pending.lock().next()) {
+                    let Some(body) = store.index(&record_key(&registry, &digest)) else {
+                        continue;
+                    };
+                    // The registry service checks a miss again and reports any resource refusal.
+                    let Ok(Some(records)) = decoded(Decoder::with_budget(&body, &budget, &mut names)) else {
+                        continue;
+                    };
+                    for i in range {
+                        hits.push((i, selected[i].read(&records)));
+                    }
+                }
+                hits
+            })
+        });
+        for read in rt::all(reads.collect()).await {
+            let hits = read.map_err(|error| {
+                vec![Diagnostic::error(
+                    "SR6006",
+                    format!("cannot admit the index read: {error}"),
+                )]
+            })?;
+            for (i, status) in hits {
+                state[i] = Some(status);
+            }
+        }
+        Ok(evidence.filter(|_| state.iter().all(Option::is_some)))
     }
 
     /// Ends the service. First each read that no solve asked stops, so each request
