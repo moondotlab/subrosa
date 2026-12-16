@@ -608,6 +608,7 @@ async fn local(exec: &mut Exec<'_>, cx: &mut Cx<'_>, at: usize) -> Result<Next, 
     let keyed = docs.keyed[at].take();
     if !runs {
         docs.results[at] = keyed.and_then(Result::ok).map(|reused| reused.done);
+        exec.flush_diagnostics(cx, index);
         return Ok(no_run());
     }
     let keyed = match keyed {
@@ -616,6 +617,8 @@ async fn local(exec: &mut Exec<'_>, cx: &mut Cx<'_>, at: usize) -> Result<Next, 
     };
     match keyed {
         Ok(reused) => {
+            // The directory is reusable, but rustdoc will report the diagnostics of this render.
+            exec.deferred.borrow_mut().remove(&index);
             let miss = exec.run_in(cx, reused.done.dir.clone(), reused.done.invocation).await?;
             exec.docs_mut().keyed[at] = Some(Ok(reused));
             Ok(Next::Run {
@@ -811,7 +814,7 @@ async fn decide(exec: &mut Exec<'_>, cx: &mut Cx<'_>) -> Result<Next, Failed> {
     let local: Vec<usize> = (0..steps.len()).filter(|&at| !steps[at].shared).collect();
     let runs: Vec<usize> = (local.iter().copied()).filter(|&at| exec.docs().runs[at]).collect();
     let running: Vec<String> = runs.iter().map(|&at| exec.documents(at)).collect();
-    // Each step of the request keys as an action does. A record of one of its path sets gives its diagnostics again.
+    // A lookup can find a record before we know whether the pages still exist. Each local step decides what to report.
     let mut changed = vec![false; steps.len()];
     let parts = exec.doc_parts;
     for &at in runs.iter().filter(|&&at| steps[at].requested || parts) {

@@ -126,7 +126,7 @@ pub(super) struct Exec<'p> {
     pub(super) released: Vec<Option<Released>>,
     /// The provisional producers whose metadata can still change. Their consumers defer diagnostics and publication.
     pub(super) speculative: Vec<u32>,
-    /// Diagnostics held until the provisional producers validate.
+    /// Diagnostics that depend on a provisional producer or a pending decision to reuse documentation.
     pub(super) deferred: RefCell<FastMap<usize, Vec<super::Deferred>>>,
     /// Each library's closure digest for library consumers and metadata consumers. Available once each library in its
     /// closure has a result.
@@ -2084,11 +2084,17 @@ impl Exec<'_> {
         PathBuf::from(self.path(names, place, out, None, &below.concat()))
     }
 
-    /// The doc directory, when action `index` is a local step of `sr doc`. The
-    /// step writes there, so its trace leaves out that directory and each path below it.
+    /// A local documentation step can need a new render even when the store has its record.
+    pub(super) fn local_doc(&self, index: usize) -> bool {
+        let step = index
+            .checked_sub(self.lowering.len())
+            .and_then(|at| self.lowering.steps.get(at));
+        step.is_some_and(|step| !step.shared)
+    }
+
+    /// A local step writes the doc directory, so its trace omits that directory and its contents.
     fn skipped(&self, index: usize) -> Option<PathBuf> {
-        let step = (index.checked_sub(self.lowering.len())).and_then(|at| self.lowering.steps.get(at));
-        step.filter(|step| !step.shared).map(|_| self.doc_dir())
+        self.local_doc(index).then(|| self.doc_dir())
     }
 
     /// Whether action `index` runs the code of others, which takes a write rule ([`Exec::writes`]): a build script of a

@@ -516,10 +516,8 @@ fn a_no_deps_restore_keeps_the_pages_of_each_crate_of_the_group() {
     assert_eq!(doc_tree(&one), doc_tree(&two));
 }
 
-/// Contract: a step of a member takes its lints of rustdoc. A `deny` reaches
-/// rustdoc as a warning, the report makes it an error once, and `sr doc` fails with SR5003. A warm rerun starts no
-/// process: it replays the warning from the record of the step and fails again. Catches a lint of rustdoc that no step
-/// takes, a warning given twice, and a warm run that passes. Oracle: the rules above.
+/// A denied rustdoc lint fails a fresh build, a warm hit and a restore after deletion of the site.
+/// A restore used to report the cached warning and the new warning for the same broken link.
 #[test]
 fn a_denied_lint_of_rustdoc_fails_sr_doc_also_warm() {
     let scratch = doc_fixture("doc-lint", &["one"]);
@@ -532,15 +530,29 @@ fn a_denied_lint_of_rustdoc_fails_sr_doc_also_warm() {
         ),
     );
     scratch.write("one/c/src/lib.rs", "/// Nothing, as [`Missing`] says.\npub fn c() {}\n");
-    let mut runs = Vec::new();
-    for _ in 0..2 {
+    for warm in [false, true] {
         let (failed, processes) = doc_run(&scratch, "one", &["doc"]);
         let stderr = String::from_utf8_lossy(&failed.stderr);
         assert_eq!(failed.status.code(), Some(1), "{stderr}");
         assert!(stderr.contains("SR5003"), "{stderr}");
-        runs.push((stderr.matches("unresolved link to `Missing`").count(), processes > 0));
+        assert_eq!(processes == 0, warm, "{stderr}");
+        assert_eq!(stderr.matches("unresolved link to `Missing`").count(), 1, "{stderr}");
     }
-    assert_eq!(runs, [(1, true), (1, false)]);
+    fs::remove_dir_all(scratch.0.join("one/target/doc")).unwrap();
+    let (restored, _) = doc_run(&scratch, "one", &["--format", "json", "doc"]);
+    let stdout = String::from_utf8(restored.stdout).unwrap();
+    assert_eq!(restored.status.code(), Some(1), "{stdout}");
+    let mut reports = records(&stdout, "diagnostic")
+        .into_iter()
+        .map(Json::parse)
+        .filter(|row| row.get("reason").text() == "compiler-message");
+    let warning = reports.next().unwrap();
+    assert_eq!(
+        warning.get("message").get("message").text(),
+        "unresolved link to `Missing`"
+    );
+    assert_eq!(warning.get("reused"), &Json::Bool(false));
+    assert_eq!(reports.next(), None);
 }
 
 /// Contract: a step that rustdoc fails fails `sr doc` with

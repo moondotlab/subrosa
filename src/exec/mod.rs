@@ -1238,7 +1238,7 @@ async fn weights(
     }
 }
 
-/// Diagnostics that wait for provisional producers to validate.
+/// Diagnostics that wait for the decision to keep their result.
 struct Deferred {
     reported: Vec<Reported>,
     named: Option<Arc<Named>>,
@@ -1275,7 +1275,7 @@ impl Exec<'_> {
     /// earlier run, when they come from one. The diagnostics of a compile-fail case are its outcome, so the report gets
     /// none of them.
     fn rendered(&self, cx: &mut Cx<'_>, index: usize, diagnostics: &[Reported], recorded: Option<&store::Observed>) {
-        if self.ui(index) {
+        if diagnostics.is_empty() || self.ui(index) {
             return;
         }
         report(cx, |report| {
@@ -1285,7 +1285,9 @@ impl Exec<'_> {
                 Some(observed) => report.needs_sources().then(|| sources(observed)).flatten(),
                 None => self.bases.get(&index).cloned(),
             };
-            if self.speculative.get(index).is_some_and(|&count| count != 0) {
+            if self.speculative.get(index).is_some_and(|&count| count != 0)
+                || recorded.is_some() && self.local_doc(index)
+            {
                 self.deferred.borrow_mut().entry(index).or_default().push(Deferred {
                     reported: diagnostics.to_vec(),
                     named,
@@ -1301,12 +1303,14 @@ impl Exec<'_> {
         });
     }
 
-    /// Gives deferred diagnostics once every provisional producer validates.
+    /// Reports the saved diagnostics once the result is final.
     fn flush_diagnostics(&self, cx: &mut Cx<'_>, index: usize) {
         if self.speculative.get(index).is_some_and(|&count| count != 0) {
             return;
         }
-        let pending = self.deferred.borrow_mut().remove(&index).unwrap_or_default();
+        let Some(pending) = self.deferred.borrow_mut().remove(&index) else {
+            return;
+        };
         report(cx, |report| {
             for deferred in pending {
                 for diagnostic in deferred.reported {
