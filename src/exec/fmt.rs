@@ -477,10 +477,7 @@ pub(crate) async fn format_buffer(
     let budget = runtime.buffers().clone();
     let format = move || {
         let tree = rsc_syntax::parse(&source, project::syntax(edition));
-        let output = rsc_fmt::format(&tree, options).map_err(|error| match error {
-            rsc_fmt::FormatError::Syntax(d) => (d.range.clone(), project::syntax_reason(d.reason)),
-            rsc_fmt::FormatError::Unqualified(range) => (range, "no verified layout for this range".to_owned()),
-        })?;
+        let output = project::format_tree(&tree, options)?;
         budget
             .read(output.as_ref(), output.len() as u64)
             .map_err(|error| (0..source.len(), error.to_string()))

@@ -336,6 +336,18 @@ pub(crate) fn syntax_reason(reason: rsc_syntax::ParseError) -> String {
     }
 }
 
+/// Format an existing tree. Keep the byte range of any refusal.
+#[cfg(feature = "toolchain")]
+pub(crate) fn format_tree<'a>(
+    tree: &'a rsc_syntax::SyntaxTree<'_>,
+    options: rsc_fmt::Options,
+) -> Result<std::borrow::Cow<'a, [u8]>, (std::ops::Range<usize>, String)> {
+    rsc_fmt::format(tree, options).map_err(|error| match error {
+        rsc_fmt::FormatError::Syntax(d) => (d.range.clone(), syntax_reason(d.reason)),
+        rsc_fmt::FormatError::Unqualified(range) => (range, "no verified layout for this range".to_owned()),
+    })
+}
+
 /// A unit of compilation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Crate {

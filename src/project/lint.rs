@@ -246,10 +246,10 @@ fn level_name(level: Level) -> &'static str {
     }
 }
 
-struct Policy<'a> {
-    rules: Rules<'a>,
-    indices: BTreeMap<&'a str, usize>,
-    registry: Vec<Rule>,
+pub(crate) struct Policy<'a> {
+    pub(crate) rules: Rules<'a>,
+    pub(crate) indices: BTreeMap<&'a str, usize>,
+    pub(crate) registry: Vec<Rule>,
     revision: B3,
     matching: B3,
 }
@@ -289,7 +289,11 @@ impl<'a> Policy<'a> {
         Ok(rules)
     }
 
-    fn compile(bytes: &'a [u8], definition: Option<&B3>, levels: BTreeMap<String, Level>) -> Result<Self, Failure> {
+    pub(crate) fn compile(
+        bytes: &'a [u8],
+        definition: Option<&B3>,
+        levels: BTreeMap<String, Level>,
+    ) -> Result<Self, Failure> {
         let rules = Self::rules(bytes, levels)?;
         let mut revision = Encoder::new(Domain::Fingerprint);
         revision.str("sr lint");
@@ -412,7 +416,12 @@ impl<'a> Policy<'a> {
 
 /// Each failure names the physical range selected by rsc. An invalid encoding can still give a byte range.
 fn incomplete(path: &Path, error: CheckError<'_>) -> Failure {
-    let (range, reason) = match error {
+    let (range, reason) = check_error(error);
+    vec![Diagnostic::error("SR8102", format!("{} at {range:?} — {reason}", slashed(path))).label(range, reason)]
+}
+
+pub(crate) fn check_error(error: CheckError<'_>) -> (std::ops::Range<usize>, String) {
+    match error {
         CheckError::Syntax(diagnostic) => (diagnostic.range, super::syntax_reason(diagnostic.reason)),
         CheckError::Work(range) => (range, "the check exceeds the work limit".to_owned()),
         CheckError::RuleLimit { rule, range, .. } => (range, format!("`{rule}` exceeds the work or finding limit")),
@@ -422,8 +431,7 @@ fn incomplete(path: &Path, error: CheckError<'_>) -> Failure {
         CheckError::UnknownExpectation(range) => (range, "this expectation names an unknown rule".to_owned()),
         CheckError::ForbiddenExpectation(range) => (range, "a forbidden rule cannot take an expectation".to_owned()),
         CheckError::DuplicateExpectation(range) => (range, "this scope already expects the rule".to_owned()),
-    };
-    vec![Diagnostic::error("SR8102", format!("{} at {range:?} — {reason}", slashed(path))).label(range, reason)]
+    }
 }
 
 /// A file can contain an expression when an authored include uses it in expression position.
