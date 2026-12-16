@@ -23,6 +23,8 @@ mod run;
 mod since;
 mod sources;
 mod store;
+#[cfg(feature = "toolchain")]
+mod syntax;
 mod team;
 mod test;
 mod toolchain;

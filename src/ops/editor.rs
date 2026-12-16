@@ -1,5 +1,8 @@
 //! `sr editor`: the plan request of the file that an editor opened, and `sr editor check`.
 
+#[cfg(feature = "toolchain")]
+pub mod syntax;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
