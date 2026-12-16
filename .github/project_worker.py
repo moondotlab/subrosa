@@ -129,7 +129,7 @@ def source(plan, project, work):
     return tree
 
 
-def build(row, tree, cargo, sr, env, cutoff):
+def build(row, tree, cargo, sr, env, cutoff, run):
     # Direct Cargo uses our compiler. The Subrosa trial also reads the root toolchain file.
     # Set the same channel in both disposable copies. Migration needs the original file.
     for name in ("rust-toolchain", "rust-toolchain.toml"):
@@ -150,7 +150,7 @@ def build(row, tree, cargo, sr, env, cutoff):
         ("sr", [*sr, "--format", "json", "build", "--locked"], native),
     ):
         try:
-            events = run_tool(command, directory, env, tool, row["issues"])
+            events = run(command, directory, tool, row["issues"])
             if events is None:
                 row[tool] = "failed"
                 continue
@@ -178,19 +178,18 @@ def compare(plan, operation, project, sysroot, jobs):
             home.mkdir()
             env = ENV | {"PATH": str(cargo.parent) + os.pathsep + ENV["PATH"], "CARGO_HOME": str(home / ".cargo"),
                          "HOME": str(home), "USERPROFILE": str(home),
-                         "CARGO_BUILD_JOBS": str(jobs), "SUBROSA_JOBS": str(jobs)}
+                         "CARGO_BUILD_JOBS": str(jobs)}
             sr = [ROOT / "target/debug" / ("sr" + EXE), "--set", f"store={work / 'store'}", "--set", "dist=",
-                  "--set", f"toolchains.stable={sysroot}", "--set", f"toolchains.{CHANNEL}={sysroot}"]
+                  "--set", f"jobs={jobs}", "--set", f"toolchains.stable={sysroot}", "--set", f"toolchains.{CHANNEL}={sysroot}"]
+            # Both trial builds and imports report Cargo and rustup overrides as project settings.
+            native = {k: v for k, v in env.items() if not k.startswith(("CARGO_", "RUSTUP_"))}
+
+            def run(command, cwd, stage, issues):
+                return run_tool(command, cwd, env if command[0] == cargo else native, stage, issues)
+
             if operation == "build":
-                build(row, tree, cargo, sr, env, plan["published"])
+                build(row, tree, cargo, sr, env, plan["published"], run)
             else:
-                # Import reports Cargo and rustup overrides as project settings. Give both tools a private
-                # default home. The explicit sysroot above still supplies the pinned compiler.
-                native = {k: v for k, v in env.items() if not k.startswith(("CARGO_", "RUSTUP_", "SUBROSA_"))}
-
-                def run(command, cwd, stage, issues):
-                    return run_tool(command, cwd, env if command[0] == cargo else native, stage, issues)
-
                 results = migrate(tree, cargo, sr, run)
                 row["workspaces"] = [item["workspace"] for item in results]
                 if any(item.get("unavailable") for item in results):
