@@ -237,51 +237,71 @@ fn a_released_output_keeps_its_file_when_its_slot_links_it_before_the_seal() {
     );
 }
 
-/// Contract (`keep_split`): the split debug directory of a unit keeps a name while an output directory or a slot
-/// holds its file. rustc names the `.dwo` file of a reused unit by the session that compiled it. It links the file of
-/// the slot into each later output under a new name. So the later output holds the first name through the file.
-/// Catches a seal that gives the later output a copy: the first name then goes with the first output while the live
-/// output still names it, and the debugger loses that unit. Oracle: the identity of each file, by hand. A sweep
-/// removes a split file that has one name (`gc::prune_split`).
-#[cfg(target_os = "linux")]
+/// A reused object still names its first split debug file after an edit on stable Rust.
+/// Taking a slot must isolate compiler writes. Publishing it must restore the original link.
+/// Otherwise collection can strand a live executable without debug information.
+#[cfg(unix)]
 #[test]
 fn a_reused_split_debug_file_keeps_its_first_name_while_a_later_output_holds_it() {
     use super::Store;
     use crate::{digest::B3, sys::rt::Runtime};
-    use std::fs;
+    use std::{fs, path::Path};
 
     let scratch = crate::scratch::Scratch::new("split-reuse").unwrap();
     let store = Store::new(scratch.join("store"));
-    let operation = store.begin("compile").unwrap();
-    let (slot, split) = (scratch.join("unit.dwo"), scratch.join("debug"));
-    fs::write(&slot, "unit").unwrap();
+    let operation = store.begin(&crate::sys::fs::operation_id()).unwrap();
     let names = ["crate.unit.first.rcgu.dwo", "crate.unit.later.rcgu.dwo"];
-    let outputs = names.map(|name| {
-        let dir = store.create_out(&B3::of(name.as_bytes())).unwrap();
+    let split = store.root().join(super::SPLITS).join("unit-build");
+    let original = split.join(names[0]);
+    // A final link names large files by the action key. Only the debug bytes identify a match.
+    let bytes = vec![42; 1_048_577];
+    let [(first, _), (later, state)] = names.map(|name| {
+        let key = B3::of(name.as_bytes());
+        let dir = store.create_out(&key).unwrap();
         let out = store.path(&dir);
-        fs::hard_link(&slot, out.join(name)).unwrap();
+        let slot = operation
+            .slot(
+                store.clone(),
+                (Path::new("work/unit"), "build", false),
+                (Some(&dir), true),
+                &[],
+                Default::default(),
+                None,
+            )
+            .unwrap();
+        let cached = slot.state.join("unit.dwo");
+        if name == names[0] {
+            fs::create_dir_all(&slot.state).unwrap();
+            fs::write(&cached, &bytes).unwrap();
+        } else {
+            assert_eq!(fs::read(&cached).unwrap(), bytes);
+            assert!(!crate::sys::fs::same(&cached, &original));
+        }
+        fs::hard_link(&cached, out.join(name)).unwrap();
+        let changed = name.replace("unit", "other");
+        fs::write(out.join(&changed), name).unwrap();
         Runtime::new().unwrap().run(async |context| {
             operation
                 .seal(
                     &store,
                     &dir,
                     (context.tokens(), context.buffers()),
-                    (None, None),
-                    (false, None),
+                    (None, Some(&key)),
+                    (false, Some(&slot)),
                 )
                 .unwrap();
         });
-        super::keep_split(&split, &out).unwrap();
-        out
+        operation.complete_slot(&slot, None).unwrap();
+        assert_eq!(fs::read_to_string(split.join(changed)).unwrap(), name);
+        assert!(crate::sys::fs::same(&out.join(name), &original));
+        assert!(crate::sys::fs::same(&slot.dir.join("unit.dwo"), &original));
+        (out, slot.dir.clone())
     });
-    // A sweep removes the first output and the slot.
-    crate::sys::fs::remove_protected(&outputs[0]).unwrap();
-    fs::remove_file(slot).unwrap();
-    let kept: Vec<_> = (fs::read_dir(&split).unwrap())
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    let held = crate::sys::fs::same(&split.join(names[0]), &outputs[1].join(names[1]));
-    assert_eq!((kept, held), (vec![names[0].into()], true));
+    crate::sys::fs::remove_protected(&first).unwrap();
+    crate::sys::fs::remove_protected(&state).unwrap();
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    assert!(crate::sys::fs::same(&original, &later.join(names[1])));
+    assert!(!split.join(names[1]).exists());
 }
 
 /// Contract: operation completion flushes every written file, including files briefly held
@@ -516,53 +536,49 @@ fn a_split_debug_name_collision_preserves_the_published_file() {
     let scratch = crate::scratch::Scratch::new("split-collision").unwrap();
     let split = scratch.join("debug");
     let name = "crate.unit.session.rcgu.dwo";
-    let outputs = ["first", "second"].map(|value| {
-        let out = scratch.join(value);
-        fs::create_dir(&out).unwrap();
-        fs::write(out.join(name), value).unwrap();
-        out
+    let mut written = Vec::new();
+    let [first, second] = ["first", "second"].map(|value| {
+        let file = scratch.join(value);
+        fs::write(&file, value).unwrap();
+        file
     });
-    assert_eq!(super::keep_split(&split, &outputs[0]).unwrap(), [split.join(name)]);
+    super::keep_split(&split, &first, name.as_ref(), &mut written).unwrap();
+    assert_eq!(written, [split.join(name)]);
     assert_eq!(
-        super::keep_split(&split, &outputs[1]).unwrap_err().kind(),
+        super::keep_split(&split, &second, name.as_ref(), &mut written)
+            .unwrap_err()
+            .kind(),
         ErrorKind::AlreadyExists
     );
     assert_eq!(fs::read(split.join(name)).unwrap(), b"first");
 }
 
-/// Two compiles can publish debug files while old files await collection.
-/// Two publishers that both unlink an old file can fail a valid build with a missing-file error.
-/// The two fixture files supply the expected paths and contents after the publishers finish.
+/// Two compiles can publish debug files into a new directory at once.
+/// Neither publisher can replace the directory and lose the other file.
 #[test]
 fn simultaneous_split_debug_publications_keep_both_outputs() {
     use std::{fs, thread};
 
     let scratch = crate::scratch::Scratch::new("split-publish").unwrap();
     let split = scratch.join("debug");
-    fs::create_dir(&split).unwrap();
-    for unit in 0..256 {
-        fs::File::create(split.join(format!("old.{unit}.rcgu.dwo"))).unwrap();
-    }
     let outputs = ["first", "second"].map(|session| {
-        let out = scratch.join(session);
-        fs::create_dir(&out).unwrap();
         let name = format!("crate.unit.{session}.rcgu.dwo");
-        fs::write(out.join(&name), session).unwrap();
-        (out, split.join(name))
+        let file = scratch.join(&name);
+        fs::write(&file, session).unwrap();
+        (file, name)
     });
     let publish = |i: usize| {
-        let (out, name) = &outputs[i];
-        assert_eq!(
-            super::keep_split(&split, out).unwrap().as_slice(),
-            std::slice::from_ref(name)
-        );
+        let (file, name) = &outputs[i];
+        let mut written = Vec::new();
+        super::keep_split(&split, file, name.as_ref(), &mut written).unwrap();
+        assert_eq!(written, [split.join(name)]);
     };
     thread::scope(|threads| {
         threads.spawn(|| publish(0));
         publish(1);
     });
-    for ((_, file), bytes) in outputs.iter().zip([b"first".as_slice(), b"second"]) {
-        assert_eq!(fs::read(file).unwrap(), bytes);
+    for ((_, name), bytes) in outputs.iter().zip([b"first".as_slice(), b"second"]) {
+        assert_eq!(fs::read(split.join(name)).unwrap(), bytes);
     }
 }
 

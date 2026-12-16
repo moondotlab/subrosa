@@ -53,8 +53,6 @@ pub(crate) struct Slot {
     /// The directory of the store that keeps each split debug file of the compiles of its unit ([`SPLITS`]), when the
     /// objects of the compile name their files there.
     pub(crate) split: Option<PathBuf>,
-    /// Whether a verified snapshot supplies debug names across worktrees.
-    seeded: bool,
     /// Each file that the take or private copy settled ([`Known`]).
     settled: Vec<Settled>,
     /// Only a verified take by rename can return its previous snapshot.
@@ -79,7 +77,8 @@ enum WalkKind<'a> {
     #[default]
     Read,
     Take(&'a mut Branches, &'a mut bool),
-    Seal,
+    /// The sorted walk visits the verified debug names before the compiler sessions.
+    Seal(FastMap<(B3, bool), PathBuf>),
     Recover(&'a Branches),
 }
 
@@ -198,6 +197,8 @@ impl Operation {
             let mut frame = [0; MAX + 1];
             let bytes = read_frame(&lock, &mut frame).at(&held)?;
             let state = self.file("incr");
+            let links = || fs::hard_link(&held, self.dir.join("links")).is_ok();
+            let split = (splits && *self.links.get_or_init(links)).then(|| store.root.join(SPLITS).join(&base));
             let eligible = |id: &str| (this_boot(id) || !cfg!(windows)) && (id == self.id || store.seed_ready(id));
             let saved = Snapshot::read(bytes);
             let mut paid = None;
@@ -220,7 +221,8 @@ impl Operation {
                 };
                 paid = Some(fresh);
                 let restored = if let Some(saved) = saved.filter(|s| eligible(s.operation))
-                    && (!splits || !seeded || dir.join(DEBUG_NAMES).is_dir())
+                    // A snapshot without the original names cannot restore a reused object's debug file.
+                    && (!splits || dir.join(DEBUG_NAMES).is_dir() == split.is_some())
                     && fs::rename(&dir, &state).is_ok()
                 {
                     let owner = dir.file_name().unwrap_or(name);
@@ -228,7 +230,7 @@ impl Operation {
                     let known = Known {
                         files: &stats(&dir, saved.digest),
                         kind: WalkKind::Take(&mut branches, &mut copied),
-                        pins: splits && seeded,
+                        pins: split.is_some(),
                         floor: change_now(&lock).ok(),
                         tokens: None,
                     };
@@ -256,7 +258,7 @@ impl Operation {
                     }
                     false
                 };
-                if seeded && !restored {
+                if seeded && !restored && (!splits || split.is_some()) {
                     match seed(&dir, &state, eligible, (&store, disk), splits, tokens) {
                         Ok(Some((charge, files))) => {
                             copied = true;
@@ -287,8 +289,7 @@ impl Operation {
                 #[cfg(target_os = "macos")]
                 previous: None,
                 libraries: None,
-                split: None,
-                seeded,
+                split,
                 settled,
                 original,
             };
@@ -298,10 +299,7 @@ impl Operation {
             fs::create_dir_all(&slot.state)
                 .and_then(|()| crate::sys::fs::grant_as(&slot.state, &slot.dir))
                 .at(&slot.state)?;
-            // rustc makes the directory of its state. A failed attempt can leave a link beside an empty lock.
-            let links = || fs::hard_link(&held, self.dir.join("links")).is_ok();
-            slot.split = (splits && *self.links.get_or_init(links)).then(|| slot.store.root.join(SPLITS).join(&base));
-            if seeded && splits {
+            if slot.split.is_some() {
                 let names = slot.state.join(DEBUG_NAMES);
                 match fs::rename(&names, slot.state.with_extension("dwo")) {
                     Ok(()) => {}
@@ -342,8 +340,8 @@ impl Operation {
         let sealed = change_now(&slot.lock).ok();
         let known = Known {
             files: &slot.settled,
-            kind: WalkKind::Seal,
-            pins: false,
+            kind: WalkKind::Seal(FastMap::default()),
+            pins: slot.split.is_some(),
             floor: sealed,
             tokens,
         };
@@ -405,7 +403,7 @@ impl Slot {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let debug = self.state.with_extension("dwo");
-        if self.seeded && debug.try_exists()? {
+        if self.split.is_some() && debug.try_exists()? {
             fs::rename(debug, self.state.join(DEBUG_NAMES))?;
         }
         let name = self.dir.file_name().ok_or(io::ErrorKind::InvalidData)?;
@@ -430,32 +428,21 @@ impl Slot {
     /// Restores the debug name embedded in each reused object. Each retained name also goes into the next snapshot.
     pub(super) fn keep_split(&self, out: &Path, files: &[(String, B3)], written: &mut Vec<PathBuf>) -> io::Result<()> {
         let Some(split) = &self.split else { return Ok(()) };
-        if !self.seeded || !self.state.is_dir() {
-            written.extend(super::keep_split(split, out)?);
-            return Ok(());
-        }
         let previous = self.state.with_extension("dwo");
-        let names = self.state.join(DEBUG_NAMES);
-        fs::create_dir(&names).at(&names)?;
+        let names = self.state.is_dir().then(|| self.state.join(DEBUG_NAMES));
+        if let Some(names) = &names {
+            fs::create_dir(names).at(names)?;
+        }
+        let restored = previous.try_exists()?;
         for (name, digest) in files.iter().filter(|(name, _)| name.ends_with(".dwo")) {
             let hex = digest.hex();
             let bucket = hex.digits(64);
             let file = out.join(name);
-            let unit = super::codegen_unit(name.as_ref());
-            let mut original = None;
-            match fs::read_dir(previous.join(bucket)) {
-                Ok(entries) => {
-                    for entry in entries {
-                        let known = entry?.file_name();
-                        if super::codegen_unit(&known) == unit {
-                            original = Some(known);
-                            break;
-                        }
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+            let original = if restored {
+                debug_name(&previous.join(bucket), name)?
+            } else {
+                None
+            };
             if let Some(original) = &original {
                 // The snapshot verified the pin. Recheck its bytes before changing the sealed output's inode.
                 let pin = previous.join(bucket).join(original);
@@ -470,12 +457,34 @@ impl Slot {
                 }
             }
             let original = original.as_deref().unwrap_or_else(|| name.as_ref());
-            super::link_split(split, &file, split.join(original), written)?;
-            let group = names.join(bucket);
-            within(&group, || fs::hard_link(&file, group.join(original)))?;
+            super::keep_split(split, &file, original, written)?;
+            if let Some(names) = &names {
+                let group = names.join(bucket);
+                within(&group, || fs::hard_link(&file, group.join(original)))?;
+            }
         }
         Ok(())
     }
+}
+
+/// The digest selects matching bytes. The compiler names one file per code generation unit in that group.
+fn debug_name(group: &Path, name: &str) -> io::Result<Option<OsString>> {
+    // `<crate>.<unit>` of `<crate>.<unit>.<session>.rcgu.dwo`.
+    fn unit(name: &str) -> &str {
+        name.rsplitn(4, '.').nth(3).unwrap_or(name)
+    }
+    let entries = match fs::read_dir(group) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        entries => entries?,
+    };
+    let wanted = unit(name);
+    for entry in entries {
+        let known = entry?.file_name();
+        if known.to_str().map(unit) == Some(wanted) {
+            return Ok(Some(known));
+        }
+    }
+    Ok(None)
 }
 
 impl Drop for Slot {
@@ -813,10 +822,6 @@ impl Walk<'_> {
         // copy (`sys::fs::separate_names`). Before that seal, the name shares the read-only attribute and the access
         // rule of the output directory. It keeps both when the output goes first. A new file inherits the slot's rule.
         let detach = !pinned && (links > 1 || cfg!(windows) && metadata.permissions().readonly());
-        if let Some((read, digest)) = read {
-            self.settle(read, digest);
-            return Ok(digest);
-        }
         let open = || file.map_or_else(|| fs::File::open(source), Ok);
         if detach && let WalkKind::Take(_, copied) = &mut self.kind {
             // Remove only the private name. The open handle supplies its bytes.
@@ -827,10 +832,27 @@ impl Walk<'_> {
             **copied = true;
             return Ok(digest);
         }
-        let (tuple, digest) = match self.known(tuple, metadata.len()) {
-            Some(digest) => (tuple, digest),
+        let (tuple, digest) = match read.or_else(|| self.known(tuple, metadata.len()).map(|digest| (tuple, digest))) {
+            Some(known) => known,
             None => hash_file(open()?, metadata.len(), None)?,
         };
+        // The output now holds the original file. Retire its private copy only after rustc exits.
+        if cfg!(unix)
+            && self.pins.is_some()
+            && let WalkKind::Seal(names) = &mut self.kind
+            && source.extension().is_some_and(|ext| ext == "dwo")
+        {
+            let key = (digest, super::executable(metadata));
+            if pinned {
+                names.insert(key, source.to_owned());
+            } else if links == 1
+                && let Some(pin) = names.get(&key)
+            {
+                fs::remove_file(source)?;
+                fs::hard_link(pin, source)?;
+                return Ok(digest);
+            }
+        }
         self.settle(tuple, digest);
         Ok(digest)
     }
@@ -839,7 +861,7 @@ impl Walk<'_> {
     /// of its take by its length and modification time.
     fn known(&self, tuple: Tuple, len: u64) -> Option<B3> {
         let &(known, digest) = self.known.get(&(tuple.0, tuple.1))?;
-        ((known == tuple || matches!(self.kind, WalkKind::Seal) && (known.2, known.3) == (tuple.2, tuple.3))
+        ((known == tuple || matches!(self.kind, WalkKind::Seal(_)) && (known.2, known.3) == (tuple.2, tuple.3))
             && tuple.2 == len)
             .then_some(digest)
     }

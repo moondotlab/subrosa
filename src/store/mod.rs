@@ -1538,7 +1538,6 @@ impl Operation {
         let top = Top {
             #[cfg(target_os = "macos")]
             budget,
-            #[cfg(target_os = "macos")]
             slot,
             files: &mut files,
             listed: &mut listed,
@@ -1970,51 +1969,15 @@ pub(crate) fn ended_journals(state: &Path) -> io::Result<Vec<EndedJournal>> {
 /// directories. So each unit keeps a hard link of each name here, as Cargo keeps each in `deps/`.
 pub(crate) const SPLITS: &str = "dwo-v1";
 
-/// Links each new debug file from sealed output `out` into `split`. Returns the links to flush.
-pub(crate) fn keep_split(split: &Path, out: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut held: crate::model::hash::FastMap<String, Vec<PathBuf>> = Default::default();
-    match fs::read_dir(split) {
-        Ok(entries) => {
-            for entry in entries {
-                let name = entry.at(split)?.file_name();
-                held.entry(codegen_unit(&name).to_owned())
-                    .or_default()
-                    .push(split.join(name));
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).at(split),
-    }
-    let mut linked = Vec::new();
-    for entry in fs::read_dir(out).at(out)? {
-        let name = entry.at(out)?.file_name();
-        if Path::new(&name).extension().is_none_or(|extension| extension != "dwo") {
-            continue;
-        }
-        let (file, link) = (out.join(&name), split.join(&name));
-        let named = (held.get(codegen_unit(&name)))
-            .is_some_and(|names| names.iter().any(|kept| crate::sys::fs::same(&file, kept)));
-        if !named {
-            link_split(split, &file, link, &mut linked)?;
-        }
-    }
-    Ok(linked)
-}
-
 /// Publishes one debug name. Concurrent publishers can share a name only when both hold the same file.
-fn link_split(split: &Path, file: &Path, link: PathBuf, written: &mut Vec<PathBuf>) -> io::Result<()> {
+fn keep_split(split: &Path, file: &Path, name: &std::ffi::OsStr, written: &mut Vec<PathBuf>) -> io::Result<()> {
+    let link = split.join(name);
     match within(split, || fs::hard_link(file, &link)) {
         Ok(()) => written.push(link),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && crate::sys::fs::same(file, &link) => {}
         Err(error) => return Err(error).at(&link),
     }
     Ok(())
-}
-
-/// `<crate>.<unit>` of `<crate>.<unit>.<string>.rcgu.dwo`.
-fn codegen_unit(name: &std::ffi::OsStr) -> &str {
-    let name = name.to_str().unwrap_or_default();
-    name.rsplitn(4, '.').nth(3).unwrap_or(name)
 }
 
 /// Adds each file under `dir` to `files`. A file that goes while the walk runs is no error: the flush skips it too.
@@ -2037,7 +2000,6 @@ const DIRECTORY: u8 = 3;
 struct Top<'t> {
     #[cfg(target_os = "macos")]
     budget: &'t Budget,
-    #[cfg(target_os = "macos")]
     slot: Option<&'t Slot>,
     files: &'t mut Vec<(String, B3)>,
     listed: &'t mut Vec<(OsString, fs::FileType)>,
@@ -2112,7 +2074,7 @@ fn walk(
                 }
                 None => false,
             };
-            let content = match (released, key, verified) {
+            let digest = match (released, key, verified) {
                 (Some((_, digest)), ..) => *digest,
                 (_, Some(key), _) if metadata.len() > digest::LEAF || crate::sys::fs::object(&path) => {
                     named(key, name, metadata.len())
@@ -2120,9 +2082,19 @@ fn walk(
                 (_, _, Some(digest)) => digest,
                 _ => content(&path, metadata.len(), seal.map(|(_, tokens, _)| tokens)).at(&path)?,
             };
-            nodes.push((encoded, Node::File(executable(&metadata), metadata.len(), content)));
+            nodes.push((encoded, Node::File(executable(&metadata), metadata.len(), digest)));
             if let Some(top) = top.as_mut() {
-                top.files.push((name.to_string_lossy().into_owned(), content));
+                // A final link can name a large file by its action. Debug reuse always checks its bytes.
+                let digest = if key.is_some()
+                    && metadata.len() > digest::LEAF
+                    && top.slot.is_some_and(|s| s.split.is_some())
+                    && path.extension().is_some_and(|ext| ext == "dwo")
+                {
+                    content(&path, metadata.len(), seal.map(|(_, tokens, _)| tokens)).at(&path)?
+                } else {
+                    digest
+                };
+                top.files.push((name.to_string_lossy().into_owned(), digest));
             }
             if !flushed {
                 written.push(path);
