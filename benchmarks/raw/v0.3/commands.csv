@@ -1,0 +1,305 @@
+host,project,group,comparison,baseline,status,reason,reproduce
+linux-x64,oxc,cold,build,cargo,pass,,cargo xtask lab run oxc build linux-x64
+linux-x64,oxc,warm,warm-build,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-build linux-x64
+linux-x64,oxc,edits,leaf,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run oxc leaf linux-x64
+linux-x64,oxc,edits,deep,cargo,pass,,cargo xtask lab run oxc deep linux-x64
+linux-x64,oxc,trees,tree-2,cargo,missing counters,"sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc tree-2 linux-x64
+linux-x64,oxc,trees,tree-edit,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run oxc tree-edit linux-x64
+linux-x64,oxc,cold,check,cargo,pass,,cargo xtask lab run oxc check linux-x64
+linux-x64,oxc,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-check linux-x64
+linux-x64,oxc,edits,edit-check,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run oxc edit-check linux-x64
+linux-x64,oxc,cold,test,cargo,pass,,cargo xtask lab run oxc test linux-x64
+linux-x64,oxc,warm,warm-test,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run oxc warm-test linux-x64
+linux-x64,oxc,edits,edit-test,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes",cargo xtask lab run oxc edit-test linux-x64
+linux-x64,oxc,cold,doc,cargo,pass,,cargo xtask lab run oxc doc linux-x64
+linux-x64,oxc,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-doc linux-x64
+linux-x64,oxc,cold,release,cargo,pass,,cargo xtask lab run oxc release linux-x64
+linux-x64,oxc,trees,tree-8,cargo,pass,,cargo xtask lab run oxc tree-8 linux-x64
+linux-x64,oxc,resolve,lock,cargo,different graphs,cargo.workspace_peak_bytes,cargo xtask lab run oxc lock linux-x64
+linux-x64,oxc,resolve,locked,cargo,missing counters,"cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc locked linux-x64
+linux-x64,oxc,resolve,update,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run oxc update linux-x64
+linux-x64,ripgrep,cold,build,cargo,pass,,cargo xtask lab run ripgrep build linux-x64
+linux-x64,ripgrep,warm,warm-build,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-build linux-x64
+linux-x64,ripgrep,edits,leaf,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run ripgrep leaf linux-x64
+linux-x64,ripgrep,edits,deep,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run ripgrep deep linux-x64
+linux-x64,ripgrep,trees,tree-2,cargo,pass,,cargo xtask lab run ripgrep tree-2 linux-x64
+linux-x64,ripgrep,trees,tree-edit,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run ripgrep tree-edit linux-x64
+linux-x64,ripgrep,cold,check,cargo,pass,,cargo xtask lab run ripgrep check linux-x64
+linux-x64,ripgrep,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-check linux-x64
+linux-x64,ripgrep,edits,edit-check,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run ripgrep edit-check linux-x64
+linux-x64,ripgrep,cold,test,cargo,pass,,cargo xtask lab run ripgrep test linux-x64
+linux-x64,ripgrep,warm,warm-test,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run ripgrep warm-test linux-x64
+linux-x64,ripgrep,edits,edit-test,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run ripgrep edit-test linux-x64
+linux-x64,ripgrep,cold,doc,cargo,pass,,cargo xtask lab run ripgrep doc linux-x64
+linux-x64,ripgrep,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-doc linux-x64
+linux-x64,ripgrep,cold,release,cargo,pass,,cargo xtask lab run ripgrep release linux-x64
+linux-x64,ripgrep,trees,tree-8,cargo,pass,,cargo xtask lab run ripgrep tree-8 linux-x64
+linux-x64,ripgrep,resolve,lock,cargo,different graphs,"cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes",cargo xtask lab run ripgrep lock linux-x64
+linux-x64,ripgrep,resolve,locked,cargo,missing counters,"cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep locked linux-x64
+linux-x64,ripgrep,resolve,update,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes",cargo xtask lab run ripgrep update linux-x64
+linux-x64,tokio,cold,build,cargo,pass,,cargo xtask lab run tokio build linux-x64
+linux-x64,tokio,warm,warm-build,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-build linux-x64
+linux-x64,tokio,edits,leaf,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run tokio leaf linux-x64
+linux-x64,tokio,edits,deep,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run tokio deep linux-x64
+linux-x64,tokio,trees,tree-2,cargo,missing counters,"sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio tree-2 linux-x64
+linux-x64,tokio,trees,tree-edit,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run tokio tree-edit linux-x64
+linux-x64,tokio,cold,check,cargo,pass,,cargo xtask lab run tokio check linux-x64
+linux-x64,tokio,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-check linux-x64
+linux-x64,tokio,edits,edit-check,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run tokio edit-check linux-x64
+linux-x64,tokio,cold,test,cargo,pass,,cargo xtask lab run tokio test linux-x64
+linux-x64,tokio,warm,warm-test,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run tokio warm-test linux-x64
+linux-x64,tokio,edits,edit-test,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run tokio edit-test linux-x64
+linux-x64,tokio,cold,doc,cargo,pass,,cargo xtask lab run tokio doc linux-x64
+linux-x64,tokio,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-doc linux-x64
+linux-x64,tokio,cold,release,cargo,pass,,cargo xtask lab run tokio release linux-x64
+linux-x64,tokio,trees,tree-8,cargo,pass,,cargo xtask lab run tokio tree-8 linux-x64
+linux-x64,tokio,resolve,lock,cargo,different graphs,"cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes",cargo xtask lab run tokio lock linux-x64
+linux-x64,tokio,resolve,locked,cargo,missing counters,"cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio locked linux-x64
+linux-x64,tokio,resolve,update,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes",cargo xtask lab run tokio update linux-x64
+linux-x64,hd-lang,cold,build,cargo,pass,,cargo xtask lab run hd-lang build linux-x64
+linux-x64,hd-lang,warm,warm-build,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run hd-lang warm-build linux-x64
+linux-x64,hd-lang,edits,leaf,cargo,pass,,cargo xtask lab run hd-lang leaf linux-x64
+linux-x64,hd-lang,edits,deep,cargo,pass,,cargo xtask lab run hd-lang deep linux-x64
+linux-x64,hd-lang,trees,tree-2,cargo,pass,,cargo xtask lab run hd-lang tree-2 linux-x64
+linux-x64,hd-lang,trees,tree-edit,cargo,pass,,cargo xtask lab run hd-lang tree-edit linux-x64
+linux-x64,hd-lang,cold,check,cargo,pass,,cargo xtask lab run hd-lang check linux-x64
+linux-x64,hd-lang,warm,warm-check,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run hd-lang warm-check linux-x64
+linux-x64,hd-lang,edits,edit-check,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes",cargo xtask lab run hd-lang edit-check linux-x64
+linux-x64,hd-lang,cold,test,cargo,pass,,cargo xtask lab run hd-lang test linux-x64
+linux-x64,hd-lang,warm,warm-test,cargo,pass,,cargo xtask lab run hd-lang warm-test linux-x64
+linux-x64,hd-lang,edits,edit-test,cargo,pass,,cargo xtask lab run hd-lang edit-test linux-x64
+linux-x64,hd-lang,cold,doc,cargo,unfinished,Host or command time limit reached,cargo xtask lab run hd-lang doc linux-x64
+linux-x64,hd-lang,warm,warm-doc,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang warm-doc linux-x64
+linux-x64,hd-lang,cold,release,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang release linux-x64
+linux-x64,hd-lang,trees,tree-8,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang tree-8 linux-x64
+linux-x64,hd-lang,resolve,lock,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang lock linux-x64
+linux-x64,hd-lang,resolve,locked,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang locked linux-x64
+linux-x64,hd-lang,resolve,update,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang update linux-x64
+linux-arm64,oxc,cold,build,cargo,pass,,cargo xtask lab run oxc build linux-arm64
+linux-arm64,oxc,warm,warm-build,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-build linux-arm64
+linux-arm64,oxc,edits,leaf,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run oxc leaf linux-arm64
+linux-arm64,oxc,edits,deep,cargo,pass,,cargo xtask lab run oxc deep linux-arm64
+linux-arm64,oxc,trees,tree-2,cargo,missing counters,sr.workspace_peak_bytes,cargo xtask lab run oxc tree-2 linux-arm64
+linux-arm64,oxc,trees,tree-edit,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run oxc tree-edit linux-arm64
+linux-arm64,oxc,cold,check,cargo,pass,,cargo xtask lab run oxc check linux-arm64
+linux-arm64,oxc,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-check linux-arm64
+linux-arm64,oxc,edits,edit-check,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run oxc edit-check linux-arm64
+linux-arm64,oxc,cold,test,cargo,pass,,cargo xtask lab run oxc test linux-arm64
+linux-arm64,oxc,warm,warm-test,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run oxc warm-test linux-arm64
+linux-arm64,oxc,edits,edit-test,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes",cargo xtask lab run oxc edit-test linux-arm64
+linux-arm64,oxc,cold,doc,cargo,pass,,cargo xtask lab run oxc doc linux-arm64
+linux-arm64,oxc,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-doc linux-arm64
+linux-arm64,oxc,cold,release,cargo,pass,,cargo xtask lab run oxc release linux-arm64
+linux-arm64,oxc,trees,tree-8,cargo,pass,,cargo xtask lab run oxc tree-8 linux-arm64
+linux-arm64,oxc,resolve,lock,cargo,different graphs,cargo.workspace_peak_bytes,cargo xtask lab run oxc lock linux-arm64
+linux-arm64,oxc,resolve,locked,cargo,missing counters,"cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc locked linux-arm64
+linux-arm64,oxc,resolve,update,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run oxc update linux-arm64
+linux-arm64,ripgrep,cold,build,cargo,pass,,cargo xtask lab run ripgrep build linux-arm64
+linux-arm64,ripgrep,warm,warm-build,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-build linux-arm64
+linux-arm64,ripgrep,edits,leaf,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes",cargo xtask lab run ripgrep leaf linux-arm64
+linux-arm64,ripgrep,edits,deep,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes",cargo xtask lab run ripgrep deep linux-arm64
+linux-arm64,ripgrep,trees,tree-2,cargo,pass,,cargo xtask lab run ripgrep tree-2 linux-arm64
+linux-arm64,ripgrep,trees,tree-edit,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes",cargo xtask lab run ripgrep tree-edit linux-arm64
+linux-arm64,ripgrep,cold,check,cargo,pass,,cargo xtask lab run ripgrep check linux-arm64
+linux-arm64,ripgrep,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-check linux-arm64
+linux-arm64,ripgrep,edits,edit-check,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run ripgrep edit-check linux-arm64
+linux-arm64,ripgrep,cold,test,cargo,pass,,cargo xtask lab run ripgrep test linux-arm64
+linux-arm64,ripgrep,warm,warm-test,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run ripgrep warm-test linux-arm64
+linux-arm64,ripgrep,edits,edit-test,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes",cargo xtask lab run ripgrep edit-test linux-arm64
+linux-arm64,ripgrep,cold,doc,cargo,pass,,cargo xtask lab run ripgrep doc linux-arm64
+linux-arm64,ripgrep,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-doc linux-arm64
+linux-arm64,ripgrep,cold,release,cargo,pass,,cargo xtask lab run ripgrep release linux-arm64
+linux-arm64,ripgrep,trees,tree-8,cargo,pass,,cargo xtask lab run ripgrep tree-8 linux-arm64
+linux-arm64,ripgrep,resolve,lock,cargo,different graphs,"cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes",cargo xtask lab run ripgrep lock linux-arm64
+linux-arm64,ripgrep,resolve,locked,cargo,missing counters,"cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep locked linux-arm64
+linux-arm64,ripgrep,resolve,update,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes",cargo xtask lab run ripgrep update linux-arm64
+linux-arm64,tokio,cold,build,cargo,pass,,cargo xtask lab run tokio build linux-arm64
+linux-arm64,tokio,warm,warm-build,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-build linux-arm64
+linux-arm64,tokio,edits,leaf,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run tokio leaf linux-arm64
+linux-arm64,tokio,edits,deep,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes",cargo xtask lab run tokio deep linux-arm64
+linux-arm64,tokio,trees,tree-2,cargo,missing counters,"sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio tree-2 linux-arm64
+linux-arm64,tokio,trees,tree-edit,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run tokio tree-edit linux-arm64
+linux-arm64,tokio,cold,check,cargo,pass,,cargo xtask lab run tokio check linux-arm64
+linux-arm64,tokio,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-check linux-arm64
+linux-arm64,tokio,edits,edit-check,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run tokio edit-check linux-arm64
+linux-arm64,tokio,cold,test,cargo,pass,,cargo xtask lab run tokio test linux-arm64
+linux-arm64,tokio,warm,warm-test,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run tokio warm-test linux-arm64
+linux-arm64,tokio,edits,edit-test,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes",cargo xtask lab run tokio edit-test linux-arm64
+linux-arm64,tokio,cold,doc,cargo,pass,,cargo xtask lab run tokio doc linux-arm64
+linux-arm64,tokio,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-doc linux-arm64
+linux-arm64,tokio,cold,release,cargo,pass,,cargo xtask lab run tokio release linux-arm64
+linux-arm64,tokio,trees,tree-8,cargo,pass,,cargo xtask lab run tokio tree-8 linux-arm64
+linux-arm64,tokio,resolve,lock,cargo,different graphs,"cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes",cargo xtask lab run tokio lock linux-arm64
+linux-arm64,tokio,resolve,locked,cargo,missing counters,"cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio locked linux-arm64
+linux-arm64,tokio,resolve,update,cargo,missing counters,"cargo.read_bytes, cargo.write_bytes, cargo.workspace_peak_bytes, sr.read_bytes, sr.write_bytes",cargo xtask lab run tokio update linux-arm64
+linux-arm64,hd-lang,cold,build,cargo,pass,,cargo xtask lab run hd-lang build linux-arm64
+linux-arm64,hd-lang,warm,warm-build,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run hd-lang warm-build linux-arm64
+linux-arm64,hd-lang,edits,leaf,cargo,pass,,cargo xtask lab run hd-lang leaf linux-arm64
+linux-arm64,hd-lang,edits,deep,cargo,pass,,cargo xtask lab run hd-lang deep linux-arm64
+linux-arm64,hd-lang,trees,tree-2,cargo,pass,,cargo xtask lab run hd-lang tree-2 linux-arm64
+linux-arm64,hd-lang,trees,tree-edit,cargo,pass,,cargo xtask lab run hd-lang tree-edit linux-arm64
+linux-arm64,hd-lang,cold,check,cargo,pass,,cargo xtask lab run hd-lang check linux-arm64
+linux-arm64,hd-lang,warm,warm-check,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run hd-lang warm-check linux-arm64
+linux-arm64,hd-lang,edits,edit-check,cargo,pass,,cargo xtask lab run hd-lang edit-check linux-arm64
+linux-arm64,hd-lang,cold,test,cargo,unfinished,Host or command time limit reached,cargo xtask lab run hd-lang test linux-arm64
+linux-arm64,hd-lang,warm,warm-test,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang warm-test linux-arm64
+linux-arm64,hd-lang,edits,edit-test,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang edit-test linux-arm64
+linux-arm64,hd-lang,cold,doc,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang doc linux-arm64
+linux-arm64,hd-lang,warm,warm-doc,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang warm-doc linux-arm64
+linux-arm64,hd-lang,cold,release,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang release linux-arm64
+linux-arm64,hd-lang,trees,tree-8,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang tree-8 linux-arm64
+linux-arm64,hd-lang,resolve,lock,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang lock linux-arm64
+linux-arm64,hd-lang,resolve,locked,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang locked linux-arm64
+linux-arm64,hd-lang,resolve,update,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang update linux-arm64
+windows-x64,oxc,cold,build,cargo,pass,,cargo xtask lab run oxc build windows-x64
+windows-x64,oxc,warm,warm-build,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-build windows-x64
+windows-x64,oxc,edits,leaf,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc leaf windows-x64
+windows-x64,oxc,edits,deep,cargo,pass,,cargo xtask lab run oxc deep windows-x64
+windows-x64,oxc,trees,tree-2,cargo,pass,,cargo xtask lab run oxc tree-2 windows-x64
+windows-x64,oxc,trees,tree-edit,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc tree-edit windows-x64
+windows-x64,oxc,cold,check,cargo,pass,,cargo xtask lab run oxc check windows-x64
+windows-x64,oxc,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-check windows-x64
+windows-x64,oxc,edits,edit-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc edit-check windows-x64
+windows-x64,oxc,cold,test,cargo,pass,,cargo xtask lab run oxc test windows-x64
+windows-x64,oxc,warm,warm-test,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-test windows-x64
+windows-x64,oxc,edits,edit-test,cargo,pass,,cargo xtask lab run oxc edit-test windows-x64
+windows-x64,oxc,cold,doc,cargo,pass,,cargo xtask lab run oxc doc windows-x64
+windows-x64,oxc,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-doc windows-x64
+windows-x64,oxc,cold,release,cargo,pass,,cargo xtask lab run oxc release windows-x64
+windows-x64,oxc,trees,tree-8,cargo,pass,,cargo xtask lab run oxc tree-8 windows-x64
+windows-x64,oxc,resolve,lock,cargo,different graphs,,cargo xtask lab run oxc lock windows-x64
+windows-x64,oxc,resolve,locked,cargo,pass,,cargo xtask lab run oxc locked windows-x64
+windows-x64,oxc,resolve,update,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run oxc update windows-x64
+windows-x64,ripgrep,cold,build,cargo,pass,,cargo xtask lab run ripgrep build windows-x64
+windows-x64,ripgrep,warm,warm-build,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-build windows-x64
+windows-x64,ripgrep,edits,leaf,cargo,pass,,cargo xtask lab run ripgrep leaf windows-x64
+windows-x64,ripgrep,edits,deep,cargo,pass,,cargo xtask lab run ripgrep deep windows-x64
+windows-x64,ripgrep,trees,tree-2,cargo,pass,,cargo xtask lab run ripgrep tree-2 windows-x64
+windows-x64,ripgrep,trees,tree-edit,cargo,missing counters,sr.workspace_peak_bytes,cargo xtask lab run ripgrep tree-edit windows-x64
+windows-x64,ripgrep,cold,check,cargo,pass,,cargo xtask lab run ripgrep check windows-x64
+windows-x64,ripgrep,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-check windows-x64
+windows-x64,ripgrep,edits,edit-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep edit-check windows-x64
+windows-x64,ripgrep,cold,test,cargo,pass,,cargo xtask lab run ripgrep test windows-x64
+windows-x64,ripgrep,warm,warm-test,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-test windows-x64
+windows-x64,ripgrep,edits,edit-test,cargo,pass,,cargo xtask lab run ripgrep edit-test windows-x64
+windows-x64,ripgrep,cold,doc,cargo,pass,,cargo xtask lab run ripgrep doc windows-x64
+windows-x64,ripgrep,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-doc windows-x64
+windows-x64,ripgrep,cold,release,cargo,pass,,cargo xtask lab run ripgrep release windows-x64
+windows-x64,ripgrep,trees,tree-8,cargo,pass,,cargo xtask lab run ripgrep tree-8 windows-x64
+windows-x64,ripgrep,resolve,lock,cargo,different graphs,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep lock windows-x64
+windows-x64,ripgrep,resolve,locked,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep locked windows-x64
+windows-x64,ripgrep,resolve,update,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep update windows-x64
+windows-x64,tokio,cold,build,cargo,pass,,cargo xtask lab run tokio build windows-x64
+windows-x64,tokio,warm,warm-build,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-build windows-x64
+windows-x64,tokio,edits,leaf,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio leaf windows-x64
+windows-x64,tokio,edits,deep,cargo,pass,,cargo xtask lab run tokio deep windows-x64
+windows-x64,tokio,trees,tree-2,cargo,pass,,cargo xtask lab run tokio tree-2 windows-x64
+windows-x64,tokio,trees,tree-edit,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio tree-edit windows-x64
+windows-x64,tokio,cold,check,cargo,pass,,cargo xtask lab run tokio check windows-x64
+windows-x64,tokio,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-check windows-x64
+windows-x64,tokio,edits,edit-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio edit-check windows-x64
+windows-x64,tokio,cold,test,cargo,pass,,cargo xtask lab run tokio test windows-x64
+windows-x64,tokio,warm,warm-test,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-test windows-x64
+windows-x64,tokio,edits,edit-test,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio edit-test windows-x64
+windows-x64,tokio,cold,doc,cargo,pass,,cargo xtask lab run tokio doc windows-x64
+windows-x64,tokio,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-doc windows-x64
+windows-x64,tokio,cold,release,cargo,pass,,cargo xtask lab run tokio release windows-x64
+windows-x64,tokio,trees,tree-8,cargo,pass,,cargo xtask lab run tokio tree-8 windows-x64
+windows-x64,tokio,resolve,lock,cargo,different graphs,cargo.workspace_peak_bytes,cargo xtask lab run tokio lock windows-x64
+windows-x64,tokio,resolve,locked,cargo,pass,,cargo xtask lab run tokio locked windows-x64
+windows-x64,tokio,resolve,update,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio update windows-x64
+windows-x64,hd-lang,cold,build,cargo,unfinished,Host or command time limit reached,cargo xtask lab run hd-lang build windows-x64
+windows-x64,hd-lang,warm,warm-build,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang warm-build windows-x64
+windows-x64,hd-lang,edits,leaf,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang leaf windows-x64
+windows-x64,hd-lang,edits,deep,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang deep windows-x64
+windows-x64,hd-lang,trees,tree-2,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang tree-2 windows-x64
+windows-x64,hd-lang,trees,tree-edit,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang tree-edit windows-x64
+windows-x64,hd-lang,cold,check,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang check windows-x64
+windows-x64,hd-lang,warm,warm-check,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang warm-check windows-x64
+windows-x64,hd-lang,edits,edit-check,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang edit-check windows-x64
+windows-x64,hd-lang,cold,test,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang test windows-x64
+windows-x64,hd-lang,warm,warm-test,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang warm-test windows-x64
+windows-x64,hd-lang,edits,edit-test,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang edit-test windows-x64
+windows-x64,hd-lang,cold,doc,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang doc windows-x64
+windows-x64,hd-lang,warm,warm-doc,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang warm-doc windows-x64
+windows-x64,hd-lang,cold,release,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang release windows-x64
+windows-x64,hd-lang,trees,tree-8,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang tree-8 windows-x64
+windows-x64,hd-lang,resolve,lock,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang lock windows-x64
+windows-x64,hd-lang,resolve,locked,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang locked windows-x64
+windows-x64,hd-lang,resolve,update,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang update windows-x64
+macos-arm64,oxc,cold,build,cargo,pass,,cargo xtask lab run oxc build macos-arm64
+macos-arm64,oxc,warm,warm-build,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-build macos-arm64
+macos-arm64,oxc,edits,leaf,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run oxc leaf macos-arm64
+macos-arm64,oxc,edits,deep,cargo,pass,,cargo xtask lab run oxc deep macos-arm64
+macos-arm64,oxc,trees,tree-2,cargo,missing counters,sr.workspace_peak_bytes,cargo xtask lab run oxc tree-2 macos-arm64
+macos-arm64,oxc,trees,tree-edit,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc tree-edit macos-arm64
+macos-arm64,oxc,cold,check,cargo,pass,,cargo xtask lab run oxc check macos-arm64
+macos-arm64,oxc,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-check macos-arm64
+macos-arm64,oxc,edits,edit-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc edit-check macos-arm64
+macos-arm64,oxc,cold,test,cargo,pass,,cargo xtask lab run oxc test macos-arm64
+macos-arm64,oxc,warm,warm-test,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-test macos-arm64
+macos-arm64,oxc,edits,edit-test,cargo,pass,,cargo xtask lab run oxc edit-test macos-arm64
+macos-arm64,oxc,cold,doc,cargo,pass,,cargo xtask lab run oxc doc macos-arm64
+macos-arm64,oxc,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc warm-doc macos-arm64
+macos-arm64,oxc,cold,release,cargo,pass,,cargo xtask lab run oxc release macos-arm64
+macos-arm64,oxc,trees,tree-8,cargo,pass,,cargo xtask lab run oxc tree-8 macos-arm64
+macos-arm64,oxc,resolve,lock,cargo,different graphs,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc lock macos-arm64
+macos-arm64,oxc,resolve,locked,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc locked macos-arm64
+macos-arm64,oxc,resolve,update,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run oxc update macos-arm64
+macos-arm64,ripgrep,cold,build,cargo,pass,,cargo xtask lab run ripgrep build macos-arm64
+macos-arm64,ripgrep,warm,warm-build,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-build macos-arm64
+macos-arm64,ripgrep,edits,leaf,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep leaf macos-arm64
+macos-arm64,ripgrep,edits,deep,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep deep macos-arm64
+macos-arm64,ripgrep,trees,tree-2,cargo,missing counters,sr.workspace_peak_bytes,cargo xtask lab run ripgrep tree-2 macos-arm64
+macos-arm64,ripgrep,trees,tree-edit,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep tree-edit macos-arm64
+macos-arm64,ripgrep,cold,check,cargo,pass,,cargo xtask lab run ripgrep check macos-arm64
+macos-arm64,ripgrep,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-check macos-arm64
+macos-arm64,ripgrep,edits,edit-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep edit-check macos-arm64
+macos-arm64,ripgrep,cold,test,cargo,pass,,cargo xtask lab run ripgrep test macos-arm64
+macos-arm64,ripgrep,warm,warm-test,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-test macos-arm64
+macos-arm64,ripgrep,edits,edit-test,cargo,missing counters,sr.workspace_peak_bytes,cargo xtask lab run ripgrep edit-test macos-arm64
+macos-arm64,ripgrep,cold,doc,cargo,pass,,cargo xtask lab run ripgrep doc macos-arm64
+macos-arm64,ripgrep,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep warm-doc macos-arm64
+macos-arm64,ripgrep,cold,release,cargo,pass,,cargo xtask lab run ripgrep release macos-arm64
+macos-arm64,ripgrep,trees,tree-8,cargo,pass,,cargo xtask lab run ripgrep tree-8 macos-arm64
+macos-arm64,ripgrep,resolve,lock,cargo,different graphs,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep lock macos-arm64
+macos-arm64,ripgrep,resolve,locked,cargo,missing counters,"cargo.workspace_peak_bytes, sr.peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep locked macos-arm64
+macos-arm64,ripgrep,resolve,update,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run ripgrep update macos-arm64
+macos-arm64,tokio,cold,build,cargo,pass,,cargo xtask lab run tokio build macos-arm64
+macos-arm64,tokio,warm,warm-build,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-build macos-arm64
+macos-arm64,tokio,edits,leaf,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio leaf macos-arm64
+macos-arm64,tokio,edits,deep,cargo,pass,,cargo xtask lab run tokio deep macos-arm64
+macos-arm64,tokio,trees,tree-2,cargo,missing counters,sr.workspace_peak_bytes,cargo xtask lab run tokio tree-2 macos-arm64
+macos-arm64,tokio,trees,tree-edit,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio tree-edit macos-arm64
+macos-arm64,tokio,cold,check,cargo,pass,,cargo xtask lab run tokio check macos-arm64
+macos-arm64,tokio,warm,warm-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-check macos-arm64
+macos-arm64,tokio,edits,edit-check,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio edit-check macos-arm64
+macos-arm64,tokio,cold,test,cargo,pass,,cargo xtask lab run tokio test macos-arm64
+macos-arm64,tokio,warm,warm-test,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-test macos-arm64
+macos-arm64,tokio,edits,edit-test,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio edit-test macos-arm64
+macos-arm64,tokio,cold,doc,cargo,pass,,cargo xtask lab run tokio doc macos-arm64
+macos-arm64,tokio,warm,warm-doc,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio warm-doc macos-arm64
+macos-arm64,tokio,cold,release,cargo,pass,,cargo xtask lab run tokio release macos-arm64
+macos-arm64,tokio,trees,tree-8,cargo,pass,,cargo xtask lab run tokio tree-8 macos-arm64
+macos-arm64,tokio,resolve,lock,cargo,different graphs,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio lock macos-arm64
+macos-arm64,tokio,resolve,locked,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio locked macos-arm64
+macos-arm64,tokio,resolve,update,cargo,missing counters,"cargo.workspace_peak_bytes, sr.workspace_peak_bytes",cargo xtask lab run tokio update macos-arm64
+macos-arm64,hd-lang,cold,build,cargo,pass,,cargo xtask lab run hd-lang build macos-arm64
+macos-arm64,hd-lang,warm,warm-build,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run hd-lang warm-build macos-arm64
+macos-arm64,hd-lang,edits,leaf,cargo,pass,,cargo xtask lab run hd-lang leaf macos-arm64
+macos-arm64,hd-lang,edits,deep,cargo,pass,,cargo xtask lab run hd-lang deep macos-arm64
+macos-arm64,hd-lang,trees,tree-2,cargo,pass,,cargo xtask lab run hd-lang tree-2 macos-arm64
+macos-arm64,hd-lang,trees,tree-edit,cargo,pass,,cargo xtask lab run hd-lang tree-edit macos-arm64
+macos-arm64,hd-lang,cold,check,cargo,pass,,cargo xtask lab run hd-lang check macos-arm64
+macos-arm64,hd-lang,warm,warm-check,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run hd-lang warm-check macos-arm64
+macos-arm64,hd-lang,edits,edit-check,cargo,pass,,cargo xtask lab run hd-lang edit-check macos-arm64
+macos-arm64,hd-lang,cold,test,cargo,pass,,cargo xtask lab run hd-lang test macos-arm64
+macos-arm64,hd-lang,warm,warm-test,cargo,missing counters,cargo.workspace_peak_bytes,cargo xtask lab run hd-lang warm-test macos-arm64
+macos-arm64,hd-lang,edits,edit-test,cargo,pass,,cargo xtask lab run hd-lang edit-test macos-arm64
+macos-arm64,hd-lang,cold,doc,cargo,incorrect,sr product differs from clean Cargo in tree 0,cargo xtask lab run hd-lang doc macos-arm64
+macos-arm64,hd-lang,warm,warm-doc,cargo,failed,Prerequisite doc failed. sr product differs from clean Cargo in tree 0,cargo xtask lab run hd-lang warm-doc macos-arm64
+macos-arm64,hd-lang,cold,release,cargo,pass,,cargo xtask lab run hd-lang release macos-arm64
+macos-arm64,hd-lang,trees,tree-8,cargo,unfinished,Host or command time limit reached,cargo xtask lab run hd-lang tree-8 macos-arm64
+macos-arm64,hd-lang,resolve,lock,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang lock macos-arm64
+macos-arm64,hd-lang,resolve,locked,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang locked macos-arm64
+macos-arm64,hd-lang,resolve,update,cargo,setup,Host or command time limit reached,cargo xtask lab run hd-lang update macos-arm64

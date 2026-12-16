@@ -1,13 +1,14 @@
 """Check the offline problem report of one native release archive."""
+
 import ctypes
 import json
 import os
-from pathlib import Path
 import platform
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -36,19 +37,34 @@ def verify(binary, target, revision):
         assert system == "Windows"
         cpus = os.cpu_count()
         powershell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
-        version, kib = read(*powershell, "$os=Get-CimInstance Win32_OperatingSystem; $os.Version; $os.TotalVisibleMemorySize").splitlines()
+        version, kib = read(
+            *powershell,
+            "$os=Get-CimInstance Win32_OperatingSystem; $os.Version; $os.TotalVisibleMemorySize",
+        ).splitlines()
         memory = int(kib) >> 10
-        os.environ.update(REPORT_EXE=str(binary), REPORT_RULE=f"subrosa-report-{os.getpid()}")
-        read(*powershell, "$ErrorActionPreference='Stop'; "
-             "foreach ($p in Get-NetConnectionProfile) { $name=$p.NetworkCategory -replace 'DomainAuthenticated','Domain'; "
-             "if (!(Get-NetFirewallProfile -Name $name -PolicyStore ActiveStore).Enabled) { throw 'Active firewall profile is off' } }; "
-             "New-NetFirewallRule -Name $env:REPORT_RULE -DisplayName $env:REPORT_RULE -Program $env:REPORT_EXE "
-             "-Direction Outbound -Action Block -Profile Any | Out-Null")
+        os.environ.update(
+            REPORT_EXE=str(binary), REPORT_RULE=f"subrosa-report-{os.getpid()}"
+        )
+        read(
+            *powershell,
+            "$ErrorActionPreference='Stop'; "
+            "foreach ($p in Get-NetConnectionProfile) { $name=$p.NetworkCategory -replace 'DomainAuthenticated','Domain'; "
+            "if (!(Get-NetFirewallProfile -Name $name -PolicyStore ActiveStore).Enabled) { throw 'Active firewall profile is off' } }; "
+            "New-NetFirewallRule -Name $env:REPORT_RULE -DisplayName $env:REPORT_RULE -Program $env:REPORT_EXE "
+            "-Direction Outbound -Action Block -Profile Any | Out-Null",
+        )
     try:
         with tempfile.TemporaryDirectory() as empty:
+
             def report(*args):
                 start = time.monotonic()
-                result = subprocess.run([binary, *args], cwd=empty, text=True, capture_output=True, timeout=1)
+                result = subprocess.run(
+                    [binary, *args],
+                    cwd=empty,
+                    text=True,
+                    capture_output=True,
+                    timeout=1,
+                )
                 elapsed = time.monotonic() - start
                 assert elapsed < 1, (args, elapsed)
                 return result
@@ -56,13 +72,28 @@ def verify(binary, target, revision):
             human = report("report")
             human.check_returncode()
             link = urlsplit(human.stderr.splitlines()[-1])
-            assert (link.scheme, link.netloc, link.path) == ("https", "github.com", "/rebasedinc/subrosa/issues/new")
-            assert parse_qs(link.query) == {"template": ["problem.yml"], "report": [human.stdout]}
+            assert (link.scheme, link.netloc, link.path) == (
+                "https",
+                "github.com",
+                "/rebasedinc/subrosa/issues/new",
+            )
+            assert parse_qs(link.query) == {
+                "template": ["problem.yml"],
+                "report": [human.stdout],
+            }
             result = report("--format", "json", "report", "sr5076")
             result.check_returncode()
             record = json.loads(result.stdout)
-            expected = dict(revision=revision, target=target, os_version=version, cpus=cpus, memory_mib=memory,
-                            glibc=glibc, write_rule=write_rule, code="SR5076")
+            expected = dict(
+                revision=revision,
+                target=target,
+                os_version=version,
+                cpus=cpus,
+                memory_mib=memory,
+                glibc=glibc,
+                write_rule=write_rule,
+                code="SR5076",
+            )
             for key, value in expected.items():
                 assert record[key] == value, (key, record[key], value)
             invalid = report("report", "SR12")
@@ -70,7 +101,10 @@ def verify(binary, target, revision):
             print(json.dumps(record))
     finally:
         if system == "Windows":
-            read(*powershell, "Remove-NetFirewallRule -Name $env:REPORT_RULE -ErrorAction Stop")
+            read(
+                *powershell,
+                "Remove-NetFirewallRule -Name $env:REPORT_RULE -ErrorAction Stop",
+            )
 
 
 if __name__ == "__main__":

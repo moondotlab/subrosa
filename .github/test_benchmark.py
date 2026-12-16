@@ -1,12 +1,12 @@
 """Interrupt setup when only Kache still needs a timed build."""
+
 import json
-from pathlib import Path
 import sys
 import tempfile
+from pathlib import Path
 from unittest import TestCase
 
 from benchmark import Host, Project, pending
-
 
 plan = json.loads(sys.argv[1])["hosts"][0]
 scope = plan["projects"][0]
@@ -22,7 +22,10 @@ with tempfile.TemporaryDirectory() as directory:
     prep = pending(scope["steps"], project.ready)["build"]
     retry = pending(scope["steps"], set())["build"]
     check = TestCase()
-    for arm, step, file in (("cargo", prep, "measurement.json"), ("clean", retry, "0.stdout")):
+    for arm, step, file in (
+        ("cargo", prep, "measurement.json"),
+        ("clean", retry, "0.stdout"),
+    ):
         sample = folder / arm / file
         sample.parent.mkdir(parents=True)
         sample.write_bytes(b'{"wall_ns":37}')

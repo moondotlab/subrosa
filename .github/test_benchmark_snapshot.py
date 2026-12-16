@@ -1,10 +1,10 @@
 """A copied store must retain its internal debug links. A separate file with the same bytes must stay separate."""
-from pathlib import Path
+
 import tempfile
+from pathlib import Path
 from unittest import TestCase
 
 from benchmark import snapshot
-
 
 with tempfile.TemporaryDirectory() as directory:
     home = Path(directory) / "home"

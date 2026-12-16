@@ -11,12 +11,12 @@ fi
 shift
 group="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
 mkdir "$group/work"
-echo "$$" > "$group/work/cgroup.procs"
-echo +memory > "$group/cgroup.subtree_control"
+echo "$$" >"$group/work/cgroup.procs"
+echo +memory >"$group/cgroup.subtree_control"
 if [[ ${1-} == --benchmark ]]; then
   shift
   # The populated work group cannot delegate memory. Make trials its siblings under the same limits.
-  echo +io > "$group/cgroup.subtree_control"
+  echo +io >"$group/cgroup.subtree_control"
   export SUBROSA_BENCH_CGROUP="$group"
 fi
 
@@ -52,11 +52,11 @@ for controller in "$group" "$group/sr-actions"; do
   fi
 done
 df -Pk .
-if (( total != expected )); then
+if ((total != expected)); then
   echo "::error::The kernel and the recovery tests report different OOM victim counts. $report"
   # Kernel messages identify the victim and its cgroup after the test has removed the fixture.
   # The kernel also records the memory charge and each competing process at the time of a kill.
   sudo -n journalctl -k -b --since="@$started" --no-pager || echo "::warning::Kernel victim details are unavailable."
-  if (( status == 0 )); then status=1; fi
+  if ((status == 0)); then status=1; fi
 fi
 exit "$status"

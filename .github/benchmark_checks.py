@@ -1,10 +1,11 @@
 """Pinned behavior checks. These run outside the client's measurement window."""
+
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import zipfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -21,7 +22,9 @@ def require(value, message):
 
 def replace(file, before, after):
     source = file.read_text(encoding="utf-8")
-    require(source.count(before) == 1, f"Expected one edit site for {before!r} in {file}")
+    require(
+        source.count(before) == 1, f"Expected one edit site for {before!r} in {file}"
+    )
     file.write_text(source.replace(before, after), encoding="utf-8", newline="\n")
 
 
@@ -78,8 +81,13 @@ LIBRARIES = {
     for diagnostic in bad.diagnostics { println!("{diagnostic}"); }
     """,
 }
-EXPECTED = {"bevy": "12", "tokio": "rust", "rscrypto": "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
-            "bun": "[130]", "oxc": "const x = 7;"}
+EXPECTED = {
+    "bevy": "12",
+    "tokio": "rust",
+    "rscrypto": "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
+    "bun": "[130]",
+    "oxc": "const x = 7;",
+}
 EDITORS = {
     "zed": """
         let mut buffer = rope::Rope::from("red rose");
@@ -98,11 +106,16 @@ EDITORS = {
 
 # Tests use the upstream harness and their exact case names. The test edit changes a case in that harness.
 TEST_FILES = {
-    "ripgrep": "tests/feature.rs", "tokio": "tokio/tests/tcp_echo.rs",
-    "zed": "crates/editor/src/editor_tests.rs", "bevy": "crates/bevy_app/src/app.rs",
-    "uv": "crates/uv-pep440/src/version.rs", "oxc": "crates/oxc_parser/src/lib.rs",
-    "helix": "helix-core/src/selection.rs", "rscrypto": "tests/blake3_official_vectors.rs",
-    "bun": "src/hpack/tests/codec.rs", "hd-lang": "crates/hd_command/src/lib.rs",
+    "ripgrep": "tests/feature.rs",
+    "tokio": "tokio/tests/tcp_echo.rs",
+    "zed": "crates/editor/src/editor_tests.rs",
+    "bevy": "crates/bevy_app/src/app.rs",
+    "uv": "crates/uv-pep440/src/version.rs",
+    "oxc": "crates/oxc_parser/src/lib.rs",
+    "helix": "helix-core/src/selection.rs",
+    "rscrypto": "tests/blake3_official_vectors.rs",
+    "bun": "src/hpack/tests/codec.rs",
+    "hd-lang": "crates/hd_command/src/lib.rs",
 }
 
 
@@ -110,8 +123,13 @@ def cases(project, edit=""):
     package, harness, case = project["test"]
     if case == "*":
         study = json.loads((ROOT / "benchmarks/bun/comparison.json").read_text())
-        require(study["bun_revision"] == project["revision"], "Bun codec inventory has another revision")
-        names = [name for name, outcome in study["cargo_tests_original"] if outcome == "ok"]
+        require(
+            study["bun_revision"] == project["revision"],
+            "Bun codec inventory has another revision",
+        )
+        names = [
+            name for name, outcome in study["cargo_tests_original"] if outcome == "ok"
+        ]
     else:
         names = [case]
     if edit:
@@ -121,10 +139,24 @@ def cases(project, edit=""):
 
 def workspace_cases(sr, events, text):
     if sr:
-        observed = [(r["package"], r["kind"], "lib" if r["kind"] == "lib" else r["crate"], r["name"], r["outcome"])
-                    for r in events if r.get("type") == "case"]
-        require(any(r.get("type") == "tests" and not r["filtered"] and not r["unstarted"] for r in events),
-                "Incomplete workspace test run")
+        observed = [
+            (
+                r["package"],
+                r["kind"],
+                "lib" if r["kind"] == "lib" else r["crate"],
+                r["name"],
+                r["outcome"],
+            )
+            for r in events
+            if r.get("type") == "case"
+        ]
+        require(
+            any(
+                r.get("type") == "tests" and not r["filtered"] and not r["unstarted"]
+                for r in events
+            ),
+            "Incomplete workspace test run",
+        )
     else:
         # Join each libtest block to the exact artifact that Cargo reports on its Running line.
         owners = {}
@@ -138,45 +170,92 @@ def workspace_cases(sr, events, text):
             if kind in ("lib", "proc-macro"):
                 owners[target["name"]] = (package, "lib", "lib")
             if r["executable"] and r["profile"]["test"]:
-                owners[Path(r["executable"]).name] = (package, kind, "lib" if kind == "lib" else target["name"])
-        runs = re.findall(r"^ +(?:Running .*? \((.+)\)|Doc-tests (\S+))$", text, re.M)
-        blocks = re.split(r"^running \d+ tests?$", text, flags=re.M)[1:]
+                owners[Path(r["executable"]).name] = (
+                    package,
+                    kind,
+                    "lib" if kind == "lib" else target["name"],
+                )
+        runs = re.findall(
+            r"^ +(?:Running .*? \((.+)\)|Doc-tests (\S+))$", text, re.MULTILINE
+        )
+        blocks = re.split(r"^running \d+ tests?$", text, flags=re.MULTILINE)[1:]
         observed = []
         for (binary, doc), block in zip(runs, blocks, strict=True):
             key = Path(binary).name if binary else doc
             require(key in owners, f"Unidentified test harness {key}")
-            cases = re.findall(r"^test (.+?) \.\.\. (ok|ignored)(?:, .*)?$", block, re.M)
-            total = re.search(r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; .*?; 0 filtered out;", block, re.M)
-            require(total and sum(map(int, total.groups())) == len(cases), f"Incomplete test inventory for {key}")
-            observed.extend((*owners[key], name.removesuffix(" - should panic"), "passed" if status == "ok" else "ignored")
-                            for name, status in cases)
-    require(observed and all(case[-1] in ("passed", "ignored") for case in observed),
-            "Missing tests or unexpected workspace test outcome")
+            cases = re.findall(
+                r"^test (.+?) \.\.\. (ok|ignored)(?:, .*)?$", block, re.MULTILINE
+            )
+            total = re.search(
+                r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; .*?; 0 filtered out;",
+                block,
+                re.MULTILINE,
+            )
+            require(
+                total and sum(map(int, total.groups())) == len(cases),
+                f"Incomplete test inventory for {key}",
+            )
+            observed.extend(
+                (
+                    *owners[key],
+                    name.removesuffix(" - should panic"),
+                    "passed" if status == "ok" else "ignored",
+                )
+                for name, status in cases
+            )
+    require(
+        observed and all(case[-1] in ("passed", "ignored") for case in observed),
+        "Missing tests or unexpected workspace test outcome",
+    )
     return sorted(observed)
 
 
 def prepare_tests(tree):
     # The pinned ripgrep tests assume that every integration binary lives directly below target/debug.
     source = tree / "tests/util.rs"
-    replace(source, "    /// The directory in which this test executable is running.\n    root: PathBuf,\n", "")
-    replace(source, """        let root = env::current_exe()
+    replace(
+        source,
+        "    /// The directory in which this test executable is running.\n    root: PathBuf,\n",
+        "",
+    )
+    replace(
+        source,
+        """        let root = env::current_exe()
             .unwrap()
             .parent()
             .expect("executable's directory")
             .to_path_buf();
-""", "")
+""",
+        "",
+    )
     replace(source, "Dir { root, dir, pcre2: false }", "Dir { dir, pcre2: false }")
-    replace(source, 'self.root.join(format!("../rg{}", env::consts::EXE_SUFFIX))', 'env!("CARGO_BIN_EXE_rg")')
+    replace(
+        source,
+        'self.root.join(format!("../rg{}", env::consts::EXE_SUFFIX))',
+        'env!("CARGO_BIN_EXE_rg")',
+    )
 
 
 def check_cases(project, sr, events, text, edit):
     package, harness, _ = project["test"]
     if sr:
-        observed = [(r["package"], "lib" if r["kind"] == "lib" else r["crate"], r["name"], r["outcome"])
-                    for r in events if r.get("type") == "case" and r["outcome"] != "filtered"]
+        observed = [
+            (
+                r["package"],
+                "lib" if r["kind"] == "lib" else r["crate"],
+                r["name"],
+                r["outcome"],
+            )
+            for r in events
+            if r.get("type") == "case" and r["outcome"] != "filtered"
+        ]
     else:
-        observed = [(package, harness, name, "passed" if status == "ok" else status)
-                    for name, status in re.findall(r"^test (\S+) \.\.\. (.+)$", text, re.M)]
+        observed = [
+            (package, harness, name, "passed" if status == "ok" else status)
+            for name, status in re.findall(
+                r"^test (\S+) \.\.\. (.+)$", text, re.MULTILINE
+            )
+        ]
     expected = cases(project, edit)
     require(sorted(observed) == expected, f"Expected {expected}, received {observed}")
     return expected
@@ -188,14 +267,23 @@ def prepare_probe(p, tree):
         return
     # Both sides start with the same callable label. The deep patch can then change just one dependency.
     with (tree / p["deep"]).open("a", encoding="utf-8") as stream:
-        stream.write('\n/// The label of this build.\npub fn workload_label() -> &\'static str { "original" }\n')
+        stream.write(
+            '\n/// The label of this build.\npub fn workload_label() -> &\'static str { "original" }\n'
+        )
     if name in EDITORS:
         entry = "fn main() {" if name == "zed" else "fn main() -> Result<()> {"
-        replace(tree / p["leaf"], entry, entry + """
+        replace(
+            tree / p["leaf"],
+            entry,
+            entry
+            + """
     if std::env::var_os("SR_EDITOR_PROBE").is_some() {
-        """ + EDITORS[name] + """
+        """
+            + EDITORS[name]
+            + """
         std::process::exit(0);
-    }""")
+    }""",
+        )
 
 
 def apply(p, tree, phase, token):
@@ -203,50 +291,84 @@ def apply(p, tree, phase, token):
     if phase == "edit-test":
         case = cases(p)[0][2].split("::")[-1]
         needle = f"rgtest!({case}," if name == "ripgrep" else f"fn {case}("
-        replace(tree / TEST_FILES[name], needle, needle.replace(case, case + "_" + token))
+        replace(
+            tree / TEST_FILES[name], needle, needle.replace(case, case + "_" + token)
+        )
         if name == "ripgrep":
             file = tree / TEST_FILES[name]
-            body = file.read_text(encoding="utf-8").split("rgtest!(f1_sjis_" + token, 1)[1].split("\n});", 1)[0]
-            require(body.count("foo") == 2, "The SJIS input and expected filename changed")
+            body = (
+                file.read_text(encoding="utf-8")
+                .split("rgtest!(f1_sjis_" + token, 1)[1]
+                .split("\n});", 1)[0]
+            )
+            require(
+                body.count("foo") == 2, "The SJIS input and expected filename changed"
+            )
             replace(file, body, body.replace("foo", token))
         return TEST_FILES[name]
     path = p["deep" if phase == "deep" else "leaf"]
     source = tree / path
     if phase in ("edit-check", "edit-clippy", "fix-check"):
         with source.open("a", encoding="utf-8") as stream:
-            stream.write(f'\n#[deprecated(note = "{token}")]\nconst WORKLOAD: () = ();\nconst _: () = WORKLOAD;\n')
+            stream.write(
+                f'\n#[deprecated(note = "{token}")]\nconst WORKLOAD: () = ();\nconst _: () = WORKLOAD;\n'
+            )
     elif phase == "fail-check":
         with source.open("a", encoding="utf-8") as stream:
             stream.write(f'\ncompile_error!("{token}");\n')
     elif phase == "deep":
         if name == "hd-lang":
-            replace(source, 'Class::Keyword => "keyword",', f'Class::Keyword => "keyword-{token}",')
+            replace(
+                source,
+                'Class::Keyword => "keyword",',
+                f'Class::Keyword => "keyword-{token}",',
+            )
         else:
-            replace(source, 'workload_label() -> &\'static str { "original" }',
-                    f'workload_label() -> &\'static str {{ "{token}" }}')
+            replace(
+                source,
+                'workload_label() -> &\'static str { "original" }',
+                f'workload_label() -> &\'static str {{ "{token}" }}',
+            )
     elif name == "hd-lang":
         replace(source, "error: {message}", f"error {token}: {{message}}")
     elif name == "ripgrep":
-        replace(source, "lines = stats.matched_lines(),",
-                f'lines = format_args!("{{}} {token} {{}}", stats.matched_lines(), grep::workload_label()),')
+        replace(
+            source,
+            "lines = stats.matched_lines(),",
+            f'lines = format_args!("{{}} {token} {{}}", stats.matched_lines(), grep::workload_label()),',
+        )
     else:
         expr = f'format!("{token} {{}}", {p["dependency"]}::workload_label())'
         if name in LIBRARIES:
             with source.open("a", encoding="utf-8") as stream:
-                stream.write(f'\n/// The build label.\npub fn consumer_label() -> String {{ {expr} }}\n')
+                stream.write(
+                    f"\n/// The build label.\npub fn consumer_label() -> String {{ {expr} }}\n"
+                )
         else:
-            entry = {"helix": "fn main() -> Result<()> {", "zed": "fn main() {", "uv": "fn main() -> ExitCode {"}[name]
-            replace(source, entry, entry + f"""
+            entry = {
+                "helix": "fn main() -> Result<()> {",
+                "zed": "fn main() {",
+                "uv": "fn main() -> ExitCode {",
+            }[name]
+            replace(
+                source,
+                entry,
+                entry
+                + f"""
     if std::env::var_os("SR_BUILD_LABEL").is_some() {{
         println!("{{}}", {expr});
         std::process::exit(0);
-    }}""")
+    }}""",
+            )
     return path
 
 
 def check_label(observed, leaf, deep):
     expected = f"{leaf} {deep or 'original'}"
-    require(observed == expected, f"Stale or foreign output. Expected {expected!r}, received {observed!r}")
+    require(
+        observed == expected,
+        f"Stale or foreign output. Expected {expected!r}, received {observed!r}",
+    )
 
 
 def product(root, name):
@@ -280,19 +402,48 @@ def uv_install(binary, scratch, run):
     # A wheel with no build backend, registry, or network requirement.
     wheel = scratch / "local_probe-1.0-py3-none-any.whl"
     dist = "local_probe-1.0.dist-info/"
-    files = {"local_probe.py": "answer = 42\n",
-             dist + "METADATA": "Metadata-Version: 2.1\nName: local-probe\nVersion: 1.0\n",
-             dist + "WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
-    files[dist + "RECORD"] = "".join(f"{path},,\n" for path in [*files, dist + "RECORD"])
+    files = {
+        "local_probe.py": "answer = 42\n",
+        dist + "METADATA": "Metadata-Version: 2.1\nName: local-probe\nVersion: 1.0\n",
+        dist
+        + "WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    files[dist + "RECORD"] = "".join(
+        f"{path},,\n" for path in [*files, dist + "RECORD"]
+    )
     with zipfile.ZipFile(wheel, "w") as archive:
         for path, text in files.items():
             archive.writestr(path, text)
-    run([binary, "--offline", "--no-cache", "pip", "install", "--no-index", "--target", "site",
-         "--python", sys.executable, wheel], scratch)
-    output = run([sys.executable, "-IS", "-c",
-                  "import sys,importlib.metadata as m\nsys.path.insert(0,'site')\nimport local_probe\n"
-                  "print(local_probe.answer,[(d.name,d.version) for d in m.distributions(path=['site'])])"], scratch)
-    require(output.strip() == "42 [('local-probe', '1.0')]", f"Incorrect local installation {output}")
+    run(
+        [
+            binary,
+            "--offline",
+            "--no-cache",
+            "pip",
+            "install",
+            "--no-index",
+            "--target",
+            "site",
+            "--python",
+            sys.executable,
+            wheel,
+        ],
+        scratch,
+    )
+    output = run(
+        [
+            sys.executable,
+            "-IS",
+            "-c",
+            "import sys,importlib.metadata as m\nsys.path.insert(0,'site')\nimport local_probe\n"
+            "print(local_probe.answer,[(d.name,d.version) for d in m.distributions(path=['site'])])",
+        ],
+        scratch,
+    )
+    require(
+        output.strip() == "42 [('local-probe', '1.0')]",
+        f"Incorrect local installation {output}",
+    )
     return output
 
 
@@ -305,34 +456,69 @@ def verify_build(p, root, tree, leaf, deep, scratch, rustc, run):
     if name == "hd-lang":
         error = run([binary, "fix"], tree, expected=101, error=True).strip()
         prefix = "error" + (f" {leaf}" if leaf else "")
-        require(error == f"{prefix}: `fix` is no command of hd; `hd help` lists them", f"Incorrect diagnostic {error}")
+        require(
+            error == f"{prefix}: `fix` is no command of hd; `hd help` lists them",
+            f"Incorrect diagnostic {error}",
+        )
         docs = scratch / "docs"
         docs.mkdir()
         run([binary, "doc", "--out", docs], tree / "examples/package")
-        pages = {file.relative_to(docs): file.read_bytes() for file in docs.rglob("*") if file.is_file()}
+        pages = {
+            file.relative_to(docs): file.read_bytes()
+            for file in docs.rglob("*")
+            if file.is_file()
+        }
         marker = ("keyword-" + deep if deep else "keyword").encode()
         if deep:
-            require(sum(pages[Path(page)].count(marker) for page in ["index.html", "models.html", "models/user.html"]) == 18,
-                    "Expected 18 changed keywords")
+            require(
+                sum(
+                    pages[Path(page)].count(marker)
+                    for page in ["index.html", "models.html", "models/user.html"]
+                )
+                == 18,
+                "Expected 18 changed keywords",
+            )
         require(pages, "Empty hd-lang documentation")
         return error, pages
     if name == "ripgrep":
         (scratch / "one.txt").write_bytes(b"needle\nother\n")
-        args = [binary, "--no-config", "--color=never", "--with-filename", "--line-number", "--stats"]
+        args = [
+            binary,
+            "--no-config",
+            "--color=never",
+            "--with-filename",
+            "--line-number",
+            "--stats",
+        ]
         output = run([*args, "needle", "one.txt"], scratch).splitlines()
         run([binary, "--no-config", "absent", "one.txt"], scratch, expected=1)
-        require(output[:3] == ["one.txt:1:needle", "", "1 matches"] and
-                output[4:8] == ["1 files contained matches", "1 files searched", "17 bytes printed", "13 bytes searched"],
-                f"Unexpected search output {output}")
+        require(
+            output[:3] == ["one.txt:1:needle", "", "1 matches"]
+            and output[4:8]
+            == [
+                "1 files contained matches",
+                "1 files searched",
+                "17 bytes printed",
+                "13 bytes searched",
+            ],
+            f"Unexpected search output {output}",
+        )
         if leaf:
-            check_label(output[3].removeprefix("1 ").removesuffix(" matched lines"), leaf, deep)
+            check_label(
+                output[3].removeprefix("1 ").removesuffix(" matched lines"), leaf, deep
+            )
         else:
             require(output[3] == "1 matched lines", "Incorrect matched line count")
         return output[:8]
     if leaf:
-        check_label(run([binary], scratch, extra={"SR_BUILD_LABEL": "1"}).strip(), leaf, deep)
+        check_label(
+            run([binary], scratch, extra={"SR_BUILD_LABEL": "1"}).strip(), leaf, deep
+        )
     if name == "uv":
         return uv_install(binary, scratch, run)
     text = run([binary], scratch, extra={"SR_EDITOR_PROBE": "1"}).strip()
-    require(text == {"zed": "blue rose", "helix": "xybc 3"}[name], f"Incorrect editor state {text}")
+    require(
+        text == {"zed": "blue rose", "helix": "xybc 3"}[name],
+        f"Incorrect editor state {text}",
+    )
     return text

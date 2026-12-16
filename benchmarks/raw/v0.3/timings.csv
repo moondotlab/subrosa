@@ -1,0 +1,305 @@
+host,project,group,comparison,status,first,cargo_ns,subrosa_ns,delta_ns,change_pct,verdict,edit_target,missing_counters
+linux-x64,oxc,cold,build,pass,cargo,17787263217,15865984092,-1921279125,-10.8014319097935,faster,,
+linux-x64,oxc,warm,warm-build,missing counters,sr,487566259,285513998,-202052261,-41.44098515233804,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-x64,oxc,edits,leaf,missing counters,cargo,377638107,266027352,-111610755,-29.554950342974788,faster,parity met,cargo.workspace_peak_bytes
+linux-x64,oxc,edits,deep,pass,sr,8558034887,3333998650,-5224036237,-61.04247418920343,faster,parity met,
+linux-x64,oxc,trees,tree-2,missing counters,cargo,14153270548,300456948,-13852813600,-97.8771200127842,faster,,sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-x64,oxc,trees,tree-edit,missing counters,sr,218395370,281526367,63130997,28.90674696995637,slower,parity missed,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,oxc,cold,check,pass,cargo,10796632810,12950586075,2153953265,19.95023173340652,slower,,
+linux-x64,oxc,warm,warm-check,missing counters,sr,123112741,214357031,91244290,74.11441680110103,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-x64,oxc,edits,edit-check,missing counters,cargo,137208954,256576009,119367055,86.9965490736122,slower,,cargo.workspace_peak_bytes
+linux-x64,oxc,cold,test,pass,sr,13041289159,13250856406,209567247,1.6069519235786158,tie,slower tie,
+linux-x64,oxc,warm,warm-test,missing counters,cargo,109434361,239468866,130034505,118.8242009289934,slower,,cargo.workspace_peak_bytes
+linux-x64,oxc,edits,edit-test,missing counters,sr,1325365165,1472859768,147494603,11.128601150461051,slower,,cargo.read_bytes cargo.write_bytes
+linux-x64,oxc,cold,doc,pass,cargo,12516812182,14883067360,2366255178,18.904615197492785,slower,,
+linux-x64,oxc,warm,warm-doc,missing counters,sr,108977185,197371439,88394254,81.11262371110062,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-x64,oxc,cold,release,pass,cargo,22188924612,22654141508,465216896,2.0966175879853406,tie,slower tie,
+linux-x64,oxc,trees,tree-8,pass,sr,62822764867,26709554666,-36113210201,-57.484273857500675,faster,,
+linux-x64,oxc,resolve,lock,different graphs,cargo,,,,,,,cargo.workspace_peak_bytes
+linux-x64,oxc,resolve,locked,missing counters,sr,188053661,22641921,-165411740,-87.95986162694275,faster,,cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-x64,oxc,resolve,update,missing counters,cargo,284048004,309233998,25185994,8.866809005987594,tie,slower tie,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,ripgrep,cold,build,pass,cargo,5010289177,4964296723,-45992454,-0.9179600692736622,tie,,
+linux-x64,ripgrep,warm,warm-build,missing counters,sr,50421268,17624468,-32796800,-65.04556767592597,faster,,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-x64,ripgrep,edits,leaf,missing counters,cargo,381331219,397004666,15673447,4.1101924571247865,tie,parity missed,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,ripgrep,edits,deep,missing counters,sr,392755835,434029826,41273991,10.508816756344308,slower,parity missed,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,ripgrep,trees,tree-2,pass,cargo,4989318193,49605424,-4939712769,-99.00576748002169,faster,,
+linux-x64,ripgrep,trees,tree-edit,missing counters,sr,386109622,422451675,36342053,9.412366573967432,tie,parity missed,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,ripgrep,cold,check,pass,cargo,2644039203,2700310504,56271301,2.128232476135491,tie,slower tie,
+linux-x64,ripgrep,warm,warm-check,missing counters,sr,54146055,14731910,-39414145,-72.79227452489383,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-x64,ripgrep,edits,edit-check,missing counters,cargo,176418219,157115687,-19302532,-10.941348410279552,faster,,cargo.workspace_peak_bytes
+linux-x64,ripgrep,cold,test,pass,sr,5552258664,5689387269,137128605,2.4697805577596914,tie,slower tie,
+linux-x64,ripgrep,warm,warm-test,missing counters,cargo,58773163,37923155,-20850008,-35.47538865655401,faster,,cargo.workspace_peak_bytes
+linux-x64,ripgrep,edits,edit-test,missing counters,sr,519305908,525870633,6564725,1.2641344723542025,tie,slower tie,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,ripgrep,cold,doc,pass,cargo,2805415974,2595574688,-209841286,-7.479863519163095,tie,,
+linux-x64,ripgrep,warm,warm-doc,missing counters,sr,51019942,15198317,-35821625,-70.21102650410697,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-x64,ripgrep,cold,release,pass,cargo,11103130380,11106638249,3507869,0.03159351354027782,tie,slower tie,
+linux-x64,ripgrep,trees,tree-8,pass,sr,26568697887,16952743556,-9615954331,-36.192794889301155,faster,,
+linux-x64,ripgrep,resolve,lock,different graphs,cargo,,,,,,,cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes
+linux-x64,ripgrep,resolve,locked,missing counters,sr,42847357,14279807,-28567550,-66.67284052082839,faster,,cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-x64,ripgrep,resolve,update,missing counters,cargo,60253836,56363082,-3890754,-6.457271865645201,tie,,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes
+linux-x64,tokio,cold,build,pass,sr,4693263179,4873555880,180292701,3.8415212214546046,tie,slower tie,
+linux-x64,tokio,warm,warm-build,missing counters,cargo,69334859,109809251,40474392,58.375242387094204,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-x64,tokio,edits,leaf,missing counters,sr,176824028,267337012,90512984,51.188169969750945,slower,parity missed,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,tokio,edits,deep,missing counters,cargo,951343682,1087882240,136538558,14.35218003581591,slower,parity missed,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,tokio,trees,tree-2,missing counters,sr,4889494734,148799653,-4740695081,-96.95674786261054,faster,,sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-x64,tokio,trees,tree-edit,missing counters,cargo,187398990,287243737,99844747,53.27923432244752,slower,parity missed,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,tokio,cold,check,pass,sr,3914610999,3967107138,52496139,1.3410307949732505,tie,slower tie,
+linux-x64,tokio,warm,warm-check,missing counters,cargo,63228505,128802759,65574254,103.70995486924765,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-x64,tokio,edits,edit-check,missing counters,sr,164056193,234975298,70919105,43.2285448681599,slower,,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,tokio,cold,test,pass,cargo,7367876843,7790185857,422309014,5.7317599492888265,tie,slower tie,
+linux-x64,tokio,warm,warm-test,missing counters,sr,94928335,190692992,95764657,100.88100354862434,slower,,cargo.workspace_peak_bytes
+linux-x64,tokio,edits,edit-test,missing counters,cargo,255977795,357644915,101667120,39.717163748519674,slower,,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-x64,tokio,cold,doc,pass,sr,3942565595,5034899236,1092333641,27.706162768358457,slower,,
+linux-x64,tokio,warm,warm-doc,missing counters,cargo,74586009,132089612,57503603,77.09703705959116,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-x64,tokio,cold,release,pass,sr,4996735661,5169317728,172582067,3.453896277664227,tie,slower tie,
+linux-x64,tokio,trees,tree-8,pass,cargo,15035117002,9845014410,-5190102592,-34.51986832765986,faster,,
+linux-x64,tokio,resolve,lock,different graphs,sr,,,,,,,cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes
+linux-x64,tokio,resolve,locked,missing counters,cargo,96362122,23541825,-72820297,-75.56942031641852,faster,,cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-x64,tokio,resolve,update,missing counters,sr,213999501,147644688,-66354813,-31.006994263972608,faster,,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes
+linux-x64,hd-lang,cold,build,pass,sr,137092259144,139360925478,2268666334,1.6548464137694465,tie,slower tie,
+linux-x64,hd-lang,warm,warm-build,missing counters,cargo,807933093,7803293326,6995360233,865.8341010670794,slower,,cargo.workspace_peak_bytes
+linux-x64,hd-lang,edits,leaf,pass,sr,12695129602,7956030019,-4739099583,-37.33006067345227,faster,parity met,
+linux-x64,hd-lang,edits,deep,pass,cargo,11379975976,12513589835,1133613859,9.961478489855821,tie,parity missed,
+linux-x64,hd-lang,trees,tree-2,pass,sr,137642976031,29070579181,-108572396850,-78.87972200306632,faster,,
+linux-x64,hd-lang,trees,tree-edit,pass,cargo,8330770024,9163806542,833036518,9.999514037719402,tie,parity missed,
+linux-x64,hd-lang,cold,check,pass,sr,25532273335,28718173924,3185900589,12.47793546308594,slower,,
+linux-x64,hd-lang,warm,warm-check,missing counters,cargo,118617273,2156637840,2038020567,1718.148221971011,slower,,cargo.workspace_peak_bytes
+linux-x64,hd-lang,edits,edit-check,missing counters,sr,1696730739,2131536670,434805931,25.62610088954132,slower,,cargo.read_bytes cargo.write_bytes
+linux-x64,hd-lang,cold,test,pass,cargo,144909152231,146605405124,1696252893,1.1705629816231342,tie,slower tie,
+linux-x64,hd-lang,warm,warm-test,pass,sr,1090856386,5388246026,4297389640,393.9464163342213,slower,,
+linux-x64,hd-lang,edits,edit-test,pass,cargo,8790495230,10460263766,1669768536,18.995158888221138,slower,,
+linux-x64,hd-lang,cold,doc,unfinished,sr,,,,,,,
+linux-x64,hd-lang,warm,warm-doc,setup,cargo,,,,,,,
+linux-x64,hd-lang,cold,release,setup,sr,,,,,,,
+linux-x64,hd-lang,trees,tree-8,setup,cargo,,,,,,,
+linux-x64,hd-lang,resolve,lock,setup,sr,,,,,,,
+linux-x64,hd-lang,resolve,locked,setup,cargo,,,,,,,
+linux-x64,hd-lang,resolve,update,setup,sr,,,,,,,
+linux-arm64,oxc,cold,build,pass,cargo,18826052025,17543998153,-1282053872,-6.809998561023312,tie,,
+linux-arm64,oxc,warm,warm-build,missing counters,sr,236356441,222064758,-14291683,-6.046665341351963,tie,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-arm64,oxc,edits,leaf,missing counters,cargo,619184893,295038354,-324146539,-52.35052448219211,faster,parity met,cargo.workspace_peak_bytes
+linux-arm64,oxc,edits,deep,pass,sr,9212732174,4370579700,-4842152474,-52.55935353971791,faster,parity met,
+linux-arm64,oxc,trees,tree-2,missing counters,cargo,16345877985,388103701,-15957774284,-97.62567846550581,faster,,sr.workspace_peak_bytes
+linux-arm64,oxc,trees,tree-edit,missing counters,sr,184518985,402715266,218196281,118.25139890076893,slower,parity missed,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-arm64,oxc,cold,check,pass,cargo,13110628777,15635169599,2524540822,19.255680752923205,slower,,
+linux-arm64,oxc,warm,warm-check,missing counters,sr,287357472,217854267,-69503205,-24.187018530007112,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-arm64,oxc,edits,edit-check,missing counters,cargo,148876225,259283058,110406833,74.16015082327618,slower,,cargo.workspace_peak_bytes
+linux-arm64,oxc,cold,test,pass,sr,15597206979,14797057954,-800149025,-5.130078905007266,tie,,
+linux-arm64,oxc,warm,warm-test,missing counters,cargo,110813341,264352987,153539646,138.55700461192666,slower,,cargo.workspace_peak_bytes
+linux-arm64,oxc,edits,edit-test,missing counters,sr,1680312963,1384243211,-296069752,-17.619917153492793,faster,,cargo.read_bytes cargo.write_bytes
+linux-arm64,oxc,cold,doc,pass,cargo,15458099052,17276217643,1818118591,11.761592320530307,slower,,
+linux-arm64,oxc,warm,warm-doc,missing counters,sr,123902822,208297198,84394376,68.11336064645889,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-arm64,oxc,cold,release,pass,cargo,24649793086,24955311030,305517944,1.2394341118162195,tie,slower tie,
+linux-arm64,oxc,trees,tree-8,pass,sr,56921682435,32022079649,-24899602786,-43.74361705565072,faster,,
+linux-arm64,oxc,resolve,lock,different graphs,cargo,,,,,,,cargo.workspace_peak_bytes
+linux-arm64,oxc,resolve,locked,missing counters,sr,182081144,27419675,-154661469,-84.94095852121843,faster,,cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-arm64,oxc,resolve,update,missing counters,cargo,305368351,675411961,370043610,121.1794243863864,slower,,cargo.workspace_peak_bytes
+linux-arm64,ripgrep,cold,build,pass,cargo,6096387500,5648844049,-447543451,-7.3411253959824565,tie,,
+linux-arm64,ripgrep,warm,warm-build,missing counters,sr,52664872,13551102,-39113770,-74.26918269164311,faster,,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-arm64,ripgrep,edits,leaf,missing counters,cargo,1105029433,507494493,-597534940,-54.07411985197321,faster,parity met,cargo.read_bytes cargo.write_bytes
+linux-arm64,ripgrep,edits,deep,missing counters,sr,1121688835,529775092,-591913743,-52.769870264421414,faster,parity met,cargo.read_bytes cargo.write_bytes
+linux-arm64,ripgrep,trees,tree-2,pass,cargo,6192343562,61420873,-6130922689,-99.00811587107479,faster,,
+linux-arm64,ripgrep,trees,tree-edit,missing counters,sr,1106863607,546686167,-560177440,-50.60943701259481,faster,parity met,cargo.read_bytes cargo.write_bytes
+linux-arm64,ripgrep,cold,check,pass,cargo,2922627077,2827788343,-94838734,-3.244982390888867,tie,,
+linux-arm64,ripgrep,warm,warm-check,missing counters,sr,51453125,15615321,-35837804,-69.65136519890677,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-arm64,ripgrep,edits,edit-check,missing counters,cargo,207700850,199397211,-8303639,-3.9978839759201756,tie,,cargo.workspace_peak_bytes
+linux-arm64,ripgrep,cold,test,pass,sr,6245216815,5928202895,-317013920,-5.0761075138109515,tie,,
+linux-arm64,ripgrep,warm,warm-test,missing counters,cargo,61043674,52431307,-8612367,-14.108533179048168,faster,,cargo.workspace_peak_bytes
+linux-arm64,ripgrep,edits,edit-test,missing counters,sr,1087447341,685149166,-402298175,-36.99472699340574,faster,,cargo.read_bytes cargo.write_bytes
+linux-arm64,ripgrep,cold,doc,pass,cargo,2941681921,2748861298,-192820623,-6.554774723381795,tie,,
+linux-arm64,ripgrep,warm,warm-doc,missing counters,sr,53212043,16080207,-37131836,-69.78088775881054,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-arm64,ripgrep,cold,release,pass,cargo,11049068577,10746796173,-302272404,-2.7357274678267207,tie,,
+linux-arm64,ripgrep,trees,tree-8,pass,sr,26222324041,19531390088,-6690933953,-25.516174472325062,faster,,
+linux-arm64,ripgrep,resolve,lock,different graphs,cargo,,,,,,,cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes
+linux-arm64,ripgrep,resolve,locked,missing counters,sr,44427300,13189344,-31237956,-70.31252405615466,faster,,cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-arm64,ripgrep,resolve,update,missing counters,cargo,64613525,106267808,41654283,64.46681712536191,slower,,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes
+linux-arm64,tokio,cold,build,pass,sr,5727232202,5825891060,98658858,1.722627169988803,tie,slower tie,
+linux-arm64,tokio,warm,warm-build,missing counters,cargo,68111215,135064235,66953020,98.29955316462934,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-arm64,tokio,edits,leaf,missing counters,sr,213371152,290006874,76635722,35.916627567348,slower,parity missed,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-arm64,tokio,edits,deep,missing counters,cargo,1172052167,1366179707,194127540,16.563046037182062,slower,parity missed,cargo.read_bytes cargo.write_bytes
+linux-arm64,tokio,trees,tree-2,missing counters,sr,5717827215,154978388,-5562848827,-97.28955804062365,faster,,sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-arm64,tokio,trees,tree-edit,missing counters,cargo,208250730,321863290,113612560,54.55565990092808,slower,parity missed,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-arm64,tokio,cold,check,pass,sr,4921189408,4791237629,-129951779,-2.640657943153892,tie,,
+linux-arm64,tokio,warm,warm-check,missing counters,cargo,69200080,127428712,58228632,84.14532468748591,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-arm64,tokio,edits,edit-check,missing counters,sr,183490030,266227772,82737742,45.09113764927719,slower,,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-arm64,tokio,cold,test,pass,cargo,7758004638,7851975087,93970449,1.211270853586721,tie,slower tie,
+linux-arm64,tokio,warm,warm-test,missing counters,sr,104498139,155613229,51115090,48.914832827788445,slower,,cargo.workspace_peak_bytes
+linux-arm64,tokio,edits,edit-test,missing counters,cargo,539615691,417688692,-121926999,-22.595154483749067,faster,,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes
+linux-arm64,tokio,cold,doc,pass,sr,4891189060,6120782939,1229593879,25.1389562725265,slower,,
+linux-arm64,tokio,warm,warm-doc,missing counters,cargo,72828138,137034061,64205923,88.16087402921107,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+linux-arm64,tokio,cold,release,pass,sr,5709347803,5748325739,38977936,0.6827038279139149,tie,slower tie,
+linux-arm64,tokio,trees,tree-8,pass,cargo,14364713898,12150764753,-2213949145,-15.41241378506152,faster,,
+linux-arm64,tokio,resolve,lock,different graphs,sr,,,,,,,cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes
+linux-arm64,tokio,resolve,locked,missing counters,cargo,100988320,16483644,-84504676,-83.67767282394637,faster,,cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes sr.workspace_peak_bytes
+linux-arm64,tokio,resolve,update,missing counters,sr,230772004,346785553,116013549,50.27193376541463,slower,,cargo.read_bytes cargo.write_bytes cargo.workspace_peak_bytes sr.read_bytes sr.write_bytes
+linux-arm64,hd-lang,cold,build,pass,sr,149790357768,149379740828,-410616940,-0.2741277516914516,tie,,
+linux-arm64,hd-lang,warm,warm-build,missing counters,cargo,523325268,4327869683,3804544415,726.9942132815188,slower,,cargo.workspace_peak_bytes
+linux-arm64,hd-lang,edits,leaf,pass,sr,16174038209,9248553594,-6925484615,-42.81852512965088,faster,parity met,
+linux-arm64,hd-lang,edits,deep,pass,cargo,13683639633,11108735515,-2574904118,-18.817392061321613,faster,parity met,
+linux-arm64,hd-lang,trees,tree-2,pass,sr,155137479173,30595097603,-124542381570,-80.27871938741367,faster,,
+linux-arm64,hd-lang,trees,tree-edit,pass,cargo,13597529080,11266601303,-2330927777,-17.142289332761624,faster,parity met,
+linux-arm64,hd-lang,cold,check,pass,sr,32602778261,34637205900,2034427639,6.24004378618744,tie,slower tie,
+linux-arm64,hd-lang,warm,warm-check,missing counters,cargo,130003473,3279523410,3149519937,2422.6429220087066,slower,,cargo.workspace_peak_bytes
+linux-arm64,hd-lang,edits,edit-check,pass,sr,2701518036,3253963662,552445626,20.449451702272476,slower,,
+linux-arm64,hd-lang,cold,test,unfinished,cargo,,,,,,,
+linux-arm64,hd-lang,warm,warm-test,setup,sr,,,,,,,
+linux-arm64,hd-lang,edits,edit-test,setup,cargo,,,,,,,
+linux-arm64,hd-lang,cold,doc,setup,sr,,,,,,,
+linux-arm64,hd-lang,warm,warm-doc,setup,cargo,,,,,,,
+linux-arm64,hd-lang,cold,release,setup,sr,,,,,,,
+linux-arm64,hd-lang,trees,tree-8,setup,cargo,,,,,,,
+linux-arm64,hd-lang,resolve,lock,setup,sr,,,,,,,
+linux-arm64,hd-lang,resolve,locked,setup,cargo,,,,,,,
+linux-arm64,hd-lang,resolve,update,setup,sr,,,,,,,
+windows-x64,oxc,cold,build,pass,cargo,26015011400,33201204300,7186192900,27.62325485661713,slower,,
+windows-x64,oxc,warm,warm-build,missing counters,sr,300323300,182444400,-117878900,-39.2506675306245,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,oxc,edits,leaf,missing counters,cargo,466478300,387710900,-78767400,-16.885544300774548,faster,parity met,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,oxc,edits,deep,pass,sr,5150345500,5863139700,712794200,13.83973560608701,slower,parity missed,
+windows-x64,oxc,trees,tree-2,pass,cargo,24866470300,12477620400,-12388849900,-49.82150562800222,faster,,
+windows-x64,oxc,trees,tree-edit,missing counters,sr,447469600,479950500,32480900,7.258794787400083,tie,parity missed,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,oxc,cold,check,pass,cargo,20610201200,29765873900,9155672700,44.4230146574212,slower,,
+windows-x64,oxc,warm,warm-check,missing counters,sr,298037400,187820500,-110216900,-36.980895686246086,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,oxc,edits,edit-check,missing counters,cargo,368702600,343924900,-24777700,-6.7202401067961,tie,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,oxc,cold,test,pass,sr,22782057600,28847804900,6065747300,26.625107382750187,slower,,
+windows-x64,oxc,warm,warm-test,missing counters,cargo,268492400,212248200,-56244200,-20.948153467286225,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,oxc,edits,edit-test,pass,sr,2314227800,2513207700,198979900,8.598112078681277,tie,slower tie,
+windows-x64,oxc,cold,doc,pass,cargo,22315576500,31299659700,8984083200,40.259247615673296,slower,,
+windows-x64,oxc,warm,warm-doc,missing counters,sr,284811800,187473600,-97338200,-34.17632275067255,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,oxc,cold,release,pass,cargo,37365730600,42799596600,5433866000,14.542378571877837,slower,,
+windows-x64,oxc,trees,tree-8,pass,sr,98247821400,68096716400,-30151105000,-30.688828078176602,faster,,
+windows-x64,oxc,resolve,lock,different graphs,cargo,,,,,,,
+windows-x64,oxc,resolve,locked,pass,sr,3935486500,3149091100,-786395400,-19.98216484798004,faster,,
+windows-x64,oxc,resolve,update,missing counters,cargo,1793026500,3628972500,1835946000,102.39369022153326,slower,,cargo.workspace_peak_bytes
+windows-x64,ripgrep,cold,build,pass,cargo,9948662700,9737857800,-210804900,-2.1189269991031057,tie,,
+windows-x64,ripgrep,warm,warm-build,missing counters,sr,167383000,20804200,-146578800,-87.5709002706368,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,ripgrep,edits,leaf,pass,cargo,1468827000,1227925100,-240901900,-16.40097165969852,faster,parity met,
+windows-x64,ripgrep,edits,deep,pass,sr,1488668200,1332326700,-156341500,-10.502105170245459,faster,parity met,
+windows-x64,ripgrep,trees,tree-2,pass,cargo,10025443300,4884304700,-5141138600,-51.2809104411373,faster,,
+windows-x64,ripgrep,trees,tree-edit,missing counters,sr,1436287400,1187913300,-248374100,-17.292785552529388,faster,parity met,sr.workspace_peak_bytes
+windows-x64,ripgrep,cold,check,pass,cargo,5909798700,5939376000,29577300,0.5004789757052132,tie,slower tie,
+windows-x64,ripgrep,warm,warm-check,missing counters,sr,147773300,29040800,-118732500,-80.3477353486726,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,ripgrep,edits,edit-check,missing counters,cargo,385690100,298589700,-87100400,-22.58300122300261,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,ripgrep,cold,test,pass,sr,10758604600,11565551900,806947300,7.500482915786309,tie,slower tie,
+windows-x64,ripgrep,warm,warm-test,missing counters,cargo,162626400,57547700,-105078700,-64.6135559786111,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,ripgrep,edits,edit-test,pass,sr,1231517400,1302404000,70886600,5.7560372269202205,tie,slower tie,
+windows-x64,ripgrep,cold,doc,pass,cargo,6403249800,5468865300,-934384500,-14.592348091745539,faster,,
+windows-x64,ripgrep,warm,warm-doc,missing counters,sr,148960800,28451000,-120509800,-80.90034425164204,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,ripgrep,cold,release,pass,cargo,14525020300,14186161500,-338858800,-2.332931679276207,tie,,
+windows-x64,ripgrep,trees,tree-8,pass,sr,43398261900,33739586500,-9658675400,-22.2559037554451,faster,,
+windows-x64,ripgrep,resolve,lock,different graphs,cargo,,,,,,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,ripgrep,resolve,locked,missing counters,sr,539249200,329447600,-209801600,-38.906242234573554,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,ripgrep,resolve,update,missing counters,cargo,286922900,889284200,602361300,209.93838414431193,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,tokio,cold,build,pass,sr,9852482900,14769586000,4917103100,49.90724825312815,slower,,
+windows-x64,tokio,warm,warm-build,missing counters,cargo,158988100,132355900,-26632200,-16.751065016815723,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,tokio,edits,leaf,missing counters,sr,447795800,487950400,40154600,8.967167624171553,tie,parity missed,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,tokio,edits,deep,pass,cargo,1774465500,3058350600,1283885100,72.35334245720753,slower,parity missed,
+windows-x64,tokio,trees,tree-2,pass,sr,9262165400,4402223100,-4859942300,-52.47090815286024,faster,,
+windows-x64,tokio,trees,tree-edit,missing counters,cargo,408569200,610350200,201781000,49.38722742683492,slower,parity missed,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,tokio,cold,check,pass,sr,7596997100,10031078200,2434081100,32.04004250574217,slower,,
+windows-x64,tokio,warm,warm-check,missing counters,cargo,147672300,140779900,-6892400,-4.667361448287864,tie,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,tokio,edits,edit-check,missing counters,sr,339662700,373523200,33860500,9.968860284040609,tie,slower tie,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,tokio,cold,test,pass,cargo,12505357300,16391461100,3886103800,31.075511932793795,slower,,
+windows-x64,tokio,warm,warm-test,missing counters,sr,248381000,210256300,-38124700,-15.349281949907601,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,tokio,edits,edit-test,missing counters,cargo,742393100,1083737900,341344800,45.978983371477995,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,tokio,cold,doc,pass,sr,8969754200,12314372800,3344618600,37.287739724239046,slower,,
+windows-x64,tokio,warm,warm-doc,missing counters,cargo,173297600,141672500,-31625100,-18.249012104033756,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,tokio,cold,release,pass,sr,9006847700,11959720300,2952872600,32.784751095547,slower,,
+windows-x64,tokio,trees,tree-8,pass,cargo,23123417900,32536229300,9412811400,40.70683426086418,slower,,
+windows-x64,tokio,resolve,lock,different graphs,sr,,,,,,,cargo.workspace_peak_bytes
+windows-x64,tokio,resolve,locked,pass,cargo,1854728100,1953424000,98695900,5.321313673955768,tie,slower tie,
+windows-x64,tokio,resolve,update,missing counters,sr,1002306600,1144869700,142563100,14.223502070125049,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+windows-x64,hd-lang,cold,build,unfinished,sr,,,,,,,
+windows-x64,hd-lang,warm,warm-build,setup,cargo,,,,,,,
+windows-x64,hd-lang,edits,leaf,setup,sr,,,,,,,
+windows-x64,hd-lang,edits,deep,setup,cargo,,,,,,,
+windows-x64,hd-lang,trees,tree-2,setup,sr,,,,,,,
+windows-x64,hd-lang,trees,tree-edit,setup,cargo,,,,,,,
+windows-x64,hd-lang,cold,check,setup,sr,,,,,,,
+windows-x64,hd-lang,warm,warm-check,setup,cargo,,,,,,,
+windows-x64,hd-lang,edits,edit-check,setup,sr,,,,,,,
+windows-x64,hd-lang,cold,test,setup,cargo,,,,,,,
+windows-x64,hd-lang,warm,warm-test,setup,sr,,,,,,,
+windows-x64,hd-lang,edits,edit-test,setup,cargo,,,,,,,
+windows-x64,hd-lang,cold,doc,setup,sr,,,,,,,
+windows-x64,hd-lang,warm,warm-doc,setup,cargo,,,,,,,
+windows-x64,hd-lang,cold,release,setup,sr,,,,,,,
+windows-x64,hd-lang,trees,tree-8,setup,cargo,,,,,,,
+windows-x64,hd-lang,resolve,lock,setup,sr,,,,,,,
+windows-x64,hd-lang,resolve,locked,setup,cargo,,,,,,,
+windows-x64,hd-lang,resolve,update,setup,sr,,,,,,,
+macos-arm64,oxc,cold,build,pass,cargo,24465139791,25071978333,606838542,2.48042131450742,tie,slower tie,
+macos-arm64,oxc,warm,warm-build,missing counters,sr,557973792,395995792,-161978000,-29.029678870652045,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,oxc,edits,leaf,missing counters,cargo,1430077875,2586108708,1156030833,80.83691477291053,slower,parity missed,cargo.workspace_peak_bytes
+macos-arm64,oxc,edits,deep,pass,sr,7050097333,7884256667,834159334,11.831883938615688,slower,parity missed,
+macos-arm64,oxc,trees,tree-2,missing counters,cargo,22154971208,683905417,-21471065791,-96.91308370216682,faster,,sr.workspace_peak_bytes
+macos-arm64,oxc,trees,tree-edit,missing counters,sr,667760958,712163375,44402417,6.64944790018706,tie,parity missed,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,oxc,cold,check,pass,cargo,13259271417,16173786542,2914515125,21.98095983813437,slower,,
+macos-arm64,oxc,warm,warm-check,missing counters,sr,338942208,307025250,-31916958,-9.416637186714734,tie,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,oxc,edits,edit-check,missing counters,cargo,535581916,484304125,-51277791,-9.574220015300144,tie,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,oxc,cold,test,pass,sr,22873704166,20721858875,-2151845291,-9.407506870699816,tie,,
+macos-arm64,oxc,warm,warm-test,missing counters,cargo,401151000,415074459,13923459,3.470877300567617,tie,slower tie,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,oxc,edits,edit-test,pass,sr,2419738458,2519285750,99547292,4.113969080868326,tie,slower tie,
+macos-arm64,oxc,cold,doc,pass,cargo,19214061125,31952499750,12738438625,66.29748152734682,slower,,
+macos-arm64,oxc,warm,warm-doc,missing counters,sr,391490416,306405750,-85084666,-21.733524633716705,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,oxc,cold,release,pass,cargo,29818675875,32580430417,2761754542,9.261828236697314,tie,slower tie,
+macos-arm64,oxc,trees,tree-8,pass,sr,122164527750,48770233125,-73394294625,-60.07823709284547,faster,,
+macos-arm64,oxc,resolve,lock,different graphs,cargo,,,,,,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,oxc,resolve,locked,missing counters,sr,762937583,102546083,-660391500,-86.55904686242204,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,oxc,resolve,update,missing counters,cargo,612890333,458556250,-154334083,-25.181353774101705,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,cold,build,pass,cargo,5499279084,5495784000,-3495084,-0.06355531237119516,tie,,
+macos-arm64,ripgrep,warm,warm-build,missing counters,sr,161421625,70251917,-91169708,-56.47924062219049,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,edits,leaf,missing counters,cargo,816309042,696596750,-119712292,-14.665069947859282,faster,parity met,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,edits,deep,missing counters,sr,745538459,743917875,-1620584,-0.21737094584948835,tie,parity met,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,trees,tree-2,missing counters,cargo,6105519208,362448959,-5743070249,-94.06358498512155,faster,,sr.workspace_peak_bytes
+macos-arm64,ripgrep,trees,tree-edit,missing counters,sr,775215333,844652042,69436709,8.957086636984771,tie,parity missed,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,cold,check,pass,cargo,3158846208,3363813750,204967542,6.488683794763585,tie,slower tie,
+macos-arm64,ripgrep,warm,warm-check,missing counters,sr,195948917,22188459,-173760458,-88.6764064125958,faster,,cargo.workspace_peak_bytes sr.peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,edits,edit-check,missing counters,cargo,377682291,233363792,-144318499,-38.2116139514733,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,cold,test,pass,sr,6694191292,8467393666,1773202374,26.488671994167447,slower,,
+macos-arm64,ripgrep,warm,warm-test,missing counters,cargo,484927167,126978792,-357948375,-73.81487352305837,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,edits,edit-test,missing counters,sr,1482019875,978780250,-503239625,-33.956334425002225,faster,,sr.workspace_peak_bytes
+macos-arm64,ripgrep,cold,doc,pass,cargo,3859553458,4771076041,911522583,23.617306844412674,slower,,
+macos-arm64,ripgrep,warm,warm-doc,missing counters,sr,179624791,19949083,-159675708,-88.89402576952754,faster,,cargo.workspace_peak_bytes sr.peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,cold,release,pass,cargo,13421583958,14047099000,625515042,4.660515807652931,tie,slower tie,
+macos-arm64,ripgrep,trees,tree-8,pass,sr,42200050708,27877475167,-14322575541,-33.93971168448104,faster,,
+macos-arm64,ripgrep,resolve,lock,different graphs,cargo,,,,,,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,resolve,locked,missing counters,sr,106085833,14906958,-91178875,-85.9482104457812,faster,,cargo.workspace_peak_bytes sr.peak_bytes sr.workspace_peak_bytes
+macos-arm64,ripgrep,resolve,update,missing counters,cargo,104804458,67729666,-37074792,-35.37520512724755,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,cold,build,pass,sr,5422185750,5865113500,442927750,8.168804434632289,tie,slower tie,
+macos-arm64,tokio,warm,warm-build,missing counters,cargo,292389042,223693334,-68695708,-23.494624672014897,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,edits,leaf,missing counters,sr,330015375,317749208,-12266167,-3.7168471317434832,tie,parity met,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,edits,deep,pass,cargo,1441291667,1529838458,88546791,6.143571979730318,tie,parity missed,
+macos-arm64,tokio,trees,tree-2,missing counters,sr,5194120375,219715209,-4974405166,-95.76992458516135,faster,,sr.workspace_peak_bytes
+macos-arm64,tokio,trees,tree-edit,missing counters,cargo,353398708,550271708,196873000,55.70846625732429,slower,parity missed,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,cold,check,pass,sr,4566538375,4834608792,268070417,5.870320032074623,tie,slower tie,
+macos-arm64,tokio,warm,warm-check,missing counters,cargo,198612833,223410583,24797750,12.485472174902213,slower,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,edits,edit-check,missing counters,sr,297236458,262304125,-34932333,-11.75237157482209,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,cold,test,pass,cargo,8981313666,9218132959,236819293,2.63680015871745,tie,slower tie,
+macos-arm64,tokio,warm,warm-test,missing counters,sr,309014958,227715208,-81299750,-26.30932512982106,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,edits,edit-test,missing counters,cargo,834558166,688076583,-146481583,-17.551992056117513,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,cold,doc,pass,sr,4666364083,6932684458,2266320375,48.56715709895884,slower,,
+macos-arm64,tokio,warm,warm-doc,missing counters,cargo,209580084,229916958,20336874,9.70362909101611,tie,slower tie,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,cold,release,pass,sr,5947472709,6197960792,250488083,4.211672676041867,tie,slower tie,
+macos-arm64,tokio,trees,tree-8,pass,cargo,19994856209,13448590625,-6546265584,-32.73974824111725,faster,,
+macos-arm64,tokio,resolve,lock,different graphs,sr,,,,,,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,resolve,locked,missing counters,cargo,206426416,87301167,-119125249,-57.70833564246932,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,tokio,resolve,update,missing counters,sr,317212500,174621584,-142590916,-44.95122859282027,faster,,cargo.workspace_peak_bytes sr.workspace_peak_bytes
+macos-arm64,hd-lang,cold,build,pass,sr,161298778375,183432038583,22133260208,13.721901945557745,slower,,
+macos-arm64,hd-lang,warm,warm-build,missing counters,cargo,874961375,5549345916,4674384541,534.2389589483307,slower,,cargo.workspace_peak_bytes
+macos-arm64,hd-lang,edits,leaf,pass,sr,10702852542,10406597625,-296254917,-2.767999613537047,tie,parity met,
+macos-arm64,hd-lang,edits,deep,pass,cargo,11582282208,12718175292,1135893084,9.807161176019585,tie,parity missed,
+macos-arm64,hd-lang,trees,tree-2,pass,sr,158159606750,33332590250,-124827016500,-78.9247134998962,faster,,
+macos-arm64,hd-lang,trees,tree-edit,pass,cargo,10043432792,10443547583,400114791,3.983844959053319,tie,parity missed,
+macos-arm64,hd-lang,cold,check,pass,sr,33045207750,44120678791,11075471041,33.516118660201194,slower,,
+macos-arm64,hd-lang,warm,warm-check,missing counters,cargo,428535125,3244601875,2816066750,657.1379067235154,slower,,cargo.workspace_peak_bytes
+macos-arm64,hd-lang,edits,edit-check,pass,sr,3220025000,3996739292,776714292,24.121374585601043,slower,,
+macos-arm64,hd-lang,cold,test,pass,cargo,193845974625,210204940209,16358965584,8.439156714833432,tie,slower tie,
+macos-arm64,hd-lang,warm,warm-test,missing counters,sr,846027333,8425967583,7579940250,895.9450781716056,slower,,cargo.workspace_peak_bytes
+macos-arm64,hd-lang,edits,edit-test,pass,cargo,15505415959,14280364584,-1225051375,-7.900796587717005,tie,,
+macos-arm64,hd-lang,cold,doc,incorrect,sr,,,,,,,
+macos-arm64,hd-lang,warm,warm-doc,failed,cargo,,,,,,,
+macos-arm64,hd-lang,cold,release,pass,sr,220200926958,244606202667,24405275709,11.083184819496667,slower,,
+macos-arm64,hd-lang,trees,tree-8,unfinished,cargo,,,,,,,
+macos-arm64,hd-lang,resolve,lock,setup,sr,,,,,,,
+macos-arm64,hd-lang,resolve,locked,setup,cargo,,,,,,,
+macos-arm64,hd-lang,resolve,update,setup,sr,,,,,,,
