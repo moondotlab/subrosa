@@ -78,6 +78,10 @@ A run-only build of subrosa for `riscv64gc-unknown-linux-gnu`, `powerpc64le-unkn
 
 A command cannot write a file below the directory that its command line names, such as a file of `sr query --view skeleton --out <dir>`. The message names the file and gives the reason. Name a directory that subrosa can write. In a trial, the skeleton also fails when the target directory of Cargo is outside the root, because no path below `--out` can name its native files. Keep that directory below the root. For `sr skill install`, review any existing skill that differs. Move its directory aside before installing another copy. Keep instruction links inside the checkout. Correct the reported file and run the installer again to finish registration.
 
+## SR0021: host randomness unavailable
+
+The host refused the random bytes that subrosa needs to protect its in-memory tables. Check that the process can read system randomness.
+
 ## SR1001: manifest cannot be read
 
 A manifest or a configuration file is missing, unreadable, or not valid TOML: a `subrosa.toml`, a `Cargo.toml`, the machine config, or a file of Cargo or rustup that `sr import` reads. The message names the file. For bytes that are not UTF-8, it gives the offset of the first bad byte. For a syntax error, it points at the text. Restore the missing file, grant read access, or correct the text at the reported position.

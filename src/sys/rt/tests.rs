@@ -1478,3 +1478,18 @@ fn the_jobserver_serves_at_once_and_takes_each_token_of_the_pool_that_returns() 
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A command must refuse to start if the host denies its hash key.
+/// A fresh process under a kernel denial catches a panic or use of a predictable key.
+#[cfg(all(target_os = "linux", not(fuzzing)))]
+#[test]
+fn a_refused_hash_key_stops_startup() {
+    if crate::alone::alone("sys::rt::tests::a_refused_hash_key_stops_startup") {
+        crate::sys::tests::deny(libc::SYS_getrandom, None);
+        assert_eq!(super::admission_role(&[]), Some(std::process::ExitCode::FAILURE));
+        assert_eq!(
+            Runtime::new().unwrap_err().to_string(),
+            "the host refused randomness for the hash key"
+        );
+    }
+}

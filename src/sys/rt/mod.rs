@@ -171,6 +171,7 @@ impl Runtime {
     }
     /// Creates a root runtime without starting worker threads.
     pub fn new() -> io::Result<Self> {
+        crate::model::hash::FastState::try_new()?;
         #[cfg(target_os = "macos")]
         crate::sys::process::prepare_fork();
         #[cfg(target_os = "linux")]
@@ -679,8 +680,13 @@ impl Context {
     }
 }
 
-/// Handles the private admission helper roles. Returns none for a user command.
+/// Check the process key before a command or a private helper can use a table.
+/// Return the exit status for a startup error or a completed admission helper.
 pub fn admission_role(args: &[std::ffi::OsString]) -> Option<std::process::ExitCode> {
+    if let Err(error) = crate::model::hash::FastState::try_new() {
+        let diagnostic = crate::diagnostic::Diagnostic::error("SR0021", error.to_string());
+        return Some(crate::cli::error(args, &diagnostic));
+    }
     machine::enter(args)
 }
 

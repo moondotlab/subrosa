@@ -1,45 +1,49 @@
-//! The hasher for in-memory maps and sets, and the checksum of a state file.
-//!
-//! Each in-memory hash table uses [`FastState`]: the rapidhash of rscrypto,
-//! with a seed taken once in each process. Thus maps keyed by untrusted names
-//! (registry packages, manifest keys) resist hash flooding. Nothing may depend
-//! on the iteration order.
+//! The process key for in-memory tables. Table order never enters an output or a saved record.
 
-use std::hash::BuildHasher;
+use std::{hash::BuildHasher, io, sync::LazyLock};
 
-use rscrypto::{RapidHash64, RapidHasher, RapidSeededState};
+use rscrypto::{RapidHash64, SipHash13, SipRandomState};
 
-/// The build hasher for every in-memory table.
+/// Each table borrows the same key. Copying a table builder copies one pointer.
+/// Call [`Self::try_new`] at startup to handle a refusal before using [`Default`].
 #[derive(Clone, Copy, Debug)]
-pub struct FastState(RapidSeededState);
+pub struct FastState(&'static SipRandomState);
+
+impl FastState {
+    /// Get the process key. A fuzz run uses a fixed key for reproducible coverage.
+    ///
+    /// # Errors
+    ///
+    /// The host refused the random bytes for the key.
+    pub fn try_new() -> io::Result<Self> {
+        static STATE: LazyLock<Result<SipRandomState, &'static str>> = LazyLock::new(|| {
+            SipRandomState::try_new_with(|key| {
+                if cfg!(fuzzing) {
+                    key.fill(0);
+                } else if !crate::sys::entropy::fill(key) {
+                    return Err("the host refused randomness for the hash key");
+                }
+                Ok(())
+            })
+        });
+        STATE.as_ref().map(Self).map_err(|&message| io::Error::other(message))
+    }
+}
 
 impl Default for FastState {
     #[inline]
     fn default() -> Self {
-        Self(process_state())
+        Self::try_new().expect("startup checked the process hash key")
     }
 }
 
 impl BuildHasher for FastState {
-    type Hasher = RapidHasher;
+    type Hasher = SipHash13;
 
     #[inline]
-    fn build_hasher(&self) -> RapidHasher {
+    fn build_hasher(&self) -> SipHash13 {
         self.0.build_hasher()
     }
-}
-
-/// One seed per process, from std's randomly keyed `RandomState`.
-#[cfg(not(fuzzing))]
-fn process_state() -> RapidSeededState {
-    static STATE: std::sync::OnceLock<RapidSeededState> = std::sync::OnceLock::new();
-    *STATE.get_or_init(|| RapidSeededState::new(std::hash::RandomState::new().hash_one(0_u8)))
-}
-
-/// Fuzz builds hash with a fixed seed, so a seeded fuzz run reaches the same coverage each time.
-#[cfg(fuzzing)]
-fn process_state() -> RapidSeededState {
-    RapidSeededState::new(0)
 }
 
 /// A `HashMap` using [`FastState`].

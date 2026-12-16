@@ -12,7 +12,7 @@
 //! variable edges group by requirement. One fact covers every version with that edge. A conflict on that fact removes
 //! all those versions at once.
 
-use std::sync::Arc;
+use std::{num::NonZeroU32, sync::Arc};
 
 use super::{
     Candidate, Prefer, ResolveRequest, Stop, narrow,
@@ -120,6 +120,8 @@ struct Var {
     /// For a package variable, each candidate, by index into its package. For a choice, the package variable of each
     /// bucket. A run of [`Encoding::lists`], empty for a variable that takes the candidates of its package variable.
     candidates: Run,
+    /// One-based index in `Encoding::groups` for a variable with edges.
+    groups: Option<NonZeroU32>,
     /// Whether a root requirement names it.
     direct: bool,
 }
@@ -175,9 +177,9 @@ pub(super) struct Encoding<'a, I> {
     /// The package variable of each bucket that a requirement matches, with the set of the versions that it matches.
     sets: Vec<(u32, Set)>,
     /// The group of the variable of each group of a record, while [`Encoding::group`] runs.
-    local: Vec<Option<u32>>,
-    /// The edge groups of each package variable, made at its first facts.
-    groups: FastMap<u32, Groups>,
+    local: Vec<Option<NonZeroU32>>,
+    /// Only package and dependency variables with edges need a group table.
+    groups: Vec<Groups>,
     /// Each optional dependency's expansion state at one candidate. Facts stay expanded across backtracking.
     conditional: FastMap<(u32, u32), ConditionalState>,
     /// The package variables of each name, when the policy can forbid duplicates.
@@ -220,7 +222,7 @@ impl<'a, I: Index> Encoding<'a, I> {
             matched: FastMap::default(),
             sets: Vec::new(),
             local: Vec::new(),
-            groups: FastMap::default(),
+            groups: Vec::new(),
             conditional: FastMap::default(),
             named: request.denies_duplicates(None).then(FastMap::default),
             linked: FastMap::default(),
@@ -257,6 +259,7 @@ impl<'a, I: Index> Encoding<'a, I> {
         self.vars.push(Var {
             key,
             candidates,
+            groups: None,
             direct: false,
         });
         match self.vars[var as usize].key {
@@ -816,28 +819,29 @@ impl<'a, I: Index> Encoding<'a, I> {
     /// The edge groups of package or dependency variable `var`, with the candidates that have each edge.
     /// A group takes its number at its first kept version, in the order of the edges.
     fn group(&mut self, var: u32) {
-        if self.groups.contains_key(&var) {
-            return;
-        }
         let of = self.of(var);
         let name = match self.vars[var as usize].key {
             Key::Dep(_, name) => Some(name),
             _ => None,
         };
         let (package, _) = self.bucket(of);
-        let versions = Arc::clone(&self.packages[package as usize].versions);
+        let versions = &self.packages[package as usize].versions;
         let (first, end) = self.vars[of as usize].candidates;
         let candidates = &self.lists[first as usize..end as usize];
         let size = candidates.len();
-        let edges = candidates
+        let edges: usize = candidates
             .iter()
-            .map(|&index| versions.edges(index as usize, name).count());
+            .map(|&index| versions.edges(index as usize, name).count())
+            .sum();
+        if edges == 0 {
+            return;
+        }
         let mut groups = Groups {
             all: Vec::new(),
-            of: Vec::with_capacity(edges.sum()),
+            of: Vec::with_capacity(edges),
             starts: Vec::with_capacity(size + 1),
         };
-        let mut local = std::mem::take(&mut self.local);
+        let local = &mut self.local;
         local.clear();
         local.resize(versions.groups(), None);
         for (position, &index) in candidates.iter().enumerate() {
@@ -845,30 +849,23 @@ impl<'a, I: Index> Encoding<'a, I> {
             let begin = groups.of.len();
             groups.starts.push(narrow(begin));
             for (edge, shared) in versions.edges(index, name) {
-                let group = *local[shared as usize].get_or_insert_with(|| {
+                let group = local[shared as usize].get_or_insert_with(|| {
                     let want = Arc::clone(versions.want(shared));
                     groups
                         .all
                         .push((want, Set::new(size + 1), (narrow(position), edge), false));
-                    narrow(groups.all.len() - 1)
+                    NonZeroU32::new(narrow(groups.all.len())).expect("a group was just added")
                 });
-                groups.all[group as usize].1.insert(solve::value(position));
-                groups.of.push(group);
-            }
-            // The groups of the candidate in order, each once.
-            groups.of[begin..].sort_unstable();
-            let mut kept = begin;
-            for read in begin..groups.of.len() {
-                if kept == begin || groups.of[read] != groups.of[kept - 1] {
-                    groups.of[kept] = groups.of[read];
-                    kept += 1;
+                let group = group.get() - 1;
+                if groups.all[group as usize].1.insert(solve::value(position)) {
+                    groups.of.push(group);
                 }
             }
-            groups.of.truncate(kept);
+            groups.of[begin..].sort_unstable();
         }
         groups.starts.push(narrow(groups.of.len()));
-        self.local = local;
-        self.groups.insert(var, groups);
+        self.groups.push(groups);
+        self.vars[var as usize].groups = NonZeroU32::new(narrow(self.groups.len()));
     }
 
     /// Emits each edge group of `candidate` of `var` once. On a retry, also emits groups whose targets are loaded.
@@ -880,27 +877,29 @@ impl<'a, I: Index> Encoding<'a, I> {
         requested: usize,
         out: &mut Vec<Incompatibility>,
     ) -> Result<bool, Diagnostic> {
-        self.group(var);
+        if requested == 1 {
+            self.group(var);
+        }
+        let Some(slot) = self.vars[var as usize].groups else {
+            return Ok(false);
+        };
+        let at = slot.get() as usize - 1;
         let package = self.of(var);
-        let mut groups = self.groups.remove(&var).unwrap_or_default();
+        let mut groups = std::mem::take(&mut self.groups[at]);
         let (start, end) = (groups.starts[candidate], groups.starts[candidate + 1]);
-        let current = (end - start) as usize;
-        for &group in &groups.of[start as usize..end as usize] {
+        let current = &groups.of[start as usize..end as usize];
+        for &group in current {
             self.soon(groups.all[group as usize].0.written());
         }
         let extra = if requested == 2 { groups.all.len() } else { 0 };
         // Finish the requested candidate first. Then expose the other groups without reading a new index file.
-        for position in 0..current + extra {
-            let group = if position < current {
-                groups.of[start as usize + position] as usize
-            } else {
-                position - current
-            };
+        let indices = current.iter().map(|&id| id as usize);
+        for (position, group) in indices.chain(0..extra).enumerate() {
             let (want, set, (first, edge), done) = &mut groups.all[group];
             if *done {
                 continue;
             }
-            if position >= current {
+            if position >= current.len() {
                 let (source, name, requirement, ..) = want.written();
                 let target = self.target((source, name, requirement)).ok();
                 if target.and_then(|source| self.known(source, name)).is_none() {
@@ -914,12 +913,12 @@ impl<'a, I: Index> Encoding<'a, I> {
             match self.want(&when, package, want.written(), cause, out) {
                 Ok(bound) => self.siblings((package, 0), &when[0], bound, cause, out),
                 Err(stop) => {
-                    self.groups.insert(var, groups);
+                    self.groups[at] = groups;
                     return Err(stop);
                 }
             }
         }
-        self.groups.insert(var, groups);
+        self.groups[at] = groups;
         Ok(start != end)
     }
 }

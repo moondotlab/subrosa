@@ -138,6 +138,12 @@ pub(super) const CODES: &[Code] = &[
                       inside the checkout. Correct the reported file and run the installer again to finish registration.",
     },
     Code {
+        code: "SR0021",
+        summary: "host randomness unavailable",
+        explanation: "The host refused the random bytes that subrosa needs to protect its in-memory tables. \
+                      Check that the process can read system randomness.",
+    },
+    Code {
         code: "SR1001",
         summary: "manifest cannot be read",
         explanation: "A manifest or a configuration file is missing, unreadable, or not valid TOML: a `subrosa.toml`, a \

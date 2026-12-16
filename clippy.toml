@@ -5,7 +5,7 @@ check-private-items = true
 allow-panic-in-tests = true
 allow-unwrap-in-tests = true
 
-# Each in-memory table hashes with `FastState` (`model::hash`), which resists hash flooding at a fraction of the cost.
+# Each in-memory table uses the process key in `model::hash`.
 disallowed-types = [
     { path = "std::collections::HashMap", reason = "use `FastMap` of `model::hash`" },
     { path = "std::collections::HashSet", reason = "use `FastSet` of `model::hash`" },

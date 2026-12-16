@@ -1,31 +1,33 @@
 //! Interning names and relative paths as dense symbols.
 
 use std::{
-    cell::RefCell,
+    cell::Cell,
     fmt,
     hash::BuildHasher,
-    io, str,
+    io,
+    num::NonZeroU32,
+    str,
     sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
-use super::hash::{FastMap, FastState};
+use super::hash::FastState;
 use crate::sys::rt::{Budget, Charge};
 
 /// An interned byte string. Equal symbols from one [`Interner`] mean equal
 /// bytes, so comparing or hashing a `Sym` never touches the bytes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Sym(u32);
+pub struct Sym(NonZeroU32);
 
 impl Sym {
     /// The raw index, dense from zero in interning order.
     pub const fn raw(self) -> u32 {
-        self.0
+        self.0.get() - 1
     }
 }
 
 impl fmt::Debug for Sym {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Sym({})", self.0)
+        write!(f, "Sym({})", self.raw())
     }
 }
 
@@ -40,8 +42,8 @@ pub struct Interner<S = FastState> {
     chunks: Vec<Vec<u8, Charge>>,
     places: Vec<Place, Charge>,
     hashes: Vec<u64, Charge>,
-    /// `0` is empty. Any other value is the symbol index + 1. It holds no slot before the first intern.
-    slots: Vec<u32, Charge>,
+    /// The one-based symbol leaves zero for an empty slot.
+    slots: Vec<Option<Sym>, Charge>,
     budget: Budget,
     state: S,
 }
@@ -88,7 +90,10 @@ impl<S: BuildHasher> Interner<S> {
 
     /// Reserve the caller's row only for a new symbol. A refusal must leave no key without a row.
     pub(crate) fn intern_with(&mut self, bytes: &[u8], reserve: impl FnOnce() -> io::Result<()>) -> io::Result<Sym> {
-        let hash = self.hash(bytes);
+        self.intern_hashed(bytes, self.state.hash_one(bytes), reserve)
+    }
+
+    fn intern_hashed(&mut self, bytes: &[u8], hash: u64, reserve: impl FnOnce() -> io::Result<()>) -> io::Result<Sym> {
         let mut slot = match self.find(bytes, hash) {
             Ok(sym) => return Ok(sym),
             Err(slot) => slot,
@@ -97,7 +102,10 @@ impl<S: BuildHasher> Interner<S> {
         // The limits and each allocation come before any string data changes, so an error leaves the contents as they
         // were.
         let limit = |what| io::Error::new(io::ErrorKind::OutOfMemory, what);
-        let stored = u32::try_from(self.places.len() + 1).map_err(|_| limit("the names reach u32::MAX symbols"))?;
+        let sym = u32::try_from(self.places.len() + 1)
+            .and_then(NonZeroU32::try_from)
+            .map(Sym)
+            .map_err(|_| limit("the names reach u32::MAX symbols"))?;
         let size = u32::try_from(bytes.len()).map_err(|_| limit("a name exceeds 4 GiB"))?;
         if (self.places.len() + 1) * 4 > self.slots.len() * 3 {
             self.rehash((self.slots.len() * 2).max(16))?;
@@ -121,8 +129,8 @@ impl<S: BuildHasher> Interner<S> {
             end: start + size,
         });
         self.hashes.push(hash);
-        self.slots[slot] = stored;
-        Ok(Sym(stored - 1))
+        self.slots[slot] = Some(sym);
+        Ok(sym)
     }
 
     /// Makes room for `additional` more symbols. Interning them then grows only the string chunks.
@@ -155,7 +163,7 @@ impl<S: BuildHasher> Interner<S> {
 
     /// The symbol for `bytes`, if they were interned. Never inserts.
     pub fn get(&self, bytes: &[u8]) -> Option<Sym> {
-        self.find(bytes, self.hash(bytes)).ok()
+        self.find(bytes, self.state.hash_one(bytes)).ok()
     }
 
     /// The bytes of `sym`.
@@ -164,7 +172,7 @@ impl<S: BuildHasher> Interner<S> {
     ///
     /// Panics if `sym` came from a different interner and is out of range.
     pub fn resolve(&self, sym: Sym) -> &[u8] {
-        let place = self.places[sym.0 as usize];
+        let place = self.places[sym.raw() as usize];
         &self.chunks[place.chunk as usize][place.start as usize..place.end as usize]
     }
 
@@ -196,10 +204,6 @@ impl<S: BuildHasher> Interner<S> {
         self.places.is_empty()
     }
 
-    fn hash(&self, bytes: &[u8]) -> u64 {
-        self.state.hash_one(bytes)
-    }
-
     /// The first slot to probe for `hash`.
     #[expect(
         clippy::cast_possible_truncation,
@@ -213,29 +217,24 @@ impl<S: BuildHasher> Interner<S> {
         self.slots.len() - 1
     }
 
-    /// A miss gives the insertion slot. Growing the table invalidates it, including on the first insert.
+    /// A match or the first free slot. The load limit leaves a free slot within one circuit.
     fn find(&self, bytes: &[u8], hash: u64) -> Result<Sym, usize> {
         if self.slots.is_empty() {
             return Err(0);
         }
         let mut slot = self.home(hash);
-        loop {
-            match self.slots[slot] {
-                0 => return Err(slot),
-                stored => {
-                    let sym = Sym(stored - 1);
-                    if self.hashes[sym.0 as usize] == hash && self.resolve(sym) == bytes {
-                        return Ok(sym);
-                    }
-                }
+        while let Some(sym) = self.slots[slot] {
+            if self.hashes[sym.raw() as usize] == hash && self.resolve(sym) == bytes {
+                return Ok(sym);
             }
             slot = (slot + 1) & self.mask();
         }
+        Err(slot)
     }
 
     fn empty_slot(&self, hash: u64) -> usize {
         let mut slot = self.home(hash);
-        while self.slots[slot] != 0 {
+        while self.slots[slot].is_some() {
             slot = (slot + 1) & self.mask();
         }
         slot
@@ -244,11 +243,11 @@ impl<S: BuildHasher> Interner<S> {
     /// Places each symbol again in a new table of `slots` slots, a power of two. A refusal keeps the old table.
     fn rehash(&mut self, slots: usize) -> io::Result<()> {
         let mut table = self.budget.vec(slots)?;
-        table.resize(slots, 0);
+        table.resize(slots, None);
         self.slots = table;
-        for (sym, &hash) in (1..).zip(&self.hashes) {
+        for (&hash, stored) in self.hashes.iter().zip(1..=u32::MAX) {
             let slot = self.empty_slot(hash);
-            self.slots[slot] = sym;
+            self.slots[slot] = NonZeroU32::new(stored).map(Sym);
         }
         Ok(())
     }
@@ -288,14 +287,17 @@ impl Names {
     }
 }
 
-/// The names of one job that interns many repeats, such as the read of one index file. A repeat takes no
-/// lock, a name that the names hold takes the shared lock, and only a new name takes the write lock. Jobs that intern at
-/// once then rarely wait for each other. One thread uses it.
+/// Each job remembers short names by length and the low three bits of the first byte.
+/// A hit compares every byte without a lock or a hash. A miss uses the shared interner.
 #[derive(Debug)]
 pub struct Joining<'n> {
     names: &'n Names,
-    joined: RefCell<FastMap<Box<[u8]>, Sym>>,
+    state: FastState,
+    joined: [[Recent; 8]; SHORT + 1],
 }
+
+const SHORT: usize = 16;
+type Recent = Cell<Option<(Sym, [u8; SHORT])>>;
 
 impl<'n> Joining<'n> {
     /// A job that has joined no name yet.
@@ -303,7 +305,8 @@ impl<'n> Joining<'n> {
     pub fn new(names: &'n Names) -> Self {
         Self {
             names,
-            joined: RefCell::default(),
+            state: FastState::default(),
+            joined: Default::default(),
         }
     }
 
@@ -313,15 +316,25 @@ impl<'n> Joining<'n> {
     ///
     /// As [`Interner::intern`].
     pub fn intern(&self, bytes: &[u8]) -> io::Result<Sym> {
-        if let Some(&sym) = self.joined.borrow().get(bytes) {
+        let first = usize::from(bytes.first().copied().unwrap_or_default());
+        let slot = self.joined.get(bytes.len()).map(|row| &row[first % row.len()]);
+        if let Some((sym, name)) = slot.and_then(Cell::get)
+            && &name[..bytes.len()] == bytes
+        {
             return Ok(sym);
         }
-        let known = self.names.read().get(bytes);
+        let hash = self.state.hash_one(bytes);
+        let known = self.names.read().find(bytes, hash);
         let sym = match known {
-            Some(sym) => sym,
-            None => self.names.write().intern(bytes)?,
+            Ok(sym) => sym,
+            // Another writer can insert this name or grow the table before we take the lock.
+            Err(_) => self.names.write().intern_hashed(bytes, hash, || Ok(()))?,
         };
-        self.joined.borrow_mut().insert(bytes.into(), sym);
+        if let Some(slot) = slot {
+            let mut name = [0; SHORT];
+            name[..bytes.len()].copy_from_slice(bytes);
+            slot.set(Some((sym, name)));
+        }
         Ok(sym)
     }
 }
@@ -363,15 +376,20 @@ mod tests {
         assert_eq!(interner.len(), 3);
     }
 
-    /// Contract: the interner keeps any bytes, such as a path that is not
-    /// UTF-8, and `resolve_str` returns `None` for them. Catches a lossy text
-    /// conversion.
+    /// A job must check every byte, even after cache collisions. A path can contain non-UTF-8 bytes.
     #[test]
     fn non_utf8_bytes_round_trip() {
-        let mut interner = Interner::new(&graph());
-        let sym = interner.intern(&[0xff, 0xfe, b'/']).unwrap();
-        assert_eq!(interner.resolve(sym), [0xff, 0xfe, b'/']);
-        assert_eq!(interner.resolve_str(sym), None);
+        let names = Names::new(&graph());
+        let job = Joining::new(&names);
+        for byte in 0..=u8::MAX {
+            assert_eq!(job.intern(&[0xff, byte]).unwrap().raw(), u32::from(byte));
+        }
+        for byte in 0..=u8::MAX {
+            let path = [0xff, byte];
+            let sym = job.intern(&path).unwrap();
+            assert_eq!(names.read().resolve(sym), path);
+            assert_eq!(names.read().resolve_str(sym), None);
+        }
     }
 
     /// Forces every string into one probe chain.
