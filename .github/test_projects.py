@@ -6,7 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from projects import assigned, collect, matrix, report
+from project_report import assigned, collect, report
+from projects import matrix
 
 
 class Projects(unittest.TestCase):
