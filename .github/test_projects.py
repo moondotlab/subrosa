@@ -108,6 +108,11 @@ class Projects(unittest.TestCase):
                                           "sr_error": None}), file=stream)
                 with self.assertRaisesRegex(ValueError, "unexpected resolution root"):
                     collect(plan, plan["jobs"], root, root / "out")
+            with gzip.open(part / "differences.jsonl.gz", "wt") as stream:
+                print(json.dumps({"root": "a 1.0.0", "class": "cargo fails", "cargo_error": None,
+                                  "sr_error": "wrong tool"}), file=stream)
+            with self.assertRaisesRegex(ValueError, "inconsistent resolution error"):
+                collect(plan, plan["jobs"], root, root / "out")
 
     def test_build_evidence(self):
         """Two successful tools still need a lock digest. Identical reports must not repeat the CSV."""
@@ -150,7 +155,10 @@ class Projects(unittest.TestCase):
                 report(plan, root, root / "out")
             summary = json.loads((root / "out/summary.json").read_text())
             self.assertEqual((summary["complete"], summary["findings"], summary["migration_failures"]), (True, 2, 1))
-            self.assertEqual([json.loads(line) for line in (root / "out/issues.jsonl").read_text().splitlines()], rows)
+            retained = [json.loads(line) for line in (root / "out/issues.jsonl").read_text().splitlines()]
+            self.assertEqual(retained, [rows[1], rows[0]])
+            text = (root / "out/summary.md").read_text()
+            self.assertLess(text.index("Missing lock"), text.index("Untranslated setting"))
 
 
 if __name__ == "__main__":

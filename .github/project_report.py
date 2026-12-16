@@ -12,6 +12,11 @@ import shutil
 SHARD = 1000
 INDEX = {"index reader", "candidate"}
 GRAPH = {"other versions", "other features or bindings", "fewer duplicates"}
+FAILURES = {
+    "both fail": (True, True), "both reject the root": (True, True),
+    "subrosa fails": (False, True), "cargo fails": (True, False),
+    "invalid in Cargo": (True, False), "a cycle": (True, False),
+}
 
 
 def label(plan):
@@ -85,8 +90,10 @@ def resolution(plan, part, out, examples):
             if kind in GRAPH:
                 if not (row["cargo_only"] or row["sr_only"]):
                     raise ValueError(f"Empty graph difference for {root}")
-            elif not (row["cargo_error"] or row["sr_error"]):
-                raise ValueError(f"Missing resolution error for {root}")
+            else:
+                errors = bool(row["cargo_error"]), bool(row["sr_error"])
+                if not any(errors) or (kind != "not compared" and errors != FAILURES.get(kind)):
+                    raise ValueError(f"Missing or inconsistent resolution error for {root}")
             if len(examples) < 5:
                 detail = graph_example(row) if kind in GRAPH else row["sr_error"] or row["cargo_error"]
                 examples.append(f"{root} ({kind}) {detail}".strip())
@@ -121,10 +128,11 @@ def validate(row, operation):
         for tool in ("cargo", "sr"):
             if row.get(tool) not in ("pass", "failed"):
                 raise ValueError(f"Incomplete tool result for {project}")
-            if row[tool] == "failed" and not any(
+            error = any(
                 issue["stage"] == tool and issue.get("diagnostic", {}).get("severity") == "error" for issue in issues
-            ):
-                raise ValueError(f"Missing {tool} error for {project}")
+            )
+            if error != (row[tool] == "failed"):
+                raise ValueError(f"Inconsistent {tool} error for {project}")
     else:
         stages = [row.get(key) for key in ("imported", "exported", "equivalent")]
         if (not all(type(value) is bool for value in stages) or stages != sorted(stages, reverse=True)
@@ -188,6 +196,8 @@ def collect(plan, jobs, parts, out, examples=None):
     affected = [row for _, row in sorted(rows.items()) if row["issues"]]
     summary["affected"] = len(affected)
     if affected:
+        affected.sort(key=lambda row: not (row.get("unavailable") or row.get("equivalent") is False
+                                          or "failed" in (row.get("sr"), row.get("cargo"))))
         warnings = Counter()
         with (out / "issues.jsonl").open("w", encoding="utf-8") as stream:
             for row in affected:
@@ -201,8 +211,11 @@ def collect(plan, jobs, parts, out, examples=None):
                 if entries and len(examples) < 5:
                     first = min(entries, key=lambda i: i.get("diagnostic", {}).get("severity") == "warning")
                     diagnostic = first.get("diagnostic", {})
-                    reason = diagnostic.get("message") or first.get("error") or "Metadata changed"
-                    examples.append(f"{row['project']} · {first['stage']} · {reason}")
+                    reason = diagnostic.get("message") or first.get("error")
+                    if "changes" in first:
+                        reason = "Changed " + ", ".join(sorted({c["field"].split("/")[-1] for c in first["changes"]}))
+                    stage = first["stage"] + " " + diagnostic.get("code", "")
+                    examples.append(f"{row['project']} · {stage.strip()} · {reason}")
                 print(json.dumps(row, separators=(",", ":")), file=stream)
         if warnings:
             summary["warnings"] = dict(warnings)
@@ -216,7 +229,7 @@ def report(plan, parts, out, *, actions=False):
     out.mkdir(parents=True, exist_ok=True)
     summaries, evidence = {}, {}
     lines = ["# " + label(plan), "", f"Subrosa `{plan['revision']}` · Rust `{plan['toolchain']}`", "",
-             "| Check | Completed | Selected | Affected | Outcomes |", "|---|---:|---:|---:|---|"]
+             "| Check | Completed | Selected | Affected | Warnings | Outcomes |", "|---|---:|---:|---:|---:|---|"]
     details = []
     for group, jobs in groups.items():
         folder = out / group if len(groups) > 1 else out
@@ -230,7 +243,9 @@ def report(plan, parts, out, *, actions=False):
         text = ", ".join(f"{key} {value}" for key, value in counts.items())
         if not item["complete"]:
             text = "Incomplete. See summary.json"
-        lines.append(f"| {group} | {item.get('completed', 0)} | {item.get('selected', '?')} | {item.get('affected', '?')} | {text} |")
+        warnings = sum(item.get("warnings", {}).values()) if item["complete"] and jobs[0]["operation"] != "resolution" else "—"
+        lines.append(f"| {group} | {item.get('completed', 0)} | {item.get('selected', '?')} "
+                     f"| {item.get('affected', '?')} | {warnings} | {text} |")
         # Share identical host evidence without pooling counts or losing its origin.
         files = []
         for path in sorted(folder.iterdir()):
@@ -248,9 +263,9 @@ def report(plan, parts, out, *, actions=False):
         if not files and item["complete"]:
             continue
         details.extend(["", "## " + group, ""])
-        for example in sorted(examples):
+        for example in sorted(examples) if jobs[0]["operation"] == "resolution" else examples:
             text = " ".join(example.split()).replace("`", "'")
-            details.append(f"- `{text[:180]}`")
+            details.append(f"- `{text if len(text) <= 180 else text[:179] + '…'}`")
         if examples:
             details.append("")
         if "warnings" in item:

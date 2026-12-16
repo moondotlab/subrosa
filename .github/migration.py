@@ -1,4 +1,5 @@
 """Compare the Cargo view of a disposable checkout before import and after export."""
+from collections import Counter
 import json
 from pathlib import Path
 
@@ -16,9 +17,25 @@ def metadata(data, tree):
             result[key + "/" + field] = package[field]
         for field in ("targets", "dependencies"):
             result[key + "/" + field] = sorted(package[field], key=lambda item: json.dumps(item, sort_keys=True))
-    for package, bindings in graph(data, tree).items():
+    for package, (features, bindings) in graph(data, tree).items():
+        result[package + "/enabled"] = features
         result[package + "/bindings"] = bindings
     return result
+
+
+def differences(before, after):
+    """For sorted collections, retain additions and removals with their multiplicity."""
+    for field in sorted(before.keys() | after.keys()):
+        left, right = before.get(field), after.get(field)
+        if field in before and field in after and left == right:
+            continue
+        if isinstance(left, dict) and isinstance(right, dict):
+            keys = {k for k in left.keys() & right.keys() if left[k] == right[k]}
+            left, right = ({k: v for k, v in side.items() if k not in keys} for side in (left, right))
+        elif isinstance(left, list) and isinstance(right, list) and not field.endswith("/publish"):
+            a, b = (Counter(json.dumps(item, sort_keys=True) for item in side) for side in (left, right))
+            left, right = ([json.loads(item) for item in side.elements()] for side in (a - b, b - a))
+        yield {"field": field, "before": left, "after": right}
 
 
 def workspaces(tree, cargo, run, results):
@@ -87,10 +104,7 @@ def migrate(tree, cargo, sr, run):
         exported = invoke("read export", [*args, "--locked"])
         if original is None or exported is None:
             continue
-        before, after = metadata(original, root), metadata(exported, root)
-        changes = [{"field": key, "before": before.get(key), "after": after.get(key)}
-                   for key in sorted(before.keys() | after.keys())
-                   if key not in before or key not in after or before[key] != after[key]]
+        changes = list(differences(metadata(original, root), metadata(exported, root)))
         item["equivalent"] = not changes
         if changes:
             issues.append({"stage": "compare", "changes": changes})

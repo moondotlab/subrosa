@@ -231,16 +231,27 @@ Select the Subrosa branch or tag in Actions. Each workflow also has a local comm
 1. Give a crate name, an exact version such as `itoa@1.0.15`, a comma-separated list, or `top:N`.
    The ranking uses lifetime downloads. An unversioned name selects the newest stable non-yanked release.
    Migration also accepts a public GitHub URL or `github:OWNER/REPO@REF`. A local run also accepts a directory.
-2. Select one platform, both Linux platforms, or `all`. The reusable workflow also accepts a comma-separated list.
+2. Select one platform, both Linux platforms, both with Windows x64, or `all`. The reusable workflow also accepts a comma-separated list.
    Migration and builds assign up to 1,000 projects to each worker on each selected platform.
-   Resolution compares all dependency tables once on Linux. A combined run uses the first selected Linux host or Linux ARM64.
-3. Read the summary in Actions. Download the report named for the operation, commit and invocation.
+   Resolution accepts either Linux platform or both. Each uses the same index commit and reads all target tables.
+   A combined run resolves once on the first selected Linux host or Linux ARM64.
+3. Read the summary in Actions. Download the report named for the check, selection, platforms, Subrosa commit and invocation.
    Local runs print the report directory under `benchmark_results/projects/`. They require Python 3.11 or later.
    Project code can run during these checks. Use a disposable host for untrusted inputs.
 
-Migration imports a copy and exports it to Cargo. It compares the locked dependency graph and workspace metadata without building the project.
-Resolution checks every non-yanked version by default. Its compressed report keeps failures and the graph entries unique to each resolver.
-Build compatibility records both plain build outcomes and the lock digest. Both tools start with the same archive and lock.
+Open `summary.md` first. It shows coverage, outcomes and examples. The file `summary.json` records the exact inputs and evidence paths for each platform.
+Platforms with identical evidence share one file. The report omits empty diagnostic files.
+
+| Check | Evidence |
+| --- | --- |
+| Migration | `issues.jsonl` identifies the project, workspace, stage, diagnostics and changed Cargo metadata. |
+| Resolution | `differences.jsonl` records unique packages, features, bindings and resolver errors. The full index uses `differences.jsonl.gz`. |
+| Build | `results.csv` records both outcomes and each lock digest. The file `issues.jsonl` keeps diagnostics from either tool, including warnings on success. |
+
+Migration imports and exports each Cargo workspace in a copy. It compares Cargo metadata and locked dependency bindings without building the project.
+For collections, `before` and `after` show the removed and added entries. Unchanged dependencies and targets are absent.
+Resolution checks every non-yanked version by default. An equal graph contributes only to the count.
+Build compatibility compares plain builds. Both tools start with the same archive and lock.
 Both builds use the repository compiler. The worker sets that channel in each root toolchain file in the two build copies.
 The `toolchain_overrides` field of `summary.json` lists each affected project and file. Migration retains the original toolchain files.
 If the archive has no lock, Cargo generates one at the selection cutoff.
@@ -268,7 +279,7 @@ jobs:
 
 Require `needs.compare.result == 'success'` and `needs.compare.outputs.complete == 'true'` before using the counts.
 Each caller gets the report name in `artifact`. The `findings` output counts affected projects per check and platform plus index issues.
-It includes migration warnings. Use the individual counts to distinguish outcomes.
+It includes build and migration warnings. A check that did not run has no count.
 
 | Output | Count |
 | --- | --- |
@@ -283,6 +294,7 @@ Builds use the same host types by default. For long builds, set the repository v
 Use a stack without access to release credentials, caches or private services.
 The build matrix assigns ten 16-CPU workers per Linux or Windows platform for `top:10000` on that stack.
 Linux workflow workers run each package as a separate temporary user. The resolution worker only reads index data.
+Windows, macOS and local workers run projects as the worker user. A complete report establishes coverage for these checks only.
 
 ## Tools
 
