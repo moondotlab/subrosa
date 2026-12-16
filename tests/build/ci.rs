@@ -2410,6 +2410,7 @@ fn full_lock_reuses_facts_but_checks_current_yanks() {
 /// Full-lock CI reports a banned, yanked registry version that no build selects. A plan-only check stays clean.
 /// A local edit or a refresh replaces the yank decision. A warm audit sends no request even without an ETag.
 /// Moving the only affected record into the separate cargo-fuzz workspace must keep the refusal.
+/// Another checkout can lose the decoded history. It must keep the withdrawal while the source evidence matches.
 #[test]
 fn full_lock_checks_an_unlinked_registry_version() {
     let index = super::sources::CFG_IF.replace("\"yanked\":false", "\"yanked\":true");
@@ -2463,8 +2464,8 @@ fn full_lock_checks_an_unlinked_registry_version() {
                 Err(_) => (404, Vec::new(), Vec::new()),
             },
         );
+    let setting = format!("index={url}");
     let audit = |refresh| {
-        let setting = format!("index={url}");
         let mut args = vec!["audit", "--set", &setting, "--format", "json"];
         if refresh {
             args.push("--refresh");
@@ -2488,6 +2489,32 @@ fn full_lock_checks_an_unlinked_registry_version() {
     assert!(audit(true).contains("violates `yanked`"));
     assert_eq!(requests(), ["/cf/g-/cfg-if 200", "/config.json 200"]);
     assert!(audit(false).contains("violates `yanked`"));
+    assert_eq!(requests(), Vec::<String>::new());
+
+    let other = locked_archive("supply-second", &index);
+    other.root(&["util"], concat!(
+        "[policy.supply-chain]\nscope='full-lock'\n",
+        "snapshot={source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}\n",
+    ));
+    let store = scratch.0.join("store");
+    let offline = || {
+        let args = ["audit", "--offline", "--set", &setting, "--format", "json"];
+        let (code, text) = other.sr_in(store.to_str().unwrap(), &args);
+        assert_eq!(code, Some(1), "{text}");
+        text
+    };
+    fs::remove_dir_all(store.join("index-v1")).unwrap();
+    let lock = fs::read_to_string(other.0.join("Cargo.lock")).unwrap();
+    other.write("Cargo.lock", &lock.replace("1.0.4", "1.0.3"));
+    let text = offline();
+    assert!(text.contains("SR7007") && text.contains("cfg-if"), "{text}");
+    other.write("Cargo.lock", &lock);
+    let text = offline();
+    assert!(text.contains("package `cfg-if 1.0.4` violates `yanked`"), "{text}");
+    assert!(!text.contains("violates `denied-package`"), "{text}");
+    fs::remove_dir_all(store.join("fetches-v1")).unwrap();
+    let text = offline();
+    assert!(text.contains("SR7007") && text.contains("cfg-if"), "{text}");
     assert_eq!(requests(), Vec::<String>::new());
 }
 

@@ -534,12 +534,30 @@ impl<'e> Metadata<'e> {
         let names = Arc::clone(&self.names);
         let budget = runtime.buffers().clone();
         let count = selected.len();
-        let (evidence, indexes, store) = runtime
+        // Only confirmed flags travel between checkouts. Patch lists stay in the requesting checkout.
+        let share = selected.iter().all(|request| !request.patches);
+        let requests = Arc::clone(selected);
+        let note = |digest: B3| format!("Locked withdrawals v1 {digest}");
+        let (evidence, indexes, store, saved) = runtime
             .blocking(0, move || {
+                let mut batch = Writer::into(crate::digest::Hashing::new(Domain::Fingerprint));
+                batch.u8(store::INDEX.1);
+                batch.count(keys.len());
                 let indexes = keys
                     .into_iter()
                     .filter_map(|(range, name, registry, location)| {
-                        let path = crate::format::index::path(names.read().text(name));
+                        batch.str(&registry);
+                        location.encode(&mut batch);
+                        let path = {
+                            let names = names.read();
+                            let name = names.text(name);
+                            batch.str(name);
+                            crate::format::index::path(name)
+                        };
+                        batch.seq(&requests[range.clone()], |writer, request| {
+                            request.version.encode(writer);
+                            writer.bool(request.patches);
+                        });
                         let digest = match location {
                             Location::Dir(dir) => {
                                 dir.join("config.json").is_file().then_some(())?;
@@ -551,20 +569,26 @@ impl<'e> Metadata<'e> {
                                 B3::from_bytes(*note.first_chunk()?)
                             }
                         };
+                        batch.digest(&digest);
                         Some((range, registry, digest))
                     })
                     .collect::<Vec<_>>();
-                // The key binds each digest to its registry, package, versions and requested patches.
                 let complete = indexes.iter().map(|(range, ..)| range.len()).sum::<usize>() == count;
-                let evidence = complete.then(|| {
-                    let mut batch = Encoder::new(Domain::Fingerprint);
-                    batch.seq(&indexes, |e, (_, _, digest)| e.digest(digest));
-                    batch.finish()
-                });
-                (evidence, indexes, store)
+                let evidence = complete.then(|| batch.finish().finish());
+                let saved = evidence
+                    .filter(|_| share && evidence != previous)
+                    .and_then(|digest| store.note(Notes::CargoLock, &note(digest)))
+                    .filter(|flags| flags.len() == count && flags.iter().all(|&flag| flag <= 1));
+                (evidence, indexes, store, saved)
             })
             .await;
         if indexes.is_empty() || evidence.is_some() && evidence == previous {
+            return Ok(evidence);
+        }
+        if let Some(flags) = saved {
+            for (slot, flag) in state.iter_mut().zip(flags) {
+                *slot = Some((Some(flag != 0), Vec::new()));
+            }
             return Ok(evidence);
         }
         let jobs = cx.lent::<resolve::Report>().and_then(|report| report.jobs);
@@ -606,6 +630,16 @@ impl<'e> Metadata<'e> {
             for (i, status) in hits {
                 state[i] = Some(status);
             }
+        }
+        if let Some(digest) = evidence.filter(|_| share)
+            && let Some(flags) = state
+                .iter()
+                .map(|slot| slot.as_ref()?.0.map(u8::from))
+                .collect::<Option<Vec<_>>>()
+        {
+            runtime
+                .blocking(0, move || store.write_note(Notes::CargoLock, &note(digest), &flags))
+                .await;
         }
         Ok(evidence.filter(|_| state.iter().all(Option::is_some)))
     }

@@ -1702,8 +1702,8 @@ impl YankStatus {
 #[derive(Debug)]
 pub(crate) struct YankRequest {
     pub(crate) key: crate::source::Key,
-    version: Version,
-    patches: bool,
+    pub(crate) version: Version,
+    pub(crate) patches: bool,
 }
 
 impl YankRequest {

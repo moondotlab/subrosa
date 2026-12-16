@@ -1145,7 +1145,7 @@ fn head(path: &Path) -> Option<(String, B3)> {
 /// cannot be written costs its work once more in a later run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Notes {
-    /// A completed Cargo translation under its resolution inputs and index digests.
+    /// Cargo translations and locked withdrawal facts under their inputs and index digests.
     CargoLock,
     /// The payload of each index file that subrosa fetched, under its URL. The key of a note names the format of
     /// the index records, so a new format starts with no note.
