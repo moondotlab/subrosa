@@ -212,15 +212,34 @@ def resolve_args(p, phase, sr):
     return ["generate-lockfile", "--offline"]
 
 
-def graph(metadata, tree):
+def export_kinds(clauses):
+    """Mirror the importer's union of target predicates on a single dependency of one kind."""
+    groups = {}
+    for clause in clauses:
+        groups.setdefault(clause["kind"], []).append(clause)
+    result = []
+    for kind, group in groups.items():
+        if len(group) > 1 and all(set(c) == {"kind", "target"} and (c["target"] or "").startswith("cfg(")
+                                  and c["target"].endswith(")") for c in group):
+            # Cargo parsed each predicate. Preserve nested expressions, quoted strings and their order.
+            predicates = ", ".join(c["target"][4:-1] for c in group)
+            result.append({"kind": kind, "target": f"cfg(any({predicates}))"})
+        else:
+            result.extend(group)
+    return result
+
+
+def graph(metadata, tree, *, original=False):
     # The lock is independently loaded by Cargo. Keep source identities and dependency kinds.
     def clean(name):
         return name.replace(tree.resolve().as_uri(), "workspace:").replace(tree.as_uri(), "workspace:")
     nodes = {}
     for node in metadata["resolve"]["nodes"]:
-        edges = sorted((edge["name"], clean(edge["pkg"]), json.dumps(edge["dep_kinds"], sort_keys=True))
-                       for edge in node["deps"])
-        nodes[clean(node["id"])] = [sorted(node["features"]), edges]
+        edges = []
+        for edge in node["deps"]:
+            kinds = edge["dep_kinds"] if original else export_kinds(edge["dep_kinds"])
+            edges.append((edge["name"], clean(edge["pkg"]), json.dumps(kinds, sort_keys=True)))
+        nodes[clean(node["id"])] = [sorted(node["features"]), sorted(edges)]
     return nodes
 
 
@@ -791,8 +810,8 @@ class Project:
                     owner, = [r for r in metadata["packages"] if r["name"] == package and not r["source"]]
                     direct = {d["name"] for d in owner["dependencies"]}
                     require(("unicode-ident" in direct) == (phase == "add-dep"), "Wrong direct dependency")
+                save(dest / "graph.json", graph(metadata, tree, original=True))
                 result = graph(metadata, tree)
-                save(dest / "graph.json", result)
             else:
                 text = (dest / f"{i}.stdout").read_text(encoding="utf-8")
                 if (code or phase.endswith("workspace-test")) and (dest / f"{i}.stderr").exists():

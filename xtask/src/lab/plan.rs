@@ -360,6 +360,15 @@ mod tests {
         )
     }
 
+    /// The export can combine the target clauses of one dependency. A lost target still changes the locked graph.
+    #[test]
+    fn export_keeps_the_target_union() -> Result<(), String> {
+        crate::run::step(
+            "compare the targets of a locked dependency",
+            super::python("-B").arg(".github/test_benchmark_graph.py"),
+        )
+    }
+
     /// A deep reproduction keeps the same dependency edit and tool order. Scoring either preparation distorts the comparison.
     #[test]
     fn deep_reproduction_keeps_the_leaf_edit() -> Result<(), String> {

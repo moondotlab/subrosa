@@ -75,6 +75,10 @@ Leave it unset to run the imported rules without approvals. A pending exception 
    Supply the signed note and verified archives in that directory. Never send a signing key.
 
 The driver records the review digests and checks the full imported policy before measurement.
+Keep the original target clauses in each `graph.json`.
+For one dependency and one kind, the comparison accepts the exact `cfg(any(...))` union of the same target conditions.
+It keeps development and build dependencies separate.
+
 A fresh resolution can select a different graph. Exclude that pair from comparisons of speed.
 
 ## Compare local development workflows
