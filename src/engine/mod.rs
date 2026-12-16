@@ -2173,7 +2173,7 @@ impl Engine {
         };
     }
 
-    /// Read a native reply without allocating a shared value. An invalid encoding gives no reply.
+    /// Read an optional digest without allocating a shared value. An invalid encoding gives no reply.
     fn native_value(&self, id: NodeId) -> Option<Option<B3>> {
         if let Slot::Live(value, _) = &self.records[id].value {
             return (&**value as &dyn Any)
@@ -2210,7 +2210,8 @@ impl Engine {
         let Slot::Stored(range) = &record.value else {
             return false;
         };
-        if self.kinds[usize::from(record.kind)].name != inputs::FileDigest::NAME
+        let kind = self.kinds[usize::from(record.kind)].name;
+        if !matches!(kind, inputs::FileDigest::NAME | inputs::Digest::NAME)
             || record.verified_at.checked_add(1) != Some(self.revision)
             || self.candidate.is_some()
             || Some(self.boot()) != crate::sys::fs::boot()
@@ -2223,11 +2224,15 @@ impl Engine {
         if self.linked.contains(&path) || self.own(&path) {
             return false;
         }
-        // The compiler input checks need this revision's stamp and its decoded digest.
-        let Some(digest) = self.held::<Option<B3>>(runtime, id).await else {
+        // Planning shares its decoded digest with compiler checks. An unchanged module needs no allocation.
+        if kind == inputs::FileDigest::NAME {
+            let Some(digest) = self.held::<Option<B3>>(runtime, id).await else {
+                return false;
+            };
+            self.records[id].value = Slot::Live(digest.0, Encoding::Stored(range.clone()));
+        } else if !matches!(self.native_value(id), Some(Some(_))) {
             return false;
-        };
-        self.records[id].value = Slot::Live(digest.0, Encoding::Stored(range.clone()));
+        }
         self.stamps[row] = self.stamps[row].at(self.started);
         true
     }

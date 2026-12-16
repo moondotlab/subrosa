@@ -412,6 +412,7 @@ fn stamps_skip_reads_unless_racy() {
 }
 
 /// A direct save needs one read through execution and the next command on this boot.
+/// Compiler inputs outside planning must also avoid a second read after a fresh checkout.
 /// A restart or a read on the write tick cannot exclude a second edit.
 /// A replacement with equal size and modification time must give its new digest and stop publication.
 #[test]
@@ -442,7 +443,7 @@ fn a_fresh_save_can_share_its_digest_only_after_the_write_tick() {
             assert_eq!((*digest, engine.work().counts.read()), (Some(B3::of(bytes)), reads));
             engine
         };
-        let kinds = &[Kind::of::<inputs::FileDigest>()];
+        let kinds = &[Kind::of::<inputs::FileDigest>(), Kind::of::<inputs::Digest>()];
         let reload = async |engine: Engine| {
             let saved = engine.save(runtime, "test", 1, kinds).await.unwrap();
             let mut next = load(runtime, saved, "test", kinds, FastMap::default()).await.unwrap();
@@ -474,6 +475,16 @@ fn a_fresh_save_can_share_its_digest_only_after_the_write_tick() {
         let expected = if crate::sys::fs::boot().is_some() { extra } else { 1 };
         let next = verify(reload(plan(changed + 1).await).await, b"one", expected).await;
         action(next, b"one", expected + extra).await;
+        let module = async || {
+            let mut engine = Engine::new(runtime, Default::default());
+            engine.started = changed + 1;
+            reload(action(engine, b"one", 1).await).await
+        };
+        action(module().await, b"one", expected).await;
+        let mut restarted = module().await;
+        restarted.boot.clear();
+        action(restarted, b"one", 1).await;
+        let compiled = module().await;
         let other = scratch.join("replacement");
         std::fs::write(&other, "two").unwrap();
         std::fs::File::options()
@@ -484,6 +495,7 @@ fn a_fresh_save_can_share_its_digest_only_after_the_write_tick() {
             .unwrap();
         std::fs::rename(other, &path).unwrap();
         verify(earlier, b"two", 1).await;
+        action(compiled, b"two", 1).await;
         let mut engine = action(planned, b"two", 2).await;
         assert_eq!(engine.drifted(runtime).await.unwrap(), Some(path));
     });
