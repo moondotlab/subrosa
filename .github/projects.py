@@ -185,6 +185,9 @@ def collect(plan, jobs, parts, out):
     if unavailable:
         summary.update(complete=False, unavailable=unavailable)
     if operation == "build":
+        overrides = {p: row["toolchain_files"] for p, row in sorted(rows.items()) if row.get("toolchain_files")}
+        if overrides:
+            summary["toolchain_overrides"] = overrides
         with gzip.open(out / "results.csv.gz", "wt", newline="", encoding="utf-8") as stream:
             table = csv.writer(stream)
             table.writerow(["project", "cargo", "sr", "lock"])

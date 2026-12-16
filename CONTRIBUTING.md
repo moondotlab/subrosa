@@ -241,6 +241,8 @@ Select the Subrosa branch or tag in Actions. Each workflow also has a local comm
 Migration imports a copy and exports it to Cargo. It compares the locked dependency graph and workspace metadata without building the project.
 Resolution checks every non-yanked version by default. Its compressed report keeps failures and the graph entries unique to each resolver.
 Build compatibility records both plain build outcomes and the lock digest. Both tools start with the same archive and lock.
+Both builds use the repository compiler. The worker sets that channel in each root toolchain file in the two build copies.
+The `toolchain_overrides` field of `summary.json` lists each affected project and file. Migration retains the original toolchain files.
 If the archive has no lock, Cargo generates one at the selection cutoff.
 The existing `cargo xtask compat run` command also compares test targets and behavior.
 

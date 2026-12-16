@@ -91,6 +91,15 @@ def source(plan, project, work):
 
 
 def build(row, tree, cargo, sr, env, cutoff):
+    # Direct Cargo uses our compiler. The Subrosa trial also reads the root toolchain file.
+    # Set the same channel in both disposable copies. Migration needs the original file.
+    for name in ("rust-toolchain", "rust-toolchain.toml"):
+        path = tree / name
+        if path.is_file():
+            path.unlink()
+            text = CHANNEL if name == "rust-toolchain" else f'[toolchain]\nchannel = "{CHANNEL}"'
+            path.write_text(text + "\n", encoding="utf-8")
+            row.setdefault("toolchain_files", []).append(name)
     lock = tree / "Cargo.lock"
     if not lock.exists():
         execute([cargo, "-Zunstable-options", "generate-lockfile", "--publish-time", cutoff], tree, env=env)
