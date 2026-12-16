@@ -1415,7 +1415,7 @@ impl Engine {
     /// The node for `Q` at `key`, with the stamps of its stored inputs taken ahead.
     async fn reach<Q: Query>(&mut self, runtime: &rt::Context, key: &Q::Key) -> Result<NodeId, Failure> {
         if self.metadata.is_none() {
-            self.admit_nodes(runtime, 0).map_err(resource)?;
+            Self::admit_nodes(&mut self.metadata, &self.env, runtime, 0).map_err(resource)?;
         }
         let id = self.node::<Q>(runtime, key)?;
         self.stamp_ahead(runtime, id).await;
@@ -1953,7 +1953,7 @@ impl Engine {
         if count > d.rest().len() / 7 {
             return None;
         }
-        self.admit_nodes(runtime, count).ok()?;
+        Self::admit_nodes(&mut self.metadata, &self.env, runtime, count).ok()?;
         self.keys.reserve(count).ok()?;
         for _ in 0..count {
             cooperate(&mut self.turn).await;
@@ -2034,7 +2034,7 @@ impl Engine {
             }
         };
         let kind = u16::try_from(kind).expect("fewer than 65536 query kinds");
-        self.admit_nodes(runtime, 1).map_err(resource)?;
+        Self::admit_nodes(&mut self.metadata, &self.env, runtime, 1).map_err(resource)?;
         self.records.room(runtime.graph()).map_err(resource)?;
         // The new symbol is the index of the new record. An intern that fails changes nothing, and nothing after it
         // can fail.
@@ -2056,23 +2056,30 @@ impl Engine {
     }
 
     /// Reserves table capacity before insertion. Payloads and keys have their own owners.
-    fn admit_nodes(&mut self, runtime: &rt::Context, count: usize) -> io::Result<()> {
-        if self.metadata.is_none() {
-            let env = (self.env.vars.iter())
+    fn admit_nodes(
+        metadata: &mut Option<rt::Reservation>,
+        variables: &inputs::Variables,
+        runtime: &rt::Context,
+        count: usize,
+    ) -> io::Result<()> {
+        if metadata.is_none() {
+            let env = (variables.vars.iter())
                 .map(|(key, value)| key.capacity().saturating_add(value.capacity()))
-                .chain((self.env.unreadable.iter()).map(|(key, value)| key.capacity().saturating_add(value.capacity())))
+                .chain(
+                    (variables.unreadable.iter()).map(|(key, value)| key.capacity().saturating_add(value.capacity())),
+                )
                 .sum::<usize>();
-            self.metadata = Some(runtime.graph().reserve(
+            *metadata = Some(runtime.graph().reserve(
                 2 * INLINE_STATE
                     + env
-                    + 4 * self.env.vars.capacity() * size_of::<(String, String)>()
-                    + self.env.unreadable.capacity() * size_of::<(String, std::ffi::OsString)>()
+                    + 4 * variables.vars.capacity() * size_of::<(String, String)>()
+                    + variables.unreadable.capacity() * size_of::<(String, std::ffi::OsString)>()
                     + 8 * rt::INPUT_BATCH
                         * (size_of::<(Value<PathBuf>, inputs::FileRead)>()
                             + size_of::<(Value<PathBuf>, inputs::DirRead)>()),
             )?);
         }
-        self.metadata
+        metadata
             .as_mut()
             .expect("metadata is admitted")
             .grow(count.saturating_mul(NODE_BYTES))
