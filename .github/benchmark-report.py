@@ -12,22 +12,25 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from benchmark import ROOT, comparison, coverage, read, require, save
+from benchmark import COUNTERS, ROOT, comparison, coverage, read, require, save
 
 LABELS = {"linux-x64": "Linux x64", "linux-arm64": "Linux Arm64",
           "windows-x64": "Windows x64", "macos-arm64": "macOS Arm64"}
-METRICS = ("wall_ns", "cpu_ns", "peak_bytes", "read_bytes", "write_bytes",
-           "initial_bytes", "workspace_peak_bytes", "retained_bytes", "growth_bytes")
+METRICS = ("wall_ns", *COUNTERS, "growth_bytes")
 ORDER = ("cold", "edits", "trees", "resolve", "warm", "session", "agents", "feedback", "workspace", "deps", "native", "team")
 NAMES = {"cargo": "Cargo", "sccache": "Cargo + sccache", "kache": "Cargo + Kache", "mbx": "MBX", "mitts": "Mitts"}
 VALID = ("pass", "missing counters")
-LABEL = {"cpu_ns": "CPU", "peak_bytes": "Peak memory", "read_bytes": "Disk reads",
-         "write_bytes": "Disk writes", "initial_bytes": "Initial storage", "workspace_peak_bytes": "Sampled peak",
-         "retained_bytes": "Retained", "growth_bytes": "Growth", "diagnostic_ns": "First error"}
+LABEL = {"cpu_ns": "CPU", "peak_bytes": "Peak memory", "read_bytes": "Bytes read",
+         "write_bytes": "Bytes written", "initial_bytes": "Initial storage", "workspace_peak_bytes": "Workspace peak",
+         "retained_bytes": "Retained storage", "growth_bytes": "Growth", "diagnostic_ns": "First error"}
 
 
-def verdict(a, b):
-    return "tie" if 10 * abs(b - a) <= a else "faster" if b < a else "slower"
+def verdict(a, b, lower="faster", higher="slower"):
+    if a is None or b is None:
+        return "unavailable"
+    if a == 0:
+        return "from zero" if b else "both zero"
+    return "tie" if 10 * abs(b - a) <= a else lower if b < a else higher
 
 
 def target(phase, a, b):
@@ -92,12 +95,17 @@ def collect(folder):
                     a, b = row[tool], row["sr"]
                     require(name in complete[tool], f"No accepted measurements for {tool} {name}")
                     for method, value in (("cpu_counter", "cpu_ns"), ("memory", "peak_bytes"),
-                                          ("io_method", "read_bytes"), ("disk_interval_ns", "workspace_peak_bytes"),
+                                          ("io_method", "read_bytes"), ("io_method", "write_bytes"),
+                                          ("disk_interval_ns", "workspace_peak_bytes"),
                                           ("sample_interval_ns", "peak_bytes")):
                         if None not in (a[value], b[value]):
                             require(a.get(method) == b.get(method), f"Mixed {method} for {name}")
                     row["verdict"] = verdict(a["wall_ns"], b["wall_ns"])
                     row["target"] = target(name, a["wall_ns"], b["wall_ns"]) if tool == "cargo" else ""
+                    row["resources"] = {key: verdict(a[key], b[key], "lower", "higher")
+                                        for key in COUNTERS if key != "initial_bytes"}
+                    row["limits"] = ", ".join(f"{LABEL[key]} {result}" for key, result in row["resources"].items()
+                                              if result in ("higher", "from zero", "unavailable")) or "within target"
                 rows.append(row)
     return run, rows
 
@@ -151,7 +159,9 @@ def page(dest, rows, summary):
         a, b, change, rate = difference(row, key)
         percent = "" if rate is None else f" ({rate:+.1f}%)"
         sign = "+" if change and change > 0 else ""
-        color = "loss" if change and change > 0 else "gain" if change else ""
+        color = ""
+        if change and verdict(a, b) != "tie":
+            color = "loss" if change > 0 else "gain"
         return (f'<td>{display(a, key)}<td>{display(b, key)}<td class="{color}">'
                 f'{sign}{display(change, key)}{percent}')
 
@@ -163,15 +173,17 @@ def page(dest, rows, summary):
 body{font:15px/1.5 system-ui;color:#182825;background:#f8faf8;margin:4vw auto;padding:0 3vw;max-width:1150px}
 h1{font-size:2.2rem;margin:0}h2{margin-top:2rem}b,summary{font-weight:600}table{border-collapse:collapse;width:100%}
 th,td{padding:10px 12px;border-bottom:1px solid #dbe2de;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sample>td:last-child{white-space:normal;text-align:left}
 th{background:#203731;color:white}td:first-child,th:first-child{text-align:left}details table{font-size:13px}details td,details th{padding:6px}details[open]{width:min(500px,78vw);white-space:normal}
 .loss{color:#a23c1f}.gain{color:#026746}summary{cursor:pointer}code{user-select:all;overflow-wrap:anywhere;display:block;margin:8px 0}details{max-width:520px}
 div{overflow:auto}small{display:block;color:#48615b}input{font:inherit;padding:.55em;border:1px solid #708780;border-radius:4px}
 @media print{input,label{display:none}body{font-size:10px}div{overflow:visible}}
-</style><main><small>SUBROSA / RUST LAB</small><h1>Build and test times</h1>""")
+</style><main><small>SUBROSA / RUST LAB</small><h1>Build and test costs</h1>""")
         line(f"<p><b>{summary}</b></p>")
         line("<p>Each comparison measures each tool once. A positive change means Subrosa used more. "
              "Differences through 10% count as ties. A dash marks unavailable data.</p>")
-        line("<p>Cold commands start with sources ready. Expand a row for resources and the reproduction command.</p>")
+        line("<p>Resource targets flag increases above 10%, increases from zero and missing readings. "
+             "Cold commands start with sources ready. Expand a row for measurements and the reproduction command.</p>")
         if any(r["baseline"] in ("sccache", "kache") for r in rows):
             line("<p>The private cache services run outside the client process tree. "
                  "Their comparisons omit CPU, memory and disk traffic. Shared Subrosa times appear once per baseline.</p>")
@@ -199,26 +211,27 @@ div{overflow:auto}small{display:block;color:#48615b}input{font:inherit;padding:.
             for label, key, combined in totals:
                 line(f"<tr><td>{escape(label)}<td>{NAMES[key]}{table(combined, 'wall_ns')}")
             line("</table></div><br>")
-        line('<label>Filter results <input type=search placeholder="Project, tool or comparison"></label>')
+        line('<label>Filter results <input type=search placeholder="Project, tool or resource"></label>')
         for group in ORDER:
             subset = [r for r in rows if r["step"]["group"] == group]
             if not subset:
                 continue
             line(f"<section><h2>{group.capitalize()}</h2><div><table><thead><tr><th>Project / comparison"
-                 "<th>Baseline<th>Baseline time<th>Subrosa<th>Change<th>Result</tr></thead><tbody>")
+                 "<th>Baseline<th>Baseline time<th>Subrosa<th>Change<th>Time result<th>Resource targets</tr></thead><tbody>")
             for r in sorted(subset, key=loss, reverse=True):
                 s, tool = r["step"], r["baseline"]
                 title = f"{r['project']} · {s['comparison']}"
-                search = " ".join([title, r["host"], LABELS[r["host"]], group, NAMES[tool], r.get("verdict", ""), r["status"]])
+                search = " ".join([title, r["host"], LABELS[r["host"]], group, NAMES[tool],
+                                   r.get("verdict", ""), r.get("limits", ""), r["status"]])
                 line(f'<tr class="sample" data-search="{escape(search.lower())}"><td><details><summary>{escape(title)}</summary>'
                      f'<small>{LABELS[r["host"]]} · {escape(r["status"])}</small><code>{escape(s["reproduce"])}</code>')
                 valid = r["status"] in VALID
                 if valid:
-                    line("<div><table><tr><th>Resource<th>Baseline<th>Subrosa<th>Change")
+                    line("<div><table><tr><th>Resource<th>Baseline<th>Subrosa<th>Change<th>Result")
                     for key in metrics(r):
                         if key != "wall_ns":
                             label = LABEL.get(key, key.removesuffix("_ns").replace("_", " ").capitalize())
-                            line(f"<tr><td>{label}{table(r, key)}")
+                            line(f"<tr><td>{label}{table(r, key)}<td>{r['resources'].get(key, '')}")
                     b = r["sr"]
                     line("</table></div>")
                     units = Counter(unit for client in b["rebuilt"] for unit in client)
@@ -230,9 +243,9 @@ div{overflow:auto}small{display:block;color:#48615b}input{font:inherit;padding:.
                          f"Workspace sample every {b['disk_interval_ns']/1e9:g} s</small>")
                 line(f"</details><small>{LABELS[r['host']]}</small><td>{NAMES[tool]}")
                 if valid:
-                    line(table(r, "wall_ns") + f"<td>{r['verdict']}<small>{r['target']}</small>")
+                    line(table(r, "wall_ns") + f"<td>{r['verdict']}<small>{r['target']}</small><td>{r['limits']}")
                 else:
-                    line(f'<td colspan=3>—<td>{escape(r["status"])}')
+                    line(f'<td colspan=3>—<td>{escape(r["status"])}<td>—')
             line("</tbody></table></div></section>")
         line("<h2>Setup outside the timer</h2>")
         for label, text in setup_costs(rows).items():
@@ -306,6 +319,7 @@ def tables(dest, rows):
         line("\nEach pair gives one observation. Cold commands start with sources ready.")
         line("Each cell shows baseline, Subrosa, absolute change and percentage change from the baseline.")
         line("Time uses nanoseconds. Storage uses bytes. A dash means unavailable. Ties include both 10% boundaries.")
+        line("Resource targets flag increases above 10%, increases from zero and missing readings.")
         line("\n[Browse](report.html) · [Command status and reasons](commands.csv) · [Raw metrics](metrics.csv)\n")
         line("The metrics file gives each concurrent exit time. The table gives the last exit.\n")
         line("Build times exclude the extra commands of the hd-lang workflow. Bun covers only Rust libraries.")
@@ -317,13 +331,13 @@ def tables(dest, rows):
             if not subset:
                 continue
             line(f"## {group}\n")
-            line("| Host | Project | Comparison | Baseline | Status | Elapsed | Result | Target | Reproduce |")
-            line("|---|---|---|---|---|---|---|---|---|")
+            line("| Host | Project | Comparison | Baseline | Status | Elapsed | Time result | Time target | Resource targets | Reproduce |")
+            line("|---|---|---|---|---|---|---|---|---|---|")
             for row in sorted(subset, key=loss, reverse=True):
                 s = row["step"]
                 values = delta(row, "wall_ns") if row["status"] in VALID else "—"
                 line(f"| {row['host']} | {row['project']} | {s['comparison']} | {NAMES[row['baseline']]} | {row['status']} | {values} | "
-                     f"{row.get('verdict','—')} | {row.get('target','')} | `{s['reproduce']}` |")
+                     f"{row.get('verdict','—')} | {row.get('target','')} | {row.get('limits','—')} | `{s['reproduce']}` |")
             line()
             samples = [r for r in subset if r["status"] in VALID]
             if not samples:
@@ -333,13 +347,13 @@ def tables(dest, rows):
                 if not measured:
                     continue
                 line(f"### {metric}\n")
-                line("| Host | Project | Comparison | Baseline | Baseline / Subrosa / change / % | Extra seconds | Reproduce |")
-                line("|---|---|---|---|---|---|---|")
+                line("| Host | Project | Comparison | Baseline | Baseline / Subrosa / change / % | Resource result | Extra seconds | Reproduce |")
+                line("|---|---|---|---|---|---|---|---|")
                 for r in sorted(measured, key=lambda r: difference(r, metric)[2] or 0, reverse=True):
                     s = r["step"]
                     extra = difference(r, "wall_ns")[2] / 1e9
-                    line(f"| {r['host']} | {r['project']} | {s['comparison']} | {NAMES[r['baseline']]} | {delta(r, metric)} | {extra:+.9f} | "
-                         f"`{s['reproduce']}` |")
+                    line(f"| {r['host']} | {r['project']} | {s['comparison']} | {NAMES[r['baseline']]} | {delta(r, metric)} | "
+                         f"{r['resources'].get(metric, '')} | {extra:+.9f} | `{s['reproduce']}` |")
                 line()
         for label, tool, total in session_times(rows):
             line(f"{label} · Seven edits and switches · {NAMES[tool]} / Subrosa · {delta(total, 'wall_ns')}\n")

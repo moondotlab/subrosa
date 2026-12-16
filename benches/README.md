@@ -143,6 +143,21 @@ Differences up to 10% in either direction count as ties.
 A slower edit can still miss parity. One pair gives no estimate of variation.
 The report requires 760 verified pairs with complete counters for full coverage.
 
+### Resource targets
+
+For each verified pair, Subrosa aims to use at most 110% of the baseline for each resource.
+The reports compare CPU time, peak memory, retained storage, sampled workspace peak, bytes read and bytes written separately.
+The summary flags increases above 10%, increases from zero and missing readings, even when Subrosa finishes faster.
+An increase from zero has only an absolute change. A missing reading leaves that target unavailable.
+The existing time targets still apply. A resource miss does not block a release.
+
+1. Compare the same host, project and command. Check the counter method and absolute change before investigating a percentage.
+2. Separate the first repeat from later repeats. The first can save file timestamps that the filesystem can now distinguish.
+3. Verify current inputs, policy and outputs on every repeat. Once the evidence stabilizes, expect no state replacement or artifact copy.
+4. Keep the required evidence fixed and increase unrelated saved history. Check for extra reads, allocations and writes.
+5. Use a separate trace to locate work in resolution, policy, planning, scheduling, execution, storage or publication.
+6. Report costs that the trace cannot explain. Overlapping durations cannot establish CPU time.
+
 ## Prepare release evidence
 
 1. Collect the release host directories for one candidate and one driver. The publisher rejects local studies.
