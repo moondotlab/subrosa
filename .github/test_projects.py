@@ -1,4 +1,5 @@
 """Exercise the same selection and report paths that Actions uses."""
+from contextlib import redirect_stdout
 import gzip
 import json
 from pathlib import Path
@@ -62,7 +63,7 @@ class Projects(unittest.TestCase):
             first = dict(project="a 1.0.0", cargo="pass", sr="failed", issues=["compiler error"])
             second = dict(project="b 2.0.0", cargo="timeout", sr="pass", unavailable=True, issues=["deadline"])
             (part / "rows.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(second))
-            with self.assertRaisesRegex(ValueError, "Incomplete comparison"):
+            with redirect_stdout(None), self.assertRaisesRegex(ValueError, "Incomplete comparison"):
                 report(plan, root, root / "out")
             summary = json.loads((root / "out/summary.json").read_text())
             self.assertEqual((summary["complete"], summary["findings"], summary["cargo_only"]), (False, 2, 1))

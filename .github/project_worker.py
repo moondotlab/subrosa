@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 
@@ -27,9 +28,19 @@ ENV = {k: v for k, v in os.environ.items() if k.upper() in {
 }}
 ENV.update(RUSTUP_TOOLCHAIN=CHANNEL, RUSTUP_AUTO_INSTALL="0", CARGO_TERM_COLOR="never",
            GIT_TERMINAL_PROMPT="0", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+LIMIT = threading.local()
+
+
+def budget(seconds):
+    if hasattr(LIMIT, "end"):
+        seconds = min(seconds, int(LIMIT.end - time.monotonic()))
+        if seconds < 1:
+            raise TimeoutError("The batch reached its time limit")
+    return seconds
 
 
 def execute(command, cwd=ROOT, seconds=900, env=ENV):
+    seconds = budget(seconds)
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, subprocess.Popen(
         command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=os.name != "nt"
     ) as proc:
@@ -147,8 +158,8 @@ def isolated(plan, operation, project, sysroot, jobs):
         "-p", "DynamicUser=yes", "-p", "PrivateTmp=yes", "-p", "ProtectHome=tmpfs",
         "-p", "ProtectSystem=strict", "-p", "ProtectProc=invisible", "-p", "PrivateDevices=yes",
         "-p", "InaccessiblePaths=-/run/docker.sock -/run/containerd -/run/credentials",
-        "-p", "IPAddressDeny=link-local 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7",
-        "-p", "RuntimeMaxSec=5400", "-p", "BindReadOnlyPaths=" + " ".join(mounts),
+        "-p", "IPAddressDeny=169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7",
+        "-p", f"RuntimeMaxSec={budget(5400)}", "-p", "BindReadOnlyPaths=" + " ".join(mounts),
         "--setenv=HOME=/tmp", "/usr/bin/python3", "-B", "/opt/check/.github/project_worker.py",
         json.dumps(inputs), operation, project, str(jobs),
     ]
@@ -168,6 +179,7 @@ def packages(plan, operation, projects, out, *, local, hosted):
     run = isolated if sys.platform == "linux" and not local else compare
 
     def check(project):
+        LIMIT.end = deadline
         if time.monotonic() >= deadline:
             return None
         try:
