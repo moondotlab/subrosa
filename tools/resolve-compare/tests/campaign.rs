@@ -83,5 +83,26 @@ fn compact_report_preserves_an_old_failure_and_excludes_the_yanked_release() {
     assert_eq!(failure["root"], "app 1.0.0");
     assert_eq!(failure["class"], "both fail");
     assert!(!out.join("roots.jsonl").exists());
+    // An exact selection still needs the renamed development dependency. An unrelated invalid line must stay out.
+    fs::write(index.join("unrelated"), "invalid\n").unwrap();
+    let mut consumer = package("1.0.0", false, old["deps"].clone());
+    consumer["name"] = json!("consumer");
+    consumer["deps"][0]["kind"] = json!("dev");
+    consumer["deps"][0]["package"] = json!("app");
+    consumer["deps"][0]["req"] = json!("=1.0.2");
+    fs::write(index.join("consumer"), consumer.to_string()).unwrap();
+    let selection = root.join("selected.txt");
+    fs::write(&selection, "consumer 1.0.0\n").unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_resolve-compare"))
+        .arg("campaign")
+        .arg(&index)
+        .arg(&out)
+        .args(["--differences", "--roots"])
+        .arg(selection)
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(read("summary.json")["counts"], json!({"equal": 1}));
+    assert_eq!(fs::read(out.join("differences.jsonl")).unwrap(), b"");
     fs::remove_dir_all(root).unwrap();
 }

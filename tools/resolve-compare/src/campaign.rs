@@ -243,7 +243,26 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
     let source = crates_io();
     let (mut sr, mut cargo, mut roots) = (FastMap::default(), FastMap::default(), Vec::new());
     let mut eligible = 0;
-    for path in files(&options.index) {
+    // A small comparison needs every possible version of a dependency, including optional and renamed ones.
+    // Only a root activates its development dependencies. Never use an index entry as a filesystem path.
+    let limited = selected.as_ref().filter(|_| options.differences);
+    let mut available = BTreeMap::new();
+    let mut pending = files(&options.index);
+    if let Some(roots) = limited {
+        for path in pending.drain(..) {
+            let name = path.file_name().expect("an index file").to_string_lossy();
+            available.insert(name.to_ascii_lowercase(), path);
+        }
+        for root in roots {
+            if let Some((name, _)) = root.split_once(' ')
+                && let Some(path) = available.remove(&name.to_ascii_lowercase())
+            {
+                pending.push(path);
+            }
+        }
+    }
+    pending.reverse();
+    while let Some(path) = pending.pop() {
         let text = fs::read_to_string(&path).expect("a readable index file");
         let (mut candidates, joining) = (Vec::new(), Joining::new(&names));
         let mut name = None;
@@ -260,15 +279,21 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
             let yanked = package.as_ref().is_some_and(|package| package.yanked.unwrap_or(false));
             if options.differences && !yanked {
                 match &package {
-                    Some(p)
-                        if selected
-                            .as_ref()
-                            .is_none_or(|s| s.contains(&format!("{} {}", p.name, p.vers))) =>
-                    {
-                        eligible += 1;
+                    Some(p) => {
+                        let root = limited.is_none_or(|s| s.contains(&format!("{} {}", p.name, p.vers)));
+                        eligible += usize::from(root);
+                        if limited.is_some() {
+                            for dep in &p.deps {
+                                let name = dep.package.as_deref().unwrap_or(&dep.name);
+                                if (root || dep.kind.as_deref() != Some("dev"))
+                                    && let Some(path) = available.remove(&name.to_ascii_lowercase())
+                                {
+                                    pending.push(path);
+                                }
+                            }
+                        }
                     }
                     None => mismatches.push(format!("{}: unreadable index entry", path.display())),
-                    _ => {}
                 }
             }
             let key: Option<InternedString> = package.as_ref().map(|package| package.name.as_ref().into());
@@ -965,20 +990,24 @@ fn differences(
         }
     }
     for (class, records) in [("index reader", mismatches), ("candidate", candidacy)] {
+        if !records.is_empty() {
+            counts.insert(class.to_owned(), records.len());
+        }
         for record in records {
             writeln!(out, "{}", json!({"class": class, "record": record}))?;
         }
     }
     out.flush()?;
     let completed = seen.iter().filter(|&&hit| hit).count();
+    let complete = finished && completed == snapshot.eligible && !counts.contains_key("not compared");
     let summary = json!({
         "selected": snapshot.eligible, "completed": completed, "counts": counts,
-        "complete": finished && completed == snapshot.eligible,
+        "complete": complete,
     });
     fs::write(options.output.join("summary.json"), summary.to_string())?;
     fs::remove_file(path)?;
     println!("{summary}");
-    if !finished || completed != snapshot.eligible {
+    if !complete {
         return Err(io::Error::other("incomplete resolution campaign"));
     }
     Ok(())
