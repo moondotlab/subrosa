@@ -37,6 +37,11 @@ unused-license-exception = "allow"
 crate = "libfuzzer-sys@0.4.13"
 allow = ["NCSA"]
 
+# The release LICENSE includes the ISC notice for the ChaCha20-Poly1305 assembly in rscrypto.
+[[licenses.exceptions]]
+crate = "rscrypto@0.15.0"
+allow = ["ISC"]
+
 # The certificate checks of rustls (overview §13.5, owner approval 2026-10-22).
 [[licenses.exceptions]]
 crate = "rustls-webpki@0.104.0-alpha.8"

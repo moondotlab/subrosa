@@ -577,7 +577,7 @@ pub(super) struct Trace {
     /// Whether a writer of the run changed an entry of a directory with no sample of the directory.
     unsampled: bool,
     /// The state that each lookup keys for a later build.
-    metadata: BTreeMap<trace::Call, FastMap<OsString, B3>>,
+    metadata: BTreeMap<Look, FastMap<OsString, B3>>,
     /// What the open of each read gave of its file, by the name of its path ([`Opens`]).
     pub(super) opens: Opens,
     /// Whether a process of the run of a build script asked the `xcrun` of the host for the path or the version of the
@@ -684,9 +684,9 @@ impl Trace {
         }
     }
 
-    /// The state that the lookup `call` of `name` keys, which the trace validated after the process returned.
-    pub(super) fn metadata(&self, name: &OsStr, call: trace::Call) -> Option<B3> {
-        self.metadata.get(&call)?.get(name).copied()
+    /// The native reply for this file and lookup, validated after the process returned.
+    pub(super) fn metadata(&self, name: &OsStr, look: Look) -> Option<B3> {
+        self.metadata.get(&look)?.get(name).copied()
     }
 
     /// The first examined path in `paths` whose class differs now from the observation ([`Found`]). It changes during
@@ -699,8 +699,8 @@ impl Trace {
         // A process got another answer than the stat gives now: it did not find a path that exists now, or it found
         // one that does not, or the host let it reach a path that it refuses now, or the reverse.
         let changed = |(name, look, digest): &&(OsString, Look, Option<B3>)| {
-            if let Look::Metadata(call) = look {
-                return self.metadata(name, *call) != *digest || digest.is_none();
+            if matches!(look, Look::Metadata(_) | Look::ServedMetadata(_)) {
+                return self.metadata(name, *look) != *digest || digest.is_none();
             }
             if *look == Look::Served {
                 return digest.is_none();
@@ -1573,6 +1573,7 @@ impl Seen {
             }
         }
         let served = served.map(normal);
+        let in_view = |path: &Path| served.as_ref().is_some_and(|dir| path.parent() == Some(dir));
         let read: FastSet<PathBuf> = (self.paths.iter())
             .filter(|(_, look)| *look != Look::Kind)
             .map(|(path, _)| normal(path))
@@ -1622,9 +1623,7 @@ impl Seen {
         for (path, look) in std::mem::take(&mut self.paths) {
             let path = normal(&path);
             let kind = look == Look::Kind;
-            if served.as_ref().is_some_and(|dir| path.parent() == Some(dir))
-                && (look == Look::Content || kind && self.found[Found::Entry as usize].contains(&path))
-            {
+            if in_view(&path) && (look == Look::Content || kind && self.found[Found::Entry as usize].contains(&path)) {
                 if let Some(logical) = crate::view::cargo::logical(&path) {
                     paths.insert((logical.into(), Look::Served));
                     if let Some(events) = &mut self.delegated {
@@ -1704,6 +1703,17 @@ impl Seen {
                 } else {
                     Cow::Borrowed(Path::new(&*native))
                 };
+                // Check the native reply on the file that supplied it. A later build resolves the logical name again.
+                let logical = if in_view(&path) {
+                    let Some(name) = crate::view::cargo::logical(&path) else {
+                        self.missed(format!("its Cargo view does not identify `{}`", path.display()));
+                        continue;
+                    };
+                    paths.insert((OsString::from(&name), Look::Served));
+                    Some(OsString::from(name))
+                } else {
+                    None
+                };
                 let further = (self.varied.get(&call).and_then(|paths| paths.get(&raw))).map_or(&[][..], Vec::as_slice);
                 let steady = further.iter().all(|(state, _)| *state == reply.state);
                 #[cfg(windows)]
@@ -1732,6 +1742,9 @@ impl Seen {
                     );
                 }
                 let retained = || {
+                    if let Some(name) = &logical {
+                        return name.clone();
+                    }
                     let mut name = name(place, &path);
                     if cfg!(unix) && (raw.ends_with(b"/") || raw.ends_with(b"/.")) {
                         name.push("/.");
@@ -1743,10 +1756,14 @@ impl Seen {
                 // wait there for a file that another action makes. A directory query keys its entries there, as a
                 // listing (`L`) does. Its search name names no program.
                 let listing = call == trace::Call::Listing;
-                if self.written.contains(path.as_ref()) || tracer.skips(&path) || (!listing && built(&outputs, &path)) {
+                if logical.is_none()
+                    && (self.written.contains(path.as_ref())
+                        || tracer.skips(&path)
+                        || (!listing && built(&outputs, &path)))
+                {
                     continue;
                 }
-                if !listing {
+                if !listing && logical.is_none() {
                     self.searched.extend(tracer.searched(&path));
                 }
                 // A writer with no sample can have made each state: a program with no record, a supervised program,
@@ -1761,7 +1778,12 @@ impl Seen {
                         continue;
                     }
                     Ok(Some(keyed)) => {
-                        let prior = metadata.entry(call).or_default().insert(retained(), keyed);
+                        let look = if logical.is_some() {
+                            Look::ServedMetadata(call)
+                        } else {
+                            Look::Metadata(call)
+                        };
+                        let prior = metadata.entry(look).or_default().insert(retained(), keyed);
                         if prior.is_none_or(|prior| prior == keyed) {
                             continue;
                         }
@@ -1780,10 +1802,9 @@ impl Seen {
             }
         }
         if self.impure.is_none() {
-            // A build script that read the bytes of a file keys them. A reply of its metadata then keys its kind, as a
-            // reply of a compile does, and not its times or its identity: a rewrite with equal bytes moves them, as a
-            // checkout rewrites the `HEAD` of git (owner, 2026-12-05). A path that the run only examined keeps each
-            // field of each reply. A proc macro and a test keep each field: their contracts key the time of a file.
+            // A script that reads a checkout file keys its bytes and kind. A checkout can rewrite Git HEAD
+            // with the same bytes and a new identity (owner, 2026-12-05). Keep each reply for generated files
+            // and for paths the script only examined. A proc macro and a test also depend on file times.
             let read: FastSet<OsString> = match scope {
                 Scope::Action => (paths.iter())
                     .filter(|(_, look)| *look == Look::Content)
@@ -1791,8 +1812,8 @@ impl Seen {
                     .collect(),
                 _ => FastSet::default(),
             };
-            for (&call, observed) in &mut metadata {
-                if call != trace::Call::Listing {
+            for (&look, observed) in &mut metadata {
+                if matches!(look, Look::Metadata(call) if call != trace::Call::Listing) {
                     observed.retain(|name, _| {
                         if !read.contains(name) {
                             return true;
@@ -1802,7 +1823,7 @@ impl Seen {
                         false
                     });
                 }
-                paths.extend(observed.keys().map(|name| (name.clone(), Look::Metadata(call))));
+                paths.extend(observed.keys().map(|name| (name.clone(), look)));
             }
         } else {
             metadata.clear();

@@ -17,7 +17,6 @@ Generate a container build context with `sr query --view skeleton --out <dir>`. 
 Commands that need native manifests, such as `sr fmt` and `sr query toolchain`, report `SR1010`.
 
 During a trial, a build script that opens `Cargo.toml` or `Cargo.lock` reads the checkout's files.
-After import, Subrosa can supply generated files from the native project. A script that reads different inputs runs again.
 
 Build scripts can read workspace members and metadata with [`$CARGO metadata --format-version 1 --no-deps`](../reference/build-facts.md#cargo-queries-that-subrosa-answers).
 The answer points to the source checkout. It omits a separate `cargo-fuzz` workspace under `fuzz/`.
@@ -32,6 +31,11 @@ Fix the conflicting dependency declarations. Keep the trial outputs and `Cargo.l
 ## After import
 
 Edit `subrosa.toml` and commit the native lockfiles. When a tool reads Cargo files, update them with `sr export`.
+For a build script, Subrosa can supply read-only Cargo files from the current native project.
+If a script checks a generated file's modification time, changing that time invalidates the result even when the bytes match.
+Subrosa runs the script again if it cannot verify the lookup.
+Use [`sr why rebuild build-script-build`](reuse.md#generated-rust-sources) to check the cause.
+
 Read each export warning before returning to Cargo. For example, Cargo cannot enforce the native project's dependency policy.
 
 ## Next

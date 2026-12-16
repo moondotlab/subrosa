@@ -814,9 +814,11 @@ impl Cx<'_> {
         Ok(Prefetch { files, dirs })
     }
 
-    /// Take the native reply for this input once ([`Query::native`]).
-    pub(crate) fn native_ahead(&mut self) -> Option<Option<B3>> {
-        self.engine.natives.remove(&self.node)
+    /// A batch can precede publication of a generated directory. Read the new entry after a write.
+    pub(crate) fn native_ahead(&mut self, path: &Path) -> Option<Option<B3>> {
+        let reply = self.engine.natives.remove(&self.node)?;
+        let written = &self.engine.written;
+        (!written.contains(path) && path.parent().is_none_or(|dir| !written.contains(dir))).then_some(reply)
     }
 
     /// Keeps the results of `prefetch` for readers, and drops unconsumed results of earlier prefetches.

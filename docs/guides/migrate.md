@@ -173,7 +173,10 @@ CI and agents must pass the flag to apply the edits. Review any remaining comman
 4. Compare the test names and outcomes with those of the original Cargo worktree.
 5. Review each change to a feature, build script, test layout, or exported file before you adopt it.
 
-A build script that runs Cargo can require extra configuration. [Nested builds](reference/nested-builds.md)
+Check [which Cargo files a build script reads](concepts/trial-and-import.md#after-import) before you change the script.
+If a script builds another binary or library, check the [artifact dependency in SR5011](reference/nested-builds.md).
+Declare the dependency in `[build-deps]` so Subrosa can build the artifact before the script runs.
+Stable Cargo cannot build that dependency. Check the [export limits](export.md#limits) before you adopt it.
 
 Import reads package, source, license, and advisory rules from `deny.toml` and `.cargo/audit.toml`.
 Import sets `scope = "full-lock"` and adds `supply-chain` to the required checks when it finds either file.

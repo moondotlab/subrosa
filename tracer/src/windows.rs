@@ -727,7 +727,8 @@ fn named(tag: u8, path: Option<&[u8]>, out: &mut Text<PATH>) -> Named {
     let Some(bytes) = path else {
         return Named::Gap;
     };
-    let ignored = |path: &[u8]| skipped(path) && tag != b'V' && !(tag == b'W' && sourced(path));
+    let ignored =
+        |path: &[u8]| skipped(path) && tag != b'V' && !(tag == b'W' && sourced(path)) && !(tag == b'm' && serves(path));
     if ignored(bytes) {
         return Named::Nothing;
     }
@@ -1231,18 +1232,6 @@ impl Served {
     }
 }
 
-/// Records the physical Cargo file that supplied a read or an attribute lookup.
-#[inline(never)]
-fn observed_served(tag: u8, object: &Object) {
-    let mut path = Text::new();
-    // SAFETY: Served owns this object and its counted name until its caller records the lookup.
-    if matches!(tag, b'R' | b'S') && unsafe { object_path(object, &mut path) } && serves(path.as_bytes()) {
-        event(tag, path.as_bytes());
-    } else {
-        gap();
-    }
-}
-
 /// Checks the file identity on the same handle that the process opened or queried.
 fn document_handle(file: Handle) {
     let state = state();
@@ -1389,9 +1378,10 @@ unsafe fn opened(
         return;
     }
     let mut path = Text::new();
-    // SAFETY: the original call has returned, and its caller still owns the attributes.
+    // Keep the actual opening path for later handle queries, including reads from the Cargo view.
+    let object = redirected.map_or(object, ptr::from_ref);
+    // SAFETY: the original and the redirected attributes remain live until the hook returns.
     let named = unsafe { object_path(object, &mut path) };
-    // Keep the opening path until close. A served path cannot identify a later metadata query.
     if named {
         draft::unqualified(path.as_bytes());
     }
@@ -1400,29 +1390,30 @@ unsafe fn opened(
         let handle = unsafe { *file };
         // SAFETY: object_path read these attributes and their name. They remain live through this call.
         let object = unsafe { &*object };
-        let lookup = redirected.is_none().then(|| {
-            let call = if options & 0x20_0000 == 0 {
-                Call::File
-            } else {
-                Call::Reparse
-            };
-            let validation = if ordinary(object) {
-                Validation::Repeat
-            } else {
-                Validation::Compare
-            };
-            (call, validation)
-        });
+        let call = if options & 0x20_0000 == 0 {
+            Call::File
+        } else {
+            Call::Reparse
+        };
+        let validation = if ordinary(object) {
+            Validation::Repeat
+        } else {
+            Validation::Compare
+        };
         remember(
             handle,
             path.as_bytes(),
-            (lookup, redirected.is_some()),
+            (call, validation),
             object.attributes & 2 == 0,
             access & 0x0200_0000 == 0,
         );
     }
-    if let Some(physical) = redirected {
-        observed_served(tag, physical);
+    if redirected.is_some() {
+        if named && matches!(tag, b'R' | b'S') && serves(path.as_bytes()) {
+            event(tag, path.as_bytes());
+        } else {
+            gap();
+        }
         return;
     }
     if intent.is_some()
@@ -1586,11 +1577,16 @@ unsafe fn query_object(
     if let Some(_guard) = Guard::enter() {
         let mut path = Text::new();
         let mut out = Text::new();
+        let object = redirected.map_or(object, ptr::from_ref);
         // SAFETY: the attributes remain valid through the call.
         let named_path = unsafe { object_path(object, &mut path) };
+        if redirected.is_some() && !(named_path && serves(path.as_bytes())) {
+            gap();
+            return result;
+        }
         // SAFETY: the caller supplied the attributes to the native lookup.
         let attributes = unsafe { object.as_ref() };
-        let known = redirected.is_none() && attributes.is_some_and(ordinary);
+        let known = attributes.is_some_and(ordinary);
         if result == 0 && redirected.is_none() && state().document.is_some() {
             // These path queries return attributes without a file ID. Only the returned object type can exclude the document.
             let at = if call == Call::Basic { 32 } else { 48 };
@@ -1600,13 +1596,7 @@ unsafe fn query_object(
                 gap();
             }
         }
-        if result == 0
-            && let Some(physical) = redirected
-        {
-            observed_served(b'S', physical);
-        }
-        // A served file keys no field of a reply, as on Unix: subrosa makes it, and the key of the run holds its bytes.
-        let late = late() && redirected.is_none();
+        let late = late();
         match named(b'm', named_path.then(|| path.as_bytes()), &mut out) {
             // SAFETY: STATUS_SUCCESS initializes the ABI of this call. Any other status supplies no fields.
             Named::Path if result <= 0 && known => unsafe {
@@ -1690,14 +1680,9 @@ unsafe extern "system" fn file_information(file: Handle, info: Handle) -> i32 {
             // SAFETY: this thread holds the opening path and policy. Only success initialized the 52-byte result.
             unsafe {
                 let path = &*slot.path.get();
-                match *slot.lookup.get() {
-                    _ if skipped(path.as_bytes()) => {}
-                    (Some((call, validation)), _) => {
-                        record::metadata(Some(call), (validation, late()), path.event(), info.cast(), error);
-                    }
-                    // A served file keys no field of a reply, as on Unix: subrosa makes it, and the key of the run
-                    // holds its bytes.
-                    (None, served) => record::unverified_query(late() && !served, query, path.as_bytes()),
+                if !skipped(path.as_bytes()) || serves(path.as_bytes()) {
+                    let (call, validation) = *slot.lookup.get();
+                    record::metadata(Some(call), (validation, late()), path.event(), info.cast(), error);
                 }
             }
         },
@@ -2222,8 +2207,8 @@ struct Opened {
     /// hook waits.
     busy: AtomicBool,
     path: UnsafeCell<Text<PATH>>,
-    /// The lookup that repeats a query of the handle, or none, and whether subrosa serves the file.
-    lookup: UnsafeCell<(Option<(Call, Validation)>, bool)>,
+    /// The lookup and link policy of the file that supplied this handle.
+    lookup: UnsafeCell<(Call, Validation)>,
 }
 
 // SAFETY: only the thread that holds `busy` reads or writes the path.
@@ -2238,7 +2223,7 @@ static OPENED: [Opened; 16] = [const {
         querying: AtomicUsize::new(0),
         busy: AtomicBool::new(false),
         path: UnsafeCell::new(Text::new()),
-        lookup: UnsafeCell::new((None, false)),
+        lookup: UnsafeCell::new((Call::File, Validation::Compare)),
     }
 }; 16];
 
@@ -2285,7 +2270,7 @@ fn scanning(file: Handle, call: impl FnOnce(bool) -> i32) -> i32 {
 
 /// Keeps the opening path and link policy of a file or directory when its slot is free.
 /// A device, such as the directory of pipes, keeps the name that Windows gives it.
-fn remember(handle: Handle, path: &[u8], lookup: (Option<(Call, Validation)>, bool), private: bool, explicit: bool) {
+fn remember(handle: Handle, path: &[u8], lookup: (Call, Validation), private: bool, explicit: bool) {
     let slot = place(handle);
     let named = path.get(1) == Some(&b':') || path.starts_with(b"//");
     if !named || handle.is_null() || slot.busy.swap(true, Acquire) {

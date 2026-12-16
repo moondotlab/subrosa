@@ -920,7 +920,10 @@ impl Candidate {
 
     fn saved_alias(&self, private: &Path, path: &Path, look: crate::store::Look) -> bool {
         use crate::{format::trace::Call, store::Look};
-        if matches!(look, Look::Search | Look::Served | Look::Answer | Look::Sdk) {
+        if matches!(
+            look,
+            Look::Search | Look::Served | Look::ServedMetadata(_) | Look::Answer | Look::Sdk
+        ) {
             return false;
         }
         let saved = |path: &Path| path.starts_with(&self.saved) && !path.starts_with(private);
@@ -1050,7 +1053,7 @@ impl Query for NativeMetadata {
     type Value = Option<B3>;
 
     async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<Option<B3>, Failure> {
-        let reply = match cx.native_ahead() {
+        let reply = match cx.native_ahead(&key.0) {
             Some(reply) => reply,
             None => {
                 let (path, call) = key.clone();

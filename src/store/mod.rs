@@ -240,6 +240,8 @@ pub(crate) enum Look {
     Answer,
     /// A Cargo file that subrosa served to the run in place of the file of the workspace, by its path.
     Served,
+    /// A native lookup on the generated Cargo file at this workspace name.
+    ServedMetadata(crate::format::trace::Call),
     /// The SDK that a name finds in the developer directory of Xcode, for a process that asked `/usr/bin/xcrun` for its
     /// path or its version: its path and its version.
     Sdk,
@@ -248,6 +250,8 @@ pub(crate) enum Look {
 /// The tag of [`Look::Sdk`]. The tags from 8 name a metadata call, and none of them is this one.
 const SDK: u8 = 64;
 const LOADER: u8 = 65;
+/// The high bit of a stored metadata tag selects the generated file. The other bits name the native call.
+const SERVED_METADATA: u8 = 128;
 const _: () = assert!(crate::format::trace::Call::of(LOADER).is_none());
 const _: () = assert!(crate::format::trace::Call::of(SDK).is_none());
 
@@ -265,6 +269,7 @@ impl Look {
             Self::Sdk => SDK,
             Self::Loader => LOADER,
             Self::Metadata(call) => call as u8,
+            Self::ServedMetadata(call) => SERVED_METADATA | call as u8,
         }
     }
 
@@ -280,8 +285,11 @@ impl Look {
             7 => Some(Self::Rights),
             SDK => Some(Self::Sdk),
             LOADER => Some(Self::Loader),
-            tag => match crate::format::trace::Call::of(tag) {
-                Some(call) => Some(Self::Metadata(call)),
+            tag => match crate::format::trace::Call::of(tag & !SERVED_METADATA) {
+                Some(call) if tag & SERVED_METADATA == 0 => Some(Self::Metadata(call)),
+                Some(crate::format::trace::Call::Listing) => None,
+                Some(call) if call.directory_page() => None,
+                Some(call) => Some(Self::ServedMetadata(call)),
                 None => None,
             },
         }
@@ -1213,6 +1221,13 @@ pub(crate) fn components_of(view: &Path) -> Option<Vec<String>> {
 /// equal bytes from that view.
 pub(crate) fn last_view(workspace: &str) -> String {
     format!("{}.last", view_dir(workspace))
+}
+
+/// A missing or invalid pointer supplies no file to the next view.
+pub(crate) fn previous_view(last: &Path) -> Option<PathBuf> {
+    let name = read_note(last, NAME, || io::ErrorKind::InvalidData.into()).ok()?;
+    let parent = last.parent()?;
+    (name.len() == NAME && name.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| parent.join(name))
 }
 
 pub(crate) fn git_tree_of(dir: &str) -> Option<&str> {

@@ -1181,9 +1181,14 @@ pub(crate) fn served(view: &View) -> Vec<(String, String)> {
 
 /// The name of the Cargo file at `path`, relative to the root, in the directory of the served files. The
 /// name is each component, with `%2F` between two components, and `%25` for each `%`. So that directory holds no
-/// directory for each member. `None` for a name of more than 255 bytes, which subrosa serves as no file. The tracer gives
-/// each path the same name.
+/// directory for each member. Reject other paths and names longer than 255 bytes. The tracer uses the same encoding.
 pub(crate) fn flat(path: &str) -> Option<String> {
+    if !matches!(path, "Cargo.lock" | "Cargo.toml") && !path.ends_with("/Cargo.toml")
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || cfg!(windows) && path.contains([':', '\\'])
+    {
+        return None;
+    }
     let name = path.replace('%', "%25").replace('/', "%2F");
     (name.len() <= 255).then_some(name)
 }
@@ -1196,11 +1201,7 @@ pub(crate) fn logical(path: &Path) -> Option<String> {
     let real = crate::sys::fs::real(path).ok()?;
     let name = real.file_name()?.to_str()?;
     let logical = name.replace("%2F", "/").replace("%25", "%");
-    let cargo = matches!(logical.as_str(), "Cargo.lock" | "Cargo.toml") || logical.ends_with("/Cargo.toml");
-    (cargo
-        && logical.split('/').all(|part| !matches!(part, "" | "." | ".."))
-        && flat(&logical).as_deref() == Some(name))
-    .then_some(logical)
+    (flat(&logical).as_deref() == Some(name)).then_some(logical)
 }
 
 /// The text of the Cargo file `name` that subrosa serves, from `view`, or `None` when subrosa serves no such file.

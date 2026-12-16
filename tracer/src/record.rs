@@ -736,7 +736,7 @@ fn observe(
         if flags & UNVERIFIED != 0 && !metadata && event[0] != b'V' {
             return;
         }
-        if matches!(event[0], b'R' | b'S')
+        if (metadata || matches!(event[0], b'R' | b'S'))
             && let Some(file) = path.filter(|file| cargo_file(file))
         {
             if serves(file) {

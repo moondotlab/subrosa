@@ -59,13 +59,13 @@ dependencies = [
 
 [[package]]
 name = "rscrypto"
-version = "0.12.0"
-source = "git+https://github.com/loadingalias/rscrypto?branch=main#4b1899d17821da07a2866510036fe57e3a820e89"
+version = "0.15.0"
+source = "git+https://github.com/loadingalias/rscrypto?branch=main#c6fda5cac6e4d90c07344e46325493dfeffe3555"
 
 [[package]]
 name = "rscrypto-rustls"
-version = "0.0.0"
-source = "git+https://github.com/loadingalias/rscrypto?branch=main#4b1899d17821da07a2866510036fe57e3a820e89"
+version = "0.3.0"
+source = "git+https://github.com/loadingalias/rscrypto?branch=main#c6fda5cac6e4d90c07344e46325493dfeffe3555"
 dependencies = [
  "rscrypto",
  "rustls",

@@ -19,7 +19,7 @@
 //!
 //! A test of subrosa proves each served byte equal to the output of rscrypto.
 
-use super::blake3::{CHUNK_END, CHUNK_START, KEYED_HASH, ROOT, compress};
+use super::blake3::{CHUNK_END, CHUNK_START, KEYED_HASH, ROOT, block_words, compress, compress_cv};
 use core::{
     mem::MaybeUninit,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
@@ -63,8 +63,7 @@ impl Stream {
         let (head, last) = token.split_at((token.len() - 1) / BLOCK * BLOCK);
         let mut flags = KEYED_HASH | CHUNK_START;
         for block in head.as_chunks::<BLOCK>().0 {
-            let out = compress(&chaining, block, 0, 64, flags);
-            chaining.copy_from_slice(&out[..8]);
+            chaining = compress_cv(&chaining, &block_words(block), 0, 64, flags);
             flags = KEYED_HASH;
         }
         let mut block = [0; BLOCK];

@@ -303,7 +303,7 @@ impl Inputs<'_> {
         self.observe((runtime, store), read, &mut known).await;
         for path in paths {
             let digest = match path.1 {
-                Look::Metadata(call) => Some(trace.metadata(&path.0, call).ok_or_else(unread)?),
+                Look::Metadata(_) => Some(trace.metadata(&path.0, path.1).ok_or_else(unread)?),
                 _ => known.get(&path).copied().flatten().ok_or_else(unread)?,
             };
             observed.paths.push((path.0, path.1, digest));
