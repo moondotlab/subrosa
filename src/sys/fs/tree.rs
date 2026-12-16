@@ -1015,7 +1015,7 @@ fn copy_data(mut from: &fs::File, mut to: &fs::File, length: u64) -> io::Result<
 
 /// Whether the volume cloned the file `from` into the empty file `to` (`FICLONE`: btrfs, XFS).
 #[cfg(target_os = "linux")]
-fn clone_into(from: &fs::File, to: &fs::File) -> bool {
+pub(crate) fn clone_into(from: &fs::File, to: &fs::File) -> bool {
     use std::os::fd::AsRawFd;
     // SAFETY: both descriptors are open files of this process.
     #[expect(unsafe_code, reason = "a foreign call")]

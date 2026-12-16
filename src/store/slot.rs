@@ -942,19 +942,24 @@ impl Walk<'_> {
 fn copied(source: &Path, target: &Path, metadata: &fs::Metadata, pinned: bool) -> io::Result<Settled> {
     if pinned {
         fs::hard_link(source, target)?;
-    } else if crate::sys::fs::cloned(source, target)? {
-        // FICLONE preserves the new inode's permissions. APFS clones the permissions with the file.
-        #[cfg(target_os = "linux")]
-        fs::set_permissions(target, metadata.permissions())?;
-    } else {
-        return write_copy(fs::File::open(source)?, target, metadata, false);
+        return hash_file(fs::File::open(target)?, metadata.len(), None);
     }
-    hash_file(fs::File::open(target)?, metadata.len(), None)
+    #[cfg(target_os = "macos")]
+    if crate::sys::fs::cloned(source, target)? {
+        return hash_file(fs::File::open(target)?, metadata.len(), None);
+    }
+    write_copy(fs::File::open(source)?, target, metadata, false)
 }
 
 /// Finish the private file before recording its identity. A detached file keeps its modification time.
 fn write_copy(input: fs::File, target: &Path, source: &fs::Metadata, detach: bool) -> io::Result<Settled> {
     let output = fs::File::create_new(target)?;
+    // FICLONE leaves both file offsets at zero. A refusal can use the same files for the full copy.
+    #[cfg(target_os = "linux")]
+    if !detach && crate::sys::fs::clone_into(&input, &output) {
+        output.set_permissions(source.permissions())?;
+        return hash_file(output, source.len(), None);
+    }
     let (_, digest) = hash_file(input, source.len(), Some(&output))?;
     if detach {
         output.set_modified(source.modified()?)?;

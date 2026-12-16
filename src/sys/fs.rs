@@ -60,6 +60,8 @@ use notes::{digest_note, note, write_note};
 pub(crate) use sharing::rename_unheld;
 #[cfg(windows)]
 pub(crate) use sharing::{Sharing, replace_readonly, unheld};
+#[cfg(target_os = "linux")]
+pub(crate) use tree::clone_into;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) use tree::cloned;
 use tree::copy;
