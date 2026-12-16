@@ -119,10 +119,30 @@ fn list(args: &[String]) -> Result<(), String> {
         [flag, count] if flag == "--count" => number(count)?,
         _ => return Err(USAGE.to_owned()),
     };
+    let published = cutoff()?;
+    let lines = popular(count)?;
+    let text = format!(
+        "# The crates of crates.io with the most downloads of all time, each at its newest stable version, at the time \
+         of\n# `published`. `cargo xtask compat list --count {count}` writes this file. `cargo xtask compat run` reads \
+         it.\npublished = {published}\n{}",
+        lines.concat()
+    );
+    let path = root().join(LIST);
+    write(&path, text)?;
+    eprintln!("wrote {count} crates to {LIST}");
+    Ok(())
+}
+
+/// The publication cutoff shared by the selection and each Cargo lock.
+fn cutoff() -> Result<String, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?;
-    let published = Datetime::utc(i64::try_from(now.as_secs()).map_err(|error| error.to_string())?).to_string();
+    Ok(Datetime::utc(i64::try_from(now.as_secs()).map_err(|error| error.to_string())?).to_string())
+}
+
+/// The newest stable version of each of the first `count` crates by lifetime downloads.
+fn popular(count: usize) -> Result<Vec<String>, String> {
     let runtime = Runtime::new().map_err(|error| error.to_string())?;
     let net = Net::new(Config::default());
     let mut lines = Vec::new();
@@ -154,16 +174,7 @@ fn list(args: &[String]) -> Result<(), String> {
             lines.len()
         ));
     }
-    let text = format!(
-        "# The crates of crates.io with the most downloads of all time, each at its newest stable version, at the time \
-         of\n# `published`. `cargo xtask compat list --count {count}` writes this file. `cargo xtask compat run` reads \
-         it.\npublished = {published}\n{}",
-        lines.concat()
-    );
-    let path = root().join(LIST);
-    write(&path, text)?;
-    eprintln!("wrote {count} crates to {LIST}");
-    Ok(())
+    Ok(lines)
 }
 
 /// `compat run`: judges each selected crate of the list that has no record, then prints the summary.
