@@ -83,10 +83,17 @@ impl<S: BuildHasher> Interner<S> {
     /// The budget refuses an allocation, one string exceeds 4 GiB, or the symbols would reach `u32::MAX`. The
     /// interner then holds the strings that it held.
     pub fn intern(&mut self, bytes: &[u8]) -> io::Result<Sym> {
+        self.intern_with(bytes, || Ok(()))
+    }
+
+    /// Reserve the caller's row only for a new symbol. A refusal must leave no key without a row.
+    pub(crate) fn intern_with(&mut self, bytes: &[u8], reserve: impl FnOnce() -> io::Result<()>) -> io::Result<Sym> {
         let hash = self.hash(bytes);
-        if let Some(sym) = self.find(bytes, hash) {
-            return Ok(sym);
-        }
+        let mut slot = match self.find(bytes, hash) {
+            Ok(sym) => return Ok(sym),
+            Err(slot) => slot,
+        };
+        reserve()?;
         // The limits and each allocation come before any string data changes, so an error leaves the contents as they
         // were.
         let limit = |what| io::Error::new(io::ErrorKind::OutOfMemory, what);
@@ -94,6 +101,7 @@ impl<S: BuildHasher> Interner<S> {
         let size = u32::try_from(bytes.len()).map_err(|_| limit("a name exceeds 4 GiB"))?;
         if (self.places.len() + 1) * 4 > self.slots.len() * 3 {
             self.rehash((self.slots.len() * 2).max(16))?;
+            slot = self.empty_slot(hash);
         }
         Charge::grow(&mut self.places, 1)?;
         Charge::grow(&mut self.hashes, 1)?;
@@ -113,7 +121,6 @@ impl<S: BuildHasher> Interner<S> {
             end: start + size,
         });
         self.hashes.push(hash);
-        let slot = self.empty_slot(hash);
         self.slots[slot] = stored;
         Ok(Sym(stored - 1))
     }
@@ -148,7 +155,7 @@ impl<S: BuildHasher> Interner<S> {
 
     /// The symbol for `bytes`, if they were interned. Never inserts.
     pub fn get(&self, bytes: &[u8]) -> Option<Sym> {
-        self.find(bytes, self.hash(bytes))
+        self.find(bytes, self.hash(bytes)).ok()
     }
 
     /// The bytes of `sym`.
@@ -206,18 +213,19 @@ impl<S: BuildHasher> Interner<S> {
         self.slots.len() - 1
     }
 
-    fn find(&self, bytes: &[u8], hash: u64) -> Option<Sym> {
+    /// A miss gives the insertion slot. Growing the table invalidates it, including on the first insert.
+    fn find(&self, bytes: &[u8], hash: u64) -> Result<Sym, usize> {
         if self.slots.is_empty() {
-            return None;
+            return Err(0);
         }
         let mut slot = self.home(hash);
         loop {
             match self.slots[slot] {
-                0 => return None,
+                0 => return Err(slot),
                 stored => {
                     let sym = Sym(stored - 1);
                     if self.hashes[sym.0 as usize] == hash && self.resolve(sym) == bytes {
-                        return Some(sym);
+                        return Ok(sym);
                     }
                 }
             }

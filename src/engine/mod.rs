@@ -2022,8 +2022,14 @@ impl Engine {
     /// The node for `Q` at `key`, created empty if new.
     fn node<Q: Query>(&mut self, runtime: &rt::Context, key: &Q::Key) -> Result<NodeId, Failure> {
         let bytes = key_bytes::<Q>(std::mem::take(&mut self.scratch), key)?;
-        if let Some(key) = self.keys.get(&bytes) {
-            self.scratch = bytes;
+        // Each new symbol needs a record at the same index. Reserve its room before inserting the key.
+        let key = self.keys.intern_with(&bytes, || {
+            Self::admit_nodes(&mut self.metadata, &self.env, runtime, 1)?;
+            self.records.room(runtime.graph())
+        });
+        self.scratch = bytes;
+        let key = key.map_err(resource)?;
+        if (key.raw() as usize) < self.records.len() {
             return Ok(NodeId::from_raw(key.raw()));
         }
         let kind = match self.kinds.iter().position(|kind| kind.name == Q::NAME) {
@@ -2034,12 +2040,6 @@ impl Engine {
             }
         };
         let kind = u16::try_from(kind).expect("fewer than 65536 query kinds");
-        Self::admit_nodes(&mut self.metadata, &self.env, runtime, 1).map_err(resource)?;
-        self.records.room(runtime.graph()).map_err(resource)?;
-        // The new symbol is the index of the new record. An intern that fails changes nothing, and nothing after it
-        // can fail.
-        let key = self.keys.intern(&bytes).map_err(resource)?;
-        self.scratch = bytes;
         let record = Record {
             key,
             kind,
