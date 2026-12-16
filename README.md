@@ -125,7 +125,7 @@ The totals count individual comparisons. Differences within 10% of Cargo’s tim
 | **All** | **Verified pairs** | 72/76 | 72/76 | 72/76 | 34/76 |
 | | **Faster / tie / slower** | 20 / 19 / 33 | 42 / 25 / 5 | 28 / 18 / 26 | 7 / 11 / 16 |
 
-[Results for each platform](benchmarks/raw/v0.3/report.json) · [Coverage and inputs](benchmarks/raw/v0.3/README.md) · [Methods and reproduction](benches/README.md) · [Earlier v0.2 results](benchmarks/raw/v0.2/README.md)
+[Results for each platform](benchmarks/studies/2026-12-16/report.json) · [Coverage and inputs](benchmarks/studies/2026-12-16/README.md) · [Methods and reproduction](benches/README.md) · [Earlier v0.2 results](benchmarks/raw/v0.2/README.md)
 
 ## Compatibility
 

@@ -609,7 +609,7 @@ def tables(dest, rows):
         line("## Setup outside the timer\n")
         for label, text in setup_costs(rows).items():
             line(f"- {label} · {text}")
-    print(f"{summary} {dest / 'report.html'}")
+    return summary
 
 
 def delta(row, metric):
@@ -695,10 +695,8 @@ def publish(args):
     version = args.release.removesuffix(".0")
     base = Path("benchmarks/raw")
     target = base / version
-    require(
-        not target.exists() and not (base / args.release).exists(),
-        "A report directory already exists",
-    )
+    for path in (target, base / args.release):
+        require(not path.exists(), f"A report directory already exists at {path}")
     # These separate studies keep their original revisions. They contribute no pairs to this release.
     old = read(ROOT / "benchmarks/raw/v0.2/report.json")
     report = dict(
@@ -755,9 +753,10 @@ def publish(args):
             any(p["samples"] for p in report["platforms"]),
             "No verified measurement to publish",
         )
-        tables(dest, rows)
+        summary = tables(dest, rows)
         save(dest / "report.json", report)
         dest.rename(target)
+    return target, summary
 
 
 if __name__ == "__main__":
@@ -768,8 +767,10 @@ if __name__ == "__main__":
     parser.add_argument("runs", nargs="*", type=Path)
     args = parser.parse_args()
     if args.summary:
-        tables(args.summary, collect(args.summary)[1])
+        output = args.summary
+        summary = tables(output, collect(output)[1])
     elif args.release and args.sha and args.runs:
-        publish(args)
+        output, summary = publish(args)
     else:
         parser.error("Supply --summary DIR or --release VERSION --sha SHA HOST_DIR...")
+    print(f"{summary} {output / 'report.html'}")

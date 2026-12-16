@@ -486,7 +486,9 @@ def guest(projects, phases, host, minutes, checkpoint):
             command, env=env, start_new_session=os.name != "nt"
         ) as proc:
             try:
-                return proc.wait(timeout=int(minutes) * 60)
+                setup = int(env.get("SUBROSA_BENCH_SETUP_SECONDS", "0"))
+                require(0 <= setup <= 2700, "Invalid setup budget")
+                return proc.wait(timeout=int(minutes) * 60 + setup)
             except BaseException:
                 stop(proc)
                 raise

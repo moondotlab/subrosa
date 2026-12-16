@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -210,32 +211,6 @@ def workspace_cases(sr, events, text):
     return sorted(observed)
 
 
-def prepare_tests(tree):
-    # The pinned ripgrep tests assume that every integration binary lives directly below target/debug.
-    source = tree / "tests/util.rs"
-    replace(
-        source,
-        "    /// The directory in which this test executable is running.\n    root: PathBuf,\n",
-        "",
-    )
-    replace(
-        source,
-        """        let root = env::current_exe()
-            .unwrap()
-            .parent()
-            .expect("executable's directory")
-            .to_path_buf();
-""",
-        "",
-    )
-    replace(source, "Dir { root, dir, pcre2: false }", "Dir { dir, pcre2: false }")
-    replace(
-        source,
-        'self.root.join(format!("../rg{}", env::consts::EXE_SUFFIX))',
-        'env!("CARGO_BIN_EXE_rg")',
-    )
-
-
 def check_cases(project, sr, events, text, edit):
     package, harness, _ = project["test"]
     if sr:
@@ -318,10 +293,11 @@ def apply(p, tree, phase, token):
             stream.write(f'\ncompile_error!("{token}");\n')
     elif phase == "deep":
         if name == "hd-lang":
+            call = "joined(src, toks, attached_above(src, toks, start, column))"
             replace(
                 source,
-                'Class::Keyword => "keyword",',
-                f'Class::Keyword => "keyword-{token}",',
+                call,
+                f'let mut doc = {call};\n    if !doc.is_empty() {{ doc.insert_str(0, "{token} "); }}\n    doc',
             )
         else:
             replace(
@@ -377,20 +353,58 @@ def product(root, name):
     return products[0]
 
 
-def library(p, root, leaf, deep, scratch, rustc, run):
+def library(p, root, tree, leaf, deep, scratch, rustc, run, events):
     name, crate = p["project"], p["product"]
     source = LIBRARIES[name]
     if leaf:
         source += f'println!("{{}}", {crate}::consumer_label());'
     (scratch / "check.rs").write_text("fn main() {" + source + "}", encoding="utf-8")
-    args = [rustc, "--edition=2021", "check.rs", "-L", f"dependency={root / 'deps'}"]
+    # The two builders can keep libraries in separate directories and split metadata from the archive.
+    outputs = [
+        (event["target"]["name"], Path(file))
+        for event in events
+        if event.get("reason") == "compiler-artifact"
+        for file in event["filenames"]
+        if Path(file).suffix in (".rlib", ".rmeta", ".so", ".dylib", ".dll")
+    ]
+    args = ["--edition=2021", "check.rs"]
+    if root.name == "release":
+        manifest = tomllib.loads((tree / "Cargo.toml").read_text(encoding="utf-8"))
+        release = manifest.get("profile", {}).get("release", {})
+        if release.get("panic") == "abort":
+            args.append("-Cpanic=abort")
+        lto = release.get("lto")
+        if lto in (True, "fat", "thin"):
+            args.append("-Clto=" + ("thin" if lto == "thin" else "fat"))
+    args.extend(
+        f"-Ldependency={folder}"
+        for folder in sorted({file.parent for _, file in outputs})
+    )
     crates = [crate]
     if name in ("tokio", "rscrypto"):
         crates.append(p["dependency"])
     for package in crates:
-        args += ["--extern", f"{package}={product(root, f'lib{package}.rlib')}"]
+        files = [
+            file
+            for target, file in outputs
+            if target == package and file.suffix in (".rlib", ".rmeta")
+        ]
+        kinds = [file.suffix for file in files]
+        require(
+            kinds.count(".rlib") == 1 and kinds.count(".rmeta") <= 1,
+            f"Invalid {package} outputs {files}",
+        )
+        for file in files:
+            require(file.is_file(), f"Missing library file {file}")
+            args += ["--extern", f"{package}={file}"]
+    # A large dependency graph can exceed the Windows command line limit.
+    require(
+        all("\n" not in arg and "\r" not in arg for arg in args),
+        "Line break in a compiler argument",
+    )
+    (scratch / "check.args").write_text("\n".join(args), encoding="utf-8", newline="\n")
     exe = scratch / ("check" + EXE)
-    run([*args, "-o", exe], scratch)
+    run([rustc, "@check.args", "-o", exe], scratch)
     lines = run([exe], scratch).splitlines()
     if leaf:
         check_label(lines.pop(), leaf, deep)
@@ -447,11 +461,11 @@ def uv_install(binary, scratch, run):
     return output
 
 
-def verify_build(p, root, tree, leaf, deep, scratch, rustc, run):
+def verify_build(p, root, tree, leaf, deep, scratch, rustc, run, events):
     name = p["project"]
     scratch.mkdir()
     if name in LIBRARIES:
-        return library(p, root, leaf, deep, scratch, rustc, run)
+        return library(p, root, tree, leaf, deep, scratch, rustc, run, events)
     binary = product(root, p["product"] + EXE)
     if name == "hd-lang":
         error = run([binary, "fix"], tree, expected=101, error=True).strip()
@@ -462,23 +476,31 @@ def verify_build(p, root, tree, leaf, deep, scratch, rustc, run):
         )
         docs = scratch / "docs"
         docs.mkdir()
-        run([binary, "doc", "--out", docs], tree / "examples/package")
+        run([binary, "doc", "--out", docs], tree / "examples/doctests")
         pages = {
             file.relative_to(docs): file.read_bytes()
             for file in docs.rglob("*")
             if file.is_file()
         }
-        marker = ("keyword-" + deep if deep else "keyword").encode()
-        if deep:
-            require(
-                sum(
-                    pages[Path(page)].count(marker)
-                    for page in ["index.html", "models.html", "models/user.html"]
+        # Require the edited description in the summary and the body. An undo must restore both.
+        for anchor, description in [
+            ("slugify", "Turns a title into a URL slug: each space becomes a hyphen."),
+            ("slug_len", "The length of a slug, which is a number, not text."),
+        ]:
+            text = (deep + " " if deep else "") + description
+            for page in ["text.html", "text.md", "llms-full.txt"]:
+                data = pages.get(Path(page), b"")
+                if page == "text.html":
+                    expected = (
+                        f"<code>{anchor}</code></a>: {text}</li>",
+                        f"<p>{text}</p>",
+                    )
+                else:
+                    expected = (f"](#{anchor}): {text}\n", f"\n{text}\n")
+                require(
+                    all(data.count(part.encode()) == 1 for part in expected),
+                    f"Missing or stale documentation for {anchor} in {page}",
                 )
-                == 18,
-                "Expected 18 changed keywords",
-            )
-        require(pages, "Empty hd-lang documentation")
         return error, pages
     if name == "ripgrep":
         (scratch / "one.txt").write_bytes(b"needle\nother\n")

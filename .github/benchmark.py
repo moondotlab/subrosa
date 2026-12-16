@@ -18,13 +18,13 @@ from pathlib import Path
 import benchmark_tools
 from benchmark_checks import (
     EXE,
+    LIBRARIES,
     ROOT,
     Incorrect,
     apply,
     cases,
     check_cases,
     prepare_probe,
-    prepare_tests,
     replace,
     require,
     verify_build,
@@ -114,6 +114,11 @@ class Host:
         self.resume = {}
         self.tools = {}
         self.deadline = time.monotonic() + 60 * minutes
+        self.setup_seconds = int(os.getenv("SUBROSA_BENCH_SETUP_SECONDS", "0"))
+        require(
+            0 <= self.setup_seconds <= 2700,
+            "The setup budget must be between 0 and 2700 seconds",
+        )
         self.env = {
             k: v
             for k, v in os.environ.items()
@@ -144,6 +149,25 @@ class Host:
         )
         if "SUBROSA_BENCH_CGROUP" in os.environ:
             self.env["SUBROSA_BENCH_CGROUP"] = os.environ["SUBROSA_BENCH_CGROUP"]
+
+    @contextlib.contextmanager
+    def setup(self):
+        """Spend a separate, bounded setup allowance across the selected projects."""
+        if self.deadline <= time.monotonic():
+            raise TimeoutError("Host deadline reached")
+        if not self.setup_seconds:
+            yield
+            return
+        start = time.monotonic()
+        deadline, self.deadline = self.deadline, start + self.setup_seconds
+        try:
+            yield
+        finally:
+            elapsed = time.monotonic() - start
+            self.setup_seconds -= elapsed
+            self.deadline = deadline + elapsed
+        if self.setup_seconds < 0:
+            raise TimeoutError("Project setup deadline reached")
 
     def run(
         self,
@@ -214,7 +238,9 @@ def build_args(p, phase, sr, jobs, token):
     if verb not in ("check", "test", "doc", "clippy"):
         verb = "build"
     args = [verb, "--locked", "--offline", "-j", str(jobs)]
-    if not sr and phase != "fail-check":
+    if (not sr and phase != "fail-check") or (
+        verb == "build" and p["project"] in LIBRARIES
+    ):
         args.append("--message-format=json")
     if phase.endswith("release"):
         args.append("--release")
@@ -263,7 +289,28 @@ def resolve_args(p, phase, sr):
     return ["generate-lockfile", "--offline"]
 
 
-def graph(metadata, tree):
+def export_kinds(clauses):
+    """Mirror the importer's union of target predicates on a single dependency of one kind."""
+    groups = {}
+    for clause in clauses:
+        groups.setdefault(clause["kind"], []).append(clause)
+    result = []
+    for kind, group in groups.items():
+        if len(group) > 1 and all(
+            set(c) == {"kind", "target"}
+            and (c["target"] or "").startswith("cfg(")
+            and c["target"].endswith(")")
+            for c in group
+        ):
+            # Cargo parsed each predicate. Preserve nested expressions, quoted strings and their order.
+            predicates = ", ".join(c["target"][4:-1] for c in group)
+            result.append({"kind": kind, "target": f"cfg(any({predicates}))"})
+        else:
+            result.extend(group)
+    return result
+
+
+def graph(metadata, tree, *, original=False):
     # The lock is independently loaded by Cargo. Keep source identities and dependency kinds.
     def clean(name):
         return name.replace(tree.resolve().as_uri(), "workspace:").replace(
@@ -272,15 +319,13 @@ def graph(metadata, tree):
 
     nodes = {}
     for node in metadata["resolve"]["nodes"]:
-        edges = sorted(
-            (
-                edge["name"],
-                clean(edge["pkg"]),
-                json.dumps(edge["dep_kinds"], sort_keys=True),
+        edges = []
+        for edge in node["deps"]:
+            kinds = edge["dep_kinds"] if original else export_kinds(edge["dep_kinds"])
+            edges.append(
+                (edge["name"], clean(edge["pkg"]), json.dumps(kinds, sort_keys=True))
             )
-            for edge in node["deps"]
-        )
-        nodes[clean(node["id"])] = [sorted(node["features"]), edges]
+        nodes[clean(node["id"])] = [sorted(node["features"]), sorted(edges)]
     return nodes
 
 
@@ -330,14 +375,51 @@ def diagnostics(events, tree):
     return sorted(result)
 
 
-def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host):
+def public_pages(host, root, evidence):
+    """Keep the public HTML. In shared pages the last rustdoc writer can name any documented crate."""
+    pages = host.inventory(
+        root,
+        (
+            p
+            for p in root.rglob("*.html")
+            if p.relative_to(root).parts[:2] != (".subrosa", "base")
+        ),
+    )
+    crates = {
+        Path(p).parent.name
+        for p in pages
+        if len(Path(p).parts) == 2 and Path(p).name == "index.html"
+    }
+    require(crates, "Missing project documentation")
+    save(evidence / "html.json", pages)
+    if len(crates) > 1:
+        shared = {p: (root / p).read_bytes() for p in ("help.html", "settings.html")}
+        save(
+            evidence / "shared.json",
+            {p: data.decode("utf-8") for p, data in shared.items()},
+        )
+        for page, data in shared.items():
+            values = re.findall(rb' data-current-crate="([^"]*)"', data)
+            require(
+                len(values) == 1 and (not values[0] or values[0].decode() in crates),
+                f"Invalid current crate in {page}",
+            )
+            pages[page] = data.replace(
+                b' data-current-crate="' + values[0] + b'"',
+                b' data-current-crate=""',
+                1,
+            )
+    return pages
+
+
+def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host, evidence):
     events = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
     rebuilds = [
         r["target"]["name"]
         for r in events
         if r.get("reason") == "compiler-artifact" and not r["fresh"]
     ]
-    if sr:
+    if sr and not any(r.get("reason") == "compiler-artifact" for r in events):
         rebuilds = [
             r["crate"]
             for r in events
@@ -376,13 +458,7 @@ def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host):
         )
         output = None
     elif phase.endswith("doc"):
-        root = tree / "target/doc"
-        pages = host.inventory(root, root.rglob("*.html"))
-        require(
-            any(Path(page).name == "index.html" for page in pages),
-            "Missing project documentation",
-        )
-        output = pages
+        output = public_pages(host, tree / "target/doc", evidence)
     else:
         root = tree / "target" / ("release" if phase.endswith("release") else "debug")
         if phase == "team-release" and sr:
@@ -393,7 +469,9 @@ def inspect_build(p, phase, sr, text, tree, leaf, deep, scratch, rustc, host):
                 ),
                 "No verified signed library hit in the fresh store",
             )
-        output = verify_build(p, root, tree, leaf, deep, scratch, rustc, host.run)
+        output = verify_build(
+            p, root, tree, leaf, deep, scratch, rustc, host.run, events
+        )
         if phase.startswith("native-"):
             result = host.run(
                 [
@@ -582,6 +660,20 @@ class Project:
         self.state = {}
         self.settings = {}
         self.failed = {}
+        self.trust = []
+        self.fresh = ""
+        self.review = None
+        self.review_files = []
+        directory = os.getenv("SUBROSA_BENCH_REVIEWS")
+        if directory:
+            folder = Path(directory) / f"{p['project']}-{p['revision']}"
+            if folder.exists():
+                folder = folder.resolve(strict=True)
+                require(
+                    not folder.is_relative_to(ROOT) and not folder.is_relative_to(work),
+                    "Keep benchmark approvals outside the checkouts",
+                )
+                self.review = folder
 
     @property
     def linker(self):
@@ -617,9 +709,61 @@ class Project:
             f"toolchains.stable={sysroot}",
             "--set",
             f"toolchains.{self.p['compiler']}={sysroot}",
+            *self.trust,
             "--format",
             "json",
         ]
+
+    def approvals(self):
+        """Load only operator-supplied reviews for this release. Keep their bytes in the input digests."""
+        folder = self.review
+        files = [folder / "original.toml", folder / "reviewed.toml"]
+        if (folder / "deny.toml").is_file():
+            shutil.copyfile(folder / "deny.toml", self.stock / "deny.toml")
+            self.probes.append("deny.toml")
+        if (folder / "fresh.toml").is_file():
+            files.append(folder / "fresh.toml")
+            self.fresh = files[-1].read_text(encoding="utf-8")
+            policy = tomllib.loads(self.fresh)
+            require(
+                list(policy) == ["policy"]
+                and list(policy["policy"]) == ["allow"]
+                and list(policy["policy"]["allow"]) == ["publish-age"],
+                "Expected only publication age reviews",
+            )
+        if (folder / "trust").is_file():
+            files.extend([folder / "trust", folder / "advisories.note"])
+            verifier = (folder / "trust").read_text(encoding="utf-8").strip()
+            self.trust = [
+                "--set",
+                f"advisory-dir={folder}",
+                "--set",
+                f"advisory-trust={verifier}",
+            ]
+        self.review_files = files
+
+    def fresh_lock(self, tree, sr):
+        (tree / "Cargo.lock").unlink()
+        if sr:
+            (tree / "subrosa.lock").unlink()
+            if self.fresh:
+                with (tree / "subrosa.toml").open("a", encoding="utf-8") as stream:
+                    stream.write(self.fresh)
+
+    def apply_reviews(self, tree):
+        original, reviewed = [
+            path.read_text(encoding="utf-8") for path in self.review_files[:2]
+        ]
+        before, after = (tomllib.loads(text) for text in (original, reviewed))
+        require(
+            list(before) == list(after) == ["exceptions"],
+            "Expected only exception reviews",
+        )
+        for old, new in zip(before["exceptions"], after["exceptions"], strict=True):
+            for field in ("reason", "expires"):
+                old[field] = new[field]
+        require(before == after, "The review changed the scope of an exception")
+        replace(tree / "subrosa.toml", original, reviewed)
 
     def checkout(self):
         p = self.p
@@ -628,7 +772,12 @@ class Project:
             / p["project"]
         )
         self.run(["git", "init", "-q", self.stock])
-        source = path if (path / ".git").exists() else p["url"]
+        # A compatibility checkout can contain only the older control revision.
+        source = p["url"]
+        if (path / ".git").exists() and self.run(
+            ["git", "rev-parse", f"--disambiguate={p['revision']}"], path
+        ).strip() == p["revision"]:
+            source = path.resolve()
         self.run(
             [
                 "git",
@@ -664,18 +813,15 @@ class Project:
             shutil.copyfile(lock, self.stock / "Cargo.lock")
         require(
             self.host.digest(self.stock / "Cargo.lock") == [p["lock"]],
-            "Upstream lock digest changed",
+            "Benchmark lock digest changed",
         )
         self.original = (self.stock / "Cargo.lock").read_bytes()
         if p["project"] == "bun":
             self.bun()
         prepare_probe(p, self.stock)
         self.probes = [p["leaf"], p["deep"]]
-        if p["project"] == "ripgrep" and any(
-            s["comparison"].endswith("test") for s in p["steps"]
-        ):
-            prepare_tests(self.stock)
-            self.probes.append("tests/util.rs")
+        if self.review:
+            self.approvals()
         self.copy(self.stock, self.native)
 
     def bun(self):
@@ -777,6 +923,8 @@ class Project:
 
             if sr:
                 setup("import", ["import"])
+                if self.review:
+                    self.apply_reviews(tree)
             if arm == "mitts":
                 tool = [self.host.tools[arm]["path"]]
                 env["MITTS_CACHE_DIR"] = str(home / "cache")
@@ -800,7 +948,7 @@ class Project:
                 stage = self.work / label
                 self.copy(tree, stage)
                 if phase == "lock":
-                    (stage / ("subrosa.lock" if sr else "Cargo.lock")).unlink()
+                    self.fresh_lock(stage, sr)
                 args = resolve_args(p, phase, sr)
                 args.remove("--offline")
                 setup(label + "-prepare", args, stage)
@@ -822,6 +970,7 @@ class Project:
             *(self.stock / path for path in self.probes),
             self.native / "subrosa.toml",
             self.native / "subrosa.lock",
+            *self.review_files,
         )
         # Fetch notes bind registry URLs to source digests. Parsed caches can differ for identical inputs.
         indexes = (
@@ -896,9 +1045,7 @@ class Project:
                 deep = history["redo"][1]
             row["edit"] = p["deep"]
         elif phase == "lock":
-            (tree / "Cargo.lock").unlink()
-            if sr:
-                (tree / "subrosa.lock").unlink()
+            self.fresh_lock(tree, sr)
         elif phase == "clippy" and sr:
             manifest = tree / "subrosa.toml"
             if "clippy" not in tomllib.loads(manifest.read_text(encoding="utf-8")).get(
@@ -1002,19 +1149,23 @@ class Project:
             sample = ["diagnostic", code, f"error: {edits[0][0]}"]
         command = [*tool, *args]
         limit = min(86400, step["deadline_seconds"])
-        if not timed:
-            for i, tree in enumerate(trees):
-                if clean and (tree / "target").exists():
+        if clean:
+            for tree in trees:
+                if (tree / "target").exists():
                     shutil.rmtree(tree / "target")
-                self.run(
-                    command,
-                    tree,
-                    seconds=limit,
-                    extra=env,
-                    expected=code,
-                    log=dest / f"{i}.stdout",
-                )
+        if not timed and count == 1:
+            self.run(
+                command,
+                trees[0],
+                seconds=limit,
+                extra=env,
+                expected=code,
+                log=dest / "0.stdout",
+            )
         else:
+            # Keep the eight clean builds concurrent with one job each. Only the scored arms collect counters.
+            if not timed:
+                sample = ["off"]
             self.run(
                 [
                     self.host.xtask,
@@ -1043,6 +1194,7 @@ class Project:
                     for name in ("stderr", "stdout")
                 )
                 raise RuntimeError(f"{arm} failed {phase} in tree {failed}\n{detail}")
+        if timed:
             retained = self.host.footprint([path for path in paths if path.exists()])
             cost.update(
                 read(dest / "allocation.json"),
@@ -1107,8 +1259,8 @@ class Project:
                         ("unicode-ident" in direct) == (phase == "add-dep"),
                         "Wrong direct dependency",
                     )
+                save(dest / "graph.json", graph(metadata, tree, original=True))
                 result = graph(metadata, tree)
-                save(dest / "graph.json", result)
             else:
                 text = (dest / f"{i}.stdout").read_text(encoding="utf-8")
                 if (code or phase.endswith("workspace-test")) and (
@@ -1125,6 +1277,7 @@ class Project:
                     private / f"probe-{phase}-{i}",
                     self.rustc,
                     self.host,
+                    dest,
                 )
                 if timed:
                     row[arm]["rebuilt"].append(rebuilds)
@@ -1243,7 +1396,12 @@ class Project:
         todo = pending(steps, set.intersection(*done.values()))
         if not todo and not prior:
             return self.ready
-        self.prepare()
+        with self.host.setup():
+            self.prepare()
+        print(
+            f"{self.p['project']} prepared. {max(0, self.host.deadline - time.monotonic()):.1f} run seconds left",
+            flush=True,
+        )
         if prior:
             require(
                 self.host.digest(self.out / "receipt.json") == [prior[0]],

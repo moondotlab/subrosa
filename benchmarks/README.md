@@ -1,5 +1,11 @@
 # Subrosa benchmarks
 
+## Four-project study of December 16, 2026
+
+The [original study](studies/2026-12-16/README.md) verified 250 of 304 planned pairs across four hosts.
+It combines four driver revisions for one Subrosa commit. The [measurements](studies/2026-12-16/metrics.csv) identify the driver for each pair.
+The [release publisher](../benches/README.md#prepare-release-evidence) requires one driver.
+
 ## Subrosa v0.2 candidate
 
 The three hosts completed 52 of 54 commands at [`04f0ce2`](https://github.com/rebasedinc/subrosa/commit/04f0ce2e76efcfd96709e2a202fbfe6ba9185adc).

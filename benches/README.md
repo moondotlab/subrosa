@@ -39,6 +39,53 @@ The `cold` and `trees` groups share `build`. The plan marks prerequisites with `
 For `deep` alone, the runner prepares the initial build and the leaf edit. Only the dependency edit contributes a pair.
 Each concurrent checkout gets a distinct edit and one compiler job. The report records each exit and the last exit.
 
+## Select stable releases
+
+Use the latest stable release available when you select a project. Pin its commit and lock before either tool runs.
+Keep the upstream lock digest in the table below. Record the benchmark lock digest in the plan.
+The release runner copies `locks/<project>-<revision>.lock` over the upstream lock when the file exists.
+Both tools start from the same bytes. Keep the compatibility and regression controls at their original commits.
+
+The [December study](../benchmarks/studies/2026-12-16/README.md) used these four releases. Each replacement changes one package and its checksum.
+Preview the same inputs without starting a host.
+
+```sh
+cargo xtask lab run oxc,ripgrep,tokio,hd-lang all all --plan
+```
+
+| Project | Release | Original Cargo.lock SHA-256 | Benchmark change |
+| --- | --- | --- | --- |
+| oxc | [crates_v0.163.0](https://github.com/oxc-project/oxc/releases/tag/crates_v0.163.0) | `4153524b902b87e104d3591ac35d66000125330538cc9aae00f2ad9349c99ae8` | `cookie` 0.18.1 to 0.18.3 |
+| ripgrep | [16.0.0](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0) | `4216c9689e2f80812a51abde30731dbbf5f36d404fda3945bb50f10973336361` | `serde_json` 1.0.154 to 1.0.157 |
+| tokio | [tokio-1.54.2](https://github.com/tokio-rs/tokio/releases/tag/tokio-1.54.2) | `3a08281c974ee51a496f7470e68db2598d762d5198cd544926ebb9f20bfe42d3` | None |
+| hd-lang | [v0.0.11](https://github.com/HerringtonDarkholme/hd-lang/releases/tag/v0.0.11) | `2ea2f66005ff960501d553f0fbc3b733b7a7a951d397a554ab07c3437826da81` | `serde_json` 1.0.154 to 1.0.157 |
+
+The update comparison changes only `unicode-ident`. Oxc moves from 1.0.24 to 1.0.27. The other three move from 1.0.27 to 1.0.26.
+The hd-lang release edit changes the documentation parser. Check both descriptions in each summary and body across HTML, Markdown and `llms-full.txt`.
+The historical four-edit control still changes syntax highlighting.
+
+For a separate setup budget, set `SUBROSA_BENCH_SETUP_SECONDS` to the remaining allowance, up to 2,700 seconds.
+The projects share that allowance. The run budget still covers all comparisons and output checks.
+
+### Use reviewed policies
+
+Only an operator can supply `SUBROSA_BENCH_REVIEWS`. Keep that directory outside the checkouts.
+Leave it unset to run the imported rules without approvals. A pending exception can stop that project before timing.
+
+1. Create a directory named `<project>-<revision>` under the review directory.
+2. Supply a reviewed `deny.toml` only when both disposable copies need that exact change. Disclose it in the results.
+3. Copy the imported `exceptions` assignment into `original.toml`. Write the same assignment with reviewed reasons and dates in `reviewed.toml`.
+4. Put any approved `[[policy.allow.publish-age]]` entries for fresh resolution in `fresh.toml`. The locked workflows keep the original age rule.
+5. For a required [signed source](../docs/guides/supply-chain/advisories.md#verify-a-signed-advisory-set), put the public `advisory-trust` value in `trust`.
+   Supply the signed note and verified archives in that directory. Never send a signing key.
+
+The driver records the review digests and checks the full imported policy before measurement.
+Keep the original target clauses in each `graph.json`.
+For one dependency and one kind, the comparison accepts the exact `cfg(any(...))` union of the same target conditions.
+It keeps development and build dependencies separate.
+
+A fresh resolution can select a different graph. Exclude that pair from comparisons of speed.
+
 ## Compare local development workflows
 
 Choose one host and add `--local`. The following groups extend the same plan. They add no release pairs.
@@ -86,7 +133,12 @@ Each elapsed time covers the command. The edits and Git switches finish before t
 The session total sums the seven build commands after the first build. It excludes verification and preparation.
 The error check records the first matching error line on standard error and the full command time.
 The test inventory includes each package, harness, case and outcome.
-The pinned ripgrep tests locate the executable with `CARGO_BIN_EXE_rg` on every tool. The test edit changes the input and expected filename.
+Keep ripgrep 16's executable lookup unchanged. Its integration suite reads `CARGO_BIN_EXE_rg` and supplies its own fallback.
+The test edit changes the input and expected filename.
+
+The library consumer takes archive and metadata paths from each build's `compiler-artifact` messages.
+For a release it follows the project's panic and link-time optimization settings. The consumer runs after timing.
+The eight clean reference builds run together in separate worktrees. Each gets one job and must pass the same checks.
 
 Private sccache and Kache services run outside the measured client tree.
 Their raw client readings omit the service. The comparisons omit CPU, memory and I/O for these tools.
@@ -113,6 +165,7 @@ Set `SUBROSA_BENCH_ARCHIVE` to its archive with the adjacent `.revision` and `.s
 The driver checks both receipts and the version of the extracted executable.
 
 `SUBROSA_BENCH_DIR` selects a local source cache. The default is `~/.cache/subrosa-bench`.
+The driver uses the cache only when it contains the selected commit. Otherwise, it fetches that commit from the project repository.
 For hd-lang, put the Node.js version from its `.node-version` on `PATH`. The build script uses Node.js to prepare the host.
 On Windows x64, Cargo and the clean reference use the same `rust-lld.exe` as Subrosa.
 The project receipt records the Node.js version for hd-lang and the linker digest on Windows.
@@ -143,6 +196,11 @@ Differences up to 10% in either direction count as ties.
 A slower edit can still miss parity. One pair gives no estimate of variation.
 The report requires 760 verified pairs with complete counters for full coverage.
 
+The documentation check compares all public HTML. It omits the private `.subrosa/base` cache.
+In a multi-crate build, the last rustdoc writer can change `data-current-crate` in `help.html` and `settings.html`.
+The check accepts an empty value or the name of a documented crate. All other bytes must match.
+The driver keeps the original page digests in `html.json` and both shared pages in `shared.json`.
+
 ### Resource targets
 
 For each verified pair, Subrosa aims to use at most 110% of the baseline for each resource.
@@ -160,14 +218,18 @@ The existing time targets still apply. A resource miss does not block a release.
 
 ## Prepare release evidence
 
-1. Collect the release host directories for one candidate and one driver. The publisher rejects local studies.
-2. Use the full candidate commit and the intended release version.
+The [original four-project study](../benchmarks/studies/2026-12-16/README.md#benchmark-drivers) combines four driver revisions.
+Keep that study separate from the release report. The publisher refuses to overwrite either `v0.3` or `v0.3.0` under `benchmarks/raw/`.
+
+1. Collect saved release host directories for one candidate and one driver. The publisher rejects local studies and duplicate hosts.
+2. Generate the report from those records. Use the full candidate commit and the intended release version.
 
    ```sh
    cargo xtask lab report --release v0.3.0 --sha "$COMMIT" "$SUBROSA_BENCH_BASELINES"/*
    ```
 
 3. Review `benchmarks/raw/v0.3/report.md` and `commands.csv`. Check `report.json` with the `subrosa-web` release importer.
+4. Check failure messages and host records for private paths and command arguments before publication.
 
 ## Separate controls and compatibility checks
 
