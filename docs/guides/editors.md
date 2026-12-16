@@ -69,11 +69,22 @@ The final record gives `passed`. A failed check can still supply diagnostics and
 If `SR5032` reports a change to a saved input, check the current buffer again.
 
 Each versioned request has 15 minutes for input, checking and delivery.
-Use `sr editor check --timeout-ms 5000` with the same JSON request for a five-second limit.
-If the request expires, discard its output. The coordinator keeps a shared compile while another client needs it.
-On `SR5004`, check that the editor closes standard input and reads the reply.
-The coordinator can use up to 1 GiB of temporary disk space for the reply.
-If temporary storage failed, check free space and the file size limit.
+Use `--timeout-ms` with 1 through 900000 milliseconds. Discard the output if the request expires.
+
+To keep a shared compile running when one client leaves, set `SUBROSA_COORDINATOR=1` for each client.
+This example gives one client five seconds to check the same buffer.
+The output shows the final record for `fn main() {}` with a trailing newline. The absolute path depends on the project.
+
+```console
+$ SUBROSA_COORDINATOR=1 sr editor check --timeout-ms 5000 '{"path":"src/main.rs","version":7}' < buffer.rs
+{"type":"editor-check","path":"/project/src/main.rs","version":7,"digest":"b3:2d1ebfa706ba230165250f744796a92accba5e1b6fa357983b65319da33f8e93","passed":true}
+```
+
+If the coordinator cannot accept the request, Subrosa warns with `SR5004` and checks the draft directly.
+The original deadline still applies. A direct check can restart a compile after another client leaves.
+For a timeout, check that the editor closes standard input and reads the reply.
+A coordinated check can use up to 1 GiB of temporary disk space for the reply.
+For a storage error, check free space and the file size limit.
 
 Use only the groups in `suggestions` for automatic edits. A compiler message can still show a change that needs review.
 For example, replacing `a < b || a > b` with `a != b` changes the result when either value is NaN.

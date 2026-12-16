@@ -134,6 +134,11 @@ pub(super) const ENV: &[EnvVar] = &[
                   machine",
     },
     EnvVar {
+        name: "SUBROSA_COORDINATOR",
+        summary: "Set to `1` for each versioned `sr editor check` to keep a shared compile running when one client \
+                  leaves",
+    },
+    EnvVar {
         name: "SUBROSA",
         summary: "Set for an extension: the path of the subrosa that runs it",
     },

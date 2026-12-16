@@ -35,6 +35,7 @@ subrosa writes this page from its surface table (`sr debug reference environment
 | `RUSTUP_HOME` | The directory of rustup. `sr import` reads its settings, and a build uses its sysroot of the locked release, also one of the minimal profile with no `rustfmt` or `clippy`. The default is `.rustup` under `HOME` on Unix or `USERPROFILE` on Windows. |
 | `RUSTFLAGS` | subrosa reads no flag of it. A build warns when it is set (SR4004), and names the home of each flag. |
 | `SUBROSA_ADMISSION` | An absolute directory in place of the root of the machine admission of the user (`/tmp/sr-admission-v1-<uid>`, or `sr-admission-v1` in the local application data on Windows). The commands that name one root share one admission service for the CPU slots and the memory of the machine. |
+| `SUBROSA_COORDINATOR` | Set to `1` for each versioned `sr editor check` to keep a shared compile running when one client leaves. |
 | `SUBROSA` | Set for an extension: the path of the subrosa that runs it. |
 | `SUBROSA_ROOT` | Set for an extension: the root of the project of the working directory. Unset outside a project. |
 | `SUBROSA_CARGO_REPORT` | Set for build-time code: subrosa as `$CARGO` answers a query of Cargo, or writes its arguments to this file and fails. |
