@@ -1467,7 +1467,11 @@ fn recorded(
     };
     // Reads run at once on token helpers, so each interns through its own `Joining`.
     let joining = Joining::new(names);
-    let mut d = Decoder::joining(&body, budget, &joining);
+    decoded(Decoder::joining(&body, budget, &joining))
+}
+
+/// A record must decode in full. Report any refusal to intern a name.
+fn decoded(mut d: Decoder<'_>) -> io::Result<Option<Versions>> {
     let versions = Versions::decode(&mut d).filter(|_| d.rest().is_empty());
     d.exhausted.map_or(Ok(versions), Err)
 }
