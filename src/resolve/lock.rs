@@ -1686,6 +1686,9 @@ pub(super) fn bounded(request: &ResolveRequest, release: Option<&Version>) -> Re
     default
 }
 
+/// The withdrawal status of a locked version and the requested patch candidates.
+pub(crate) type Withdrawal = (Option<bool>, Vec<Version>);
+
 /// The current yank status of the linked registry versions. A missing index entry gives no status.
 #[derive(Debug)]
 pub(crate) struct YankStatus;
@@ -1693,12 +1696,28 @@ pub(crate) struct YankStatus;
 impl YankStatus {
     /// The maximum number of registry versions in one query key and one metadata request.
     pub(crate) const BATCH: usize = u64::BITS as usize;
+
+    /// Read the locked version. Only an ignored advisory needs the other available versions.
+    pub(crate) fn read(records: &super::Versions, version: &Version, patches: bool) -> Withdrawal {
+        let candidates = records.candidates();
+        let status = candidates.iter().find(|c| c.version == *version).map(|c| c.yanked);
+        let available = if patches {
+            candidates
+                .iter()
+                .filter(|c| !c.yanked)
+                .map(|c| c.version.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (status, available)
+    }
 }
 
 impl Query for YankStatus {
     const NAME: &'static str = "YankStatus";
     type Key = (Root, Vec<(String, String, Version)>, (bool, u64));
-    type Value = (Option<B3>, Vec<(Option<bool>, Vec<Version>)>);
+    type Value = (Option<B3>, Vec<Withdrawal>);
 
     async fn compute(
         cx: &mut Cx<'_>,
@@ -1743,18 +1762,7 @@ impl Query for YankStatus {
                         let records = index
                             .versions(&project::Source::Registry(registry.as_str().into()), *name)
                             .map_err(|error| vec![error])?;
-                        let candidates = records.candidates();
-                        let status = candidates.iter().find(|c| c.version == *version).map(|c| c.yanked);
-                        let available = if patches & (1u64 << i) != 0 {
-                            candidates
-                                .iter()
-                                .filter(|c| !c.yanked)
-                                .map(|c| c.version.clone())
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-                        state.push((status, available));
+                        state.push(Self::read(&records, version, patches & (1u64 << i) != 0));
                     }
                     Ok((evidence, state))
                 },
