@@ -199,6 +199,24 @@ pub(super) async fn levels(
     Ok(levels)
 }
 
+/// Select the same member and effective levels as a one-file structural check.
+pub(crate) async fn for_file(
+    cx: &mut impl Reads,
+    root: &Root,
+    path: &Path,
+) -> Result<(Value<super::Package>, BTreeMap<String, Level>), Failure> {
+    let members = Members::load(cx, root).await?;
+    let dir = owner(&members.dirs(), path).ok_or_else(|| {
+        vec![Diagnostic::error(
+            "SR4003",
+            format!("no member owns `{}`", path.display()),
+        )]
+    })?;
+    let package = package(cx, root, dir).await?;
+    let levels = levels(cx, root, dir, package.apart).await?;
+    Ok((package, levels))
+}
+
 fn level(text: &str) -> Result<Level, Failure> {
     match text {
         "allow" => Ok(Level::Allow),
@@ -465,8 +483,8 @@ pub(crate) fn check_error(error: CheckError<'_>) -> (std::ops::Range<usize>, Str
 }
 
 /// A file can contain an expression when an authored include uses it in expression position.
-/// Only a failed item parse needs this index. Each captured call site participates in invalidation.
-pub(super) struct ExpressionFiles;
+/// Each captured call site participates in invalidation. The editor selects grammar before it parses a draft.
+pub(crate) struct ExpressionFiles;
 
 impl Query for ExpressionFiles {
     const NAME: &'static str = "LintExpressionFiles";

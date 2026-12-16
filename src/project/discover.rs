@@ -1061,7 +1061,7 @@ pub(crate) async fn buffer_settings(
 }
 
 #[cfg(feature = "toolchain")]
-pub(super) async fn format_settings<'d>(
+pub(crate) async fn format_settings<'d>(
     cx: &mut impl Reads,
     dirs: impl Iterator<Item = &'d Path>,
     default: Edition,

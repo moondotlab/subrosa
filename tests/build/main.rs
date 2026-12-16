@@ -15,6 +15,8 @@ mod imported;
 mod jobs;
 #[cfg(feature = "toolchain")]
 mod lint;
+#[cfg(feature = "toolchain")]
+mod lsp;
 mod output;
 mod place;
 mod publish;

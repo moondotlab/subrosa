@@ -2,6 +2,8 @@
 
 #[cfg(feature = "toolchain")]
 pub mod syntax;
+#[cfg(feature = "toolchain")]
+pub(crate) mod workspace;
 
 use std::{
     path::{Path, PathBuf},

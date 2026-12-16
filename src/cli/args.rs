@@ -84,8 +84,11 @@ pub(crate) fn find_command(
     word: &str,
 ) -> Result<&'static Command, Diagnostic> {
     #[cfg(feature = "toolchain")]
-    if parents.is_empty() && word == super::surface::LINT.name {
-        return Ok(&super::surface::LINT);
+    match (parents, word) {
+        ([], "lint") => return Ok(&super::surface::LINT),
+        ([root], "lsp") if root.name == "editor" => return Ok(&super::surface::LSP),
+        ([root], "syntax") if root.name == "query" => return Ok(&super::surface::SYNTAX),
+        _ => {}
     }
     let choices = parents.last().map_or(surface.commands, |command| command.subcommands);
     if let Some(command) = choices.iter().find(|command| command.name == word) {

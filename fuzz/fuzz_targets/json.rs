@@ -10,6 +10,11 @@ use subrosa::format::{
 
 fn run(data: &[u8]) {
     let _ = (credential::hello(data), credential::response(data));
+    let mut input = data;
+    if let Ok(Some(body)) = subrosa::format::json::frame(&mut input, data.len()) {
+        assert!(data[..data.len() - input.len()].ends_with(&body));
+        assert!(input.len() < data.len());
+    }
     let Some(events) = read(data) else { return };
     for event in &events {
         if let Event::Key(text) | Event::Str(text) = event {

@@ -22,6 +22,8 @@ mod junit;
 mod lint;
 mod live;
 mod lock;
+#[cfg(feature = "toolchain")]
+mod lsp;
 mod package;
 mod plan;
 mod program;
@@ -670,6 +672,10 @@ async fn respond(
         }),
         #[cfg(feature = "toolchain")]
         ["lint"] => boxed!(lint::run, parsed),
+        #[cfg(feature = "toolchain")]
+        ["editor", "lsp"] => boxed!(lsp::serve, parsed),
+        #[cfg(feature = "toolchain")]
+        ["query", "syntax"] => boxed!(lsp::query, parsed),
         ["editor", "project"] => boxed!(editor::project, parsed),
         ["editor", "check"] => boxed!(editor::check, parsed),
         ["why", "feature"] => boxed!(plan::why, parsed),
@@ -754,7 +760,7 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
         | ["ci", "verify"]
         | ["editor", _] => Ok(()),
         #[cfg(feature = "toolchain")]
-        ["lint"] => Ok(()),
+        ["lint"] | ["query", "syntax"] => Ok(()),
         ["ci"] if !ci::sharded(parsed) => Ok(()),
         ["fmt"] if parsed.flag("stdin") => Ok(()),
         ["query"] if parsed.value("view") == Some("skeleton") => Ok(()),

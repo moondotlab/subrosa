@@ -2528,3 +2528,68 @@ pub(in crate::cli) const LINT: Command = Command {
     }],
     subcommands: &[],
 };
+
+/// Private protocol adapters. Neither command enters the release surface.
+#[cfg(feature = "toolchain")]
+pub(in crate::cli) const LSP: Command = Command {
+    name: "lsp",
+    summary: "Serve native Rust syntax over standard input and output",
+    detail: "",
+    group: Group::Inspect,
+    hidden: true,
+    options: &[],
+    args: &[],
+    subcommands: &[],
+};
+
+#[cfg(feature = "toolchain")]
+pub(in crate::cli) const SYNTAX: Command = Command {
+    name: "syntax",
+    summary: "Read native Rust syntax for one saved file or draft",
+    detail: "Give a file path or an editor request with path and version. A version reads the draft from standard input.",
+    group: Group::Inspect,
+    hidden: true,
+    options: &[
+        Opt {
+            long: "operation",
+            short: None,
+            value: Some("name"),
+            values: &["diagnostics", "format", "tokens", "folds", "symbols", "selection"],
+            repeatable: false,
+            summary: "Select a syntax operation (default diagnostics)",
+        },
+        Opt {
+            long: "position",
+            short: None,
+            value: Some("line,column"),
+            values: &[],
+            repeatable: false,
+            summary: "Select at this zero-based position",
+        },
+        Opt {
+            long: "encoding",
+            short: None,
+            value: Some("name"),
+            values: &["utf-8", "utf-16"],
+            repeatable: false,
+            summary: "Use UTF-8 or UTF-16 columns (default UTF-16)",
+        },
+        Opt {
+            long: "timeout-ms",
+            short: None,
+            value: Some("n"),
+            values: &[],
+            repeatable: false,
+            summary: "Limit a draft request to 1 through 900000 milliseconds",
+        },
+    ],
+    args: &[Arg {
+        name: "path",
+        summary: "A Rust file or versioned editor request",
+        required: true,
+        rest: false,
+        many: false,
+        values: &[],
+    }],
+    subcommands: &[],
+};

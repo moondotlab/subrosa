@@ -12,12 +12,14 @@
 //! - Duplicate member names pass through as events. Decoders reject the ones
 //!   that matter to them.
 
+mod frame;
 mod lines;
 mod read;
 mod scan;
 mod write;
 
 pub use super::{MAX_BYTES, MAX_DEPTH};
+pub use frame::frame;
 pub use lines::{Line, lines, object, record_type};
 pub use read::{Error, ErrorKind, Event, Expected, Number, Reader, Str};
 pub use write::{WriteError, Writer, line};

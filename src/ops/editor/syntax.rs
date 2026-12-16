@@ -22,7 +22,7 @@ use crate::{digest::B3, engine::Engine, project::Edition, sys::rt};
 
 const DOCUMENTS: usize = 128;
 const REQUESTS: usize = 64;
-const SOURCE_BYTES: usize = 512 * 1024;
+pub(crate) const SOURCE_BYTES: usize = 512 * 1024;
 const PATH_BYTES: usize = 4096;
 
 /// A refusal never constitutes a clean answer.
@@ -190,6 +190,8 @@ pub struct Report<'a> {
     pub version: i32,
     /// BLAKE3 of the exact source.
     pub digest: B3,
+    /// Source, grammar, project, compiler context and effective operation settings.
+    pub revision: B3,
     /// An identifier for a subsequent pull.
     pub id: &'a ResultId,
     /// The syntax owner supplies byte ranges on this source.
@@ -348,6 +350,7 @@ impl<'s> Document<'s> {
             path: &self.path,
             version: now.version,
             digest: source.digest,
+            revision: answer.key.fingerprint(source),
             id: &reply.id,
             tree,
             result,

@@ -262,7 +262,7 @@ async fn run<T>(
 
 /// The version identifies the reply. Only the caller uses the timeout.
 pub(super) struct Draft {
-    version: i32,
+    pub(super) version: i32,
     pub(super) timeout: Duration,
 }
 

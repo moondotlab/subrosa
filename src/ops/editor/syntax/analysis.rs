@@ -45,6 +45,28 @@ enum Operation {
 pub(super) struct Key(B3, Operation);
 
 impl Key {
+    /// Identify equal answers across invocations. Only a live ResultId authorizes reuse.
+    pub(super) fn fingerprint(self, source: super::Source) -> B3 {
+        let mut out = Encoder::new(Domain::Fingerprint);
+        out.str("editor analysis");
+        out.digest(&self.0);
+        out.digest(&source.digest);
+        out.str(source.edition.as_str());
+        out.bool(source.expression);
+        match self.1 {
+            Operation::Syntax => out.str("syntax"),
+            Operation::Format(options) => {
+                out.str("format");
+                out.u8(options.style_edition as u8);
+            }
+            Operation::Lint(policy) => {
+                out.str("lint");
+                out.digest(&policy);
+            }
+        }
+        out.finish()
+    }
+
     pub(super) fn new(project: B3, action: Action<'_>) -> Result<Self, Error> {
         let operation = match action {
             Action::Syntax => Operation::Syntax,

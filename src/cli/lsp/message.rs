@@ -1,0 +1,202 @@
+//! JSON-RPC envelopes. Keep only the parameters of a pending call. IDs are signed 32-bit integers or strings.
+
+use super::text::Encoding;
+use crate::{
+    format::{
+        json::{self, Event, Reader, Writer},
+        percent_decoded,
+    },
+    sys::fs::normal,
+};
+use std::borrow::Cow;
+use std::path::PathBuf;
+
+pub(super) fn fields<'a, const N: usize>(reader: &mut Reader<'a>, names: [&str; N]) -> Option<[Option<&'a str>; N]> {
+    let mut values = [None; N];
+    while let Some(key) = reader.next_key()? {
+        let start = reader.offset();
+        reader.skip_value().ok()?;
+        if let Some(i) = names.iter().position(|&name| name == key) {
+            let raw = reader
+                .input()
+                .get(start..reader.offset())?
+                .trim_ascii()
+                .strip_prefix(':')?
+                .trim_ascii();
+            if values[i].replace(raw).is_some() {
+                return None;
+            }
+        }
+    }
+    Some(values)
+}
+
+pub(super) fn object<'a, const N: usize>(value: &'a str, names: [&str; N]) -> Option<[Option<&'a str>; N]> {
+    let mut reader = json::object(value.as_bytes())?;
+    let fields = fields(&mut reader, names)?;
+    reader.next_event().ok()?.is_none().then_some(fields)
+}
+
+pub(super) fn string(value: &str) -> Option<Cow<'_, str>> {
+    Reader::new(value.as_bytes()).ok()?.next_string()
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(super) enum Id {
+    Integer(i32),
+    Text(String),
+}
+
+impl Id {
+    fn parse(text: &str) -> Option<Self> {
+        if text.len() > 4096 {
+            return None;
+        }
+        if let Ok(n) = text.parse() {
+            Some(Self::Integer(n))
+        } else {
+            Some(Self::Text(string(text)?.into_owned()))
+        }
+    }
+}
+
+pub(super) struct Call {
+    pub(super) deadline: std::time::Instant,
+    pub(super) method: String,
+    pub(super) params: String,
+    pub(super) id: Option<Id>,
+}
+
+impl Call {
+    pub(super) fn read(bytes: &[u8]) -> Result<Self, Fault> {
+        let deadline = std::time::Instant::now() + super::LIMIT;
+        let mut reader = Reader::new(bytes).map_err(|_| Fault::PARSE)?;
+        reader.skip_value().map_err(|_| Fault::PARSE)?;
+        if reader.next_event().is_err() {
+            return Err(Fault::PARSE);
+        }
+        let [rpc, method, id, params] =
+            object(reader.input(), ["jsonrpc", "method", "id", "params"]).ok_or(Fault::REQUEST)?;
+        let method = method
+            .and_then(string)
+            .filter(|name| name.len() <= 256)
+            .ok_or(Fault::REQUEST)?;
+        if rpc.and_then(string).as_deref() != Some("2.0") {
+            return Err(Fault::REQUEST);
+        }
+        let id = match id {
+            Some(value) => Some(Id::parse(value).ok_or(Fault::REQUEST)?),
+            None => None,
+        };
+        Ok(Self {
+            deadline,
+            method: method.into_owned(),
+            params: params.unwrap_or("null").to_owned(),
+            id,
+        })
+    }
+
+    pub(super) fn canceled(&self) -> Option<Id> {
+        let [id] = object(&self.params, ["id"])?;
+        Id::parse(id?)
+    }
+
+    pub(super) fn document(&self) -> Option<&str> {
+        object(&self.params, ["textDocument"])?[0]
+    }
+
+    pub(super) fn uri(&self) -> Option<Cow<'_, str>> {
+        string(object(self.document()?, ["uri"])?[0]?)
+    }
+
+    pub(super) fn encoding(&self) -> Option<Encoding> {
+        let caps = object(&self.params, ["capabilities"])?[0]?;
+        let Some(general) = object(caps, ["general"])?[0] else {
+            return Some(Encoding::Utf16);
+        };
+        let Some(list) = object(general, ["positionEncodings"])?[0] else {
+            return Some(Encoding::Utf16);
+        };
+        let mut reader = Reader::new(list.as_bytes()).ok()?;
+        if reader.next_event().ok()?? != Event::ArrayStart {
+            return None;
+        }
+        let mut selected = None;
+        for _ in 0..64 {
+            match reader.next_event().ok()?? {
+                Event::Str(name) if selected.is_none() && name.is("utf-8") => selected = Some(Encoding::Utf8),
+                Event::Str(name) if selected.is_none() && name.is("utf-16") => selected = Some(Encoding::Utf16),
+                Event::Str(_) => {}
+                Event::ArrayEnd => return Some(selected.unwrap_or_default()),
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
+/// Only absolute local file URIs refer to Rust source. Decode each percent sequence exactly once.
+pub(super) fn path(uri: &str) -> Option<PathBuf> {
+    if uri.len() > 12288 || uri.contains(['?', '#']) {
+        return None;
+    }
+    let raw = uri.strip_prefix("file://")?;
+    let raw = raw.strip_prefix("localhost").unwrap_or(raw);
+    if !raw.starts_with('/') || raw.starts_with("//") {
+        return None;
+    }
+    let decoded = String::from_utf8(percent_decoded(raw)?).ok()?;
+    let name = if cfg!(windows) {
+        decoded.strip_prefix('/')?
+    } else {
+        &decoded
+    };
+    if name.contains('\0') || name.starts_with("//") || cfg!(windows) && name.starts_with('\\') {
+        return None;
+    }
+    let path = normal(std::path::Path::new(name));
+    (path.is_absolute() && path.extension().is_some_and(|ext| ext == "rs")).then_some(path)
+}
+
+pub(super) struct Fault(pub(super) i32, pub(super) Cow<'static, str>);
+
+impl Fault {
+    pub(super) const PARSE: Self = Self(-32700, Cow::Borrowed("Parse error"));
+    pub(super) const REQUEST: Self = Self(-32600, Cow::Borrowed("Invalid Request"));
+    pub(super) const PARAMS: Self = Self(-32602, Cow::Borrowed("Invalid params"));
+    pub(super) const CANCELED: Self = Self(-32800, Cow::Borrowed("Request cancelled"));
+    pub(super) const STALE: Self = Self(-32801, Cow::Borrowed("Content modified"));
+    pub(super) fn failed(reason: impl Into<String>) -> Self {
+        Self(-32803, Cow::Owned(reason.into()))
+    }
+}
+
+pub(super) fn response(id: Option<&Id>, result: Result<String, Fault>) -> String {
+    let mut out = Writer::new();
+    out.object_start();
+    out.key("jsonrpc");
+    out.string("2.0");
+    out.key("id");
+    match id {
+        Some(Id::Integer(n)) => out.i64(i64::from(*n)),
+        Some(Id::Text(s)) => out.string(s),
+        None => out.null(),
+    }
+    match result {
+        Ok(text) => {
+            out.key("result");
+            out.raw(&text);
+        }
+        Err(Fault(code, reason)) => {
+            out.key("error");
+            out.object_start();
+            out.key("code");
+            out.i64(i64::from(code));
+            out.key("message");
+            out.string(&reason);
+            out.object_end();
+        }
+    }
+    out.object_end();
+    out.finish()
+}

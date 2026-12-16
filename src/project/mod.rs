@@ -30,13 +30,13 @@ use std::{
     sync::Arc,
 };
 
-#[cfg(feature = "toolchain")]
-pub(crate) use discover::buffer_settings;
 pub(crate) use discover::{
     CLIPPY, CargoForm, CargoRoot, CargoTarget, Inside, Layout, Membership, RUSTFMT, bang_entry, cargo_order,
     cargo_project, display, inside, lexical, names_member, takes,
 };
 use discover::{Discover, Globbed, Members, Shape};
+#[cfg(feature = "toolchain")]
+pub(crate) use discover::{buffer_settings, format_settings};
 pub(crate) use manifest::{
     BUILTIN_PROFILES, DEBUG, DUPLICATES, LTO, ManifestKey, OPT_LEVEL, PANIC, REQUIRED, ROOT_ONLY, SPLIT_DEBUGINFO,
     TABLES, THIRD_PARTY, TOP, between, rooted, schema, valid_channel,

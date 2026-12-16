@@ -2005,6 +2005,11 @@ pub(super) const CODES: &[Code] = &[
 /// The private toolchain commands explain their own codes. The release reference lists only shipped codes.
 pub(in crate::cli) const TOOLCHAIN_CODES: &[Code] = &[
     Code {
+        code: "SR8301",
+        summary: "the editor could not complete a syntax request",
+        explanation: "Check the file, version and project settings. Open the current bytes again after a synchronization error.",
+    },
+    Code {
         code: "SR8101",
         summary: "lint policy needs attention",
         explanation: "Use supported definitions in subrosa.rules. Check unknown names and levels. \

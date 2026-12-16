@@ -15,10 +15,10 @@ mod env;
 mod keys;
 
 pub(super) use codes::TOOLCHAIN_CODES;
-#[cfg(feature = "toolchain")]
-pub(super) use commands::LINT;
 pub(super) use commands::LOCKED;
 pub(crate) use commands::{COLOR, FORMAT, HELP, JOBS, OFFLINE, SET, TRACE, UNSTABLE, VERSION};
+#[cfg(feature = "toolchain")]
+pub(super) use commands::{LINT, LSP, SYNTAX};
 
 use crate::diagnostic::Diagnostic;
 

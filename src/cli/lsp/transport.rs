@@ -1,0 +1,259 @@
+//! One input thread and one output thread belong to the command. Neither holds a compute slot.
+//! The runtime drops both channels at shutdown, including after a stalled pipe.
+
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    io::{self, Write},
+    time::Instant,
+};
+use tokio::sync::{mpsc, oneshot};
+
+use super::{
+    Call, Client, EXIT_FAILED, Encoding, Environment, Failed, Fault, Format, LIMIT, MESSAGE_BYTES, Parsed, Session,
+    inputs, message, rt,
+};
+use crate::{
+    diagnostic::Diagnostic,
+    format::json::{self, Writer},
+};
+
+type Incoming = Result<Call, Fault>;
+type Output = (String, oneshot::Sender<io::Result<()>>);
+
+struct Inbox {
+    reader: mpsc::Receiver<io::Result<Incoming>>,
+    queued: VecDeque<Incoming>,
+}
+
+fn pipes() -> io::Result<(Inbox, mpsc::Sender<Output>)> {
+    let (tx, reader) = mpsc::channel(2);
+    let (writer, mut rx) = mpsc::channel::<Output>(1);
+    rt::io_thread().name("sr-lsp-in".into()).spawn(move || {
+        let mut input = io::stdin().lock();
+        while !tx.is_closed() {
+            let packet = match json::frame(&mut input, MESSAGE_BYTES) {
+                Ok(None) => break,
+                Ok(Some(body)) => Ok(Call::read(&body)),
+                Err(error) => Err(error),
+            };
+            let failed = packet.is_err();
+            if tx.blocking_send(packet).is_err() || failed {
+                break;
+            }
+        }
+    })?;
+    rt::io_thread().name("sr-lsp-out".into()).spawn(move || {
+        while let Some((text, ack)) = rx.blocking_recv() {
+            let mut out = io::stdout().lock();
+            let result = write!(out, "Content-Length: {}\r\n\r\n{text}", text.len()).and_then(|()| out.flush());
+            if ack.send(result).is_err() {
+                break;
+            }
+        }
+    })?;
+    Ok((
+        Inbox {
+            reader,
+            queued: VecDeque::new(),
+        },
+        writer,
+    ))
+}
+
+async fn send(writer: &mpsc::Sender<Output>, text: String) -> io::Result<()> {
+    rt::until(rt::sleep(LIMIT), async {
+        let (ack, answer) = oneshot::channel();
+        writer.send((text, ack)).await.map_err(|_| io::ErrorKind::BrokenPipe)?;
+        answer.await.map_err(|_| io::ErrorKind::BrokenPipe)?
+    })
+    .await
+    .map_err(|()| io::ErrorKind::TimedOut)?
+}
+
+fn interrupts(next: &Call, current: &Call) -> Option<Fault> {
+    if next.id.is_none() && next.method == "$/cancelRequest" && next.canceled() == current.id {
+        return Some(Fault::CANCELED);
+    }
+    if matches!(
+        next.method.as_str(),
+        "textDocument/didChange" | "textDocument/didClose" | "textDocument/didOpen"
+    ) && next.id.is_none()
+        && next.uri() == current.uri()
+    {
+        return Some(Fault::STALE);
+    }
+    None
+}
+
+impl Inbox {
+    async fn next(&mut self) -> io::Result<Option<Incoming>> {
+        if let Some(next) = self.queued.pop_front() {
+            return Ok(Some(next));
+        }
+        rt::until(rt::sleep(rt::coordinator::LIMIT), self.reader.recv())
+            .await
+            .map_err(|()| io::ErrorKind::TimedOut)?
+            .transpose()
+    }
+
+    /// Preserve notification order. A waiting request can see a later cancellation or change before dispatch.
+    async fn answer(&mut self, client: &mut Client<'_>, call: &Call) -> io::Result<Result<String, Fault>> {
+        for other in self.queued.iter().flatten() {
+            if let Some(error) = interrupts(other, call) {
+                return Ok(Err(error));
+            }
+        }
+        let mut bytes: usize = self.queued.iter().flatten().map(|item| item.params.len()).sum();
+        let Some(remaining) = call.deadline.checked_duration_since(Instant::now()) else {
+            return Ok(Err(Fault::CANCELED));
+        };
+        let action = client.answer(call, call.deadline);
+        let mut action = std::pin::pin!(action);
+        let work = async {
+            while self.queued.len() < 32 && bytes < 2 * MESSAGE_BYTES {
+                let item = match rt::until(self.reader.recv(), action.as_mut()).await {
+                    Ok(result) => return Ok(result),
+                    Err(None) => break,
+                    Err(Some(packet)) => packet?,
+                };
+                let stopped = item.as_ref().ok().and_then(|other| interrupts(other, call));
+                if let Ok(incoming) = &item {
+                    bytes += incoming.params.len();
+                }
+                self.queued.push_back(item);
+                if let Some(error) = stopped {
+                    return Ok(Err(error));
+                }
+            }
+            Ok(action.await)
+        };
+        rt::until(rt::sleep(remaining), work)
+            .await
+            .unwrap_or(Ok(Err(Fault::CANCELED)))
+    }
+}
+
+fn initialize(encoding: Encoding) -> String {
+    let mut out = Writer::new();
+    out.object_start();
+    out.key("capabilities");
+    out.object_start();
+    out.key("positionEncoding");
+    out.string(encoding.name());
+    out.key("textDocumentSync");
+    out.raw(r#"{"openClose":true,"change":2}"#);
+    out.key("diagnosticProvider");
+    out.raw(r#"{"interFileDependencies":true,"workspaceDiagnostics":false}"#);
+    for name in [
+        "documentFormattingProvider",
+        "documentSymbolProvider",
+        "foldingRangeProvider",
+        "selectionRangeProvider",
+    ] {
+        out.key(name);
+        out.bool(true);
+    }
+    out.key("semanticTokensProvider");
+    out.raw(r#"{"legend":{"tokenTypes":["keyword","comment","string","number","typeParameter"],"tokenModifiers":[]},"full":true}"#);
+    out.key("workspace");
+    out.raw(r#"{"workspaceFolders":{"supported":true,"changeNotifications":false}}"#);
+    out.object_end();
+    out.key("serverInfo");
+    out.raw(r#"{"name":"sr"}"#);
+    out.object_end();
+    out.finish()
+}
+
+enum Phase {
+    Start,
+    Ready,
+    Shutdown,
+}
+
+async fn run(client: &mut Client<'_>) -> io::Result<()> {
+    let (mut inbox, writer) = pipes()?;
+    let mut phase = Phase::Start;
+    while let Some(packet) = inbox.next().await? {
+        let call = match packet {
+            Ok(call) => call,
+            Err(error) => {
+                send(&writer, message::response(None, Err(error))).await?;
+                continue;
+            }
+        };
+        let Some(id) = &call.id else {
+            match call.method.as_str() {
+                "exit" => {
+                    return match phase {
+                        Phase::Shutdown => Ok(()),
+                        _ => Err(io::Error::other("exit before shutdown")),
+                    };
+                }
+                "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
+                    if matches!(phase, Phase::Ready) =>
+                {
+                    if let Err(error) = client.synchronize(&call) {
+                        let mut out = Writer::new();
+                        out.object_start();
+                        out.key("jsonrpc");
+                        out.string("2.0");
+                        out.key("method");
+                        out.string("window/logMessage");
+                        out.key("params");
+                        out.object_start();
+                        out.key("type");
+                        out.u64(1);
+                        out.key("message");
+                        out.display(format_args!("SR8301: {}", error.1));
+                        out.object_end();
+                        out.object_end();
+                        send(&writer, out.finish()).await?;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        };
+        let answer = match (&phase, call.method.as_str()) {
+            (Phase::Start, "initialize") => match call.encoding() {
+                Some(encoding) => {
+                    client.encoding = encoding;
+                    phase = Phase::Ready;
+                    Ok(initialize(encoding))
+                }
+                None => Err(Fault::PARAMS),
+            },
+            (Phase::Start, _) => Err(Fault(-32002, Cow::Borrowed("Server not initialized"))),
+            (Phase::Shutdown, _) | (_, "initialize") => Err(Fault::REQUEST),
+            (Phase::Ready, "shutdown") => {
+                phase = Phase::Shutdown;
+                client.open.clear();
+                client.workspace = None;
+                Ok("null".to_owned())
+            }
+            (Phase::Ready, _) => inbox.answer(client, &call).await?,
+        };
+        let mut text = message::response(Some(id), answer);
+        if text.len() > MESSAGE_BYTES {
+            text = message::response(Some(id), Err(Fault::failed("SR8301: response exceeds 4 MiB")));
+        }
+        send(&writer, text).await?;
+    }
+    Ok(())
+}
+
+pub(in crate::cli) async fn serve(
+    runtime: &rt::Context,
+    parsed: &Parsed,
+    _format: Format,
+    _env: Environment,
+    _output: (&mut impl Write, &mut String),
+) -> Result<(), Failed> {
+    let inputs = inputs(parsed)?;
+    let session = Session::new(runtime);
+    let mut client = Client::new(runtime, &session, inputs.request(), Encoding::default());
+    run(&mut client)
+        .await
+        .map_err(|error| crate::cli::fail(Diagnostic::error("SR8301", error.to_string()), EXIT_FAILED))
+}
