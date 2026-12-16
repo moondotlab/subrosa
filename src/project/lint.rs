@@ -23,7 +23,7 @@ use super::{
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder},
-    engine::{Cx, Failure, Query},
+    engine::{Cx, Failure, Query, Reads, Value},
     sys::fs::{normal, slashed},
 };
 
@@ -56,37 +56,19 @@ impl Query for Check {
 
     async fn compute(cx: &mut Cx<'_>, (root, selected, example): &Self::Key) -> Result<Self::Value, Failure> {
         // TrialLowering selects a build toolchain. Structural policy only needs each member's sources and edition.
-        let trial = root.trial.is_some();
-        let native;
-        let cargo;
-        let dirs: Vec<&Path> = if trial {
-            cargo = cx.get::<CargoMembership>(&root.dir.to_path_buf()).await?;
-            cargo.0.iter().map(|member| Path::new(&member.dir)).collect()
-        } else {
-            native = cx.get::<Load>(root).await?;
-            native.packages.iter().collect()
-        };
+        let members = Members::load(cx, root).await?;
+        let dirs = members.dirs();
         let definitions = cx.take_hashed(&root.dir.join(DEFINITIONS)).await?;
         let bytes: &[u8] = definitions.as_ref().map_or(&[], |(_, raw)| raw);
-        let owner = selected.as_ref().and_then(|path| {
-            dirs.iter()
-                .copied()
-                .filter(|dir| path.starts_with(dir))
-                .max_by_key(|dir| dir.components().count())
-        });
+        let owner = selected.as_ref().and_then(|path| owner(&dirs, path));
         let mut reports = Vec::new();
         let mut remaining = Limits::default().findings;
         for dir in dirs {
             if selected.is_some() && owner != Some(dir) {
                 continue;
             }
-            let package = if trial {
-                cx.get::<CargoMember>(&(root.dir.to_path_buf(), slashed(dir), None))
-                    .await?
-            } else {
-                cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?
-            };
-            let levels = if trial || example.is_some() {
+            let package = package(cx, root, dir).await?;
+            let levels = if example.is_some() {
                 BTreeMap::new()
             } else {
                 levels(cx, root, dir, package.apart).await?
@@ -151,7 +133,55 @@ impl Query for Check {
     }
 }
 
-async fn levels(cx: &mut Cx<'_>, root: &Root, dir: &Path, apart: bool) -> Result<BTreeMap<String, Level>, Failure> {
+pub(super) enum Members {
+    Native(Value<super::Outline>),
+    Trial(Value<<CargoMembership as Query>::Value>),
+}
+
+impl Members {
+    pub(super) async fn load(cx: &mut impl Reads, root: &Root) -> Result<Self, Failure> {
+        if root.trial.is_some() {
+            cx.get::<CargoMembership>(&root.dir.to_path_buf())
+                .await
+                .map(Self::Trial)
+        } else {
+            cx.get::<Load>(root).await.map(Self::Native)
+        }
+    }
+
+    pub(super) fn dirs(&self) -> Vec<&Path> {
+        match self {
+            Self::Native(native) => native.packages.iter().collect(),
+            Self::Trial(cargo) => cargo.0.iter().map(|member| Path::new(&member.dir)).collect(),
+        }
+    }
+}
+
+pub(super) fn owner<'a>(dirs: &[&'a Path], path: &Path) -> Option<&'a Path> {
+    dirs.iter()
+        .copied()
+        .filter(|dir| path.starts_with(dir))
+        .max_by_key(|dir| dir.components().count())
+}
+
+pub(super) async fn package(cx: &mut impl Reads, root: &Root, dir: &Path) -> Result<Value<super::Package>, Failure> {
+    if root.trial.is_some() {
+        cx.get::<CargoMember>(&(root.dir.to_path_buf(), slashed(dir), None))
+            .await
+    } else {
+        cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await
+    }
+}
+
+pub(super) async fn levels(
+    cx: &mut impl Reads,
+    root: &Root,
+    dir: &Path,
+    apart: bool,
+) -> Result<BTreeMap<String, Level>, Failure> {
+    if root.trial.is_some() {
+        return Ok(BTreeMap::new());
+    }
     let mut levels = BTreeMap::new();
     let inherited = std::iter::once(Path::new("")).filter(|_| !apart);
     for at in inherited.chain(Some(dir).filter(|dir| !dir.as_os_str().is_empty())) {

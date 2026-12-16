@@ -67,11 +67,7 @@ async fn inspect(runtime: &rt::Context, request: &Request<'_>, measure: bool) ->
         return Ok(installs);
     }
     let root = project::find(runtime, &mut engine, &here).await?;
-    let selection = if root.trial.is_some() {
-        engine.get::<project::TrialSelection>(runtime, &root).await?
-    } else {
-        engine.get::<project::Selected>(runtime, &root).await?
-    };
+    let selection = workspace_selection(runtime, &mut engine, &root).await?;
     let borrowed = engine.get::<Borrowed>(runtime, &selection).await?;
     if let Some(path) = borrowed.as_ref() {
         if let Some(entry) = installs.iter_mut().find(|entry| entry.path == *path) {
@@ -99,6 +95,19 @@ async fn inspect(runtime: &rt::Context, request: &Request<'_>, measure: bool) ->
         }
     }
     Ok(installs)
+}
+
+/// Select the workspace compiler without writing a Cargo trial or installing a tool.
+pub(super) async fn workspace_selection(
+    runtime: &rt::Context,
+    engine: &mut Engine,
+    root: &project::Root,
+) -> Result<crate::engine::Value<Selection>, Failure> {
+    if root.trial.is_some() {
+        engine.get::<project::TrialSelection>(runtime, root).await
+    } else {
+        engine.get::<project::Selected>(runtime, root).await
+    }
 }
 
 pub(crate) enum Action<'a> {

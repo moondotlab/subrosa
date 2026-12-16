@@ -1049,7 +1049,6 @@ pub(crate) async fn buffer_settings(
     cx: &mut impl Reads,
     start: &Path,
 ) -> Result<Option<(Edition, rsc_fmt::Options)>, Failure> {
-    use rsc_fmt::StyleEdition;
     let start = super::absolute_start(start)?;
     if let Some(root) = Discover::locate(cx, &start).await? {
         if root.trial.is_some() {
@@ -1058,9 +1057,19 @@ pub(crate) async fn buffer_settings(
         return Ok(None);
     }
 
+    format_settings(cx, start.ancestors(), Edition::E2024).await.map(Some)
+}
+
+#[cfg(feature = "toolchain")]
+pub(super) async fn format_settings<'d>(
+    cx: &mut impl Reads,
+    dirs: impl Iterator<Item = &'d Path>,
+    default: Edition,
+) -> Result<(Edition, rsc_fmt::Options), Failure> {
+    use rsc_fmt::StyleEdition;
     let mut edition = None;
     let mut style = None;
-    for dir in start.ancestors() {
+    for dir in dirs {
         let Some(path) = RUSTFMT.at_root(cx, dir).await? else {
             continue;
         };
@@ -1102,13 +1111,13 @@ pub(crate) async fn buffer_settings(
         }
         break;
     }
-    let edition = edition.unwrap_or(Edition::E2024);
+    let edition = edition.unwrap_or(default);
     let style_edition = if style.unwrap_or(edition) == Edition::E2021 {
         StyleEdition::E2021
     } else {
         StyleEdition::E2024
     };
-    Ok(Some((edition, rsc_fmt::Options { style_edition })))
+    Ok((edition, rsc_fmt::Options { style_edition }))
 }
 
 pub(crate) const CLIPPY: ToolConfig = ToolConfig {
