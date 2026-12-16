@@ -1,43 +1,144 @@
-"""Validate each worker result and write the comparison report."""
+"""Validate worker evidence and retain only actionable differences or diagnostics."""
 from collections import Counter
 import csv
+import filecmp
 import gzip
 import json
 import os
+from pathlib import Path
+import re
 import shutil
 
 SHARD = 1000
+INDEX = {"index reader", "candidate"}
+GRAPH = {"other versions", "other features or bindings", "fewer duplicates"}
+
+
+def label(plan):
+    """Use resolved inputs and a safe, bounded filename on every platform."""
+    operations = {job["operation"] for job in plan["jobs"]}
+    check = next(iter(operations)) if len(operations) == 1 else "comparisons"
+    hosts = "+".join(dict.fromkeys(job["platform"] for job in plan["jobs"]))
+    items = plan["projects"]
+    if "repository" in plan:
+        repo, commit = items[0].split()
+        subject = repo.removeprefix("github:").replace("/", "-")[:64] + "-" + commit[:7]
+    elif "local" in plan:
+        subject = Path(plan["local"]).name[:64] or "local"
+    elif not items:
+        subject = "all-non-yanked"
+    elif plan["selection"].startswith("top:"):
+        subject = f"top-{len(items)}"
+    else:
+        subject = "+".join(item.replace(" ", "-") for item in items[:3])
+        if len(items) > 3 or len(subject) > 72:
+            subject = f"{len(items)}-crates"
+    subject = re.sub(r"[^A-Za-z0-9_.+-]", "-", subject)
+    return f"{check}_{subject}_{hosts}_{plan['revision'][:7]}"
 
 
 def assigned(plan, job):
     return plan["projects"][job["start"]:job["start"] + SHARD]
 
 
-def collect(plan, jobs, parts, out):
+def graph_example(row):
+    """Show one changed dependency per resolver. Keep the full difference in the data file."""
+    sides = []
+    for tool in ("cargo", "sr"):
+        delta = row[tool + "_only"]
+        for package, changes in delta.get("changed", {}).items():
+            if changes.get("edges"):
+                sides.append(f"{tool} {package} → {changes['edges'][0][-1]}")
+                break
+        else:
+            if delta.get("packages"):
+                sides.append(f"{tool} adds {next(iter(delta['packages']))}")
+    return ", ".join(sides)
+
+
+def resolution(plan, part, out, examples):
+    summary = json.loads((part / "summary.json").read_text())
+    selected = set(plan["projects"])
+    if not summary["selected"] or (selected and summary["selected"] != len(selected)):
+        raise ValueError("The resolver used another selection")
+    counts = summary["counts"]
+    total = sum(value for key, value in counts.items() if key not in INDEX)
+    if (total != summary["completed"] or total > summary["selected"]
+            or (summary["complete"] and (total != summary["selected"] or counts.get("not compared")))):
+        raise ValueError("The resolution counts disagree with the selection")
+    findings = {key: value for key, value in counts.items() if key != "equal"}
+    path = part / "differences.jsonl.gz"
+    actual, seen = Counter(), set()
+    with gzip.open(path, "rt", encoding="utf-8") as stream:
+        for line in stream:
+            row = json.loads(line)
+            kind = row["class"]
+            actual[kind] += 1
+            if kind in INDEX:
+                if not row.get("record"):
+                    raise ValueError("Missing index diagnostic")
+                continue
+            root = row["root"]
+            if not root or root in seen or (selected and root not in selected):
+                raise ValueError(f"Duplicate or unexpected resolution root {root}")
+            seen.add(root)
+            if kind in GRAPH:
+                if not (row["cargo_only"] or row["sr_only"]):
+                    raise ValueError(f"Empty graph difference for {root}")
+            elif not (row["cargo_error"] or row["sr_error"]):
+                raise ValueError(f"Missing resolution error for {root}")
+            if len(examples) < 5:
+                detail = graph_example(row) if kind in GRAPH else row["sr_error"] or row["cargo_error"]
+                examples.append(f"{root} ({kind}) {detail}".strip())
+    if actual != findings:
+        raise ValueError("The resolution findings disagree with the summary")
+    summary["affected"] = sum(findings.values())
+    summary["resolution_differences"] = sum(
+        value for key, value in findings.items()
+        if key not in INDEX and key not in ("both fail", "both reject the root", "not compared")
+    )
+    if findings:
+        if selected:
+            with gzip.open(path, "rb") as src, (out / "differences.jsonl").open("wb") as dest:
+                if len(selected) <= SHARD:
+                    dest.writelines(sorted(src))
+                else:
+                    shutil.copyfileobj(src, dest)
+        else:
+            shutil.copyfile(path, out / path.name)
+    return summary
+
+
+def validate(row, operation):
+    project, issues = row["project"], row["issues"]
+    if row.get("unavailable"):
+        if not issues:
+            raise ValueError(f"Missing interruption details for {project}")
+        return
+    if operation == "build":
+        if not re.fullmatch("sha256:[0-9a-f]{64}", row.get("lock", "")):
+            raise ValueError(f"Missing or invalid lock digest for {project}")
+        for tool in ("cargo", "sr"):
+            if row.get(tool) not in ("pass", "failed"):
+                raise ValueError(f"Incomplete tool result for {project}")
+            if row[tool] == "failed" and not any(
+                issue["stage"] == tool and issue.get("diagnostic", {}).get("severity") == "error" for issue in issues
+            ):
+                raise ValueError(f"Missing {tool} error for {project}")
+    else:
+        stages = [row.get(key) for key in ("imported", "exported", "equivalent")]
+        if (not all(type(value) is bool for value in stages) or stages != sorted(stages, reverse=True)
+                or (not stages[-1] and not issues) or not row.get("workspaces")):
+            raise ValueError(f"Missing or inconsistent migration result for {project}")
+
+
+def collect(plan, jobs, parts, out, examples=None):
     operation = jobs[0]["operation"]
     out.mkdir(parents=True, exist_ok=True)
+    if examples is None:
+        examples = []
     if operation == "resolution":
-        part = parts / ("part-" + jobs[0]["id"])
-        summary = json.loads((part / "summary.json").read_text())
-        if not summary["selected"] or (plan["projects"] and summary["selected"] != len(plan["projects"])):
-            raise ValueError("The resolver used another selection")
-        counts = summary["counts"]
-        total = sum(value for key, value in counts.items() if key not in ("index reader", "candidate"))
-        if total != summary["completed"] or (summary["complete"] and total != summary["selected"]):
-            raise ValueError("The resolution counts disagree with the selection")
-        findings = {key: value for key, value in counts.items() if key != "equal"}
-        summary["affected"] = sum(findings.values())
-        summary["resolution_differences"] = sum(
-            value for key, value in findings.items()
-            if key not in ("both fail", "both reject the root", "index reader", "candidate", "not compared")
-        )
-        path = part / "differences.jsonl.gz"
-        with gzip.open(path, "rt", encoding="utf-8") as stream:
-            actual = Counter(json.loads(line)["class"] for line in stream)
-        if actual != findings:
-            raise ValueError("The resolution findings disagree with the summary")
-        shutil.copyfile(path, out / path.name)
-        return summary
+        return resolution(plan, parts / ("part-" + jobs[0]["id"]), out, examples)
 
     rows = {}
     for job in jobs:
@@ -51,53 +152,60 @@ def collect(plan, jobs, parts, out):
                 project = row["project"]
                 if project in rows or project not in expected:
                     raise ValueError(f"Duplicate or unexpected result for {project}")
-                if operation == "build":
-                    states = ("pass", "failed", "timeout", "unavailable") if row.get("unavailable") else ("pass", "failed")
-                    tools = [row.get(tool, "unavailable") for tool in ("cargo", "sr")]
-                    if any(value not in states for value in tools):
-                        raise ValueError(f"Incomplete tool result for {project}")
-                    if "failed" in tools and not row["issues"]:
-                        raise ValueError(f"Missing build failure for {project}")
-                if operation == "migration" and not row["issues"] and not all(
-                    row.get(stage) is True for stage in ("imported", "exported", "equivalent")
-                ):
-                    raise ValueError(f"Missing migration result for {project}")
+                validate(row, operation)
                 rows[project] = row
     missing = sorted(set(plan["projects"]) - rows.keys())
-    summary = dict(selected=len(plan["projects"]), completed=len(rows), complete=not missing)
+    unavailable = sorted(key for key, row in rows.items() if row.get("unavailable"))
+    summary = dict(selected=len(plan["projects"]), completed=len(rows) - len(unavailable),
+                   complete=not (missing or unavailable))
     if missing:
         summary["missing"] = missing
-    issues = [row for row in rows.values() if row["issues"]]
-    summary["affected"] = len(issues)
-    unavailable = [row["project"] for row in rows.values() if row.get("unavailable")]
     if unavailable:
-        summary.update(complete=False, unavailable=unavailable)
+        summary["unavailable"] = unavailable
     if operation == "build":
         overrides = {p: row["toolchain_files"] for p, row in sorted(rows.items()) if row.get("toolchain_files")}
         if overrides:
             summary["toolchain_overrides"] = overrides
-        with gzip.open(out / "results.csv.gz", "wt", newline="", encoding="utf-8") as stream:
+        outcomes = Counter()
+        with (out / "results.csv").open("w", newline="", encoding="utf-8") as stream:
             table = csv.writer(stream)
             table.writerow(["project", "cargo", "sr", "lock"])
-            outcomes = Counter()
             for project, row in sorted(rows.items()):
                 cargo, sr = (row.get(key, "unavailable") for key in ("cargo", "sr"))
                 table.writerow([project, cargo, sr, row.get("lock", "")])
                 outcomes[f"cargo {cargo}, sr {sr}"] += 1
-            summary["counts"] = dict(outcomes)
+        summary["counts"] = dict(outcomes)
         summary["cargo_only"] = outcomes["cargo pass, sr failed"]
-        with gzip.open(out / "failures.jsonl.gz", "wt", encoding="utf-8") as stream:
-            for row in issues:
-                print(json.dumps(row), file=stream)
     else:
         for stage in ("imported", "exported", "equivalent"):
             summary[stage] = sum(bool(row.get(stage)) for row in rows.values())
         summary["migration_failures"] = sum(
             not row.get("equivalent") and not row.get("unavailable") for row in rows.values()
         )
+        roots = {p: r["workspaces"] for p, r in rows.items() if r.get("workspaces") and r["workspaces"] != ["."]}
+        if roots:
+            summary["workspaces"] = roots
+    affected = [row for _, row in sorted(rows.items()) if row["issues"]]
+    summary["affected"] = len(affected)
+    if affected:
+        warnings = Counter()
         with (out / "issues.jsonl").open("w", encoding="utf-8") as stream:
-            for row in issues:
-                print(json.dumps(row), file=stream)
+            for row in affected:
+                entries = row["issues"]
+                if operation == "migration":
+                    entries = [i for w in entries for i in w.get("issues", [w])]
+                for entry in entries:
+                    diagnostic = entry.get("diagnostic", {})
+                    if diagnostic.get("severity") == "warning":
+                        warnings[diagnostic.get("code") or entry["stage"]] += 1
+                if entries and len(examples) < 5:
+                    first = min(entries, key=lambda i: i.get("diagnostic", {}).get("severity") == "warning")
+                    diagnostic = first.get("diagnostic", {})
+                    reason = diagnostic.get("message") or first.get("error") or "Metadata changed"
+                    examples.append(f"{row['project']} · {first['stage']} · {reason}")
+                print(json.dumps(row, separators=(",", ":")), file=stream)
+        if warnings:
+            summary["warnings"] = dict(warnings)
     return summary
 
 
@@ -105,35 +213,76 @@ def report(plan, parts, out, *, actions=False):
     groups = {}
     for job in plan["jobs"]:
         groups.setdefault(job["operation"] + "-" + job["platform"], []).append(job)
-    summaries = {}
-    for group, jobs in groups.items():
-        try:
-            summaries[group] = collect(plan, jobs, parts, out / group if len(groups) > 1 else out)
-        except (OSError, EOFError, ValueError, KeyError, TypeError) as error:
-            summaries[group] = {"complete": False, "error": str(error)}
     out.mkdir(parents=True, exist_ok=True)
+    summaries, evidence = {}, {}
+    lines = ["# " + label(plan), "", f"Subrosa `{plan['revision']}` · Rust `{plan['toolchain']}`", "",
+             "| Check | Completed | Selected | Affected | Outcomes |", "|---|---:|---:|---:|---|"]
+    details = []
+    for group, jobs in groups.items():
+        folder = out / group if len(groups) > 1 else out
+        examples = []
+        try:
+            item = collect(plan, jobs, parts, folder, examples)
+        except (OSError, EOFError, ValueError, KeyError, TypeError) as error:
+            item = {"complete": False, "error": str(error)}
+        summaries[group] = item
+        counts = item.get("counts", {key: item[key] for key in ("imported", "exported", "equivalent") if key in item})
+        text = ", ".join(f"{key} {value}" for key, value in counts.items())
+        if not item["complete"]:
+            text = "Incomplete. See summary.json"
+        lines.append(f"| {group} | {item.get('completed', 0)} | {item.get('selected', '?')} | {item.get('affected', '?')} | {text} |")
+        # Share identical host evidence without pooling counts or losing its origin.
+        files = []
+        for path in sorted(folder.iterdir()):
+            key = (jobs[0]["operation"], path.name)
+            copies = evidence.setdefault(key, [])
+            duplicate = next((p for p in copies if filecmp.cmp(p, path, shallow=False)), None)
+            if duplicate:
+                path.unlink()
+                path = duplicate
+            else:
+                copies.append(path)
+            files.append(path.relative_to(out).as_posix())
+        if files:
+            item["files"] = files
+        if not files and item["complete"]:
+            continue
+        details.extend(["", "## " + group, ""])
+        for example in sorted(examples):
+            text = " ".join(example.split()).replace("`", "'")
+            details.append(f"- `{text[:180]}`")
+        if examples:
+            details.append("")
+        if "warnings" in item:
+            top = Counter(item["warnings"]).most_common(5)
+            details.append(f"Warnings ({sum(item['warnings'].values())}) · " + ", ".join(f"{k} × {v}" for k, v in top))
+        if files:
+            details.append(" · ".join(f"[`{path}`]({path})" for path in files))
     summary = {key: value for key, value in plan.items() if key != "jobs"}
     summary["results"] = summaries
     summary["complete"] = all(item["complete"] for item in summaries.values())
     counters = ("migration_failures", "resolution_differences", "cargo_only")
     for key in counters:
-        summary[key] = sum(item.get(key, 0) for item in summaries.values())
+        if any(key in item for item in summaries.values()):
+            summary[key] = sum(item.get(key, 0) for item in summaries.values())
     summary["findings"] = sum(item.get("affected", 0) for item in summaries.values())
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    lines = ["| Check | Completed | Selected | Findings | Outcomes |", "|---|---:|---:|---:|---|"]
-    for name, item in summaries.items():
-        counts = item.get("counts", {key: item[key] for key in ("imported", "exported", "equivalent") if key in item})
-        text = ", ".join(f"{key} {value}" for key, value in counts.items())
-        if not item["complete"]:
-            text = "Incomplete. See summary.json"
-        lines.append(f"| {name} | {item.get('completed', 0)} | {item.get('selected', '?')} | {item.get('affected', '?')} | {text} |")
-    print("\n".join(lines), out, sep="\n")
     if actions and "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
             print("\n".join(lines), file=stream)
     if actions and "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
             for key in ("complete", "findings", *counters):
-                print(f"{key}={json.dumps(summary[key])}", file=stream)
+                if key in summary:
+                    print(f"{key}={json.dumps(summary[key])}", file=stream)
+    lines += ["", "Coverage is complete." if summary["complete"] else "**Incomplete.** Check missing inputs and errors in summary.json."]
+    if any("migration_failures" in s for s in summaries.values()):
+        lines.append("Migration checks Cargo metadata and dependency bindings. Warnings can identify omitted settings.")
+    if any("cargo_only" in s for s in summaries.values()):
+        lines.append("Build results compare locked compilation. They do not cover tests or runtime behavior.")
+    if "index" in plan:
+        lines.append(f"Registry commit `{plan['index']}`. Equal graphs have no detail record.")
+    (out / "summary.md").write_text("\n".join(lines + details) + "\n", encoding="utf-8")
+    print("\n".join(lines), out, sep="\n")
     if not summary["complete"]:
         raise ValueError("Incomplete comparison. Keep the evidence and rerun failed jobs.")

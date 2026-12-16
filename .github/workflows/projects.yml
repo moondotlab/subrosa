@@ -16,6 +16,7 @@ on:
           - windows-x64
           - macos-arm64
           - linux-x64,linux-arm64
+          - linux-x64,linux-arm64,windows-x64
           - all
         required: true
         default: linux-x64
@@ -60,6 +61,7 @@ jobs:
     outputs:
       jobs: ${{ steps.select.outputs.jobs }}
       key: ${{ steps.select.outputs.key }}
+      artifact: ${{ steps.select.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,7 +139,7 @@ jobs:
       cargo_only: ${{ steps.collect.outputs.cargo_only }}
       artifact: ${{ steps.upload.outcome == 'success' && env.ARTIFACT || '' }}
     env:
-      ARTIFACT: ${{ inputs.operation || 'projects' }}-${{ github.sha }}-${{ needs.plan.outputs.key }}
+      ARTIFACT: ${{ needs.plan.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

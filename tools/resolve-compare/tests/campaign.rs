@@ -82,6 +82,9 @@ fn compact_report_preserves_an_old_failure_and_excludes_the_yanked_release() {
     let failure = read("differences.jsonl");
     assert_eq!(failure["root"], "app 1.0.0");
     assert_eq!(failure["class"], "both fail");
+    for tool in ["sr_error", "cargo_error"] {
+        assert!(failure[tool].as_str().unwrap().contains("absent"), "{failure}");
+    }
     assert!(!out.join("roots.jsonl").exists());
     // An exact selection still needs the renamed development dependency. An unrelated invalid line must stay out.
     fs::write(index.join("unrelated"), "invalid\n").unwrap();

@@ -8,7 +8,7 @@ import tempfile
 import uuid
 
 from benchmark_checks import ROOT
-from project_report import SHARD, assigned, report
+from project_report import SHARD, assigned, label, report
 from project_worker import CHANNEL, INDEX, XTASK, execute, packages, resolution
 
 HOSTS = {"linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu",
@@ -37,7 +37,7 @@ def matrix(operation, platforms, count, pool=""):
     jobs = []
     for check in operations:
         # The resolver reads all target tables in one Linux process.
-        if check == "resolution":
+        if check == "resolution" and operation == "all":
             hosts = [next((h for h in platforms if h.startswith("linux-")), "linux-arm64")]
         else:
             hosts = platforms
@@ -70,8 +70,8 @@ def plan(operation, selection, platforms=None):
         hosts = list(HOSTS) if platforms == "all" else [name.strip() for name in platforms.split(",")]
         if len(set(hosts)) != len(hosts) or not set(hosts) <= HOSTS.keys():
             raise ValueError("Select distinct platforms from " + ", ".join(HOSTS))
-        if operation == "resolution" and (len(hosts) != 1 or not hosts[0].startswith("linux-")):
-            raise ValueError("Select one Linux host for resolution")
+        if operation == "resolution" and not all(h.startswith("linux-") for h in hosts):
+            raise ValueError("Select Linux hosts for resolution")
     data = dict(revision=execute(["git", "rev-parse", "HEAD"]), toolchain=CHANNEL, selection=selection)
     git = re.fullmatch(r"(?:github:|https://github.com/)([\w.-]+/[\w.-]+)/?(?:@([\w./-]+))?", selection)
     if selection == "all":
@@ -122,7 +122,7 @@ def main(action, *args):
         data = plan(*args)
         base = ROOT / "benchmark_results/projects"
         base.mkdir(parents=True, exist_ok=True)
-        out = Path(tempfile.mkdtemp(dir=base))
+        out = Path(tempfile.mkdtemp(prefix=label(data) + "_", dir=base))
         with tempfile.TemporaryDirectory() as temp:
             for job in data["jobs"]:
                 try:
@@ -136,7 +136,9 @@ def main(action, *args):
         Path("plan.json").write_text(json.dumps(data), encoding="utf-8")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
             print("jobs=" + json.dumps(data["jobs"]), file=stream)
-            print("key=" + uuid.uuid4().hex, file=stream)
+            key = uuid.uuid4().hex
+            print("key=" + key, file=stream)
+            print("artifact=" + label(data) + "_" + key[:12], file=stream)
         return
     data = json.loads(Path("plan.json").read_text(encoding="utf-8"))
     if action == "worker":

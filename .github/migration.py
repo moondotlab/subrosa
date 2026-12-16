@@ -1,12 +1,11 @@
 """Compare the Cargo view of a disposable checkout before import and after export."""
 import json
-import tomllib
+from pathlib import Path
 
 from benchmark import graph
 
 
-def metadata(text, tree):
-    data = json.loads(text)
+def metadata(data, tree):
     members = set(data["workspace_members"])
     result = {"members": sorted(members), "defaults": sorted(data["workspace_default_members"])}
     for package in data["packages"]:
@@ -22,62 +21,56 @@ def metadata(text, tree):
     return result
 
 
-def workspaces(tree):
-    """Include nested workspace roots, even when the outer workspace excludes them."""
-    manifests = sorted(tree.rglob("Cargo.toml"))
-    roots = []
-    for file in manifests:
-        if file.parent == tree:
-            roots.append(tree)
-            continue
-        try:
-            manifest = tomllib.loads(file.read_text(encoding="utf-8"))
-        except ValueError:
-            # Ask Cargo about a malformed nested manifest separately. Preserve the other workspace results.
-            roots.append(file.parent)
-        else:
-            if "workspace" in manifest:
-                roots.append(file.parent)
-    if not roots:
-        roots = [file.parent for file in manifests]
-    if not roots:
+def workspaces(tree, cargo, run, results):
+    """Ask Cargo which manifests each workspace owns. Account for every remaining manifest."""
+    manifests = sorted(tree.rglob("Cargo.toml"), key=lambda p: (len(p.parts), p))
+    if not manifests:
         raise ValueError("No Cargo.toml in the selected project")
-    return roots
+    if len(manifests) == 1 and manifests[0].parent == tree:
+        return [tree]
+    roots, members = set(), set()
+    for manifest in manifests:
+        if manifest in members:
+            continue
+        issues = []
+        try:
+            data = run([cargo, "metadata", "--no-deps", "--format-version", "1"], manifest.parent, "discover", issues)
+            if data is not None:
+                root = Path(data["workspace_root"]).resolve()
+                owned = {Path(p["manifest_path"]).resolve() for p in data["packages"]}
+                if not root.is_relative_to(tree) or (manifest.parent != root and manifest.resolve() not in owned):
+                    raise ValueError("Cargo did not identify a workspace in the checkout for this manifest")
+                roots.add(root)
+                members.update(owned)
+                members.add(root / "Cargo.toml")
+                continue
+        except (OSError, ValueError, KeyError) as error:
+            issues.append({"stage": "discover", "error": str(error)})
+        results.append(dict(workspace=manifest.parent.relative_to(tree).as_posix(), unavailable=True, issues=issues))
+    return sorted(roots)
 
 
-def migrate(tree, cargo, sr, execute):
+def migrate(tree, cargo, sr, run):
     results = []
-    for root in workspaces(tree):
+    for root in workspaces(tree, cargo, run, results):
         item = {"workspace": root.relative_to(tree).as_posix(), "issues": []}
         results.append(item)
         issues = item["issues"]
 
-        def invoke(stage, command, *, with_status=False):
+        def invoke(stage, command):
             try:
-                return execute(command, root, with_status=with_status)
-            except (OSError, RuntimeError) as error:
-                if isinstance(error, OSError):
-                    item["unavailable"] = True
+                return run(command, root, stage, issues)
+            except (OSError, ValueError, KeyError) as error:
+                item["unavailable"] = True
                 issues.append({"stage": stage, "error": str(error)})
                 return None
 
         def native(stage, args, manifest):
-            result = invoke(stage, [*sr, "--format", "json", *args], with_status=True)
-            if result is None:
+            events = invoke(stage, [*sr, "--format", "json", *args])
+            if events is None:
                 return False
-            status, text = result
-            events = [json.loads(line) for line in text.splitlines() if line]
-            rejected = False
-            for event in events:
-                if event["type"] == "diagnostic" and event["severity"] in ("error", "warning"):
-                    issues.append({"stage": stage, "diagnostic": event})
-                    rejected |= event["severity"] == "error"
-            if rejected:
-                return False
-            if status:
-                issues.append({"stage": stage, "error": f"sr exited {status} without an error diagnostic"})
-                return False
-            if not any(event["type"] == stage and event["file"] == manifest for event in events):
+            if not any(event.get("type") == stage and event.get("file") == manifest for event in events):
+                item["unavailable"] = True
                 issues.append({"stage": stage, "error": "Missing root manifest in the command result"})
                 return False
             return True

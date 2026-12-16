@@ -1,4 +1,4 @@
-"""Run project comparisons in private directories. Keep diagnostics only for unsuccessful commands."""
+"""Run comparisons in private directories. Keep diagnostics and discard progress output."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 import json
@@ -13,7 +13,7 @@ import threading
 import time
 import tomllib
 
-from benchmark import stop
+from benchmark import diagnostics, stop
 from benchmark_checks import EXE, ROOT
 from migration import migrate
 
@@ -52,16 +52,55 @@ def execute(command, cwd=ROOT, seconds=900, env=ENV, *, with_status=False):
         except BaseException:
             stop(proc)
             raise
-        # The native CLI writes JSON diagnostics to stdout even when it rejects a project.
-        if proc.returncode and not (with_status and out.tell()):
+        # A killed tool and a worker limit leave no verdict about the project.
+        if proc.returncode < 0 or (os.name == "nt" and proc.returncode >= 0x80000000):
+            raise OSError(f"{Path(command[0]).name} terminated abnormally ({proc.returncode})")
+        if max(out.tell(), err.tell()) > 256 * 1024**2:
+            raise OSError(f"{Path(command[0]).name} exceeded the 256 MiB output limit")
+        if proc.returncode and not with_status:
             stream = err if err.tell() else out
             stream.seek(max(0, stream.tell() - 8192))
             raise RuntimeError(f"{Path(command[0]).name} exited {proc.returncode}\n{stream.read().decode(errors='replace')}")
-        if out.tell() > 256 * 1024**2:
-            raise RuntimeError(f"{Path(command[0]).name} exceeded the 256 MiB output limit")
         out.seek(0)
         text = out.read().decode().strip()
-        return (proc.returncode, text) if with_status else text
+        if not with_status:
+            return text
+        err.seek(0)
+        return proc.returncode, text, err.read().decode(errors="replace")
+
+
+def run_tool(command, cwd, env, stage, issues):
+    """Return the tool's JSON answer, or None for a rejection with a diagnostic."""
+    status, text, stderr = execute(command, cwd, 1800 if stage in ("cargo", "sr") else 900, env, with_status=True)
+    start = len(issues)
+
+    def record(**fields):
+        item = dict(stage=stage, diagnostic={k: v for k, v in fields.items() if v})
+        if item not in issues[start:]:
+            issues.append(item)
+
+    # Cargo emits manifest and build script warnings outside its JSON stream.
+    for line in stderr.splitlines():
+        if line.startswith("warning: "):
+            record(severity="warning", message=line[9:])
+    metadata = command[1] == "metadata"
+    if metadata:
+        answer = json.loads(text) if not status else None
+    else:
+        answer = [json.loads(line) for line in text.splitlines() if line]
+        for event in answer:
+            if event.get("type") == "diagnostic" and event.get("severity") in ("warning", "error"):
+                record(**{key: value for key, value in event.items() if key != "type"})
+        for level, code, message, locations in diagnostics(answer, cwd):
+            record(severity=level, code=code, message=message, locations=locations)
+    rejected = any(item["diagnostic"]["severity"] == "error" for item in issues[start:])
+    if status and not rejected:
+        if "error:" not in stderr:
+            raise OSError(f"{Path(command[0]).name} exited {status} without an error diagnostic")
+        record(severity="error", message=stderr[stderr.index("error:"):].strip()[:8192], exit=status)
+    if status or rejected:
+        return None
+    return answer
 
 
 def checkout(url, commit, dest):
@@ -106,18 +145,25 @@ def build(row, tree, cargo, sr, env, cutoff):
     row["lock"] = execute([XTASK, "sha256", lock]).split()[0]
     native = tree.with_name("native")
     shutil.copytree(tree, native, symlinks=True)
-    for tool, command, directory in (("cargo", [cargo], tree), ("sr", sr, native)):
+    for tool, command, directory in (
+        ("cargo", [cargo, "build", "--locked", "--message-format=json"], tree),
+        ("sr", [*sr, "--format", "json", "build", "--locked"], native),
+    ):
         try:
-            execute([*command, "build", "--locked"], directory, 1800, env)
+            events = run_tool(command, directory, env, tool, row["issues"])
+            if events is None:
+                row[tool] = "failed"
+                continue
+            if tool == "cargo":
+                finished = any(e.get("reason") == "build-finished" and e.get("success") is True for e in events)
+            else:
+                finished = any(e.get("type") == "build" and e.get("failed") == [] for e in events)
+            if not finished:
+                raise OSError(f"{tool} returned no successful build record")
             row[tool] = "pass"
-        except TimeoutError as error:
+        except (OSError, ValueError, KeyError) as error:
             row["unavailable"] = True
-            row[tool] = "timeout"
-            row["issues"].append({"stage": tool, "error": str(error)})
-        except (OSError, RuntimeError) as error:
-            if isinstance(error, OSError):
-                row["unavailable"] = True
-            row[tool] = "failed" if isinstance(error, RuntimeError) else "unavailable"
+            row[tool] = "timeout" if isinstance(error, TimeoutError) else "unavailable"
             row["issues"].append({"stage": tool, "error": str(error)})
 
 
@@ -142,10 +188,11 @@ def compare(plan, operation, project, sysroot, jobs):
                 # default home. The explicit sysroot above still supplies the pinned compiler.
                 native = {k: v for k, v in env.items() if not k.startswith(("CARGO_", "RUSTUP_", "SUBROSA_"))}
 
-                def run(command, cwd, *, with_status=False):
-                    return execute(command, cwd, env=env if command[0] == cargo else native, with_status=with_status)
+                def run(command, cwd, stage, issues):
+                    return run_tool(command, cwd, env if command[0] == cargo else native, stage, issues)
 
                 results = migrate(tree, cargo, sr, run)
+                row["workspaces"] = [item["workspace"] for item in results]
                 if any(item.get("unavailable") for item in results):
                     row["unavailable"] = True
                 for stage in ("imported", "exported", "equivalent"):

@@ -266,13 +266,21 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
         let text = fs::read_to_string(&path).expect("a readable index file");
         let (mut candidates, joining) = (Vec::new(), Joining::new(&names));
         let mut name = None;
-        for line in text.lines() {
+        for (number, line) in text.lines().enumerate() {
+            let location = || {
+                let relative = path.strip_prefix(&options.index).unwrap_or(&path);
+                format!("{}:{}", relative.display(), number + 1)
+            };
             let read = subrosa::format::index::read(line.as_bytes());
             let expected = crate::view(line).to_string();
             if read.as_ref().map(crate::record).as_deref() != Some(expected.as_str())
                 && !(read.is_none() && expected == "{\"error\":true}")
             {
-                mismatches.push(format!("{}: {line}", path.display()));
+                mismatches.push(if options.differences {
+                    format!("{}: Cargo and Subrosa read different metadata", location())
+                } else {
+                    format!("{}: {line}", path.display())
+                });
             }
             let candidate = Candidate::read(&joining, "crates-io", line.as_bytes()).expect("the names take each name");
             let package = serde_json::from_str::<IndexPackage<'_>>(line).ok();
@@ -293,7 +301,7 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
                             }
                         }
                     }
-                    None => mismatches.push(format!("{}: unreadable index entry", path.display())),
+                    None => mismatches.push(format!("{}: unreadable index entry", location())),
                 }
             }
             let key: Option<InternedString> = package.as_ref().map(|package| package.name.as_ref().into());
@@ -301,7 +309,11 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
             if let Some(candidate) = candidate {
                 if candidate.unsupported.is_none() != summary.is_some() {
                     let reason = candidate.unsupported.as_deref().unwrap_or("Cargo makes no summary");
-                    candidacy.push(format!("{}: {reason}: {line}", path.display()));
+                    candidacy.push(if options.differences {
+                        format!("{}: {reason}", location())
+                    } else {
+                        format!("{}: {reason}: {line}", path.display())
+                    });
                 }
                 name = Some(candidate.name);
                 candidates.push(candidate);
@@ -481,7 +493,16 @@ impl Answer {
     }
 }
 
-fn sr(snapshot: &Snapshot, root: &Candidate, deny: bool, msrv: bool) -> Answer {
+/// Keep the dependency chain for a failed comparison. Limit each explanation to 2,048 bytes of UTF-8.
+fn brief(mut message: String) -> String {
+    if message.len() > 2048 {
+        message.truncate(message.floor_char_boundary(2045));
+        message.push('…');
+    }
+    message
+}
+
+fn sr(snapshot: &Snapshot, root: &Candidate, deny: bool, msrv: bool, details: bool) -> Answer {
     if let Some(reason) = &root.unsupported {
         return Answer::failed(format!("unsupported: {reason}"), Duration::ZERO);
     }
@@ -499,6 +520,21 @@ fn sr(snapshot: &Snapshot, root: &Candidate, deny: bool, msrv: bool) -> Answer {
         Ok(resolution) => {
             let mut answer = match resolution.outcome {
                 Ok(solution) => Answer::solved(graph::sr(&solution, &request, &snapshot.names), time),
+                Err(conflict) if details => {
+                    let reason = match resolve::explain(
+                        &request,
+                        &snapshot.names,
+                        Files(&snapshot.sr),
+                        0,
+                        &resolve::Prefer::default(),
+                        &conflict,
+                    ) {
+                        Ok(report) => report.lines.join("\n"),
+                        Err(Stop::Failed(error)) => format!("conflict: {} {}", error.code, error.message),
+                        Err(Stop::Interrupted) => "conflict: explanation interrupted".to_owned(),
+                    };
+                    Answer::failed(brief(reason), time)
+                }
                 Err(_) => Answer::failed("conflict".to_owned(), time),
             };
             answer.decisions = resolution.stats.decisions;
@@ -511,7 +547,7 @@ fn sr(snapshot: &Snapshot, root: &Candidate, deny: bool, msrv: bool) -> Answer {
 }
 
 /// The answer of Cargo for `root`: each package that a build uses, and each package that its lock holds.
-fn cargo(snapshot: &Snapshot, gctx: &GlobalContext, root: &Candidate) -> (Answer, BTreeSet<String>) {
+fn cargo(snapshot: &Snapshot, gctx: &GlobalContext, root: &Candidate, details: bool) -> (Answer, BTreeSet<String>) {
     let name: InternedString = snapshot.names.read().text(root.name).into();
     let summary = (snapshot.cargo.get(&name).into_iter().flatten())
         .find(|summary| summary.version().to_string() == root.version.to_string())
@@ -542,7 +578,11 @@ fn cargo(snapshot: &Snapshot, gctx: &GlobalContext, root: &Candidate) -> (Answer
             (Answer::solved(graph::cargo(&resolve, id), time), lock)
         }
         Err(error) => {
-            let error = error.to_string().lines().next().unwrap_or_default().to_owned();
+            let error = if details {
+                brief(format!("{error:#}"))
+            } else {
+                error.to_string().lines().next().unwrap_or_default().to_owned()
+            };
             (Answer::failed(error, time), BTreeSet::new())
         }
     }
@@ -663,19 +703,19 @@ fn line(
     // The versions that the lock of Cargo holds and no build uses, so the report shows each one.
     let unused = RefCell::new(Vec::new());
     let modes: [(&str, &dyn Fn() -> Answer); 4] = [
-        ("sr", &|| sr(snapshot, root, false, false)),
+        ("sr", &|| sr(snapshot, root, false, false, options.differences)),
         ("cargo", &|| match skip {
             true => Answer::failed("skipped".to_owned(), Duration::ZERO),
             false => {
-                let (answer, lock) = cargo(snapshot, gctx, root);
+                let (answer, lock) = cargo(snapshot, gctx, root, options.differences);
                 if let Ok(used) = &answer.held {
                     *unused.borrow_mut() = lock.difference(used).cloned().collect();
                 }
                 answer
             }
         }),
-        ("msrv", &|| sr(snapshot, root, false, true)),
-        ("deny", &|| sr(snapshot, root, true, false)),
+        ("msrv", &|| sr(snapshot, root, false, true, false)),
+        ("deny", &|| sr(snapshot, root, true, false, false)),
     ];
     let mut answers = Vec::new();
     let mut rules = Vec::new();

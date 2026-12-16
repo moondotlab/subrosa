@@ -8,9 +8,12 @@ on:
         required: true
         default: all
       platform:
-        description: Linux host
+        description: Linux platforms
         type: choice
-        options: [linux-arm64, linux-x64]
+        options:
+          - linux-arm64
+          - linux-x64
+          - linux-x64,linux-arm64
         default: linux-arm64
         required: true
 
