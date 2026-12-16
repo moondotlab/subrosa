@@ -108,13 +108,25 @@ def compare(plan, operation, project, sysroot, jobs):
             if operation == "build":
                 build(row, tree, cargo, sr, env, plan["published"])
             else:
-                results = migrate(tree, cargo, sr, lambda command, cwd: execute(command, cwd, env=env))
+                # Import reports Cargo and rustup overrides as project settings. Give both tools a private
+                # default home. The explicit sysroot above still supplies the pinned compiler.
+                home = work / "home"
+                home.mkdir()
+                env["CARGO_HOME"] = str(home / ".cargo")
+                native = {k: v for k, v in env.items() if not k.startswith(("CARGO_", "RUSTUP_", "SUBROSA_"))}
+                native.update(HOME=str(home), USERPROFILE=str(home))
+
+                def run(command, cwd):
+                    return execute(command, cwd, env=env if command[0] == cargo else native)
+
+                results = migrate(tree, cargo, sr, run)
                 for stage in ("imported", "exported", "equivalent"):
                     row[stage] = all(item.get(stage, False) for item in results)
                 row["issues"] = [item for item in results if item["issues"]]
             # Temporary checkout paths do not identify the input on another host.
             row = json.loads(json.dumps(row).replace(json.dumps(str(work))[1:-1], "<work>"))
     except (ValueError, RuntimeError, OSError) as error:
+        row["unavailable"] = True
         row["issues"].append({"stage": "prepare", "error": str(error)})
     return row
 
@@ -124,12 +136,17 @@ def packages(plan, operation, projects, out):
     sysroot = Path(execute(["rustc", "--print", "sysroot"]))
     cores = os.cpu_count() or 1
     workers = min(len(projects), max(1, cores // 2), 8)
+    unavailable = 0
     with (out / "rows.jsonl").open("w", encoding="utf-8") as log, ThreadPoolExecutor(workers) as pool:
         pending = [pool.submit(compare, plan, operation, project, sysroot, cores // workers) for project in projects]
         for count, future in enumerate(as_completed(pending), 1):
-            print(json.dumps(future.result(), separators=(",", ":")), file=log, flush=True)
+            row = future.result()
+            unavailable += int(row.get("unavailable", False))
+            print(json.dumps(row, separators=(",", ":")), file=log, flush=True)
             if count % 25 == 0 or count == len(projects):
                 print(f"{operation} completed {count} of {len(projects)}", flush=True)
+    if unavailable:
+        raise RuntimeError(f"Cannot prepare {unavailable} projects. See the report for the affected inputs.")
 
 
 def resolution(plan, out):

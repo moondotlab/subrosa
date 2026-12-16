@@ -260,7 +260,11 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
             let yanked = package.as_ref().is_some_and(|package| package.yanked.unwrap_or(false));
             if options.differences && !yanked {
                 match &package {
-                    Some(p) if selected.as_ref().is_none_or(|s| s.contains(&format!("{} {}", p.name, p.vers))) => {
+                    Some(p)
+                        if selected
+                            .as_ref()
+                            .is_none_or(|s| s.contains(&format!("{} {}", p.name, p.vers))) =>
+                    {
                         eligible += 1;
                     }
                     None => mismatches.push(format!("{}: unreadable index entry", path.display())),
@@ -306,7 +310,9 @@ fn load(options: &Options, mismatches: &mut Vec<String>, candidacy: &mut Vec<Str
         }
         sr.insert(name, Arc::new(versions));
     }
-    if let Some(selected) = selected && !options.differences {
+    if let Some(selected) = selected
+        && !options.differences
+    {
         assert_eq!(roots.len(), selected.len(), "each requested root is present");
     }
     Snapshot {
@@ -941,11 +947,15 @@ fn differences(
     for line in BufReader::new(File::open(&path)?).lines() {
         let mut row: Value = serde_json::from_str(&line?)?;
         let at = row["at"].as_u64().and_then(|n| usize::try_from(n).ok());
-        let slot = at.and_then(|i| seen.get_mut(i)).ok_or_else(|| io::Error::other("unknown root"))?;
+        let slot = at
+            .and_then(|i| seen.get_mut(i))
+            .ok_or_else(|| io::Error::other("unknown root"))?;
         if std::mem::replace(slot, true) {
             return Err(io::Error::other("duplicate root"));
         }
-        let class = row["class"].as_str().ok_or_else(|| io::Error::other("missing resolution outcome"))?;
+        let class = row["class"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("missing resolution outcome"))?;
         *counts.entry(class.to_owned()).or_default() += 1;
         if class != "equal" {
             if let Some(fields) = row.as_object_mut() {
@@ -996,7 +1006,8 @@ pub fn run(options: &Options) -> io::Result<()> {
         if requested == 0 || requested != snapshot.eligible || requested != snapshot.roots.len() {
             return Err(io::Error::other(format!(
                 "expected {requested} roots, index has {} eligible, Subrosa read {}",
-                snapshot.eligible, snapshot.roots.len()
+                snapshot.eligible,
+                snapshot.roots.len()
             )));
         }
     }

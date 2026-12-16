@@ -146,8 +146,7 @@ def collect(plan, jobs, parts, out):
         summary["missing"] = missing
     issues = [row for row in rows.values() if row["issues"]]
     summary["affected"] = len(issues)
-    unavailable = [row["project"] for row in issues if any(item.get("stage") == "prepare"
-                   for item in row["issues"] if isinstance(item, dict))]
+    unavailable = [row["project"] for row in issues if row.get("unavailable")]
     if unavailable:
         summary.update(complete=False, unavailable=unavailable)
     if operation == "build":
@@ -209,7 +208,10 @@ def main(action, *args):
         out = Path(tempfile.mkdtemp(dir=base))
         with tempfile.TemporaryDirectory() as temp:
             for job in data["jobs"]:
-                worker(data, job, Path(temp))
+                try:
+                    worker(data, job, Path(temp))
+                except (OSError, RuntimeError, ValueError) as error:
+                    print(f"{job['id']} failed. {error}", file=sys.stderr)
             report(data, Path(temp), out)
         return
     if action == "plan":
