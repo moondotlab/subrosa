@@ -6873,6 +6873,14 @@ fn pending_advisory_review_preserves_the_yank_policy() {
     );
     let (code, out, err) = native(&dir, &["import"]);
     assert_eq!(code, Some(0), "{out} {err}");
+    for expected in [
+        ".cargo/audit.toml: advisories.ignore[0]",
+        r#"exception for "RUSTSEC-2026-9997" is inactive"#,
+        "policy.supply-chain.exceptions[0]",
+        "supply `reason` and `expires`",
+    ] {
+        assert!(err.contains(expected), "{err}");
+    }
     let text = fs::read_to_string(ws.join("subrosa.toml")).unwrap();
     assert!(text.contains(r#"rule = "RUSTSEC-2026-9997", reason = "imported from .cargo/audit.toml. Review before use", expires = 1970-01-01"#), "{text}");
     assert!(
@@ -6966,7 +6974,18 @@ fn license_review_survives_export_without_granting_a_different_exception() {
             assert!(err.contains(why), "{err}");
         }
     };
-    run(&["import"], None);
+    let (code, out, err) = native(&dir, &["import", "--format", "json"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    for (rule, index) in [("license:ISC", 0), ("license:Zlib", 1)] {
+        assert!(
+            out.lines()
+                .any(|line| line.contains("deny.toml: licenses.exceptions[0]")
+                    && line.contains(rule)
+                    && line.contains(r#"on \"app\""#)
+                    && line.contains(&format!("policy.supply-chain.exceptions[{index}]"))),
+            "{out}"
+        );
+    }
     let manifest = ws.join("subrosa.toml");
     let original = fs::read_to_string(&manifest).unwrap();
     let marker = "imported from deny.toml. Review before use";
@@ -7048,6 +7067,14 @@ fn advisory_review_preserves_the_supplied_fields() {
     );
     let (code, out, err) = native(&dir, &["import"]);
     assert_eq!(code, Some(0), "{out} {err}");
+    for expected in [
+        "supply `expires` in `subrosa.toml` at `policy.supply-chain.exceptions[0]`",
+        "supply `reason` and restore `expires = 2999-01-01` in `subrosa.toml` at `policy.supply-chain.exceptions[1]`",
+        r#"exception for "yanked" on "legacy" (=1.0.1)"#,
+        r#"exception for "std-replacements" on "once_cell" (=1.21.4)"#,
+    ] {
+        assert!(err.contains(expected), "{err}");
+    }
     let manifest = ws.join("subrosa.toml");
     let reviewed = fs::read_to_string(&manifest)
         .unwrap()
