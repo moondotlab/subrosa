@@ -231,10 +231,10 @@ Select the Subrosa branch or tag in Actions. Each workflow also has a local comm
 1. Give a crate name, an exact version such as `itoa@1.0.15`, a comma-separated list, or `top:N`.
    The ranking uses lifetime downloads. An unversioned name selects the newest stable non-yanked release.
    Migration also accepts a public GitHub URL or `github:OWNER/REPO@REF`. A local run also accepts a directory.
-2. Select `linux-x64`, `linux-arm64`, `windows-x64`, `macos-arm64`, a comma-separated list, or `all`.
+2. Select one platform, both Linux platforms, or `all`. The reusable workflow also accepts a comma-separated list.
    Migration and builds assign up to 1,000 projects to each worker on each selected platform.
-   Resolution compares all dependency tables once on Linux. The full index needs a high-memory host.
-3. Read the summary in Actions. Download the report named for the operation and commit.
+   Resolution compares all dependency tables once on Linux. A combined run uses the first selected Linux host or Linux ARM64.
+3. Read the summary in Actions. Download the report named for the operation, commit and invocation.
    Local runs print the report directory under `benchmark_results/projects/`. They require Python 3.11 or later.
    Project code can run during these checks. Use a disposable host for untrusted inputs.
 
@@ -244,9 +244,36 @@ Build compatibility records both plain build outcomes and the lock digest. Both 
 If the archive has no lock, Cargo generates one at the selection cutoff.
 The existing `cargo xtask compat run` command also compares test targets and behavior.
 
-The workflow reports differences for review. A complete run can have differences. Missing or duplicate results fail collection.
+The workflow reports differences for review. A complete run can have differences. Missing, duplicate or interrupted comparisons fail collection.
 Rerun failed jobs to retain the successful batches. The worker artifacts and the selection expire after two days.
 The combined report remains available for 30 days.
+
+### Call a comparison from another workflow
+
+Use this job in a workflow in this repository. Set `operation` to `migration`, `resolution`, `build` or `all`.
+
+```yaml
+jobs:
+  compare:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/projects.yml
+    with:
+      operation: all
+      projects: top:100
+      platform: linux-x64
+```
+
+Require `needs.compare.result == 'success'` and `needs.compare.outputs.complete == 'true'` before using the counts.
+Each caller gets the report name in `artifact`. The `findings` output counts affected projects per check and platform plus index issues.
+The `cargo_only` output counts builds that passed with Cargo and failed with Subrosa.
+These counts describe the selected versions. They do not measure a change from a previous release.
+
+Use trusted Subrosa revisions. Do not pass secrets. Migration uses disposable GitHub hosts.
+Builds use the same host types by default. For long builds, set the repository variable `PROJECTS_RUNS_ON_ENV` to a separate RunsOn environment.
+Use a stack without access to release credentials, caches or private services.
+The build matrix assigns ten 16-CPU workers per Linux or Windows platform for `top:10000` on that stack.
+Linux workflow workers run each package as a separate temporary user. The resolution worker only reads index data.
 
 ## Tools
 
