@@ -193,25 +193,41 @@ pub(crate) async fn trial_native(
     let dir = native.to_path_buf();
     let report = lowering.report.clone();
     runtime
-        .blocking(size, move || -> io::Result<()> {
+        .blocking(size, move || -> Result<(), Vec<Diagnostic>> {
+            let failed = |action: &str, path: &Path, error: io::Error| {
+                vec![unwritten(format!(
+                    "cannot {action} `{}` for the trial: {error}",
+                    path.display()
+                ))]
+            };
             // A manifest that the lowering does not give, such as one of a skeleton, goes. Each lock stays.
             let mut dirs = vec![dir.clone()];
             while let Some(next) = dirs.pop() {
                 let entries = match fs::read_dir(&next) {
-                    Err(error) if next == dir && error.kind() == io::ErrorKind::NotFound => continue,
-                    entries => entries?,
+                    Err(error) if next == dir && error.kind() == io::ErrorKind::NotFound => {
+                        #[cfg(unix)]
+                        if let Some(base) = dir.parent().and_then(Path::parent) {
+                            trial_base(base).map_err(|error| failed("create", base, error))?;
+                        }
+                        continue;
+                    }
+                    entries => entries.map_err(|error| failed("read", &next, error))?,
                 };
                 for entry in entries {
-                    let entry = entry?;
+                    let entry = entry.map_err(|error| failed("read", &next, error))?;
                     let (path, name) = (entry.path(), entry.file_name());
-                    if entry.file_type()?.is_dir() {
+                    if entry
+                        .file_type()
+                        .map_err(|error| failed("inspect", &path, error))?
+                        .is_dir()
+                    {
                         dirs.push(path);
                     } else if [crate::MANIFEST, project::TRIAL_RUSTUP]
                         .map(OsStr::new)
                         .contains(&&*name)
                         && !given.contains(&path)
                     {
-                        fs::remove_file(&path)?;
+                        fs::remove_file(&path).map_err(|error| failed("remove", &path, error))?;
                     }
                 }
             }
@@ -220,19 +236,39 @@ pub(crate) async fn trial_native(
                 .map(|(path, index)| (path, lowering.files[*index].1.as_bytes()));
             for (path, bytes) in files.chain([(&written, stamp.as_bytes())]) {
                 if let Some(dir) = path.parent() {
-                    fs::create_dir_all(dir)?;
+                    fs::create_dir_all(dir).map_err(|error| failed("create", dir, error))?;
                 }
-                fs::write(path, bytes)?;
+                fs::write(path, bytes).map_err(|error| failed("write", path, error))?;
             }
             Ok(())
         })
-        .await
-        .map_err(|error| {
-            vec![unwritten(format!(
-                "cannot write the native files of the trial: {error}"
-            ))]
-        })?;
+        .await?;
     Ok((report, true))
+}
+
+/// Cargo can rename a prepared directory over an empty target while the trial creates `.subrosa`.
+/// Claim the original target before writing any file. Only a different directory can win that race.
+/// The normal manifest placement creates the trial tree in the winner.
+#[cfg(unix)]
+fn trial_base(base: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let target = base.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(target)?;
+    let before = fs::symlink_metadata(target)?;
+    match fs::create_dir(base) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && base.is_dir() => Ok(()),
+        Err(error)
+            if matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::NotFound)
+                && before.is_dir()
+                && fs::symlink_metadata(target)
+                    .is_ok_and(|now| now.is_dir() && now.dev() == before.dev() && now.ino() != before.ino()) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// What a check of an import did.
