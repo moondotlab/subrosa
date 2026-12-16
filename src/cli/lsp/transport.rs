@@ -165,6 +165,15 @@ fn initialize(encoding: Encoding) -> String {
     out.finish()
 }
 
+fn log(reason: impl std::fmt::Display) -> String {
+    message::notification("window/logMessage", |out| {
+        out.key("type");
+        out.u64(1);
+        out.key("message");
+        out.display(reason);
+    })
+}
+
 enum Phase {
     Start,
     Ready,
@@ -194,21 +203,7 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                     if matches!(phase, Phase::Ready) =>
                 {
                     if let Err(error) = client.synchronize(&call) {
-                        let mut out = Writer::new();
-                        out.object_start();
-                        out.key("jsonrpc");
-                        out.string("2.0");
-                        out.key("method");
-                        out.string("window/logMessage");
-                        out.key("params");
-                        out.object_start();
-                        out.key("type");
-                        out.u64(1);
-                        out.key("message");
-                        out.display(format_args!("SR8301: {}", error.1));
-                        out.object_end();
-                        out.object_end();
-                        send(&writer, out.finish()).await?;
+                        send(&writer, log(format_args!("SR8301: {}", error.1))).await?;
                     }
                 }
                 _ => {}

@@ -171,6 +171,22 @@ impl Fault {
     }
 }
 
+/// A message that the server starts. The client sends no reply.
+pub(super) fn notification(method: &str, params: impl FnOnce(&mut Writer)) -> String {
+    let mut out = Writer::new();
+    out.object_start();
+    out.key("jsonrpc");
+    out.string("2.0");
+    out.key("method");
+    out.string(method);
+    out.key("params");
+    out.object_start();
+    params(&mut out);
+    out.object_end();
+    out.object_end();
+    out.finish()
+}
+
 pub(super) fn response(id: Option<&Id>, result: Result<String, Fault>) -> String {
     let mut out = Writer::new();
     out.object_start();
