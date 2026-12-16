@@ -877,53 +877,50 @@ fn the_next_command_rolls_back_the_set_of_a_killed_command() {
     assert!(!warned(scratch.sr(&["query"])));
 }
 
-/// Contract: a kill inside the write of an edit set (`sys::fs::apply`) leaves the set and its journal, and the next
-/// command rolls the set back to the old bytes with SR1029, and leaves no temporary file. The edit replaces the large
-/// `app/notes.txt`, so the write checks the base of the file for a while in its replacement. Linux and macOS exchange
-/// the file in one rename, so the file holds the new bytes then, and the old bytes wait beside it. Windows renames
-/// twice, so the file has no entry then. The test kills the command at that point. Catches a kill between the two
-/// renames that loses the file, and a recovery that leaves a temporary file. Oracle: the fixture, by hand.
+/// Recovery must restore both an exchanged file and a file between two renames.
+/// Polling a live writer can miss both states. Leave the journal and files exactly at those boundaries.
+/// Recovery must remove the old and staged copies without touching another writer's copy.
 #[test]
-fn a_kill_inside_the_write_of_a_set_rolls_back_to_the_old_bytes() {
-    let scratch = Scratch::new("killed-write");
-    let old = "old line\n".repeat(8 << 20);
-    scratch.write("app/notes.txt", &old);
-    let (notes, dir) = (scratch.0.join("app/notes.txt"), scratch.0.join("app"));
-    let base = scratch.0.parent().unwrap().to_path_buf();
-    let (file, log) = (base.join("edits.jsonl"), base.join("killed.log"));
-    fs::write(&file, edit_line("app/notes.txt", Some(old.as_bytes()), Some("new\n"))).unwrap();
-    let mut child = (scratch.command(&["check", "--edits", &file.display().to_string(), "--accept"]))
-        .stdout(std::process::Stdio::null())
-        .stderr(fs::File::create(&log).unwrap())
-        .spawn()
-        .unwrap();
-    // Each temporary file of the write beside `notes.txt`.
-    let beside = || {
-        (fs::read_dir(&dir).unwrap().flatten())
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("notes.txt."))
-            .count()
+fn an_interrupted_replacement_restores_the_old_bytes_and_removes_only_its_copies() {
+    use subrosa::{
+        digest::B3,
+        format::edits::{Journal, Wrote, journal},
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    loop {
-        let size = fs::metadata(&notes).map(|metadata| metadata.len()).ok();
-        if size.is_none() || (size == Some(4) && beside() > 0) {
-            break;
-        }
-        let ended = child.try_wait().unwrap();
-        let text = || fs::read_to_string(&log).unwrap_or_default();
-        assert!(ended.is_none() && std::time::Instant::now() < deadline, "{}", text());
-    }
-    child.kill().unwrap();
-    child.wait().unwrap();
-    // The write had not ended: it removes each temporary file at its end.
-    assert!(beside() > 0);
+
+    let scratch = Scratch::new("killed-write");
+    assert_eq!(scratch.sr(&["query"]).status.code(), Some(0));
+    let states = scratch.0.join("store/state");
+    let state = fs::read_dir(states).unwrap().next().unwrap().unwrap().path();
+    let path = state.join("edits-v1/0123456789abcdef");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let record = Journal {
+        process: 42,
+        files: vec![
+            ("app/a".into(), Wrote::Bytes(B3::of(b"new a")), Some(b"old a".to_vec())),
+            ("app/b".into(), Wrote::Bytes(B3::of(b"new b")), Some(b"old b".to_vec())),
+        ],
+    };
+    fs::write(&path, journal(&record)).unwrap();
+    scratch.write("app/a", "new a");
+    scratch.write("app/a.42.0", "old a");
+    scratch.write("app/b.42.1", "new b");
+    scratch.write("app/b.42.2", "old b");
+    scratch.write("app/b.43.2", "old b");
+
     let output = scratch.sr(&["query"]);
+    assert_eq!(output.status.code(), Some(0));
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("warning[SR1029]"), "{stderr}");
-    assert!(fs::read_to_string(&notes).unwrap() == old);
-    assert_eq!(beside(), 0);
-    let output = scratch.sr(&["query"]);
-    assert!(!String::from_utf8(output.stderr).unwrap().contains("SR1029"));
+    assert_eq!(stderr.matches("warning[SR1029]").count(), 1, "{stderr}");
+    for (name, bytes) in [("a", "old a"), ("b", "old b"), ("b.43.2", "old b")] {
+        assert_eq!(fs::read_to_string(scratch.0.join("app").join(name)).unwrap(), bytes);
+    }
+    for name in ["a.42.0", "b.42.1", "b.42.2"] {
+        assert!(!scratch.0.join("app").join(name).try_exists().unwrap(), "{name}");
+    }
+    assert!(!path.try_exists().unwrap());
+    let next = scratch.sr(&["query"]);
+    assert_eq!(next.status.code(), Some(0));
+    assert!(!String::from_utf8(next.stderr).unwrap().contains("SR1029"));
 }
 
 /// Contract: a command reports what the recovery of the edit sets of dead commands found (SR1029, SR1032, SR1033),
