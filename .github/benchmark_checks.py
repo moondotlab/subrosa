@@ -156,20 +156,6 @@ def workspace_cases(sr, events, text):
     return sorted(observed)
 
 
-def prepare_tests(tree):
-    # The pinned ripgrep tests assume that every integration binary lives directly below target/debug.
-    source = tree / "tests/util.rs"
-    replace(source, "    /// The directory in which this test executable is running.\n    root: PathBuf,\n", "")
-    replace(source, """        let root = env::current_exe()
-            .unwrap()
-            .parent()
-            .expect("executable's directory")
-            .to_path_buf();
-""", "")
-    replace(source, "Dir { root, dir, pcre2: false }", "Dir { dir, pcre2: false }")
-    replace(source, 'self.root.join(format!("../rg{}", env::consts::EXE_SUFFIX))', 'env!("CARGO_BIN_EXE_rg")')
-
-
 def check_cases(project, sr, events, text, edit):
     package, harness, _ = project["test"]
     if sr:

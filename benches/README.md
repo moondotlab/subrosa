@@ -124,7 +124,12 @@ Each elapsed time covers the command. The edits and Git switches finish before t
 The session total sums the seven build commands after the first build. It excludes verification and preparation.
 The error check records the first matching error line on standard error and the full command time.
 The test inventory includes each package, harness, case and outcome.
-The pinned ripgrep tests locate the executable with `CARGO_BIN_EXE_rg` on every tool. The test edit changes the input and expected filename.
+Keep ripgrep 16's executable lookup unchanged. Its integration suite reads `CARGO_BIN_EXE_rg` and supplies its own fallback.
+The test edit changes the input and expected filename.
+
+The library consumer takes archive and metadata paths from each build's `compiler-artifact` messages.
+For a release it follows the project's panic and link-time optimization settings. The consumer runs after timing.
+The eight clean reference builds run together in separate worktrees. Each gets one job and must pass the same checks.
 
 Private sccache and Kache services run outside the measured client tree.
 Their raw client readings omit the service. The comparisons omit CPU, memory and I/O for these tools.

@@ -16,7 +16,7 @@ import time
 import tomllib
 
 from benchmark_checks import (EXE, LIBRARIES, ROOT, Incorrect, apply, cases, check_cases, prepare_probe, require,
-                              prepare_tests, replace, verify_build, workspace_cases)
+                              replace, verify_build, workspace_cases)
 
 
 def read(path):
@@ -521,9 +521,6 @@ class Project:
             self.bun()
         prepare_probe(p, self.stock)
         self.probes = [p["leaf"], p["deep"]]
-        if p["project"] == "ripgrep" and any(s["comparison"].endswith("test") for s in p["steps"]):
-            prepare_tests(self.stock)
-            self.probes.append("tests/util.rs")
         if self.review:
             self.approvals()
         self.copy(self.stock, self.native)
@@ -745,12 +742,16 @@ class Project:
             sample = ["diagnostic", code, f"error: {edits[0][0]}"]
         command = [*tool, *args]
         limit = min(86400, step["deadline_seconds"])
-        if not timed:
-            for i, tree in enumerate(trees):
-                if clean and (tree / "target").exists():
+        if clean:
+            for tree in trees:
+                if (tree / "target").exists():
                     shutil.rmtree(tree / "target")
-                self.run(command, tree, seconds=limit, extra=env, expected=code, log=dest / f"{i}.stdout")
+        if not timed and count == 1:
+            self.run(command, trees[0], seconds=limit, extra=env, expected=code, log=dest / "0.stdout")
         else:
+            # Keep the eight clean builds concurrent with one job each. Only the scored arms collect counters.
+            if not timed:
+                sample = ["off"]
             self.run([self.host.xtask, "lab", "sample", dest, limit, *sample, *paths, "--", *trees, "--", *command],
                      seconds=limit + 300, extra=env)
             cost = read(dest / "measurement.json")
@@ -760,6 +761,7 @@ class Project:
                 detail = "".join((dest / f"{failed}.{name}").read_text(errors="replace")[-1600:]
                                  for name in ("stderr", "stdout"))
                 raise RuntimeError(f"{arm} failed {phase} in tree {failed}\n{detail}")
+        if timed:
             retained = self.host.footprint([path for path in paths if path.exists()])
             cost.update(read(dest / "allocation.json"), initial_bytes=initial, retained_bytes=retained,
                         growth_bytes=None if None in (initial, retained) else retained - initial,
