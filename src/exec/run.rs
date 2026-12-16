@@ -173,7 +173,7 @@ impl Exec<'_> {
         &self,
         cx: &mut Cx<'_>,
         index: usize,
-        miss: &Miss,
+        miss: &mut Miss,
         result: ProcessResult,
     ) -> Result<Result<((Observed, Purity, (Option<PathBuf>, super::trace::Opens)), Said), Again>, Failed> {
         let directives = cx

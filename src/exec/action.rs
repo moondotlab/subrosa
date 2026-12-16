@@ -339,6 +339,9 @@ pub(super) struct Miss {
     pub(super) relative_out: Option<PathBuf>,
     /// The prefix of the records of the trace of its run.
     pub(super) trace: Option<PathBuf>,
+    /// Both the editor and the compiler trace must verify the same protected read.
+    #[cfg(windows)]
+    pub(super) draft: Option<Arc<process::DraftSource>>,
     /// The workspace ID of the root, which the key of a local result holds.
     pub(super) workspace: Arc<str>,
     /// The path sets of the invocation record, newest first, which keying read: the run adds its own set to them.
@@ -1173,6 +1176,8 @@ impl Exec<'_> {
                 slot: None,
                 relative_out: None,
                 trace: None,
+                #[cfg(windows)]
+                draft: None,
                 workspace: self.workspace.clone(),
                 sets,
                 proof: self.proves(index),
@@ -2546,6 +2551,10 @@ impl Exec<'_> {
                         .join(names.text(self.units.units[unit].path)),
                 )
             });
+        #[cfg(windows)]
+        {
+            miss.draft = draft.clone();
+        }
         let candidate = match (&self.candidate, &miss.trace, &self.tracer) {
             (Some(saved), Some(prefix), trace::Tracing::Ready(Some(tracer))) => Some((
                 saved.clone(),
@@ -2906,7 +2915,7 @@ impl Exec<'_> {
         &self,
         cx: &mut Cx<'_>,
         index: usize,
-        miss: &Miss,
+        miss: &mut Miss,
         (artifacts, failed): (&[PathBuf], bool),
         result: Option<&ProcessResult>,
     ) -> Result<(Observed, Purity, (Option<PathBuf>, trace::Opens)), Failure> {
@@ -3161,15 +3170,17 @@ impl Exec<'_> {
         &self,
         cx: &mut Cx<'_>,
         index: usize,
-        miss: &Miss,
+        miss: &mut Miss,
         needed: &[String],
     ) -> Result<Option<trace::Trace>, Failure> {
-        let (Some(prefix), trace::Tracing::Ready(Some(tracer))) = (&miss.trace, &self.tracer) else {
+        let (Some(prefix), trace::Tracing::Ready(Some(tracer))) = (miss.trace.take(), &self.tracer) else {
             return Ok(None);
         };
         let needed: Vec<PathBuf> = needed.iter().map(|path| self.root.join(path)).collect();
         let top = self.checkout(cx).await;
-        let (tracer, prefix, root) = (Arc::clone(tracer), prefix.clone(), self.root.clone());
+        let (tracer, root) = (Arc::clone(tracer), self.root.clone());
+        #[cfg(windows)]
+        let draft = miss.draft.take();
         let served = self.served(miss).cloned();
         let source = miss.copy.map(|_| self.copy(index, &self.store.path(&miss.dir)).2);
         let skip = self
@@ -3190,6 +3201,8 @@ impl Exec<'_> {
                     false => trace::Scope::Compile {
                         backend: component.as_deref(),
                         clippy: clippy.as_deref(),
+                        #[cfg(windows)]
+                        draft: draft.as_deref(),
                     },
                 };
                 trace::read(

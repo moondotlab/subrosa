@@ -867,6 +867,7 @@ fn recheck_after_save(scratch: &Scratch, path: &str, buffer: &str, changed: &str
 
 /// An unused sibling changes the source directory but leaves the targets and compiler inputs intact.
 /// A raw comparison loses the reply. A target comparison must account for a new library in the draft.
+/// On Windows, losing proof of the saved binary source makes both binary checks run again.
 #[test]
 fn an_unused_sibling_preserves_the_pending_editor_check() {
     for (path, buffer) in [

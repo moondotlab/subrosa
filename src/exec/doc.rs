@@ -729,12 +729,14 @@ async fn ended(
     exec: &mut Exec<'_>,
     cx: &mut Cx<'_>,
     at: usize,
-    (miss, ran): (Box<Miss>, Box<Ran>),
+    (mut miss, ran): (Box<Miss>, Box<Ran>),
     (messages, duration): (Vec<Message>, u64),
 ) -> Result<Next, Failed> {
     let index = exec.lowering.len() + at;
     let token = ran.token.retained();
-    let run = exec.observe_step(cx, index, &miss, *ran, (messages, duration)).await?;
+    let run = exec
+        .observe_step(cx, index, &mut miss, *ran, (messages, duration))
+        .await?;
     let ran = Next::End {
         end: End::Ran,
         recorded: false,
@@ -1640,6 +1642,8 @@ impl Exec<'_> {
             slot: None,
             relative_out: None,
             trace: None,
+            #[cfg(windows)]
+            draft: None,
             workspace: self.workspace.clone(),
             sets: Vec::new(),
             proof: false,
@@ -1652,7 +1656,7 @@ impl Exec<'_> {
         &mut self,
         cx: &mut Cx<'_>,
         index: usize,
-        miss: &Miss,
+        miss: &mut Miss,
         ran: Ran,
         (messages, duration): (Vec<Message>, u64),
     ) -> Result<Run, Failed> {

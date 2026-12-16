@@ -735,6 +735,8 @@ pub(super) enum Scope<'a> {
         backend: Option<&'a Path>,
         /// The member directory of a Cargo trial that runs Clippy against the original manifests.
         clippy: Option<&'a Path>,
+        #[cfg(windows)]
+        draft: Option<&'a crate::sys::process::DraftSource>,
     },
     Test,
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
@@ -784,7 +786,7 @@ pub(super) fn read(
         |path: &[u8]| after(&root, path).is_some_and(|rest| rest.is_empty() || rest[0] == b'/' || path.ends_with(b"/"));
     #[cfg(windows)]
     let draft = match &scope {
-        Scope::Candidate(_, _, _, _, source) => *source,
+        Scope::Candidate(_, _, _, _, source) | Scope::Compile { draft: source, .. } => *source,
         _ => None,
     };
     // Each start of a run of another subrosa by the name of its program and its prefix, each prefix whose run that
@@ -1097,6 +1099,10 @@ pub(super) fn read(
                 "`{program}` started a run of another subrosa, which gave none of it"
             ));
         }
+    }
+    #[cfg(windows)]
+    if draft.is_some() && seen.projected.is_none() {
+        seen.missed("the compiler did not finish its protected source read".to_owned());
     }
     let case = matches!(scope, Scope::Test);
     let (trace, delegated) = seen.finish(tracer, place, needed, (&skipped, served), scope);
@@ -1843,10 +1849,6 @@ impl Seen {
             }
         }
         paths.extend(self.searched.drain(..).map(|program| (program, Look::Search)));
-        #[cfg(windows)]
-        if matches!(scope, Scope::Candidate(_, _, _, _, Some(_))) && self.projected.is_none() {
-            self.missed("the compiler did not finish its protected source read".to_owned());
-        }
         let bound = !self.untraced.is_empty();
         if let Scope::Candidate(view, _, refused, ..) = &mut scope
             && view.document.is_some()

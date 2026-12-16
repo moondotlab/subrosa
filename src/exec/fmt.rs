@@ -247,6 +247,8 @@ async fn check(
                         trace::Scope::Compile {
                             backend: None,
                             clippy: None,
+                            #[cfg(windows)]
+                            draft: None,
                         },
                     )
                 };

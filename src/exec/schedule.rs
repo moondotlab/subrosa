@@ -2962,11 +2962,11 @@ impl<'p> Exec<'p> {
                 Ok(Err((miss, why))) => Stepped::Miss(index, miss, why),
                 Err(failure) => Stepped::Failed(index, failure),
             },
-            Step::Observe(index, miss, (emitted, timing), (result, token)) => {
+            Step::Observe(index, mut miss, (emitted, timing), (result, token)) => {
                 let (rendered, artifacts) = (emitted.rendered, emitted.artifacts);
                 let rejected = result.status == Status::Exited(1) && self.draft_compile(index);
                 let observed = match self.lowering.unit(index).1 {
-                    true => match self.ran(cx, index, &miss, result).await {
+                    true => match self.ran(cx, index, &mut miss, result).await {
                         Ok(Ok((observed, said))) => {
                             self.rendered(cx, index, &said.warnings, None);
                             Ok((observed, said.warnings, Some(said.found)))
@@ -2977,7 +2977,7 @@ impl<'p> Exec<'p> {
                     false => {
                         let failed = result.status != Status::Exited(0);
                         (self
-                            .observe(cx, index, &miss, (&artifacts, failed), Some(&result))
+                            .observe(cx, index, &mut miss, (&artifacts, failed), Some(&result))
                             .await)
                             .map(|observed| (observed, rendered, None))
                     }
