@@ -1183,7 +1183,8 @@ pub fn sets(options: &Options, roots: &Path) {
             });
         let answer = match found {
             Some(root) => {
-                let (plain, (cargo, lock)) = (sr(&snapshot, root, false, false), cargo(&snapshot, &gctx, root));
+                let plain = sr(&snapshot, root, false, false, false);
+                let (cargo, lock) = cargo(&snapshot, &gctx, root, false);
                 json!({ "root": line, "sr": plain.held, "lock": lock, "used": cargo.held,
                         "sr_graph": plain.graph, "cargo_graph": cargo.graph })
             }
