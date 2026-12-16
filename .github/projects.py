@@ -15,6 +15,8 @@ from project_worker import CHANNEL, INDEX, XTASK, execute, packages, resolution
 
 HOSTS = {"linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu",
          "windows-x64": "x86_64-pc-windows-msvc", "macos-arm64": "aarch64-apple-darwin"}
+HOSTED = {"linux-x64": "ubuntu-24.04", "linux-arm64": "ubuntu-24.04-arm",
+          "windows-x64": "windows-2025", "macos-arm64": "macos-15"}
 SHARD = 1000
 
 
@@ -43,7 +45,7 @@ def matrix(operation, platforms, count):
         for host in hosts:
             if host not in HOSTS:
                 raise ValueError(f"Unknown platform {host}")
-            runner = "macos-15" if host == "macos-arm64" else f"subrosa-projects-{host}"
+            runner = HOSTED[host] if check == "migration" or host == "macos-arm64" else f"subrosa-projects-{host}"
             if check == "resolution":
                 runner = f"subrosa-resolve-{host}"
             for start in range(0, 1 if check == "resolution" else count, SHARD):
@@ -70,8 +72,10 @@ def plan(operation, selection, platforms=None):
         url = f"https://github.com/{owner}/{repo}.git"
         data["repository"] = url
         projects = [f"github:{owner}/{repo} {revision(url, git[2] or 'HEAD')}"]
-    elif operation == "migration" and platforms is None and Path(selection).is_dir():
-        data["local"] = str(Path(selection).resolve())
+    elif operation == "migration" and platforms is None and (
+        selection.startswith((".", "/", "~")) or Path(selection).is_absolute()
+    ):
+        data["local"] = str(Path(selection).expanduser().resolve(strict=True))
         projects = [data["local"]]
     else:
         selector = [XTASK] if platforms is None else ["cargo", "xtask"]
@@ -142,6 +146,10 @@ def collect(plan, jobs, parts, out):
         summary["missing"] = missing
     issues = [row for row in rows.values() if row["issues"]]
     summary["affected"] = len(issues)
+    unavailable = [row["project"] for row in issues if any(item.get("stage") == "prepare"
+                   for item in row["issues"] if isinstance(item, dict))]
+    if unavailable:
+        summary.update(complete=False, unavailable=unavailable)
     if operation == "build":
         with gzip.open(out / "results.csv.gz", "wt", newline="", encoding="utf-8") as stream:
             table = csv.writer(stream)

@@ -217,6 +217,37 @@ The native CI lanes replay the committed fuzz inputs. Run the long checks on the
 Use `cargo xtask` for contributor checks. The workflows use the helper scripts under `.github/`.
 The release archives include the public installers from `installer/`. The registry tool in `registry/` builds the signed package index.
 
+## Compare public projects
+
+Select the Subrosa branch or tag in Actions. Each workflow also has a local command.
+
+| Manual workflow | Example from this checkout | Default in Actions |
+| --- | --- | --- |
+| Migration | `cargo xtask migrate github:tokio-rs/tokio` | `tokio` |
+| Resolution | `cargo xtask resolve-compare` | `all` |
+| Build compatibility | `cargo xtask compat build top:5000` | `top:5000` |
+| Project comparisons | `cargo xtask projects top:100` | All three checks on the same 100 versions |
+
+1. Give a crate name, an exact version such as `itoa@1.0.15`, a comma-separated list, or `top:N`.
+   The ranking uses lifetime downloads. An unversioned name selects the newest stable non-yanked release.
+   Migration also accepts a public GitHub URL or `github:OWNER/REPO@REF`. A local run also accepts a directory.
+2. Select `linux-x64`, `linux-arm64`, `windows-x64`, `macos-arm64`, a comma-separated list, or `all`.
+   Migration and builds assign up to 1,000 projects to each worker on each selected platform.
+   Resolution compares all dependency tables once on Linux. The full index needs a high-memory host.
+3. Read the summary in Actions. Download the report named for the operation and commit.
+   Local runs print the report directory under `benchmark_results/projects/`. They require Python 3.11 or later.
+   Project code can run during these checks. Use a disposable host for untrusted inputs.
+
+Migration imports a copy and exports it to Cargo. It compares the locked dependency graph and workspace metadata without building the project.
+Resolution checks every non-yanked version by default. Its compressed report keeps failures and the graph entries unique to each resolver.
+Build compatibility records both plain build outcomes and the lock digest. Both tools start with the same archive and lock.
+If the archive has no lock, Cargo generates one at the selection cutoff.
+The existing `cargo xtask compat run` command also compares test targets and behavior.
+
+The workflow reports differences for review. A complete run can have differences. Missing or duplicate results fail collection.
+Rerun failed jobs to retain the successful batches. The worker artifacts and the selection expire after two days.
+The combined report remains available for 30 days.
+
 ## Tools
 
 The pinned toolchain, rustup, two tools, and an old compiler. `TOOLS` in `xtask/src/toolchain.rs` pins the tools and

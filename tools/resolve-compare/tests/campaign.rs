@@ -42,3 +42,46 @@ fn invalid_worker_counts_fail_before_a_worker_starts() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+/// The compact report covers older non-yanked versions and keeps only differences.
+/// A latest-only selection would hide the unsatisfied dependency of the oldest release.
+#[test]
+fn compact_report_preserves_an_old_failure_and_excludes_the_yanked_release() {
+    use serde_json::{Value, json};
+
+    let root = std::env::temp_dir().join(format!("sr-campaign-versions-{}", std::process::id()));
+    let index = root.join("index");
+    fs::create_dir_all(&index).unwrap();
+    let package = |version: &str, yanked: bool, deps: Value| {
+        json!({
+            "name": "app", "vers": version, "deps": deps, "features": {},
+            "cksum": "0".repeat(64), "yanked": yanked
+        })
+    };
+    let missing = json!([{
+        "name": "absent", "req": "^1", "features": [], "optional": false,
+        "default_features": true, "target": null, "kind": "normal"
+    }]);
+    let old = package("1.0.0", false, missing.clone());
+    let yanked = package("1.0.1", true, missing);
+    let current = package("1.0.2", false, json!([]));
+    fs::write(index.join("app"), format!("{old}\n{yanked}\n{current}\n")).unwrap();
+    let out = root.join("report");
+    let run = Command::new(env!("CARGO_BIN_EXE_resolve-compare"))
+        .arg("campaign")
+        .arg(&index)
+        .arg(&out)
+        .args(["--differences", "--threads", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", String::from_utf8_lossy(&run.stderr));
+    let read = |name| serde_json::from_slice::<Value>(&fs::read(out.join(name)).unwrap()).unwrap();
+    let summary = read("summary.json");
+    assert_eq!(summary["counts"], json!({"equal": 1, "both fail": 1}));
+    assert_eq!(summary["complete"], true);
+    let failure = read("differences.jsonl");
+    assert_eq!(failure["root"], "app 1.0.0");
+    assert_eq!(failure["class"], "both fail");
+    assert!(!out.join("roots.jsonl").exists());
+    fs::remove_dir_all(root).unwrap();
+}

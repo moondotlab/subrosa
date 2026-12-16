@@ -1,6 +1,5 @@
 """Compare the Cargo view of a disposable checkout before import and after export."""
 import json
-from pathlib import Path
 import tomllib
 
 from benchmark import graph
@@ -26,8 +25,19 @@ def metadata(text, tree):
 def workspaces(tree):
     """Include nested workspace roots, even when the outer workspace excludes them."""
     manifests = sorted(tree.rglob("Cargo.toml"))
-    roots = [file.parent for file in manifests
-             if file.parent == tree or "workspace" in tomllib.loads(file.read_text(encoding="utf-8"))]
+    roots = []
+    for file in manifests:
+        if file.parent == tree:
+            roots.append(tree)
+            continue
+        try:
+            manifest = tomllib.loads(file.read_text(encoding="utf-8"))
+        except ValueError:
+            # Ask Cargo about a malformed nested manifest separately. Preserve the other workspace results.
+            roots.append(file.parent)
+        else:
+            if "workspace" in manifest:
+                roots.append(file.parent)
     if not roots:
         roots = [file.parent for file in manifests]
     if not roots:
@@ -49,7 +59,7 @@ def migrate(tree, cargo, sr, execute):
                 issues.append({"stage": stage, "error": str(error)})
                 return None
 
-        def native(stage, args):
+        def native(stage, args, manifest):
             text = invoke(stage, [*sr, "--format", "json", *args])
             if text is None:
                 return False
@@ -57,19 +67,18 @@ def migrate(tree, cargo, sr, execute):
             for event in events:
                 if event["type"] == "diagnostic" and event["severity"] in ("error", "warning"):
                     issues.append({"stage": stage, "diagnostic": event})
-            if not any(event["type"] == stage and event["file"] == stage_file[stage] for event in events):
+            if not any(event["type"] == stage and event["file"] == manifest for event in events):
                 issues.append({"stage": stage, "error": "Missing root manifest in the command result"})
                 return False
             return True
 
-        stage_file = {"import": "subrosa.toml", "export": "Cargo.toml"}
         args = [cargo, "metadata", "--format-version", "1", "--all-features"]
         locked = (root / "Cargo.lock").is_file()
         original = invoke("baseline", [*args, "--locked"] if locked else args)
-        item["imported"] = native("import", ["import"])
+        item["imported"] = native("import", ["import"], "subrosa.toml")
         if not item["imported"]:
             continue
-        item["exported"] = native("export", ["export", "--locked"])
+        item["exported"] = native("export", ["export", "--locked"], "Cargo.toml")
         if not item["exported"]:
             continue
         exported = invoke("read export", [*args, "--locked"])
