@@ -266,7 +266,14 @@ jobs:
 
 Require `needs.compare.result == 'success'` and `needs.compare.outputs.complete == 'true'` before using the counts.
 Each caller gets the report name in `artifact`. The `findings` output counts affected projects per check and platform plus index issues.
-The `cargo_only` output counts builds that passed with Cargo and failed with Subrosa.
+It includes migration warnings. Use the individual counts to distinguish outcomes.
+
+| Output | Count |
+| --- | --- |
+| `migration_failures` | Projects where import, export or Cargo metadata failed, or the build metadata changed |
+| `resolution_differences` | Roots with different graphs or a failure from only one resolver |
+| `cargo_only` | Builds that passed with Cargo and failed with Subrosa |
+
 These counts describe the selected versions. They do not measure a change from a previous release.
 
 Use trusted Subrosa revisions. Do not pass secrets. Migration uses disposable GitHub hosts.

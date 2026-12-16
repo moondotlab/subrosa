@@ -27,6 +27,12 @@ on:
       findings:
         description: Affected projects across checks and platforms, including index findings
         value: ${{ jobs.report.outputs.findings }}
+      migration_failures:
+        description: Projects with a blocked round trip or changed build metadata
+        value: ${{ jobs.report.outputs.migration_failures }}
+      resolution_differences:
+        description: Roots with different graphs or a failure from one resolver only
+        value: ${{ jobs.report.outputs.resolution_differences }}
       cargo_only:
         description: Builds where Cargo passed and Subrosa failed
         value: ${{ jobs.report.outputs.cargo_only }}
@@ -126,6 +132,8 @@ jobs:
     outputs:
       complete: ${{ steps.collect.outputs.complete }}
       findings: ${{ steps.collect.outputs.findings }}
+      migration_failures: ${{ steps.collect.outputs.migration_failures }}
+      resolution_differences: ${{ steps.collect.outputs.resolution_differences }}
       cargo_only: ${{ steps.collect.outputs.cargo_only }}
       artifact: ${{ steps.upload.outcome == 'success' && env.ARTIFACT || '' }}
     env:

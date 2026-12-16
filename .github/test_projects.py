@@ -82,6 +82,24 @@ class Projects(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "findings disagree"):
                 collect({"projects": []}, matrix("resolution", ["linux-x64"], 0), root, root / "out")
 
+    def test_warning_and_blocked_export(self):
+        """A warning on an equivalent export must not hide a second project's failed export."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = {"projects": ["a 1.0.0", "b 2.0.0"], "jobs": matrix("migration", ["linux-x64"], 2)}
+            part = root / "part-migration-linux-x64-0"
+            part.mkdir()
+            rows = [
+                dict(project="a 1.0.0", imported=True, exported=True, equivalent=True, issues=["warning"]),
+                dict(project="b 2.0.0", imported=True, exported=False, equivalent=False, issues=["blocked"]),
+            ]
+            (part / "rows.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            with redirect_stdout(None):
+                report(plan, root, root / "out")
+            summary = json.loads((root / "out/summary.json").read_text())
+            self.assertEqual((summary["complete"], summary["findings"], summary["migration_failures"]), (True, 2, 1))
+            self.assertEqual([json.loads(line) for line in (root / "out/issues.jsonl").read_text().splitlines()], rows)
+
 
 if __name__ == "__main__":
     unittest.main()

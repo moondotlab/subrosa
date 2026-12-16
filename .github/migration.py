@@ -52,23 +52,31 @@ def migrate(tree, cargo, sr, execute):
         results.append(item)
         issues = item["issues"]
 
-        def invoke(stage, command):
+        def invoke(stage, command, *, with_status=False):
             try:
-                return execute(command, root)
-            except (OSError, RuntimeError, TimeoutError) as error:
+                return execute(command, root, with_status=with_status)
+            except (OSError, RuntimeError) as error:
                 if isinstance(error, OSError):
                     item["unavailable"] = True
                 issues.append({"stage": stage, "error": str(error)})
                 return None
 
         def native(stage, args, manifest):
-            text = invoke(stage, [*sr, "--format", "json", *args])
-            if text is None:
+            result = invoke(stage, [*sr, "--format", "json", *args], with_status=True)
+            if result is None:
                 return False
+            status, text = result
             events = [json.loads(line) for line in text.splitlines() if line]
+            rejected = False
             for event in events:
                 if event["type"] == "diagnostic" and event["severity"] in ("error", "warning"):
                     issues.append({"stage": stage, "diagnostic": event})
+                    rejected |= event["severity"] == "error"
+            if rejected:
+                return False
+            if status:
+                issues.append({"stage": stage, "error": f"sr exited {status} without an error diagnostic"})
+                return False
             if not any(event["type"] == stage and event["file"] == manifest for event in events):
                 issues.append({"stage": stage, "error": "Missing root manifest in the command result"})
                 return False

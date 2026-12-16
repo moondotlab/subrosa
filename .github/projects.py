@@ -139,6 +139,10 @@ def collect(plan, jobs, parts, out):
             raise ValueError("The resolution counts disagree with the selection")
         findings = {key: value for key, value in counts.items() if key != "equal"}
         summary["affected"] = sum(findings.values())
+        summary["resolution_differences"] = sum(
+            value for key, value in findings.items()
+            if key not in ("both fail", "both reject the root", "index reader", "candidate", "not compared")
+        )
         path = part / "differences.jsonl.gz"
         with gzip.open(path, "rt", encoding="utf-8") as stream:
             actual = Counter(json.loads(line)["class"] for line in stream)
@@ -159,10 +163,12 @@ def collect(plan, jobs, parts, out):
                 project = row["project"]
                 if project in rows or project not in expected:
                     raise ValueError(f"Duplicate or unexpected result for {project}")
-                if operation == "build" and not row.get("unavailable"):
-                    if any(row[tool] not in ("pass", "failed") for tool in ("cargo", "sr")):
+                if operation == "build":
+                    states = ("pass", "failed", "timeout", "unavailable") if row.get("unavailable") else ("pass", "failed")
+                    tools = [row.get(tool, "unavailable") for tool in ("cargo", "sr")]
+                    if any(value not in states for value in tools):
                         raise ValueError(f"Incomplete tool result for {project}")
-                    if "failed" in (row["cargo"], row["sr"]) and not row["issues"]:
+                    if "failed" in tools and not row["issues"]:
                         raise ValueError(f"Missing build failure for {project}")
                 if operation == "migration" and not row["issues"] and not all(
                     row.get(stage) is True for stage in ("imported", "exported", "equivalent")
@@ -195,6 +201,9 @@ def collect(plan, jobs, parts, out):
     else:
         for stage in ("imported", "exported", "equivalent"):
             summary[stage] = sum(bool(row.get(stage)) for row in rows.values())
+        summary["migration_failures"] = sum(
+            not row.get("equivalent") and not row.get("unavailable") for row in rows.values()
+        )
         with (out / "issues.jsonl").open("w", encoding="utf-8") as stream:
             for row in issues:
                 print(json.dumps(row), file=stream)
@@ -215,8 +224,10 @@ def report(plan, parts, out, *, actions=False):
     summary = {key: value for key, value in plan.items() if key != "jobs"}
     summary["results"] = summaries
     summary["complete"] = all(item["complete"] for item in summaries.values())
+    counters = ("migration_failures", "resolution_differences", "cargo_only")
+    for key in counters:
+        summary[key] = sum(item.get(key, 0) for item in summaries.values())
     summary["findings"] = sum(item.get("affected", 0) for item in summaries.values())
-    summary["cargo_only"] = sum(item.get("cargo_only", 0) for item in summaries.values())
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     lines = ["| Check | Completed | Selected | Findings | Outcomes |", "|---|---:|---:|---:|---|"]
     for name, item in summaries.items():
@@ -231,7 +242,7 @@ def report(plan, parts, out, *, actions=False):
             print("\n".join(lines), file=stream)
     if actions and "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            for key in ("complete", "findings", "cargo_only"):
+            for key in ("complete", "findings", *counters):
                 print(f"{key}={json.dumps(summary[key])}", file=stream)
     if not summary["complete"]:
         raise ValueError("Incomplete comparison. Keep the evidence and rerun failed jobs.")

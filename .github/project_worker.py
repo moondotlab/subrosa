@@ -39,7 +39,7 @@ def budget(seconds):
     return seconds
 
 
-def execute(command, cwd=ROOT, seconds=900, env=ENV):
+def execute(command, cwd=ROOT, seconds=900, env=ENV, *, with_status=False):
     seconds = budget(seconds)
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, subprocess.Popen(
         command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=os.name != "nt"
@@ -52,14 +52,16 @@ def execute(command, cwd=ROOT, seconds=900, env=ENV):
         except BaseException:
             stop(proc)
             raise
-        if proc.returncode:
+        # The native CLI writes JSON diagnostics to stdout even when it rejects a project.
+        if proc.returncode and not (with_status and out.tell()):
             stream = err if err.tell() else out
             stream.seek(max(0, stream.tell() - 8192))
             raise RuntimeError(f"{Path(command[0]).name} exited {proc.returncode}\n{stream.read().decode(errors='replace')}")
         if out.tell() > 256 * 1024**2:
             raise RuntimeError(f"{Path(command[0]).name} exceeded the 256 MiB output limit")
         out.seek(0)
-        return out.read().decode().strip()
+        text = out.read().decode().strip()
+        return (proc.returncode, text) if with_status else text
 
 
 def checkout(url, commit, dest):
@@ -131,8 +133,8 @@ def compare(plan, operation, project, sysroot, jobs):
                 # default home. The explicit sysroot above still supplies the pinned compiler.
                 native = {k: v for k, v in env.items() if not k.startswith(("CARGO_", "RUSTUP_", "SUBROSA_"))}
 
-                def run(command, cwd):
-                    return execute(command, cwd, env=env if command[0] == cargo else native)
+                def run(command, cwd, *, with_status=False):
+                    return execute(command, cwd, env=env if command[0] == cargo else native, with_status=with_status)
 
                 results = migrate(tree, cargo, sr, run)
                 if any(item.get("unavailable") for item in results):
