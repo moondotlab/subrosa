@@ -1666,15 +1666,11 @@ fn an_exhausted_event_log_keeps_the_build_result_and_reports_the_missing_log() {
     );
 }
 
-/// Contract: `sr query timings` reads the newest workspace event log. Gives a human table or
-/// one JSON record per table line. The slowest action of a library also gives its code generation: the time after its
-/// metadata, as a share in the table. With no log, it is SR5007. Catches answers without logs, logs from other
-/// workspaces or older builds, misplaced records, and missing or incorrect code-generation times. Oracle: one token,
-/// and `app` needs `util`, so the critical path is `util`, then `app`. Both actions wait once for the lane and once
-/// for a token. Neither waits for producers. Both run on the one token, whose share of the build the JSON record gives
-/// by hand. After an edit of `app`, the newest build compiles `app` alone. Another test of the checkout or the host can
-/// make a compile of the fixture wait for the machine ([`MACHINE_WAITS`]): the oracle takes the row of each such wait,
-/// and not its count.
+/// `sr query timings` reads the newest workspace log. A missing log gives SR5007.
+/// Each table line has a JSON record. Only the library reports time alone after metadata.
+/// Catches a stale log, a misplaced record or a binary that reports time after metadata.
+/// With one token, `app` follows `util`. Each waits for the lane and token once. Neither waits for a producer.
+/// Other jobs can add machine waits. After an edit of `app`, only `app` compiles.
 #[test]
 fn timings_answer_from_the_last_build() {
     let scratch = Scratch::new("timings");
@@ -1692,7 +1688,10 @@ fn timings_answer_from_the_last_build() {
     );
     assert_eq!((lines[2], lines[5]), ("Critical path", ""), "{table}");
     assert!(
-        lines[3].starts_with("  util ") && lines[4].starts_with("  app "),
+        lines[3].starts_with("  util ")
+            && lines[3].ends_with(" alone after metadata")
+            && lines[4].starts_with("  app ")
+            && lines[4].ends_with(" running"),
         "{table}"
     );
     let json = String::from_utf8(scratch.sr(&["query", "timings", "--format", "json"]).stdout).unwrap();

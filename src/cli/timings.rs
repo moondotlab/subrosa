@@ -181,7 +181,11 @@ fn table(timings: &Timings) -> String {
     );
     for step in &timings.critical {
         let (wait, run) = (micros(step.wait), micros(step.run));
-        writeln!(out, "  {}  {wait:>7} waiting  {run:>7} running", name(step.action)).unwrap_or_default();
+        write!(out, "  {}  {wait:>7} waiting  {run:>7} running", name(step.action)).unwrap_or_default();
+        if step.alone > 0 {
+            write!(out, "  {} alone after metadata", micros(step.alone)).unwrap_or_default();
+        }
+        out.push('\n');
     }
     out.push_str("\nSlowest actions, by the time of their process\n");
     for &(action, ran, codegen) in &timings.slowest {

@@ -33,8 +33,8 @@ fn log() -> Log {
             event(104, 1, Kind::Wait(Wait::Exclusive)),
             event(104, 1, token),
             event(105, 1, Kind::Start),
+            event(120, 1, Kind::Metadata),
             event(150, 3, Kind::End(End::Ran, 140)),
-            event(155, 1, Kind::Metadata),
             event(300, 1, Kind::End(End::Ran, 190)),
             event(301, 2, lane),
             event(302, 2, Kind::End(End::Reused, 0)),
@@ -43,22 +43,31 @@ fn log() -> Log {
     }
 }
 
-/// Contract (module doc): the critical path is the chain of the action that ended last,
-/// through the need that ended last. A wait lasts until the next event of its action. A start takes the lowest free
-/// token, which it holds until its end. The slowest actions are those whose processes ran longest, each with the time
-/// after its metadata, which a binary has none of. Catches a path through another need and a wait measured to another
-/// event or attributed to another reason. Catches a token other than the lowest free token. Catches a hit counted as
-/// a run and code generation measured from another event. Oracle: each value by hand from [`log`].
+fn step(action: u32, wait: u64, run: u64, alone: u64) -> Step {
+    Step {
+        action,
+        wait,
+        run,
+        alone,
+    }
+}
+
+/// The critical path follows the last dependency to finish. A wait ends at that action's next event.
+/// Each start takes the lowest free token. A cache hit has no process time.
+/// Count code generation from metadata. Only `mid` finishes alone after metadata, from 150 to 300.
+/// The hand calculation from [`log`] catches overlapping time, wrong tokens and waits under the wrong reason.
 #[test]
 fn timings_come_from_the_events_of_the_log() {
     let timings = Timings::of(log());
-    let step = |action, wait, run| Step { action, wait, run };
     assert_eq!(timings.wall, 302);
     assert_eq!(timings.ends, [3, 1, 0, 0]);
-    assert_eq!(timings.critical, [step(0, 3, 97), step(1, 4, 195), step(2, 1, 0)]);
+    assert_eq!(
+        timings.critical,
+        [step(0, 3, 97, 0), step(1, 4, 195, 150), step(2, 1, 0, 0)]
+    );
     assert_eq!(
         timings.slowest,
-        [(1, 190, Some(140)), (3, 140, None), (0, 90, Some(53))]
+        [(1, 190, Some(175)), (3, 140, None), (0, 90, Some(53))]
     );
     let waits = |count, total, longest| Waits {
         count,
@@ -92,16 +101,18 @@ fn timings_come_from_the_events_of_the_log() {
     );
 }
 
-/// Contract (module doc): the critical path holds each action once, even when log needs form a cycle. An action that
-/// never waits has no wait. Catches a walk that never ends, and a skipped action that waits from the start of the
-/// build. Oracle: in the first case `util` and `mid` need each other. In the second, `mid` fails, so `app` is skipped
-/// at the end of `mid`, with no wait, and is the action that ended last.
+/// The critical path visits each action once, even in a cycle. A skipped action with no wait costs no time.
+/// Without `tool`, `util` and `mid` finish alone. Count only the time after metadata, even on an idle machine.
+/// With `tool` running, `util` finishes with zero time alone. Then `mid` fails before metadata and `app` skips.
 #[test]
 fn the_critical_path_of_odd_logs() {
     let mut round = log();
     round.actions[0].needs = vec![1];
-    let chain: Vec<u32> = Timings::of(round).critical.iter().map(|step| step.action).collect();
-    assert_eq!(chain, [0, 1, 2]);
+    round.events.retain(|event| event.action != 3);
+    assert_eq!(
+        Timings::of(round).critical,
+        [step(0, 3, 97, 60), step(1, 4, 195, 180), step(2, 1, 0, 0)]
+    );
     let mut failed = log();
     failed.events.retain(|event| event.at <= 105);
     failed.events.push(Event {
@@ -114,21 +125,16 @@ fn the_critical_path_of_odd_logs() {
         action: 2,
         kind: Kind::End(End::Skipped, 0),
     });
-    let step = |action, wait, run| Step { action, wait, run };
     assert_eq!(
         Timings::of(failed).critical,
-        [step(0, 3, 97), step(1, 4, 195), step(2, 0, 0)]
+        [step(0, 3, 97, 0), step(1, 4, 195, 0), step(2, 0, 0, 0)]
     );
 }
 
-/// Contract: an action returns its token when it waits for a producer after starting. Its
-/// run ends at that wait. The next start takes that token. The wait lasts until the end of the action, and it counts
-/// as a wait for a producer. On the critical path, the run of the action ends at that wait too, because its producer
-/// comes before it. Catches tokens retained during waits, producer waits assigned other reasons, and critical steps
-/// counting waits as execution. Oracle: by hand. `lib` runs on token 0 from 0 to 90. `a` is ready at 5, starts on
-/// token 1 at 10, waits for `lib` from 20, and ends last, at 100. `b` starts at 30 on the token that `a` gave back,
-/// and ends at 80. A memory retry returns its token before its next start.
-/// `retry` waits for memory at 84, waits for a token at 85, then runs on token 1 from 86 to 95.
+/// A wait returns the token. Counting the wait as execution inflates critical path and token times.
+/// `lib` holds token 0 until 90. On token 1, `a` runs from 10 to 20 and waits for `lib` until 100.
+/// After metadata at 15, `a` overlaps `lib` until the wait. Its later end cannot add time alone.
+/// `b` takes token 1 from 30 to 80. At 84, `retry` waits for memory. Only its final attempt from 86 to 95 counts.
 #[test]
 fn a_wait_for_a_producer_gives_the_token_back() {
     let event = |at, action, kind| Event { at, action, kind };
@@ -144,6 +150,7 @@ fn a_wait_for_a_producer_gives_the_token_back() {
             event(0, 0, Kind::Start),
             event(5, 1, Kind::Wait(Wait::Lane)),
             event(10, 1, Kind::Start),
+            event(15, 1, Kind::Metadata),
             event(20, 1, Kind::Wait(Wait::Producer)),
             event(30, 2, Kind::Start),
             event(80, 2, Kind::End(End::Ran, 50)),
@@ -194,8 +201,7 @@ fn a_wait_for_a_producer_gives_the_token_back() {
         ]
     );
     assert_eq!(timings.tokens, [90, 69]);
-    let step = |action, wait, run| Step { action, wait, run };
-    assert_eq!(timings.critical, [step(0, 0, 90), step(1, 5, 10)]);
+    assert_eq!(timings.critical, [step(0, 0, 90, 0), step(1, 5, 10, 0)]);
 }
 
 /// The timings report keeps ten runs. A slower run displaces the last equal-duration action by its ID.

@@ -21,8 +21,7 @@ pub struct Timings {
     /// The chain of the action that ended last: each action after the action that it needs that ended last, from the
     /// first.
     pub critical: Vec<Step>,
-    /// The actions whose processes ran longest, with that time, longest first. At most 10. Each one with metadata also
-    /// has the microseconds that its process ran after the metadata was ready: its code generation.
+    /// The ten longest process times, longest first. The last field estimates process time after metadata.
     pub slowest: Vec<(u32, u64, Option<u64>)>,
     /// The waits for each reason, in `Wait` order.
     pub waits: [Waits; 8],
@@ -39,6 +38,8 @@ pub struct Step {
     pub wait: u64,
     /// Microseconds from its start to its end, or to its wait for a producer.
     pub run: u64,
+    /// Final microseconds alone after metadata. Zero if the action shared that time or released no metadata.
+    pub alone: u64,
 }
 
 /// The waits for one thing.
@@ -75,8 +76,8 @@ struct Times {
     start: Option<u64>,
     /// When the metadata of its compile was ready.
     metadata: Option<u64>,
-    /// When it waited for a producer, after its start.
-    parked: Option<u64>,
+    run: u64,
+    alone: u64,
     end: Option<u64>,
 }
 
@@ -100,15 +101,16 @@ impl Timings {
             }
             let times = &mut times[index];
             match event.kind {
-                Kind::Wait(Wait::Producer) => {
-                    times.parked = Some(event.at);
-                    waiting[index] = Some((Wait::Producer as usize, event.at));
-                }
                 Kind::Wait(wait) => {
-                    times.ready.get_or_insert(event.at);
+                    if wait != Wait::Producer {
+                        times.ready.get_or_insert(event.at);
+                    }
                     waiting[index] = Some((wait as usize, event.at));
                 }
-                Kind::Start => times.start = Some(event.at),
+                Kind::Start => {
+                    times.start = Some(event.at);
+                    times.metadata = None;
+                }
                 Kind::Metadata => times.metadata = Some(event.at),
                 Kind::End(how, duration) => {
                     times.end = Some(event.at);
@@ -139,11 +141,16 @@ impl Timings {
             }
         }
         let mut tokens: Vec<u64> = Vec::new();
-        visit_runs(&log, |run| {
+        visit_runs(&log, |run, alone_since| {
+            let time = &mut times[run.action as usize];
+            time.run = run.end - run.start;
+            time.alone = time
+                .metadata
+                .map_or(0, |at| run.end.saturating_sub(at.max(alone_since)));
             if tokens.len() <= run.token {
                 tokens.resize(run.token + 1, 0);
             }
-            tokens[run.token] = tokens[run.token].saturating_add(run.end - run.start);
+            tokens[run.token] = tokens[run.token].saturating_add(time.run);
         });
         Self {
             wall: log.events.last().map_or(0, |event| event.at),
@@ -163,14 +170,23 @@ impl Timings {
 #[must_use]
 pub fn runs(log: &Log) -> Vec<Run> {
     let mut runs = Vec::new();
-    visit_runs(log, |run| runs.push(run));
+    visit_runs(log, |run, _| runs.push(run));
     runs
 }
 
-fn visit_runs(log: &Log, mut visit: impl FnMut(Run)) {
-    // The token and the start of each run, and its end once it waits again.
-    let mut held: Vec<Option<(usize, u64, Option<u64>)>> = vec![None; log.actions.len()];
+/// A wait releases the token before the end event. Keep both times until the action ends.
+#[derive(Clone, Copy)]
+struct Attempt {
+    token: usize,
+    start: u64,
+    /// The token release and the start of the final interval alone.
+    stop: Option<(u64, u64)>,
+}
+
+fn visit_runs(log: &Log, mut visit: impl FnMut(Run, u64)) {
+    let mut held = vec![None::<Attempt>; log.actions.len()];
     let mut free: Vec<bool> = Vec::new();
+    let (mut active, mut released) = (0_usize, 0_u64);
     for event in &log.events {
         let index = event.action as usize;
         match event.kind {
@@ -180,26 +196,46 @@ fn visit_runs(log: &Log, mut visit: impl FnMut(Run)) {
                     free.len() - 1
                 });
                 free[token] = false;
-                if let Some((before, _, None)) = held[index].replace((token, event.at, None)) {
-                    free[before] = true;
+                let next = Attempt {
+                    token,
+                    start: event.at,
+                    stop: None,
+                };
+                if let Some(before) = held[index].replace(next)
+                    && before.stop.is_none()
+                {
+                    free[before.token] = true;
+                } else {
+                    active += 1;
                 }
             }
             Kind::Wait(_) | Kind::End(..) => {
-                let Some((token, start, end)) = &mut held[index] else {
+                let Some(attempt) = &mut held[index] else {
                     continue;
                 };
-                let end = *end.get_or_insert_with(|| {
-                    free[*token] = true;
-                    event.at
+                let (end, alone_since) = *attempt.stop.get_or_insert_with(|| {
+                    free[attempt.token] = true;
+                    active -= 1;
+                    // If another token remains busy, this attempt did not finish alone.
+                    let since = if active == 0 {
+                        released.max(attempt.start)
+                    } else {
+                        event.at
+                    };
+                    released = event.at;
+                    (event.at, since)
                 });
                 if let Kind::End(how, _) = event.kind {
-                    visit(Run {
-                        action: event.action,
-                        token: *token,
-                        start: *start,
-                        end,
-                        how,
-                    });
+                    visit(
+                        Run {
+                            action: event.action,
+                            token: attempt.token,
+                            start: attempt.start,
+                            end,
+                            how,
+                        },
+                        alone_since,
+                    );
                     held[index] = None;
                 }
             }
@@ -220,7 +256,8 @@ fn critical(log: &Log, times: &[Times]) -> Vec<Step> {
         let Times {
             ready,
             start,
-            parked,
+            run,
+            alone,
             end,
             ..
         } = times[action as usize];
@@ -228,8 +265,8 @@ fn critical(log: &Log, times: &[Times]) -> Vec<Step> {
         chain.push(Step {
             action,
             wait: start.unwrap_or(end).saturating_sub(ready.unwrap_or(end)),
-            // A run that waits for a producer ends at that wait, and the producer comes before it in the chain.
-            run: start.map_or(0, |start| parked.unwrap_or(end).saturating_sub(start)),
+            run,
+            alone,
         });
         next = (log.actions[action as usize].needs.iter())
             .filter(|&&need| times[need as usize].end.is_some())
