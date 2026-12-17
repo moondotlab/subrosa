@@ -740,12 +740,12 @@ pub(super) enum Scope<'a> {
     },
     Test,
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
-    /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]).
+    /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]), with its known backend.
     Candidate(
         &'a crate::engine::inputs::Candidate,
         (&'a [PathBuf], &'a [PathBuf]),
         &'a mut Option<Diagnostic>,
-        bool,
+        (bool, Option<&'a Path>),
         #[cfg(windows)] Option<&'a crate::sys::process::DraftSource>,
     ),
 }
@@ -753,7 +753,7 @@ pub(super) enum Scope<'a> {
 impl Scope<'_> {
     /// Whether the action is a compile, whose tools key only the kind of a path from a metadata reply.
     fn compiles(&self) -> bool {
-        matches!(self, Self::Compile { .. } | Self::Candidate(_, _, _, true, ..))
+        matches!(self, Self::Compile { .. } | Self::Candidate(_, _, _, (true, _), ..))
     }
 }
 
@@ -786,7 +786,7 @@ pub(super) fn read(
         |path: &[u8]| after(&root, path).is_some_and(|rest| rest.is_empty() || rest[0] == b'/' || path.ends_with(b"/"));
     #[cfg(windows)]
     let draft = match &scope {
-        Scope::Candidate(_, _, _, _, source) | Scope::Compile { draft: source, .. } => *source,
+        Scope::Candidate(.., source) | Scope::Compile { draft: source, .. } => *source,
         _ => None,
     };
     // Each start of a run of another subrosa by the name of its program and its prefix, each prefix whose run that
@@ -823,10 +823,18 @@ pub(super) fn read(
             .and_then(|program| Some(program.file_name()?.to_string_lossy().into_owned()))
             .unwrap_or_default();
         // A record that can hold a reply of a proc macro with no mark keys each reply as for an action.
-        let compile = scope.compiles() && !record.unattributed && !record.events.iter().any(|event| {
-            let Event::MetadataLibrary(path) = event else { return false };
-            !matches!(scope, Scope::Compile { backend: Some(known), .. } if token == b"0" && native::name(path).as_deref().map(Path::new) == Some(known))
-        });
+        let compile = scope.compiles()
+            && !record.unattributed
+            && !record.events.iter().any(|event| {
+                let Event::MetadataLibrary(path) = event else {
+                    return false;
+                };
+                let known = match &scope {
+                    Scope::Compile { backend, .. } | Scope::Candidate(_, _, _, (_, backend), ..) => *backend,
+                    Scope::Action | Scope::Test => None,
+                };
+                !(token == b"0" && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
+            });
         if record.unverified && !compile {
             seen.impure.get_or_insert_with(|| {
                 let Some((query, raw)) = record.refusal else {

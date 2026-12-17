@@ -1,6 +1,7 @@
 //! Compiler evidence bound to validated unit results.
 //! Missing coverage cannot prove absence. A read-only query never schedules missing compiler work.
 
+pub mod collected;
 mod kind;
 pub mod rows;
 pub mod unused;
@@ -61,6 +62,8 @@ pub enum Data {
     Diagnostics(Vec<Reported>),
     /// The direct aliases that the unit does not use, from its record of unused externs.
     Unused(Vec<String>),
+    /// The items, references and bindings of the fact collector, which the kinds `items` and `references` share.
+    Collected(std::sync::Arc<collected::Collected>),
 }
 
 /// Positive facts and coverage supplied by a compiler output adapter.
@@ -100,7 +103,7 @@ impl Known {
             .filter(move |fact| fact.kind == kind && self.record.producer.is_some())
             .flat_map(|fact| match &fact.data {
                 Data::Diagnostics(diagnostics) => diagnostics.iter(),
-                Data::Unused(_) => [].iter(),
+                Data::Unused(_) | Data::Collected(_) => [].iter(),
             })
     }
 
@@ -111,7 +114,18 @@ impl Known {
             .filter(|_| self.record.producer.is_some())
             .find_map(|fact| match &fact.data {
                 Data::Unused(unused) => Some(unused.as_slice()),
-                Data::Diagnostics(_) => None,
+                Data::Diagnostics(_) | Data::Collected(_) => None,
+            })
+    }
+
+    /// The facts of the collector, when the producer of the unit loaded it.
+    #[must_use]
+    pub fn collected(&self) -> Option<&collected::Collected> {
+        (self.facts.iter())
+            .filter(|_| self.record.producer.is_some())
+            .find_map(|fact| match &fact.data {
+                Data::Collected(collected) => Some(&**collected),
+                Data::Diagnostics(_) | Data::Unused(_) => None,
             })
     }
 
@@ -161,6 +175,17 @@ impl Known {
                     w.string(alias);
                 }
                 w.array_end();
+            }
+            match (kind, self.collected()) {
+                (Kind::Items, Some(collected)) => {
+                    w.key("items");
+                    collected.items(&mut w);
+                }
+                (Kind::References, Some(collected)) => {
+                    w.key("references");
+                    collected.references(&mut w);
+                }
+                _ => {}
             }
             w.object_end();
         }

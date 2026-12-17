@@ -224,7 +224,7 @@ fn a_record_of_unused_externs_is_a_fact_and_each_expectation_reads() {
         let fact = &super::facts(diagnostics)[0];
         let unused = match &fact.data {
             crate::evidence::Data::Unused(unused) => unused.clone(),
-            crate::evidence::Data::Diagnostics(_) => Vec::new(),
+            crate::evidence::Data::Diagnostics(_) | crate::evidence::Data::Collected(_) => Vec::new(),
         };
         (fact.kind.name(), fact.coverage.name(), unused)
     };

@@ -1,0 +1,107 @@
+//! The build of the fact collector (`evidence::collected`): one build for each key, beside the other drivers of the
+//! toolchains in the store.
+
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use crate::{
+    digest::B3,
+    evidence::collected,
+    store::Store,
+    sys::{
+        process::{self, ProcessSpec, Status},
+        rt,
+    },
+};
+
+/// The longest build of the collector.
+const DEADLINE: Duration = Duration::from_secs(300);
+
+/// The record of a failed build, beside the library. It holds the end of the output of rustc.
+const FAILED: &str = "failed";
+
+/// The collector of `key`, which the `rustc` of `sysroot` builds with the variables `host` when the store lacks it.
+/// `None` when it does not build. The record of the failure stays beside the library, so no later check builds it again. Each check then
+/// collects no facts, and its other outputs stay the same.
+///
+/// Two processes can build it at one time. Each one builds a private file and publishes it with one rename.
+pub(super) async fn library(
+    runtime: &rt::Context,
+    store: &Store,
+    (rustc, sysroot, host): (&Path, &Path, &[(OsString, OsString)]),
+    key: &B3,
+) -> Option<PathBuf> {
+    let library = store.toolchains(&collected::file(key));
+    let dir = library.parent()?.to_path_buf();
+    store.hold(&dir);
+    let (at, there) = (library.clone(), dir.clone());
+    let known = runtime
+        .blocking(0, move || {
+            // A store that cannot hold the directory gives no collector. The check then runs without facts.
+            std::fs::create_dir_all(&there).ok()?;
+            Some((at.exists(), there.join(FAILED).exists()))
+        })
+        .await?;
+    match known {
+        (true, _) => return Some(library),
+        (false, true) => return None,
+        (false, false) => {}
+    }
+    let id = std::process::id();
+    let (source, built) = (
+        dir.join(format!("sr_facts.{id}.rs")),
+        dir.join(format!("sr_facts.{id}.tmp")),
+    );
+    let at = source.clone();
+    runtime
+        .blocking(collected::SOURCE.len(), move || std::fs::write(&at, collected::SOURCE))
+        .await
+        .ok()?;
+    let mut args: Vec<OsString> = [
+        "--edition=2024",
+        "--crate-name=sr_facts",
+        "--crate-type=dylib",
+        "-Cprefer-dynamic",
+        "-Copt-level=2",
+    ]
+    .map(Into::into)
+    .into();
+    let mut search = OsString::from("-L");
+    search.push(sysroot.join("lib"));
+    args.extend([search, "-o".into(), built.clone().into(), source.clone().into()]);
+    let spec = ProcessSpec {
+        stdout: false,
+        deadline: Some(DEADLINE),
+        ..ProcessSpec::new(rustc.to_path_buf(), args, host.to_vec(), dir.clone())
+    };
+    let ran = match runtime.tokens().acquire().await {
+        Ok(token) => process::run(runtime, &spec, &token, std::future::pending(), |_| {}).await,
+        Err(error) => Err(error),
+    };
+    let publish = move || {
+        // The source is only an input of this build. A file that stays costs a few kilobytes until a sweep.
+        drop(std::fs::remove_file(&source));
+        match ran {
+            Ok(result) if result.status == Status::Exited(0) => {
+                std::fs::rename(&built, &library).ok()?;
+                Some(library)
+            }
+            Ok(result) => {
+                use std::io::Read;
+                let mut record = format!("rustc stopped: {}\n", result.status.ended(Some(DEADLINE))).into_bytes();
+                // The record keeps the start of the errors of rustc. An unreadable capture leaves only the first line.
+                drop((result.stderr.reader()).and_then(|errors| errors.take(64 << 10).read_to_end(&mut record)));
+                // Without the record, the next check builds it again, which costs only time.
+                drop(std::fs::write(dir.join(FAILED), record));
+                drop(std::fs::remove_file(&built));
+                None
+            }
+            // The process did not start or end, so a later check tries again.
+            Err(_) => None,
+        }
+    };
+    runtime.blocking(0, publish).await
+}

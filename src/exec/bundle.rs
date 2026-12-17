@@ -533,7 +533,9 @@ impl Exec<'_> {
             Symbol::ExternalRoot => return Err("a package outside the workspace"),
             Symbol::Store => return Err("the store"),
             Symbol::Cargo => return Err("subrosa"),
-            Symbol::Rustc | Symbol::Rustdoc | Symbol::Clippy => return Err("a tool of the toolchain"),
+            Symbol::Rustc | Symbol::Rustdoc | Symbol::Clippy | Symbol::Collector => {
+                return Err("a tool of the toolchain");
+            }
             Symbol::Out
             | Symbol::Proof
             | Symbol::Link(_)

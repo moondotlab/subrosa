@@ -393,6 +393,146 @@ fn evidence_reads_current_unit_results_and_names_missing_work() {
     assert_eq!(read(), known);
 }
 
+/// Contract: a check of a member on a nightly with `rustc-dev` keeps the items, references and bindings of rustc in
+/// its output tree. A read-only evidence query gives them with no compile, and a changed source refuses them.
+/// Catches a fact at a wrong place or target, a lost call, owner or binding type, and a fact that outlives its source.
+/// Oracle: the byte places below, counted by hand in the two sources, and the definition that each name resolves to
+/// under the rules of the language. A head is the signature of its definition, without the body.
+#[cfg(feature = "toolchain")]
+#[test]
+fn evidence_gives_the_items_and_references_of_a_check() {
+    let scratch = Scratch::new("facts");
+    let app = "fn main() {\n    let point = util::make(1);\n    println!(\"{}\", point.double());\n}\n";
+    scratch.write(
+        "util/src/lib.rs",
+        "pub struct Point {\n    pub x: u8,\n}\n\nimpl Point {\n    pub fn double(&self) -> u8 {\n        self.x * 2\n    }\n}\n\n\
+         pub fn make(x: u8) -> Point {\n    Point { x: x + 1 }\n}\n",
+    );
+    scratch.write("app/src/main.rs", app);
+    assert_eq!(scratch.sr(&["check"]).status.code(), Some(0));
+    let trace = scratch.0.join("facts.trace.json");
+    let args = [
+        "query",
+        "evidence",
+        "--mode",
+        "check",
+        "--format",
+        "json",
+        "--fact",
+        "items",
+        "--fact",
+        "references",
+    ];
+    let read = || {
+        let output = scratch.sr(&[&args[..], &["--trace", trace.to_str().unwrap()]].concat());
+        assert_eq!(output.status.code(), Some(0));
+        let trace = fs::read_to_string(&trace).unwrap();
+        for compiler in ["rustc", "rustc.exe", "clippy-driver", "clippy-driver.exe"] {
+            let process = format!("\"name\":\"{compiler}\",\"cat\":\"process\"");
+            assert!(!trace.contains(&process), "query starts {compiler}");
+        }
+        let mut records: Vec<Json> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(Json::parse)
+            .collect();
+        records.sort_by(|a, b| a.get("crate").text().cmp(b.get("crate").text()));
+        records
+    };
+    let range = |place: &Json| match (place.get("start"), place.get("end")) {
+        (Json::Number(start), Json::Number(end)) => format!("{start}-{end}"),
+        other => panic!("a place has no range: {other:?}"),
+    };
+    let facts = |record: &Json| -> Vec<String> {
+        let mut facts = Vec::new();
+        for fact in record.get("facts").items() {
+            facts.push(format!("{}: {}", fact.get("kind").text(), fact.get("coverage").text()));
+            // The order of the definitions is no promise. Bindings and references come in the order of their places.
+            let items = fact
+                .get("items")
+                .items()
+                .iter()
+                .filter(|item| item.get("place") != &Json::Null);
+            let (mut definitions, bindings): (Vec<_>, Vec<_>) =
+                items.partition(|item| item.get("kind").text() != "binding");
+            definitions.sort_by_key(|item| match item.get("place").get("start") {
+                Json::Number(start) => *start,
+                _ => u64::MAX,
+            });
+            for item in definitions {
+                facts.push(format!(
+                    "{} {} {} head {}",
+                    item.get("kind").text(),
+                    item.get("path").text(),
+                    range(item.get("place")),
+                    range(item.get("head")),
+                ));
+            }
+            for item in bindings {
+                facts.push(format!(
+                    "binding {}: {}",
+                    range(item.get("place")),
+                    item.get("type").text()
+                ));
+            }
+            for reference in fact.get("references").items() {
+                let target = reference.get("target");
+                let mut text = format!("{} -> ", range(reference.get("place")));
+                match target.get("kind").text() {
+                    "binding" => write!(text, "binding {}", range(target.get("place"))).unwrap(),
+                    _ => text.push_str(target.get("path").text()),
+                }
+                if reference.get("call") == &Json::Bool(true) {
+                    write!(text, " called by {}", reference.get("owner").text()).unwrap();
+                }
+                facts.push(text);
+            }
+        }
+        facts
+    };
+    let known = read();
+    assert_eq!(
+        known.iter().map(facts).collect::<Vec<_>>(),
+        [
+            vec![
+                "items: complete",
+                "function app::main 3-7 head 0-9",
+                "binding 20-25: Point",
+                "references: partial",
+                "28-32 -> util",
+                "34-38 -> util::make called by app::main",
+                "62-67 -> binding 20-25",
+                "68-74 -> util::Point::double called by app::main",
+            ],
+            vec![
+                "items: complete",
+                "struct util::Point 11-16 head 0-16",
+                "field util::Point::x 27-28 head 23-32",
+                "method util::Point::double 61-67 head 54-80",
+                "function util::make 118-122 head 111-138",
+                "binding 69-73: &Point",
+                "binding 123-124: u8",
+                "references: partial",
+                "42-47 -> util::Point",
+                "91-95 -> binding 69-73",
+                "96-97 -> util::Point::x",
+                "133-138 -> util::Point",
+                "145-150 -> util::Point",
+                "153-154 -> util::Point::x",
+                "156-157 -> binding 123-124",
+            ],
+        ]
+    );
+    // A new size proves the change, also within one tick of the clock of the file system.
+    scratch.write("app/src/main.rs", &app.replace("make(1)", "make(10)"));
+    let changed = read();
+    assert_eq!(changed[0].get("producer"), &Json::Null);
+    assert_eq!(facts(&changed[0]), ["items: missing", "references: missing"]);
+    assert_eq!(facts(&changed[1]), facts(&known[1]));
+    scratch.write("app/src/main.rs", app);
+    assert_eq!(read(), known);
+}
+
 /// Explicit LLVM uses the compiler component. A warm check starts no compiler.
 #[test]
 fn a_check_reuses_the_builtin_llvm_backend() {

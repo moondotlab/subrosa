@@ -1,0 +1,298 @@
+//! The items, references and bindings that the fact collector writes beside the outputs of a check. `collector.rs`
+//! states the format of the file. The store checks its output tree before a reader gets it, and the decoder checks each
+//! count, index and place.
+
+use std::path::Path;
+
+use crate::{
+    digest::{B3, Domain, Encoder},
+    format::{json::Writer as Json, state::Decoder},
+};
+
+/// The source of the collector. The toolchain builds it once for each identity.
+pub(crate) const SOURCE: &str = include_str!("collector.rs");
+
+/// The extension of the file that the collector writes in the output directory of a compile.
+pub(crate) const EXTENSION: &str = "facts";
+
+/// The most bytes of one facts file that a reader takes.
+const LIMIT: u64 = 256 << 20;
+
+/// The kinds of a definition, as the collector names them.
+const KINDS: [&str; 17] = [
+    "module",
+    "struct",
+    "union",
+    "enum",
+    "variant",
+    "trait",
+    "type",
+    "type-parameter",
+    "const-parameter",
+    "function",
+    "method",
+    "constant",
+    "static",
+    "macro",
+    "crate",
+    "field",
+    "other",
+];
+
+/// The key of the collector of the toolchain `identity`: one build serves each compile of that toolchain.
+pub(crate) fn key(identity: &B3) -> B3 {
+    let mut e = Encoder::new(Domain::Toolchain);
+    e.str("fact collector");
+    e.digest(identity);
+    e.str(SOURCE);
+    e.finish()
+}
+
+/// The path of the collector of `key` below the toolchain area of the store, with `/`. The store keeps it as it keeps
+/// the other drivers of a toolchain.
+pub(crate) fn file(key: &B3) -> String {
+    let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    format!("drivers/{}/{prefix}sr_facts{suffix}", key.hex().digits(32))
+}
+
+/// Whether the places are in the order of their file and their start.
+fn ordered(mut places: impl Iterator<Item = Place>) -> bool {
+    let mut last = None;
+    places.all(|place| {
+        let key = (place.file, place.start);
+        last.replace(key).is_none_or(|last| last <= key)
+    })
+}
+
+/// A range of bytes of a file on disk, which names the file by its index in [`Collected::files`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The index of the file.
+    pub file: u32,
+    /// The first byte.
+    pub start: u32,
+    /// The byte after the last.
+    pub end: u32,
+}
+
+/// A definition that the crate defines or that a reference names.
+#[derive(Debug)]
+pub struct Definition {
+    /// The `DefPathHash` of rustc, which names the definition in each crate that reads it.
+    pub id: [u8; 16],
+    /// Whether the crate of the facts defines it.
+    pub local: bool,
+    /// One of the kind names of the collector.
+    pub kind: &'static str,
+    /// Its name, or empty.
+    pub name: String,
+    /// Its path, with the name of its crate first.
+    pub path: String,
+    /// The place of its name.
+    pub name_place: Option<Place>,
+    /// The place of its head, such as a signature, in the file of its name.
+    pub head: Option<Place>,
+}
+
+/// What a reference names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// A definition, by its index.
+    Definition(u32),
+    /// A local binding, by its index.
+    Binding(u32),
+}
+
+/// A name in the source that resolves to a definition or a binding.
+#[derive(Debug)]
+pub struct Reference {
+    /// The place of the name.
+    pub place: Place,
+    /// What it names.
+    pub target: Target,
+    /// The definition whose code holds the name, by its index.
+    pub owner: u32,
+    /// Whether the name is the callee of a call.
+    pub call: bool,
+}
+
+/// A local binding and its type.
+#[derive(Debug)]
+pub struct Binding {
+    /// The place of its name.
+    pub place: Place,
+    /// Its type, as rustc prints it.
+    pub ty: String,
+}
+
+/// The facts of one compile.
+#[derive(Debug)]
+pub struct Collected {
+    /// Each source file, by the name that the JSON diagnostics of the compile give.
+    pub files: Vec<String>,
+    /// The definitions.
+    pub definitions: Vec<Definition>,
+    /// The references.
+    pub references: Vec<Reference>,
+    /// The bindings.
+    pub bindings: Vec<Binding>,
+}
+
+impl Collected {
+    /// The facts in the output directory `dir`, when the collector wrote them. `None` for no file, a file that is
+    /// too large or unreadable, or bytes that the collector does not write.
+    pub(crate) fn read(dir: &Path) -> Option<Self> {
+        let path = (std::fs::read_dir(dir).ok()?.flatten())
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|extension| extension == EXTENSION))?;
+        if std::fs::metadata(&path).ok()?.len() > LIMIT {
+            return None;
+        }
+        Self::decode(&std::fs::read(path).ok()?)
+    }
+
+    /// Decodes the bytes of a facts file and checks each index and place.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut d = Decoder::new(bytes);
+        if d.take(8)? != b"sr-facts" || d.u32()? != 1 {
+            return None;
+        }
+        let files = d.seq(|d| d.str().map(str::to_owned))?;
+        let count = u32::try_from(files.len()).ok()?;
+        let place = |d: &mut Decoder<'_>| {
+            let (file, start, length) = (d.u32()?, d.u32()?, d.u32()?);
+            (file < count).then_some(Place {
+                file,
+                start,
+                end: start.checked_add(length)?,
+            })
+        };
+        let definitions = d.seq(|d| {
+            Some(Definition {
+                id: d.take(16)?.try_into().ok()?,
+                local: d.bool()?,
+                kind: d.word(&KINDS)?,
+                name: d.str()?.to_owned(),
+                path: d.str()?.to_owned(),
+                name_place: d.option(place)?,
+                head: d.option(place)?,
+            })
+        })?;
+        let defined = u32::try_from(definitions.len()).ok()?;
+        let references = d.seq(|d| {
+            let place = d.option(place)??;
+            let target = d.u32()?;
+            let owner = d.u32()?;
+            let call = d.bool()?;
+            let target = match target.checked_sub(defined) {
+                None => Target::Definition(target),
+                Some(binding) => Target::Binding(binding),
+            };
+            (owner < defined).then_some(Reference {
+                place,
+                target,
+                owner,
+                call,
+            })
+        })?;
+        let bindings = d.seq(|d| {
+            Some(Binding {
+                place: d.option(place)??,
+                ty: d.str()?.to_owned(),
+            })
+        })?;
+        let bound = u32::try_from(bindings.len()).ok()?;
+        let valid = (references.iter()).all(|reference| match reference.target {
+            Target::Definition(_) => true,
+            Target::Binding(binding) => binding < bound,
+        }) && ordered(references.iter().map(|reference| reference.place))
+            && ordered(bindings.iter().map(|binding| binding.place));
+        (valid && d.rest().is_empty()).then_some(Self {
+            files,
+            definitions,
+            references,
+            bindings,
+        })
+    }
+
+    /// The local definitions and bindings, as the JSON array `items` of `sr query evidence`.
+    pub(crate) fn items(&self, w: &mut Json) {
+        w.array_start();
+        for definition in self.definitions.iter().filter(|definition| definition.local) {
+            w.object_start();
+            self.definition(w, definition);
+            w.object_end();
+        }
+        for binding in &self.bindings {
+            w.object_start();
+            w.key("kind");
+            w.string("binding");
+            self.place(w, "place", Some(binding.place));
+            w.key("type");
+            w.string(&binding.ty);
+            w.object_end();
+        }
+        w.array_end();
+    }
+
+    /// The references, as the JSON array `references` of `sr query evidence`.
+    pub(crate) fn references(&self, w: &mut Json) {
+        w.array_start();
+        for reference in &self.references {
+            w.object_start();
+            self.place(w, "place", Some(reference.place));
+            w.key("call");
+            w.bool(reference.call);
+            w.key("owner");
+            w.string(&self.definitions[reference.owner as usize].path);
+            w.key("target");
+            w.object_start();
+            match reference.target {
+                Target::Definition(index) => self.definition(w, &self.definitions[index as usize]),
+                Target::Binding(index) => {
+                    w.key("kind");
+                    w.string("binding");
+                    self.place(w, "place", Some(self.bindings[index as usize].place));
+                }
+            }
+            w.object_end();
+            w.object_end();
+        }
+        w.array_end();
+    }
+
+    fn definition(&self, w: &mut Json, definition: &Definition) {
+        w.key("id");
+        w.string(
+            &definition
+                .id
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        );
+        for (key, value) in [
+            ("kind", definition.kind),
+            ("name", &definition.name),
+            ("path", &definition.path),
+        ] {
+            w.key(key);
+            w.string(value);
+        }
+        self.place(w, "place", definition.name_place);
+        self.place(w, "head", definition.head);
+    }
+
+    fn place(&self, w: &mut Json, key: &str, place: Option<Place>) {
+        w.key(key);
+        let Some(place) = place else { return w.null() };
+        w.object_start();
+        w.key("file");
+        w.string(&self.files[place.file as usize]);
+        w.key("start");
+        w.u64(u64::from(place.start));
+        w.key("end");
+        w.u64(u64::from(place.end));
+        w.object_end();
+    }
+}

@@ -176,6 +176,13 @@ impl Query for Lowered {
             files: Vec::new(),
             builds: Vec::new(),
             clippy,
+            // The editor and agent queries read the facts. Release builds leave them out until the editor ships.
+            collector: (cfg!(feature = "toolchain")
+                && *mode == Mode::Check
+                && request.docs.is_none()
+                && platform.toolchain.nightly()
+                && has("rustc-dev"))
+            .then(|| crate::evidence::collected::key(&platform.toolchain.identity.digest())),
             deployment: (outline.settings.env.iter())
                 .filter(|(name, _)| DEPLOYMENT.iter().any(|(_, variable)| variable == name))
                 .filter_map(|(name, value)| match value {
@@ -849,6 +856,11 @@ impl Key<'_> {
                     Symbol::Clippy => {
                         if let Some(clippy) = &self.lowering.clippy {
                             self.e.digest(&clippy.driver);
+                        }
+                    }
+                    Symbol::Collector => {
+                        if let Some(key) = &self.lowering.collector {
+                            self.e.digest(key);
                         }
                     }
                     Symbol::Closure(unit) => self.closure(unit),

@@ -1,13 +1,13 @@
 //! Read-only evidence lookup through the action input and result owners.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use super::{action::Access, scope};
 use crate::{
     diagnostic::Diagnostic,
     digest::{Domain, Encoder},
     engine::{Cx, Failure, Query},
-    evidence::{Known, Producer, Record},
+    evidence::{Coverage, Data, Fact, Kind, Known, Producer, Record, collected::Collected},
     format::rustc,
     plan::{Lowered, Plan, Request},
     project::Root,
@@ -143,10 +143,22 @@ impl Retained {
                     record.producer = None;
                     record.missing = Some("result".to_owned());
                 }
-                Known {
-                    record,
-                    facts: result.map_or_else(Vec::new, |result| rustc::facts(&result.diagnostics)),
-                }
+                let facts = result.map_or_else(Vec::new, |result| {
+                    let mut facts = rustc::facts(&result.diagnostics);
+                    if let Some(collected) = Collected::read(&store.path(&result.dir)).map(Arc::new) {
+                        facts.extend(
+                            [(Kind::Items, Coverage::Complete), (Kind::References, Coverage::Partial)].map(
+                                |(kind, coverage)| Fact {
+                                    kind,
+                                    coverage,
+                                    data: Data::Collected(Arc::clone(&collected)),
+                                },
+                            ),
+                        );
+                    }
+                    facts
+                });
+                Known { record, facts }
             })
             .collect()
     }

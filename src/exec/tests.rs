@@ -815,7 +815,8 @@ fn a_warm_build_runs_nothing_and_a_second_worktree_reuses_each_result() {
 
     scratch.plan(&one);
     let (check, processes) = scratch.run(&one, Mode::Check);
-    assert_eq!(processes.len(), 3);
+    // The first check of a store also builds the fact collector of the toolchain (`exec::collector`).
+    assert_eq!(processes.len(), 3 + usize::from(cfg!(feature = "toolchain")));
     let check = check.outcome.unwrap();
     let kept: Vec<Vec<&str>> = (check.done())
         .map(|done| {
@@ -938,10 +939,13 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
         ],
     );
     scratch.plan(&root);
+    // The first check of a store also builds the fact collector of the toolchain (`exec::collector`).
+    let collector = std::cell::Cell::new(cfg!(feature = "toolchain"));
     let verify = |expected: &[&str], output: &[u8], changed: Option<(&str, Why)>| {
         let rustc = format!("rustc{}", std::env::consts::EXE_SUFFIX);
         for mode in [Mode::Check, Mode::Build] {
             let (build, processes) = scratch.run(&root, mode);
+            let built = usize::from(mode == Mode::Check && collector.replace(false));
             let mut ran = starts(&build);
             ran.sort_unstable();
             assert_eq!(
@@ -951,7 +955,7 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
                 reasons(&build),
                 build.report.rendered
             );
-            assert_eq!(processes, vec![rustc.as_str(); expected.len()]);
+            assert_eq!(processes, vec![rustc.as_str(); expected.len() + built]);
             if let Some(reason) = &changed {
                 assert!(reasons(&build).contains(reason), "{mode:?}: {:?}", reasons(&build));
             }
@@ -7801,7 +7805,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (491, "ca157d0cc8492e8cb6992aa5875f2bd419598478faefd0a37caf51cff2fa7775");
+    const PINNED: (u32, &str) = (492, "5f5cc4e25e1778882c93a58d7ffda13792fe108d865ab469158e8ccec760140e");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

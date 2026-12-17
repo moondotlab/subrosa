@@ -169,7 +169,7 @@ SR_REVISION = { git = "revision" }
 
 [toolchain]
 channel = "nightly-2026-12-05"
-components = ["clippy", "llvm-tools", "rustfmt", "rust-analyzer", "rust-src"]
+components = ["clippy", "llvm-tools", "rustc-dev", "rustfmt", "rust-analyzer", "rust-src"]
 
 [package]
 name = "subrosa"

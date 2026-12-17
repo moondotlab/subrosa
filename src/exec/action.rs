@@ -93,6 +93,9 @@ pub(super) struct Exec<'p> {
     pub(super) xcode: Option<Xcode>,
     /// The C and C++ drivers of a Mac build script. An embedding caller can use the drivers in `/usr/bin`.
     pub(super) apple_drivers: Option<PathBuf>,
+    /// The fact collector that each check of a member loads, once the store holds it. Without it, a check collects no
+    /// facts.
+    pub(super) collector: Option<PathBuf>,
     /// Whether a user variable read by a build script names each tool kind: `CC`, `CXX`, or `AR`. subrosa supplies no tool
     /// of a named kind.
     pub(super) named: [bool; 3],
@@ -1802,6 +1805,18 @@ impl Exec<'_> {
         self.bound(index) && (undeclared || trace.is_none_or(|trace| trace.asked.loaded))
     }
 
+    /// The library that the compile of action `index` loads as the code of its toolchain: a backend of a distribution
+    /// component, or the fact collector, which subrosa builds from its own source and which the key holds. Neither reads
+    /// file metadata, so the trace keys the replies of the compile as those of the tools of the toolchain.
+    fn known_backend(&self, names: &Interner, index: usize) -> Option<PathBuf> {
+        let (unit, run) = self.lowering.unit(index);
+        let collects = !run && self.lowering.collects(self.units, names, unit);
+        (self.observed_backend(names, index))
+            .filter(|backend| backend.distribution)
+            .map(|backend| backend.library.clone())
+            .or_else(|| self.collector.clone().filter(|_| collects))
+    }
+
     /// The key of the claim and of the output directory of action `index`, from `key`. The run of a build script that can
     /// bind its result binds it: no record states the spelling of a file that it read. It takes them in its workspace,
     /// so it waits for no run of another worktree, whose result it cannot take.
@@ -2657,7 +2672,7 @@ impl Exec<'_> {
                 prefix.clone(),
                 Arc::clone(tracer),
                 self.root.clone(),
-                self.served(miss).cloned(),
+                (self.served(miss).cloned(), self.known_backend(&names, index)),
             )),
             _ => None,
         };
@@ -2849,7 +2864,7 @@ impl Exec<'_> {
             // A process that the scheduler stopped gives no result, and the scheduler starts it again. The stop ends
             // its trace early, so the trace shows no fault of the draft.
             let ended = match (ended, candidate) {
-                (Ok(result), Some(((saved, prefix, tracer, root, served), writes)))
+                (Ok(result), Some(((saved, prefix, tracer, root, (served, backend)), writes)))
                     if result.cleaned && result.status != process::Status::Cancelled =>
                 {
                     let keeps = spec.keeps;
@@ -2866,7 +2881,7 @@ impl Exec<'_> {
                                     &saved,
                                     (&writes, &keeps),
                                     &mut refused,
-                                    !run,
+                                    (!run, backend.as_deref()),
                                     #[cfg(windows)]
                                     draft.as_deref(),
                                 ),
@@ -3285,10 +3300,7 @@ impl Exec<'_> {
         let (unit, run) = self.lowering.unit(index);
         let clippy = (!run && self.project.trial.is_some() && self.lowering.runs_clippy(unit))
             .then(|| self.root.join(self.names.read().text(self.units.units[unit].dir)));
-        let component = self
-            .observed_backend(&self.names.read(), index)
-            .filter(|backend| backend.distribution)
-            .map(|backend| backend.library.clone());
+        let component = self.known_backend(&self.names.read(), index);
         let trace = (cx.runtime())
             .blocking(0, move || {
                 let place = (root.as_path(), top.as_deref());
@@ -3548,6 +3560,7 @@ impl Exec<'_> {
             Symbol::Rustdoc => self.tool("rustdoc").into_os_string(),
             Symbol::Rustfmt => self.tool("rustfmt").into_os_string(),
             Symbol::Clippy => self.tool("clippy-driver").into_os_string(),
+            Symbol::Collector => self.collector.clone().unwrap_or_default().into_os_string(),
             Symbol::Sysroot => self.sysroot.clone().into_os_string(),
         };
         value.push(&*after);
@@ -3927,6 +3940,13 @@ impl Sink for Resolved<'_> {
     /// The closure repeats the option before it for each directory after the first: `-L dependency=a -L
     /// dependency=b`.
     fn arg(&mut self, arg: Arg<'_>) {
+        if let Arg::At {
+            at: Symbol::Collector, ..
+        } = arg
+            && self.exec.collector.is_none()
+        {
+            return;
+        }
         let Arg::At {
             before,
             at: Symbol::Closure(unit),

@@ -110,7 +110,7 @@ fn draft(dir: &Path, bytes: Option<&[u8]>) -> Option<crate::diagnostic::Diagnost
                 &view,
                 (&[], &[]),
                 &mut refused,
-                false,
+                (false, None),
                 #[cfg(windows)]
                 None,
             ),

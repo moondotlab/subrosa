@@ -99,6 +99,9 @@ pub enum Symbol {
     Rustfmt,
     /// The `clippy-driver` of the toolchain.
     Clippy,
+    /// The fact collector of the toolchain, which a check of a member loads. The key holds the key of the collector.
+    /// Execution leaves out the argument that names it when the collector does not build.
+    Collector,
     /// The sysroot of the toolchain, which `RUSTUP_TOOLCHAIN` names, so a proxy of rustup runs the selected toolchain.
     Sysroot,
     /// The private writable state of the current compile.
@@ -134,6 +137,7 @@ impl Symbol {
             Self::Rustdoc => "rustdoc",
             Self::Rustfmt => "rustfmt",
             Self::Clippy => "clippy-driver",
+            Self::Collector => "collector",
             Self::Sysroot => "sysroot",
             Self::Incremental => "incremental",
             Self::SlotLinker => "slot-linker",
@@ -494,6 +498,9 @@ pub struct Lowering {
     pub(crate) debugged: Vec<bool>,
     /// The driver of each Clippy compile, in check mode where a member runs Clippy.
     pub(crate) clippy: Option<Clippy>,
+    /// The key of the fact collector that each check of a member loads (`evidence::collected`). Check mode on a nightly
+    /// toolchain with `rustc-dev` has one.
+    pub(crate) collector: Option<B3>,
     /// Each entry of the root `[env]` that names the deployment target of an OS of Apple ([`DEPLOYMENT`]), with its
     /// value.
     pub(crate) deployment: Vec<(Sym, Sym)>,
@@ -598,6 +605,7 @@ impl Lowering {
             expands: Vec::new(),
             debugged: Vec::new(),
             clippy: None,
+            collector: None,
             deployment: Vec::new(),
             steps: Vec::new(),
             left: Vec::new(),
@@ -883,6 +891,10 @@ impl Lowering {
         } else {
             out.option("--cap-lints", &["allow"]);
         }
+        // The fact collector gives each method of the backend to the LLVM backend. Its option changes only the crate hash.
+        if self.collects(units, names, unit) {
+            out.arg_at(&["-Zcodegen-backend="], Symbol::Collector, &[]);
+        }
         // rustc names each file below the root of a compile-fail case after the marker, which its run replaces with the
         // root, so its diagnostics name each such file as Cargo gives it, and its result serves each worktree.
         match (outside, u.kind) {
@@ -986,6 +998,14 @@ impl Lowering {
     /// Whether the compile of `unit` runs Clippy.
     pub(crate) fn runs_clippy(&self, unit: usize) -> bool {
         self.clippy.is_some() && self.abi[self.package[unit] as usize].clippy
+    }
+
+    /// Whether the compile of `unit` loads the fact collector: a check of a member that selects no backend.
+    pub(crate) fn collects(&self, units: &Units, names: &Interner, unit: usize) -> bool {
+        self.collector.is_some()
+            && self.checks(unit)
+            && units.units[self.twin(unit)].member()
+            && self.backend(units, names, unit).is_none()
     }
 
     /// Each variable that the run of the build script of the package of `unit` gave its compiles (`cargo::rustc-env`).
@@ -2638,6 +2658,7 @@ impl Persist for Lowering {
         self.files.encode(e);
         self.builds.encode(e);
         self.clippy.encode(e);
+        self.collector.encode(e);
         self.deployment.encode(e);
         self.steps.encode(e);
         let left: Vec<(u32, u32)> = self.left.iter().map(|(gone, kept)| (gone.raw(), kept.raw())).collect();
@@ -2683,6 +2704,7 @@ impl Persist for Lowering {
             files: Persist::decode(d)?,
             builds: Persist::decode(d)?,
             clippy: Persist::decode(d)?,
+            collector: Persist::decode(d)?,
             deployment: Persist::decode(d)?,
             steps: Persist::decode(d)?,
             left: (<Vec<(u32, u32)>>::decode(d)?.into_iter())

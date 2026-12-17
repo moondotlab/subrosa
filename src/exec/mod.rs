@@ -5,6 +5,7 @@
 mod action;
 mod bundle;
 mod cases;
+mod collector;
 mod coverage;
 mod doc;
 mod editor;
@@ -725,6 +726,10 @@ async fn executor<'p>(
         (rustc, sysroot, toolchain.nightly(), toolchain.host.clone()),
     )
     .await?;
+    if let Some(key) = &lowering.collector {
+        let paths = (exec.rustc.as_path(), exec.sysroot.as_path(), exec.host.as_slice());
+        exec.collector = collector::library(cx.runtime(), &exec.store, paths, key).await;
+    }
     // rust-lang/rust#159415 added the metadata flags on 2026-07-17, during the 1.99 release cycle.
     exec.doc_parts = toolchain.nightly()
         && toolchain
@@ -923,6 +928,7 @@ async fn scope<'p>(
         toolchain_host,
         xcode,
         apple_drivers,
+        collector: None,
         named,
         jobs: (cx.lent::<Report>().map(|report| report.jobs)).unwrap_or_else(|| cx.runtime().tokens().count()),
         host,

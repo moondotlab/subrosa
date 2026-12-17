@@ -129,7 +129,8 @@ pub(super) async fn policy(
             };
             tools.push(dir.clone());
             for entry in entries {
-                if tools.len() > 256 {
+                // The compiler crates of `rustc-dev`, which the fact collector links, share this directory.
+                if tools.len() > 1024 {
                     complete = false;
                     break;
                 }

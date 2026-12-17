@@ -1,0 +1,503 @@
+//! The fact collector of a check. The stock `rustc` or `clippy-driver` loads it with `-Zcodegen-backend`, so one
+//! compile gives the diagnostics, the Clippy lints and the facts. It gives each method of the backend to the LLVM
+//! backend, so the outputs of the compile stay those of the driver.
+//!
+//! After the analysis of a crate with no error, it writes `<out-dir>/<crate><extra>.facts` in the state encoding of
+//! Subrosa (`format::state`): each integer and length is an unsigned LEB128 varint.
+//!
+//! | Field | Encoding |
+//! | --- | --- |
+//! | magic, `sr-facts` | 8 bytes |
+//! | version | varint |
+//! | source files, by the name that the JSON diagnostics give | count, then strings |
+//! | definitions | count, then each definition |
+//! | references | count, then each reference |
+//! | bindings | count, then each binding |
+//!
+//! A definition has its `DefPathHash` (16 bytes, little-endian), whether the crate defines it, its kind, name and path,
+//! then the place of its name and the place of its head. A place is `0`, or `1` and a file, a start and a length. The
+//! start and length count the bytes of the file on disk. A reference has the place of its name, its target, its owner
+//! and whether it calls the target. A target below the count of definitions names a definition. Another target names
+//! the binding at the target minus that count. A binding has the place of its name and its type. The references and the
+//! bindings come in the order of their places.
+//!
+//! Subrosa builds this file with `rustc --crate-type dylib -L <sysroot>/lib` once for each toolchain.
+#![feature(rustc_private)]
+extern crate rustc_codegen_llvm;
+extern crate rustc_codegen_ssa;
+extern crate rustc_driver;
+extern crate rustc_hir;
+extern crate rustc_metadata;
+extern crate rustc_middle;
+extern crate rustc_session;
+extern crate rustc_span;
+extern crate rustc_structures;
+
+use std::{
+    any::Any,
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
+
+use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig, traits::CodegenBackend};
+use rustc_hir::{
+    self as hir, HirId,
+    def::{DefKind, Res},
+    def_id::{DefId, LOCAL_CRATE},
+    intravisit::{self, Visitor},
+};
+use rustc_metadata::{EncodedMetadata, creader::MetadataLoaderDyn};
+use rustc_middle::{
+    dep_graph::IncrCompSession,
+    hir::nested_filter,
+    ty::{
+        self, TyCtxt, TypeckResults,
+        print::{with_forced_trimmed_paths, with_no_trimmed_paths, with_resolve_crate_name},
+    },
+    util::Providers,
+};
+use rustc_session::{
+    CodegenBackendInit, EarlySession, Session,
+    config::{OutputFilenames, PrintRequest},
+};
+use rustc_span::{Ident, Span};
+use rustc_structures::CrateType;
+
+/// The most definitions, references and bindings of one crate. A larger crate writes no facts.
+const LIMIT: usize = 1 << 22;
+
+/// The required analysis of the compiler, which the collector runs first.
+static ANALYSIS: OnceLock<for<'tcx> fn(TyCtxt<'tcx>, ())> = OnceLock::new();
+
+/// Runs the required analysis. Then writes the facts of a crate with no error. The query runs in each compile, also
+/// an incremental one.
+fn analysis(tcx: TyCtxt<'_>, (): ()) {
+    if let Some(original) = ANALYSIS.get() {
+        original(tcx, ());
+    }
+    if tcx.dcx().has_errors().is_some() {
+        return;
+    }
+    let mut facts = Facts {
+        tcx,
+        typeck: None,
+        files: Vec::new(),
+        file: HashMap::new(),
+        defs: Vec::new(),
+        def: HashMap::new(),
+        refs: Vec::new(),
+        seen: HashSet::new(),
+        calls: HashSet::new(),
+        bindings: Vec::new(),
+        binding: HashMap::new(),
+        full: false,
+    };
+    for id in tcx.hir_crate_items(()).definitions() {
+        if named(tcx.def_kind(id)).is_some() {
+            facts.def(id.to_def_id());
+        }
+    }
+    tcx.hir_visit_all_item_likes_in_crate(&mut facts);
+    if facts.full {
+        return;
+    }
+    // A failed write leaves no file. Subrosa then reports the facts of the unit as missing.
+    drop(std::fs::write(
+        tcx.output_filenames(()).with_extension("facts"),
+        facts.encode(),
+    ));
+}
+
+/// The facts of one crate while the collector visits it.
+struct Facts<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    typeck: Option<&'tcx TypeckResults<'tcx>>,
+    files: Vec<String>,
+    /// The index of each file, by its start in the source map.
+    file: HashMap<u32, u32>,
+    defs: Vec<DefId>,
+    def: HashMap<DefId, u32>,
+    refs: Vec<Ref>,
+    /// Each reference by its place and target. Expansions of one macro give one reference.
+    seen: HashSet<(Place, Target)>,
+    /// The place of the name of each callee.
+    calls: HashSet<Place>,
+    bindings: Vec<(Place, String)>,
+    binding: HashMap<HirId, u32>,
+    /// The crate has more facts than [`LIMIT`].
+    full: bool,
+}
+
+/// A file, the start of a name in it and its length, in bytes of the file on disk.
+type Place = (u32, u32, u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Target {
+    Def(u32),
+    Local(HirId),
+}
+
+struct Ref {
+    place: Place,
+    target: Target,
+    owner: u32,
+}
+
+/// The kind name of a definition that a reader can list or show. Other kinds are only targets.
+fn named(kind: DefKind) -> Option<&'static str> {
+    Some(match kind {
+        DefKind::Mod => "module",
+        DefKind::Struct => "struct",
+        DefKind::Union => "union",
+        DefKind::Enum => "enum",
+        DefKind::Variant => "variant",
+        DefKind::Trait | DefKind::TraitAlias => "trait",
+        DefKind::TyAlias | DefKind::ForeignTy | DefKind::AssocTy => "type",
+        DefKind::TyParam => "type-parameter",
+        DefKind::ConstParam => "const-parameter",
+        DefKind::Fn => "function",
+        DefKind::AssocFn => "method",
+        DefKind::Const { .. } | DefKind::AssocConst { .. } => "constant",
+        DefKind::Static { .. } => "static",
+        DefKind::Macro(_) => "macro",
+        DefKind::ExternCrate => "crate",
+        DefKind::Field => "field",
+        _ => return None,
+    })
+}
+
+impl<'tcx> Facts<'tcx> {
+    /// The place of `ident` when its span holds its name in a source file. A `local` place is in a file of this crate,
+    /// so the expansion of a macro of another crate gives no reference in the files of that crate.
+    ///
+    /// Only the text of this crate proves a name. A read of a file of another crate is an input of the compile that
+    /// its key does not hold, so the place of such a name comes from the metadata alone.
+    fn place(&mut self, ident: Ident, local: bool) -> Option<Place> {
+        let span = ident.span;
+        let map = self.tcx.sess.source_map();
+        if map.lookup_source_file(span.lo()).cnum != LOCAL_CRATE {
+            return (!local).then(|| self.span(span)).flatten();
+        }
+        let text = map.span_to_snippet(span).ok()?;
+        if text.strip_prefix("r#").unwrap_or(&text) != ident.name.as_str() {
+            return None;
+        }
+        self.span(span)
+    }
+
+    /// The place of `span`, which starts and ends in one source file.
+    fn span(&mut self, span: Span) -> Option<Place> {
+        let map = self.tcx.sess.source_map();
+        let file = map.lookup_source_file(span.lo());
+        if span.is_dummy() || span.hi() < span.lo() || span.hi() > file.end_position() {
+            return None;
+        }
+        let start = file.original_relative_byte_pos(span.lo()).0;
+        let end = file.original_relative_byte_pos(span.hi()).0;
+        let next = self.files.len() as u32;
+        let index = *self.file.entry(file.start_pos.0).or_insert_with(|| {
+            self.files.push(map.filename_for_diagnostics(&file.name).to_string());
+            next
+        });
+        Some((index, start, end - start))
+    }
+
+    fn def(&mut self, id: DefId) -> u32 {
+        // A constructor stands for its struct or variant.
+        let id = match self.tcx.def_kind(id) {
+            DefKind::Ctor(..) => self.tcx.parent(id),
+            _ => id,
+        };
+        let next = self.defs.len() as u32;
+        *self.def.entry(id).or_insert_with(|| {
+            self.defs.push(id);
+            next
+        })
+    }
+
+    fn reference(&mut self, ident: Ident, target: Target, owner: hir::OwnerId) {
+        if self.refs.len() + self.defs.len() + self.bindings.len() >= LIMIT {
+            self.full = true;
+            return;
+        }
+        let Some(place) = self.place(ident, true) else { return };
+        if self.seen.insert((place, target)) {
+            let owner = self.def(owner.to_def_id());
+            self.refs.push(Ref { place, target, owner });
+        }
+    }
+
+    fn resolved(&mut self, ident: Ident, res: Res, owner: hir::OwnerId) {
+        match res {
+            Res::Def(kind, id) if !matches!(kind, DefKind::Use | DefKind::Impl { .. }) => {
+                let target = Target::Def(self.def(id));
+                self.reference(ident, target, owner);
+            }
+            Res::Local(binding) => self.reference(ident, Target::Local(binding), owner),
+            _ => {}
+        }
+    }
+
+    fn encode(&mut self) -> Vec<u8> {
+        let tcx = self.tcx;
+        let mut w = Writer(Vec::new());
+        w.0.extend_from_slice(b"sr-facts");
+        w.u64(1);
+        // The head and name places add files, so encode the definitions first.
+        let mut defs = Writer(Vec::new());
+        defs.u64(self.defs.len() as u64);
+        for index in 0..self.defs.len() {
+            let id = self.defs[index];
+            defs.0.extend_from_slice(&tcx.def_path_hash(id).0.to_le_bytes());
+            defs.0.push(u8::from(id.is_local()));
+            defs.str(named(tcx.def_kind(id)).unwrap_or("other"));
+            defs.str(tcx.opt_item_name(id).as_ref().map_or("", |name| name.as_str()));
+            defs.str(&with_no_trimmed_paths!(with_resolve_crate_name!(tcx.def_path_str(id))));
+            let name = (tcx.def_ident_span(id))
+                .zip(tcx.opt_item_name(id))
+                .and_then(|(span, name)| self.place(Ident::new(name, span), false));
+            let head = self
+                .span(tcx.def_span(id))
+                .filter(|head| name.is_none_or(|name| name.0 == head.0));
+            for place in [name, head] {
+                defs.place(place);
+            }
+        }
+        w.u64(self.files.len() as u64);
+        for file in &self.files {
+            w.str(file);
+        }
+        w.0.extend_from_slice(&defs.0);
+        // A reader finds the name at a place with a binary search, so the references and bindings go in place order.
+        let mut order: Vec<usize> = (0..self.bindings.len()).collect();
+        order.sort_by_key(|&binding| self.bindings[binding].0);
+        let mut rank = vec![0; order.len()];
+        for (at, &binding) in order.iter().enumerate() {
+            rank[binding] = at as u64;
+        }
+        let defs = self.defs.len() as u64;
+        let mut refs: Vec<_> = (self.refs.iter())
+            .filter_map(|r| {
+                let target = match r.target {
+                    Target::Def(def) => u64::from(def),
+                    Target::Local(binding) => defs + rank[*self.binding.get(&binding)? as usize],
+                };
+                Some((r.place, target, r.owner))
+            })
+            .collect();
+        refs.sort_unstable();
+        w.u64(refs.len() as u64);
+        for (place, target, owner) in refs {
+            w.place(Some(place));
+            w.u64(target);
+            w.u64(u64::from(owner));
+            w.0.push(u8::from(self.calls.contains(&place)));
+        }
+        w.u64(self.bindings.len() as u64);
+        for (place, ty) in order.into_iter().map(|binding| &self.bindings[binding]) {
+            w.place(Some(*place));
+            w.str(ty);
+        }
+        w.0
+    }
+}
+
+impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
+    type NestedFilter = nested_filter::OnlyBodies;
+
+    fn maybe_tcx(&mut self) -> TyCtxt<'tcx> {
+        self.tcx
+    }
+
+    fn visit_nested_body(&mut self, id: hir::BodyId) {
+        let outer = self.typeck.replace(self.tcx.typeck_body(id));
+        self.visit_body(self.tcx.hir_body(id));
+        self.typeck = outer;
+    }
+
+    fn visit_path_segment(&mut self, segment: &'tcx hir::PathSegment<'tcx>) {
+        self.resolved(segment.ident, segment.res, segment.hir_id.owner);
+        intravisit::walk_path_segment(self, segment);
+    }
+
+    fn visit_qpath(&mut self, qpath: &'tcx hir::QPath<'tcx>, id: HirId, _: Span) {
+        if let hir::QPath::TypeRelative(_, segment) = qpath
+            && let Some(typeck) = self.typeck
+            && let Some(def) = typeck.type_dependent_def_id(id)
+        {
+            let target = Target::Def(self.def(def));
+            self.reference(segment.ident, target, id.owner);
+        }
+        intravisit::walk_qpath(self, qpath, id);
+    }
+
+    fn visit_pat(&mut self, pat: &'tcx hir::Pat<'tcx>) {
+        if let hir::PatKind::Binding(_, id, ident, _) = pat.kind
+            && let Some(ty) = self.typeck.and_then(|typeck| typeck.node_type_opt(id))
+            && !self.binding.contains_key(&id)
+            && let Some(place) = self.place(ident, true)
+        {
+            self.binding.insert(id, self.bindings.len() as u32);
+            self.bindings.push((place, with_forced_trimmed_paths!(ty.to_string())));
+        }
+        intravisit::walk_pat(self, pat);
+    }
+
+    fn visit_expr(&mut self, expr: &'tcx hir::Expr<'tcx>) {
+        let owner = expr.hir_id.owner;
+        match expr.kind {
+            hir::ExprKind::Call(callee, _) => {
+                if let hir::ExprKind::Path(qpath) = &callee.kind {
+                    let segment = match qpath {
+                        hir::QPath::Resolved(_, path) => path.segments.last(),
+                        hir::QPath::TypeRelative(_, segment) => Some(*segment),
+                    };
+                    if let Some(place) = segment.and_then(|segment| self.place(segment.ident, true)) {
+                        self.calls.insert(place);
+                    }
+                }
+            }
+            hir::ExprKind::MethodCall(segment, ..) => {
+                if let Some(def) = self.typeck.and_then(|typeck| typeck.type_dependent_def_id(expr.hir_id)) {
+                    let target = Target::Def(self.def(def));
+                    if let Some(place) = self.place(segment.ident, true) {
+                        self.calls.insert(place);
+                    }
+                    self.reference(segment.ident, target, owner);
+                }
+            }
+            hir::ExprKind::Field(base, ident) => {
+                if let Some(typeck) = self.typeck
+                    && let Some(index) = typeck.opt_field_index(expr.hir_id)
+                    && let ty::Adt(adt, _) = typeck.expr_ty_adjusted(base).kind()
+                    && (adt.is_struct() || adt.is_union())
+                    && let Some(field) = adt.non_enum_variant().fields.get(index)
+                {
+                    let target = Target::Def(self.def(field.did));
+                    self.reference(ident, target, owner);
+                }
+            }
+            hir::ExprKind::Struct(qpath, fields, _) => {
+                // `variant_of_res` stops the compiler for another resolution. A literal of a type alias gives no field.
+                let res = self.typeck.map(|typeck| typeck.qpath_res(qpath, expr.hir_id));
+                if let Some(typeck) = self.typeck
+                    && let Some(res @ Res::Def(DefKind::Struct | DefKind::Union | DefKind::Variant, _)) = res
+                    && let ty::Adt(adt, _) = typeck.expr_ty(expr).kind()
+                {
+                    let variant = adt.variant_of_res(res);
+                    for field in fields.iter().filter(|field| !field.is_shorthand) {
+                        if let Some(index) = typeck.opt_field_index(field.hir_id)
+                            && let Some(def) = variant.fields.get(index)
+                        {
+                            let target = Target::Def(self.def(def.did));
+                            self.reference(field.ident, target, owner);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        intravisit::walk_expr(self, expr);
+    }
+}
+
+/// The state encoding of Subrosa.
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn u64(&mut self, mut value: u64) {
+        while value >= 0x80 {
+            self.0.push(value.to_le_bytes()[0] | 0x80);
+            value >>= 7;
+        }
+        self.0.push(value.to_le_bytes()[0]);
+    }
+
+    fn str(&mut self, text: &str) {
+        self.u64(text.len() as u64);
+        self.0.extend_from_slice(text.as_bytes());
+    }
+
+    fn place(&mut self, place: Option<Place>) {
+        match place {
+            None => self.0.push(0),
+            Some((file, start, length)) => {
+                self.0.push(1);
+                for value in [file, start, length] {
+                    self.u64(u64::from(value));
+                }
+            }
+        }
+    }
+}
+
+struct Backend(Box<dyn CodegenBackend>);
+
+impl CodegenBackend for Backend {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn target_cpu(&self, sess: &Session) -> String {
+        self.0.target_cpu(sess)
+    }
+    fn codegen_crate<'tcx>(&self, tcx: TyCtxt<'tcx>) -> Box<dyn Any> {
+        self.0.codegen_crate(tcx)
+    }
+    fn join_codegen(
+        &self,
+        ongoing: Box<dyn Any>,
+        sess: &Session,
+        incr: Option<&mut IncrCompSession>,
+        info: &CrateInfo,
+    ) -> CompiledModules {
+        self.0.join_codegen(ongoing, sess, incr, info)
+    }
+    fn init(&mut self, sess: &EarlySession) -> (CodegenBackendInit, TargetConfig) {
+        self.0.init(sess)
+    }
+    fn print(&self, req: &PrintRequest, out: &mut String, sess: &Session) {
+        self.0.print(req, out, sess)
+    }
+    fn supported_crate_types(&self, sess: &Session) -> Vec<CrateType> {
+        self.0.supported_crate_types(sess)
+    }
+    fn print_passes(&self) {
+        self.0.print_passes()
+    }
+    fn print_version(&self) {
+        self.0.print_version()
+    }
+    fn has_zstd(&self) -> bool {
+        self.0.has_zstd()
+    }
+    fn has_mnemonic(&self, sess: &Session, mnemonic: &str) -> bool {
+        self.0.has_mnemonic(sess, mnemonic)
+    }
+    fn metadata_loader(&self) -> Box<MetadataLoaderDyn> {
+        self.0.metadata_loader()
+    }
+    fn provide(&self, providers: &mut Providers) {
+        self.0.provide(providers);
+        ANALYSIS.get_or_init(|| providers.queries.required_analysis);
+        providers.queries.required_analysis = analysis;
+    }
+    fn post_codegen_metrics(&self, sess: &Session, outputs: &OutputFilenames) {
+        self.0.post_codegen_metrics(sess, outputs)
+    }
+    fn link(
+        &self,
+        sess: &Session,
+        modules: CompiledModules,
+        info: CrateInfo,
+        metadata: EncodedMetadata,
+        outputs: &OutputFilenames,
+    ) {
+        self.0.link(sess, modules, info, metadata, outputs)
+    }
+}
+
+/// The entry that rustc calls when `-Zcodegen-backend` names this library.
+#[unsafe(no_mangle)]
+fn __rustc_codegen_backend() -> Box<dyn CodegenBackend> {
+    Box::new(Backend(rustc_codegen_llvm::LlvmCodegenBackend::new()))
+}
