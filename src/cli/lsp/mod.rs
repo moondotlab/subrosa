@@ -1,6 +1,8 @@
 //! Private LSP 3.17 and direct agent adapters. The project owner chooses all language settings.
 //! Only the connection owns the editable document, the prior diagnostic report and one saved project check.
 //! The result of that check replaces the compiler diagnostics that the client shows for its project.
+//! Before that result, a file shows its errors when rustc reports them. A client with work progress sees when the
+//! saved checks start and when the last result is complete.
 
 mod message;
 mod render;
@@ -14,6 +16,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     pin::{Pin, pin},
+    sync::{Arc, OnceLock},
     task::Poll,
     time::{Duration, Instant},
 };
@@ -22,7 +25,7 @@ use super::{EXIT_FAILED, EXIT_USAGE, Environment, Failed, Format, args::Parsed, 
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    exec::Given,
+    exec::{Feed, Given},
     format::json::Writer,
     format::rustc::Span,
     ops::{
@@ -42,6 +45,8 @@ pub(super) use transport::serve;
 const MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 /// One check reads at most this number of files that its diagnostics name.
 const FILES: usize = 64;
+/// One check shows at most this number of rustc diagnostics before its end.
+const EARLY: usize = 64;
 /// One document keeps at most this number of checked edit groups.
 const FIXES: usize = 256;
 const LIMIT: Duration = Duration::from_secs(5);
@@ -124,6 +129,14 @@ struct Saved<'s> {
     uri: String,
     work: Pin<Box<dyn Future<Output = Checked> + 's>>,
     done: Option<Checked>,
+    /// The root of the project, as the editor names it, from the discovery of the check.
+    root: Arc<OnceLock<PathBuf>>,
+    /// Each diagnostic of rustc, when its action reports it.
+    feed: Arc<Feed>,
+    /// The first diagnostics that the check gave, at most [`EARLY`].
+    given: Vec<Given>,
+    /// The saved bytes of each file that shows a list before the end of the check, at most [`FILES`].
+    files: BTreeMap<PathBuf, rt::Bytes>,
 }
 
 /// The compiler diagnostics that the client shows for one file: its URI and project, the digest of the file bytes,
@@ -177,11 +190,22 @@ impl Saved<'_> {
         .await
     }
 
-    /// The result, one time.
-    async fn outcome(&mut self) -> Checked {
-        match self.done.take() {
-            Some(outcome) => outcome,
-            None => self.work.as_mut().await,
+    /// The result, one time. Before it, `None` each time `given` takes a diagnostic that rustc reported.
+    async fn next(&mut self) -> Option<Checked> {
+        if let Some(outcome) = self.done.take() {
+            return Some(outcome);
+        }
+        loop {
+            let (mut fresh, held) = (Vec::new(), self.given.len());
+            match rt::until(self.feed.reported(&mut fresh), self.work.as_mut()).await {
+                Ok(outcome) => return Some(outcome),
+                // A second action repeats the diagnostics of a file that it shares. A list has each one time.
+                Err(()) => fresh.retain(|given| !given.repeat),
+            }
+            self.given.extend(fresh.into_iter().take(EARLY - held));
+            if self.given.len() > held {
+                return None;
+            }
         }
     }
 }
@@ -191,6 +215,8 @@ struct Client<'s> {
     session: &'s Session<'s>,
     request: Request<'s>,
     encoding: Encoding,
+    /// Whether the client shows the progress of the saved checks.
+    progress: bool,
     workspace: Option<Workspace>,
     open: BTreeMap<String, Buffer<'s>>,
     /// The open documents that wait for the result of a save, in the order of their saves.
@@ -205,6 +231,7 @@ impl<'s> Client<'s> {
             session,
             request,
             encoding,
+            progress: false,
             workspace: None,
             open: BTreeMap::new(),
             saved: VecDeque::new(),
@@ -248,10 +275,12 @@ impl<'s> Client<'s> {
             start: self.request.start,
             ..self.request
         };
+        let (root, feed) = (Arc::new(OnceLock::new()), Arc::new(Feed::new(false)));
+        let early = (Arc::clone(&root), Arc::clone(&feed));
         let work = async move {
             let start = path.parent().unwrap_or(&path);
             let request = Request { start, ..request };
-            let (root, answer) = crate::ops::editor::saved(runtime, &request, &others).await;
+            let (root, answer) = crate::ops::editor::saved(runtime, &request, &others, (&early.0, early.1)).await;
             // A changed input gives no verdict.
             let build = answer.result.and_then(|mut build| match build.stale.take() {
                 Some(stale) => Err(vec![stale]),
@@ -281,7 +310,37 @@ impl<'s> Client<'s> {
             uri: uri.clone(),
             work: Box::pin(work),
             done: None,
+            root,
+            feed,
+            given: Vec::new(),
+            files: BTreeMap::new(),
         })
+    }
+
+    /// The messages of a pending check: each file in which rustc located an error gets the diagnostics that it has
+    /// until now. A file with no error waits for the result, so no such list removes the last error of a file. The
+    /// lists are true for the saved bytes, and they hold no checked edit and no verdict: the result replaces them.
+    async fn early(&mut self, saved: &mut Saved<'s>) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(root) = saved.root.get() else {
+            return out;
+        };
+        let (named, _) = self.located(root, &saved.given);
+        for (file, (spans, _)) in &named {
+            if !spans.iter().any(|(_, given)| given.denied || given.reported.is_error()) {
+                continue;
+            }
+            if !saved.files.contains_key(file) && saved.files.len() < FILES {
+                let (file, read) = self.runtime.read(file.clone()).await;
+                if let Ok((_, Some(bytes))) = read
+                    && bytes.len() <= SOURCE_BYTES
+                {
+                    saved.files.insert(file, bytes);
+                }
+            }
+            self.show(root, (file, saved.files.get(file)), (spans, &[]), false, &mut out);
+        }
+        out
     }
 
     /// Each rustc diagnostic of `given` by the file that it names below `root`, and whether rsc shows one of them.
@@ -310,12 +369,13 @@ impl<'s> Client<'s> {
 
     /// Gives `file` the list of its diagnostics, when that list is new, and keeps what the client shows for it.
     /// `saved` holds the bytes of the file. A document with other bytes than the saved file gets no list, and a
-    /// coded error of other bytes gives none.
+    /// coded error of other bytes gives none. Only a result that is `complete` gives checked edits.
     fn show(
         &mut self,
         root: &Path,
         (file, saved): (&Path, Option<&rt::Bytes>),
         (spans, errors): (&[(Span, &Given)], &[&Diagnostic]),
+        complete: bool,
         out: &mut Vec<String>,
     ) -> bool {
         let open = self.open.iter().find(|(_, doc)| doc.path == *file);
@@ -343,7 +403,7 @@ impl<'s> Client<'s> {
         }
         // Only a version can refuse an edit of older bytes.
         let fixes = match (version, spans.first()) {
-            (Some(_), Some((span, _))) => fixes(&span.file, spans),
+            (Some(_), Some((span, _))) if complete => fixes(&span.file, spans),
             _ => Vec::new(),
         };
         let (root, file, items) = (root.to_owned(), file.to_owned(), digest);
@@ -379,7 +439,7 @@ impl<'s> Client<'s> {
         for (file, (spans, errors)) in &named {
             let error =
                 !errors.is_empty() || (spans.iter()).any(|(_, given)| given.denied || given.reported.is_error());
-            if self.show(&root, (file, files.get(file)), (spans, errors), &mut out) {
+            if self.show(&root, (file, files.get(file)), (spans, errors), true, &mut out) {
                 failure |= error;
                 listed.insert(file.as_path());
             } else {

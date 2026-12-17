@@ -75,15 +75,25 @@ impl Call {
         if reader.next_event().is_err() {
             return Err(Fault::PARSE);
         }
-        let [rpc, method, id, params] =
-            object(reader.input(), ["jsonrpc", "method", "id", "params"]).ok_or(Fault::REQUEST)?;
+        let [rpc, method, id, params, result, error] =
+            object(reader.input(), ["jsonrpc", "method", "id", "params", "result", "error"]).ok_or(Fault::REQUEST)?;
+        if rpc.and_then(string).as_deref() != Some("2.0") {
+            return Err(Fault::REQUEST);
+        }
+        // The reply of the client to a request of the server has an ID, a result or an error, and no method. The
+        // server reads none of its content, so the reply goes the way of an unknown notification.
+        if matches!((method, id, result.or(error)), (None, Some(_), Some(_))) {
+            return Ok(Self {
+                deadline,
+                method: String::new(),
+                params: "null".to_owned(),
+                id: None,
+            });
+        }
         let method = method
             .and_then(string)
             .filter(|name| name.len() <= 256)
             .ok_or(Fault::REQUEST)?;
-        if rpc.and_then(string).as_deref() != Some("2.0") {
-            return Err(Fault::REQUEST);
-        }
         let id = match id {
             Some(value) => Some(Id::parse(value).ok_or(Fault::REQUEST)?),
             None => None,
@@ -107,6 +117,12 @@ impl Call {
 
     pub(super) fn uri(&self) -> Option<Cow<'_, str>> {
         string(object(self.document()?, ["uri"])?[0]?)
+    }
+
+    /// Whether the client shows the progress of work that the server starts.
+    pub(super) fn progress(&self) -> bool {
+        let window = || object(object(&self.params, ["capabilities"])?[0]?, ["window"])?[0];
+        window().and_then(|window| object(window, ["workDoneProgress"])?[0]) == Some("true")
     }
 
     pub(super) fn encoding(&self) -> Option<Encoding> {
@@ -194,10 +210,23 @@ impl Fault {
 
 /// A message that the server starts. The client sends no reply.
 pub(super) fn notification(method: &str, params: impl FnOnce(&mut Writer)) -> String {
+    started(None, method, params)
+}
+
+/// A request that the server starts, with the ID `id`. The server reads no reply.
+pub(super) fn request(id: &str, method: &str, params: impl FnOnce(&mut Writer)) -> String {
+    started(Some(id), method, params)
+}
+
+fn started(id: Option<&str>, method: &str, params: impl FnOnce(&mut Writer)) -> String {
     let mut out = Writer::new();
     out.object_start();
     out.key("jsonrpc");
     out.string("2.0");
+    if let Some(id) = id {
+        out.key("id");
+        out.string(id);
+    }
     out.key("method");
     out.string(method);
     out.key("params");

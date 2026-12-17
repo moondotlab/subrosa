@@ -7,6 +7,7 @@
 //!
 //! A record wakes only a reader of each record, and only when it comes into an empty queue: the reader takes the whole
 //! queue. The live line draws its records once in each frame, so only a diagnostic or the end wakes it.
+//! A reader on the thread of the build waits with no thread of its own (`Feed::reported`).
 
 use std::{
     collections::VecDeque,
@@ -14,6 +15,8 @@ use std::{
     sync::{Arc, Condvar, OnceLock, PoisonError, atomic::AtomicUsize},
     time::Duration,
 };
+
+use tokio::sync::Notify;
 
 use crate::{
     digest::{B3, Domain, Hashing},
@@ -53,6 +56,8 @@ pub struct Feed {
     records: Condvar,
     /// What wakes a reader of diagnostics: a diagnostic, or the end.
     rendered: Condvar,
+    /// What wakes the reader of `Feed::reported`: a diagnostic.
+    arrived: Notify,
 }
 
 /// What the reader of a [`Feed`] needs to name its events.
@@ -198,6 +203,7 @@ impl Feed {
         self.queue.lock().rendered.push(given);
         self.records.notify_one();
         self.rendered.notify_one();
+        self.arrived.notify_one();
     }
 
     /// Gives `ended`, a test that ended, to the reader of human output.
@@ -236,6 +242,7 @@ impl Feed {
         queue.candidate_ready = true;
         self.records.notify_one();
         self.rendered.notify_one();
+        self.arrived.notify_one();
     }
 
     fn pending_candidate(&self, queue: &Queue) -> bool {
@@ -275,6 +282,20 @@ impl Feed {
             .unwrap_or_else(PoisonError::into_inner);
         if !self.pending_candidate(&queue) {
             into.append(&mut queue.rendered);
+        }
+    }
+
+    /// Waits until a diagnostic comes, with no blocked thread. Then moves each diagnostic into `into`. The end of the
+    /// feed does not wake this reader: it stops with the future of its build.
+    #[cfg(feature = "toolchain")]
+    pub(crate) async fn reported(&self, into: &mut Vec<Given>) {
+        loop {
+            self.diagnostics(into, Duration::ZERO);
+            if !into.is_empty() {
+                return;
+            }
+            // A diagnostic that came after the read left its permit, so this wait ends at once.
+            self.arrived.notified().await;
         }
     }
 }

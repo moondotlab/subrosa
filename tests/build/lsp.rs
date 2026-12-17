@@ -16,6 +16,8 @@ struct Server {
     child: Reaped,
     replies: mpsc::Receiver<String>,
     pushed: VecDeque<String>,
+    /// The number of work progresses that the server began, and the number that it ended.
+    works: (usize, usize),
 }
 
 impl Server {
@@ -54,6 +56,7 @@ impl Server {
             child: Reaped(Some(child)),
             replies,
             pushed: VecDeque::new(),
+            works: (0, 0),
         }
     }
 
@@ -62,8 +65,36 @@ impl Server {
         write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     }
 
-    fn receive(&self) -> String {
-        self.replies.recv_timeout(Duration::from_secs(5)).unwrap()
+    /// The next message, unless it belongs to the work progress. The client answers the request for each token.
+    fn message(&mut self, seconds: u64) -> Option<String> {
+        let body = self.replies.recv_timeout(Duration::from_secs(seconds)).unwrap();
+        if body.contains(r#""method":"window/workDoneProgress/create""#) {
+            let id = Json::parse(&body).get("id").text().to_owned();
+            self.send(&format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":null}}"#));
+        } else if body.contains(r#""method":"$/progress""#) {
+            self.works.0 += usize::from(body.contains(r#""kind":"begin""#));
+            self.works.1 += usize::from(body.contains(r#""kind":"end""#));
+        } else {
+            return Some(body);
+        }
+        None
+    }
+
+    fn receive(&mut self) -> String {
+        loop {
+            if let Some(body) = self.message(5) {
+                return body;
+            }
+        }
+    }
+
+    /// Waits until each saved check that began has its complete result. Keeps each message that comes before.
+    fn checked(&mut self) {
+        while self.works.0 > self.works.1 {
+            if let Some(body) = self.message(120) {
+                self.pushed.push_back(body);
+            }
+        }
     }
 
     fn call(&mut self, method: &str, params: &str) -> Json {
@@ -86,10 +117,11 @@ impl Server {
 
     /// The parameters of the next message that the server starts. A cold compile can outlast a syntax reply.
     fn pushed(&mut self, method: &str) -> Json {
-        let body = self
-            .pushed
-            .pop_front()
-            .unwrap_or_else(|| self.replies.recv_timeout(Duration::from_secs(120)).unwrap());
+        let body = loop {
+            if let Some(body) = self.pushed.pop_front().or_else(|| self.message(120)) {
+                break body;
+            }
+        };
         let params = body
             .strip_prefix(&format!(r#"{{"jsonrpc":"2.0","method":"{method}","params":"#))
             .and_then(|rest| rest.strip_suffix('}'));
@@ -102,9 +134,9 @@ impl Server {
 
     fn initialize(&mut self, encoding: &str) {
         let capabilities = if encoding == "utf-8" {
-            r#"{"general":{"positionEncodings":["utf-8","utf-16"]}}"#
+            r#"{"general":{"positionEncodings":["utf-8","utf-16"]},"window":{"workDoneProgress":true}}"#
         } else {
-            "{}"
+            r#"{"window":{"workDoneProgress":true}}"#
         };
         let response = self.call(
             "initialize",
@@ -419,7 +451,15 @@ fn saved_and_repaired(trial: bool) {
     server.notify("textDocument/didSave", &doc);
     let symbols = server.call("textDocument/documentSymbol", &doc);
     assert_eq!(symbols.get("result").items()[0].get("name").text(), "f");
-    let current = server.pushed(PUBLISH);
+    let mut current = server.pushed(PUBLISH);
+    // rustc can report the error of version 3 before the server reads the change to version 4. That change clears it.
+    if current.get("version") == &Json::Number(3) {
+        assert_eq!(current.get("diagnostics").items().len(), 1);
+        let cleared = server.pushed(PUBLISH);
+        assert_eq!(cleared.get("version"), &Json::Null);
+        assert_eq!(cleared.get("diagnostics"), &Json::Array(vec![]));
+        current = server.pushed(PUBLISH);
+    }
     assert_eq!(current.get("version"), &Json::Number(4));
     assert_eq!(current.get("diagnostics"), &Json::Array(vec![]));
     server.notify("textDocument/didClose", &doc);
@@ -477,6 +517,7 @@ fn a_save_replaces_the_compiler_result_of_each_file() {
         &format!(r#"{{"textDocument":{{"uri":"{second}"}}}}"#),
     );
     mismatch(&mut server, &second, Json::Number(1));
+    server.checked();
     server.notify(
         "textDocument/didOpen",
         &format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"mod other;\n"}}}}"#),
@@ -484,6 +525,7 @@ fn a_save_replaces_the_compiler_result_of_each_file() {
     // The file with the error is not open. Its result has no version.
     server.notify("textDocument/didSave", &doc);
     mismatch(&mut server, &other, Json::Null);
+    server.checked();
     // The document opens with the bytes of the result and keeps it. An edit clears it.
     server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{other}","languageId":"rust","version":1,"text":"pub fn g() -> u8 {{ false }}\n"}}}}"#));
     let symbols = server.call("textDocument/documentSymbol", &there);
@@ -506,6 +548,7 @@ fn a_save_replaces_the_compiler_result_of_each_file() {
     server.notify("textDocument/didSave", &there);
     server.notify("textDocument/didSave", &doc);
     mismatch(&mut server, &other, Json::Number(3));
+    server.checked();
     // The next save removes `other.rs` from the crate. Its error leaves with the new result.
     let moved = "pub fn h() -> u8 { false }\n";
     root.write("nested/src/lib.rs", moved);
@@ -536,6 +579,7 @@ fn a_save_replaces_the_compiler_result_of_each_file() {
     assert_eq!(closed.get("uri").text(), uri);
     assert_eq!(closed.get("version"), &Json::Null);
     assert_eq!(closed.get("diagnostics").items().len(), 1);
+    server.checked();
     server.notify("textDocument/didClose", &here);
     let cleared = server.pushed(PUBLISH);
     assert_eq!(cleared.get("uri").text(), second);
@@ -544,6 +588,72 @@ fn a_save_replaces_the_compiler_result_of_each_file() {
     let cleared = server.pushed(PUBLISH);
     assert_eq!(cleared.get("uri").text(), uri);
     assert_eq!(cleared.get("diagnostics"), &Json::Array(vec![]));
+    server.close();
+}
+
+/// A save shows a compiler error when rustc reports it, and the result of the check still follows. The work progress
+/// ends only with that result. Catches an error that waits for the end of the check, a check that gives no result
+/// after its first list, and a progress that ends while the check runs.
+/// Oracle: the gate holds one compiler of `held` until the test opens it, so the check cannot end before. rustc
+/// gives E0308 at bytes 19..24 of `wrong/src/lib.rs` and `unused_mut` at bytes 27..28 of `held/src/lib.rs`, read by
+/// hand. The machine lease covers the compiler at the gate.
+#[test]
+fn machine_lease_a_save_shows_an_error_before_the_check_ends() {
+    let root = Scratch(super::scratch::Scratch::new("lsp-save-early").unwrap());
+    root.root(&["gate", "held", "wrong"], "");
+    let mut gate = super::jobs::Gate::closed(&root);
+    let manifest = "[package]\nname = \"gate\"\n\n[crates.gate]\nkind = \"proc-macro\"\n";
+    root.write("gate/subrosa.toml", manifest);
+    root.write("gate/src/lib.rs", &gate.pause(&root));
+    let manifest = "[package]\nname='held'\nedition='2024'\n\n[deps]\ngate = true\n";
+    root.write("held/subrosa.toml", manifest);
+    root.write("wrong/subrosa.toml", "[package]\nname='wrong'\nedition='2024'\n");
+    let texts = [
+        (
+            "held/src/lib.rs",
+            "pub fn f() -> u8 { let mut x = 1; x }\ngate::pause!();\n",
+        ),
+        ("wrong/src/lib.rs", "pub fn g() -> u8 { false }\n"),
+    ];
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    // The check of a save includes the package of each open document.
+    let [held, wrong] = texts.map(|(file, text)| {
+        root.write(file, text);
+        let (uri, text) = (uri(&root, file), text.replace('\n', "\\n"));
+        server.notify(
+            "textDocument/didOpen",
+            &format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"{text}"}}}}"#),
+        );
+        uri
+    });
+    server.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{wrong}"}}}}"#),
+    );
+    gate.reached();
+    let early = server.pushed(PUBLISH);
+    assert_eq!(early.get("uri").text(), wrong);
+    assert_eq!(early.get("version"), &Json::Number(1));
+    let [error] = early.get("diagnostics").items() else {
+        panic!("{early:?}")
+    };
+    assert_eq!(error.get("code").text(), "E0308");
+    assert_eq!(error.get("data").get("start"), &Json::Number(19));
+    assert_eq!(error.get("data").get("end"), &Json::Number(24));
+    assert_eq!(server.works, (1, 0));
+    // The result adds the warning of the other package.
+    gate.open();
+    let result = server.pushed(PUBLISH);
+    assert_eq!(result.get("uri").text(), held);
+    let [warning] = result.get("diagnostics").items() else {
+        panic!("{result:?}")
+    };
+    assert_eq!(warning.get("code").text(), "unused_mut");
+    assert_eq!(warning.get("data").get("start"), &Json::Number(27));
+    assert_eq!(warning.get("data").get("end"), &Json::Number(28));
+    server.checked();
+    assert_eq!(server.works, (1, 1));
     server.close();
 }
 
@@ -713,6 +823,7 @@ fn a_saved_syntax_error_appears_one_time() {
     let shown = server.pushed(PUBLISH);
     assert_eq!(shown.get("uri").text(), second);
     assert_eq!(shown.get("diagnostics").items().len(), 1);
+    server.checked();
     server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() {{ let _: u8 = ; }}\n"}}}}"#));
     let syntax = server.call("textDocument/diagnostic", &doc);
     let [error] = syntax.get("result").get("items").items() else {

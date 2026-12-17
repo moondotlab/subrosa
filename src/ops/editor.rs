@@ -7,14 +7,14 @@ pub(crate) mod workspace;
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use super::query::{self, Answer, Build, Request, Session};
 use crate::{
     diagnostic::Diagnostic,
     engine::{Value, inputs::Candidate},
-    exec::{Editor, Given},
+    exec::{Editor, Feed, Given},
     plan,
     project::{self, CrateKind, Root, Target},
     sys::rt,
@@ -37,20 +37,22 @@ const KINDS: [CrateKind; 7] = [
 /// lexical, as the editor names it. Gives the root as `request.start` names it, and the build. SR4003 for a directory
 /// that no package holds. The other errors are those of [`query::execute`].
 pub async fn check(runtime: &rt::Context, request: &Request<'_>) -> Answer<(PathBuf, Build)> {
-    let (root, answer) = checked(runtime, request, &[], None).await;
+    let (root, answer) = checked(runtime, request, &[], None, None).await;
     answer.map(|build| (root, build))
 }
 
 /// The check of a save in an editor: [`check`] with the package of each directory of `others` in the request.
 /// A directory outside the project adds no package. Gives the root also for a request that fails after its discovery.
-/// The root is empty before that.
+/// The root is empty before that. `early` gets the root at its discovery, and then each diagnostic of rustc when
+/// its action reports it. Only the answer holds the verdict.
 #[cfg(feature = "toolchain")]
 pub(crate) async fn saved(
     runtime: &rt::Context,
     request: &Request<'_>,
     others: &[PathBuf],
+    early: (&OnceLock<PathBuf>, Arc<Feed>),
 ) -> (PathBuf, Answer<Build>) {
-    checked(runtime, request, others, None).await
+    checked(runtime, request, others, None, Some(early)).await
 }
 
 async fn checked(
@@ -58,15 +60,21 @@ async fn checked(
     request: &Request<'_>,
     others: &[PathBuf],
     view: Option<Arc<Candidate>>,
+    early: Option<(&OnceLock<PathBuf>, Arc<Feed>)>,
 ) -> (PathBuf, Answer<Build>) {
     let mut named = PathBuf::new();
+    let (found, feed) = early.unzip();
     let plan = async |session: &mut Session, root: &Root| {
         (*root.dir).clone_into(&mut named);
+        if let Some(found) = found {
+            // One check finds one root, so no earlier value refuses this one.
+            drop(found.set(named.clone()));
+        }
         session.engine.candidate = view;
         let request = self::request(runtime, session, root, request.start, others).await?;
         Ok((request.0, None))
     };
-    let answer = query::built(runtime, request, (plan, Mode::Check, false), (false, None, None)).await;
+    let answer = query::built(runtime, request, (plan, Mode::Check, false), (false, feed, None)).await;
     (named, answer)
 }
 
@@ -100,7 +108,7 @@ pub(crate) async fn buffer(
             ..*request
         };
         rt::coordinator::draft(digest);
-        let (_, answer) = checked(runtime, &candidate, &[], Some(Arc::clone(&view))).await;
+        let (_, answer) = checked(runtime, &candidate, &[], Some(Arc::clone(&view)), None).await;
         let mut build = answer.result?;
         if let Some(stale) = build.stale.take() {
             return Err(vec![stale]);

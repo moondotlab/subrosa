@@ -176,6 +176,32 @@ pub(super) fn log(reason: impl std::fmt::Display) -> String {
     })
 }
 
+/// The messages that begin or end the progress `work` of the saved checks. Each progress has its own token.
+fn progress(work: u32, begin: bool) -> Vec<String> {
+    let token = format!("sr/check/{work}");
+    let mut texts = Vec::new();
+    if begin {
+        texts.push(message::request(&token, "window/workDoneProgress/create", |out| {
+            out.key("token");
+            out.string(&token);
+        }));
+    }
+    texts.push(message::notification("$/progress", |out| {
+        out.key("token");
+        out.string(&token);
+        out.key("value");
+        out.object_start();
+        out.key("kind");
+        out.string(if begin { "begin" } else { "end" });
+        if begin {
+            out.key("title");
+            out.string("sr check");
+        }
+        out.object_end();
+    }));
+    texts
+}
+
 enum Phase {
     Start,
     Ready,
@@ -186,13 +212,29 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
     let (mut inbox, writer) = pipes()?;
     let mut phase = Phase::Start;
     let mut check: Option<Saved<'_>> = None;
+    // The progress of the saved checks: its number, and whether the client shows it now.
+    let (mut work, mut shown) = (0_u32, false);
     loop {
+        // One progress covers each check that waits. Its end tells the client that the last result is complete.
+        if client.progress && shown != check.is_some() {
+            shown = check.is_some();
+            work = work.wrapping_add(u32::from(shown));
+            for text in progress(work, shown) {
+                send(&writer, text).await?;
+            }
+        }
         // The compiler runs in other processes. Syntax requests keep their order and deadlines.
         let packet = match &mut check {
             None => inbox.next().await?,
-            Some(saved) => match rt::until(saved.outcome(), inbox.next()).await {
+            Some(saved) => match rt::until(saved.next(), inbox.next()).await {
                 Ok(packet) => packet?,
-                Err(outcome) => {
+                Err(None) => {
+                    for text in client.early(saved).await {
+                        send(&writer, text).await?;
+                    }
+                    continue;
+                }
+                Err(Some(outcome)) => {
                     let texts = check.take().map(|saved| client.checked(&saved.uri, outcome));
                     client.saved.pop_front();
                     check = client.check();
@@ -257,6 +299,7 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
             (Phase::Start, "initialize") => match call.encoding() {
                 Some(encoding) => {
                     client.encoding = encoding;
+                    client.progress = call.progress();
                     phase = Phase::Ready;
                     Ok(initialize(encoding))
                 }
