@@ -76,8 +76,6 @@ struct Original {
 enum WalkKind<'a> {
     #[default]
     Read,
-    /// The caller checks the volume clock after the private copy exists.
-    Seed,
     Take(&'a mut Branches, &'a mut bool),
     /// The sorted walk visits the verified debug names before the compiler sessions.
     Seal(FastMap<(B3, bool), PathBuf>),
@@ -671,13 +669,14 @@ pub(super) fn contents(
         known: (known.files.iter())
             .map(|&(tuple, digest)| ((tuple.0, tuple.1), (tuple, digest)))
             .collect(),
-        kind: if to.is_some() { WalkKind::Seed } else { known.kind },
+        kind: known.kind,
+        seed: to,
         pins: known.pins.then(|| dir.join(DEBUG_NAMES)),
         floor: known.floor,
         tokens: known.tokens,
         settled: Vec::new(),
     };
-    walk.dir(dir, to, 16)?;
+    walk.dir(dir, walk.seed, 16)?;
     Ok((walk.hash.finish(), limit - walk.remaining, walk.settled))
 }
 
@@ -692,6 +691,7 @@ struct Walk<'a> {
     /// The files of [`Known`], by device and file number, with its other fields.
     known: FastMap<(u64, u64), Settled>,
     kind: WalkKind<'a>,
+    seed: Option<&'a Path>,
     pins: Option<PathBuf>,
     floor: Option<i64>,
     tokens: Option<&'a Tokens>,
@@ -945,7 +945,7 @@ impl Walk<'_> {
 
     /// A seed checks the clock after copying. Other walks use the floor from before the walk.
     fn settle(&mut self, tuple: Tuple, digest: B3) {
-        if matches!(self.kind, WalkKind::Seed) || self.floor.is_some_and(|floor| tuple.4 < floor) {
+        if self.seed.is_some() || self.floor.is_some_and(|floor| tuple.4 < floor) {
             self.settled.push((tuple, digest));
         }
     }
