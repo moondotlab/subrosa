@@ -599,26 +599,11 @@ fn file_effects_run_where_their_size_and_notes_say() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Contract: one command reads a file for its digest once while the file keeps its stat tuple, also with no digest
-/// note, when the clock that stamps changes passed the last change of the file before the read. A change of the file
-/// after that read gives it a new tuple, so the next digest reads it again. Catches each case of a test that hashes
-/// again a binary that the same command linked, which no note serves for 2 s, and a remembered digest that outlives a
-/// change of its file. Oracle: the count of `digest` jobs
-/// in the trace, and the BLAKE3 of the bytes that the test wrote.
-#[test]
-fn a_command_reads_an_unchanged_file_for_its_digest_once() {
-    use crate::{
-        digest::B3,
-        sys::fs::{changes_from, metadata},
-    };
-    let dir = std::env::temp_dir().join(format!("sr-rt-memo-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let (large, trace) = (dir.join("large"), dir.join("trace"));
-    let (old, new) = (vec![b'o'; INLINE_BYTES + 1], vec![b'n'; INLINE_BYTES + 1]);
-    std::fs::write(&large, &old).unwrap();
-    // The clock that stamps changes passes the stamp of the write, as it does between a link and the test that runs
-    // the linked binary.
-    let (.., modified, changed, _) = metadata(&large).unwrap().tuple;
+/// Wait until the file clock can distinguish a subsequent change to this fixture.
+pub(crate) fn past_change(path: &std::path::Path) {
+    use crate::sys::fs::{changes_from, metadata};
+
+    let (.., modified, changed, _) = metadata(path).unwrap().tuple;
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
     while changes_from() <= modified.max(changed) && std::time::Instant::now() < deadline {
         thread::sleep(Duration::from_millis(1));
@@ -627,6 +612,23 @@ fn a_command_reads_an_unchanged_file_for_its_digest_once() {
         changes_from() > modified.max(changed),
         "the clock passes the stamp within 1 s"
     );
+}
+
+/// Contract: one command reads a file for its digest once while the file keeps its stat tuple, also with no digest
+/// note, when the clock that stamps changes passed the last change of the file before the read. A change of the file
+/// after that read gives it a new tuple, so the next digest reads it again. Catches each case of a test that hashes
+/// again a binary that the same command linked, which no note serves for 2 s, and a remembered digest that outlives a
+/// change of its file. Oracle: the count of `digest` jobs
+/// in the trace, and the BLAKE3 of the bytes that the test wrote.
+#[test]
+fn a_command_reads_an_unchanged_file_for_its_digest_once() {
+    use crate::{digest::B3, sys::fs::metadata};
+    let dir = std::env::temp_dir().join(format!("sr-rt-memo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (large, trace) = (dir.join("large"), dir.join("trace"));
+    let (old, new) = (vec![b'o'; INLINE_BYTES + 1], vec![b'n'; INLINE_BYTES + 1]);
+    std::fs::write(&large, &old).unwrap();
+    past_change(&large);
     let digests = Runtime::new().unwrap().run(async |context| {
         context.start_trace(&trace).unwrap();
         let mut digests = Vec::new();
