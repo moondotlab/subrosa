@@ -1544,6 +1544,7 @@ pub(super) async fn package(
                 .map(|dep| dep.name.as_str())
                 .collect::<Vec<_>>(),
             &manifest.features,
+            !context.members.is_empty(),
         )
         .map_err(resource)?,
         cfgs,
@@ -1962,13 +1963,13 @@ fn requirement(
     })
 }
 
-/// The features of a package, with native semantics. An optional dependency that no `dep:` names gets
-/// its implicit feature. `x/f` on optional `x` also enables `dep:x` and `x?`. The latter enables feature `x` when the
-/// dependency applies and the package has that feature, as Cargo's resolver does. `x?/f` is `x/f`.
+/// Keep each optional `x/f` of a member as `dep:x/f` for export. The solver takes the individual effects
+/// for third-party packages. A `dep:x` suppresses the implicit feature `x`. A weak `x?/f` never enables `x`.
 fn features<S: AsRef<str>>(
     intern: impl Fn(&str) -> io::Result<Sym>,
     optional_deps: &[&str],
     declared_features: &[(S, Vec<S>)],
+    member: bool,
 ) -> io::Result<Vec<Feature>> {
     let named = |name: &str| {
         (declared_features.iter()).any(|(_, items)| {
@@ -1997,6 +1998,7 @@ fn features<S: AsRef<str>>(
             match item.split_once('/') {
                 Some((dep, wanted)) => match dep.strip_suffix('?') {
                     Some(dep) => enable(&format!("{dep}/{wanted}"))?,
+                    None if member && optional(dep) => enable(&format!("dep:{item}"))?,
                     None if optional(dep) => {
                         enable(&format!("dep:{dep}"))?;
                         enable(item)?;
@@ -2235,7 +2237,7 @@ pub(crate) fn published(
         .filter(|dep| dep.optional)
         .map(|dep| &*dep.name)
         .collect();
-    Ok((deps, features(&intern, &optional, &record.features)?))
+    Ok((deps, features(&intern, &optional, &record.features, false)?))
 }
 
 /// A dependency package, read from its `Cargo.toml`. Keyed by the root and the directory relative to

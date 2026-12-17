@@ -14,7 +14,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `deps` | Each dependency of the crates of the package, by the name that the code uses. |
 | `test-deps` | Each dependency that only the test, bench, and example crates of the package use. |
 | `build-deps` | Each dependency of the build script of the package. |
-| `features` | Each feature of the package, and what it enables: another feature, `dep:<name>`, or `<name>/<feature>`. |
+| `features` | Enable a feature, `dep:x` or `dep:x/f`. Use `x/f` to forward `f` only when `x` is active. |
 | `feature-groups` | Named groups of features that cannot share one build. A feature is in one group at most. |
 | `cfg` | Each custom cfg that the crates of the package read, with its values. An empty list declares a cfg with no value. |
 | `crates` | Each crate of the package, by name. Use `kind:name` when targets of different kinds share a name. |
@@ -114,7 +114,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `member` | The workspace member to use, even when a crate has the same name. |
 | `features` | The features that this use requests. |
 | `default-features` | `false` requests no `default` feature. |
-| `optional` | `true` takes the dependency only when a feature enables `dep:<name>`. |
+| `optional` | `true` takes the dependency only when a feature enables `dep:x` or `dep:x/f`. |
 | `public` | `true` tells that the public API of the package names types of the dependency. |
 | `when` | The condition where the dependency applies, such as `cfg(unix)`. |
 | `cfg` | The bare cfg names that the dependency compiles with. Its package declares each one in its `[cfg]`. |
@@ -275,7 +275,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 
 | Key | What it sets |
 | --- | --- |
-| `cargo-policy` | Keep Cargo policy files for executable scans, cargo-audit and export. Export checks the rules and refuses independent edits. |
+| `cargo-policy` | Keep Cargo audit scope until enforcement. Preserve converted policy files for executable scans, cargo-audit and export. |
 | `snapshot` | Pin a RustSec archive by SHA-256. A pin takes precedence over refreshed data. |
 | `cargo-vet` | Apply the local Cargo Vet policy, audit history and locked imports to the full lock. |
 | `require-reviews` | Require these signed review criteria for each registry archive in the full lock. |

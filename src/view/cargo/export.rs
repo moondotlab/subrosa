@@ -1061,13 +1061,19 @@ fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
     for (key, set) in [
         ("duplicates", settings.duplicates.is_some()),
         ("required", !settings.required.is_empty()),
-        ("supply-chain", settings.supply.is_some()),
         ("min-publish-age", settings.min_publish_age.is_some()),
         ("allow", !settings.allow.is_empty()),
     ] {
         if set {
             lines.push(left_out(root, &format!("`[policy] {key}`"), policy));
         }
+    }
+    if settings.supply.as_ref().is_some_and(|rules| !rules.cargo_defaults()) {
+        lines.push(left_out(
+            root,
+            "`[policy] supply-chain`",
+            "Cargo does not run `sr audit`. Keep your dependency checks in CI.",
+        ));
     }
     if settings.domain_features() {
         for exempt in &settings.unify_exempt {

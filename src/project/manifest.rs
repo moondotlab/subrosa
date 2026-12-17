@@ -312,7 +312,7 @@ pub(crate) const TOP: &[ManifestKey] = &[
     key("build-deps", "Each dependency of the build script of the package."),
     key(
         "features",
-        "Each feature of the package, and what it enables: another feature, `dep:<name>`, or `<name>/<feature>`.",
+        "Enable a feature, `dep:x` or `dep:x/f`. Use `x/f` to forward `f` only when `x` is active.",
     ),
     key(
         "feature-groups",
@@ -528,7 +528,7 @@ const DEP: &[ManifestKey] = &[
     key("default-features", "`false` requests no `default` feature."),
     key(
         "optional",
-        "`true` takes the dependency only when a feature enables `dep:<name>`.",
+        "`true` takes the dependency only when a feature enables `dep:x` or `dep:x/f`.",
     ),
     key(
         "public",
@@ -1980,6 +1980,18 @@ impl<'d, 'a> Cx<'d, 'a> {
             self.read.distinct(&items, format_args!("feature `{}`", key.name));
             for (text, span) in &items {
                 let entry = match text.split_once('/') {
+                    Some((dep, feature)) if let Some(alias) = dep.strip_prefix("dep:") => {
+                        if is_name(alias) && feature_name(feature) {
+                            refs.push(Ref {
+                                name: alias.to_owned(),
+                                feature: None,
+                                span: *span,
+                            });
+                            Some((alias, Some(feature)))
+                        } else {
+                            None
+                        }
+                    }
                     Some((dep, feature)) => match dep.strip_suffix('?') {
                         Some(dep) => {
                             let message =
@@ -2006,7 +2018,8 @@ impl<'d, 'a> Cx<'d, 'a> {
                         span: *span,
                     }),
                     None => {
-                        let message = format!("`{text}` is not `feature`, `dep:name`, or `name/feature`");
+                        let message =
+                            format!("`{text}` is not `feature`, `dep:name`, `dep:name/feature` or `name/feature`");
                         self.read
                             .push(self.read.error("SR1003", *span, message, "invalid feature entry"));
                     }

@@ -235,9 +235,7 @@ fn confirm(files: &[String]) -> bool {
     reply.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
 }
 
-/// The line of the Cargo files of an import, for people: the files that the import wrote the
-/// export over, and each other Cargo file that subrosa reads no more, which stays. An import that wrote no export names
-/// each Cargo file that it read.
+/// Name the Cargo files that import writes and those it leaves unchanged.
 fn cargo_line(imported: &import::Imported) -> String {
     let named = |files: &[&String]| {
         let (manifests, others): (Vec<&String>, Vec<&String>) =
@@ -251,7 +249,7 @@ fn cargo_line(imported: &import::Imported) -> String {
     let (cargo, exported) = (&imported.cargo, &imported.exported);
     if exported.is_empty() {
         return format!(
-            "subrosa reads none of these files again: {}. Keep each one while a tool of this report reads it.\n",
+            "Import leaves {} unchanged. Keep the files that your tools use.\n",
             named(&cargo.iter().collect::<Vec<_>>())
         );
     }
@@ -270,17 +268,16 @@ fn cargo_line(imported: &import::Imported) -> String {
         })
         .collect();
     let mut line = format!(
-        "The import writes the export of `subrosa.toml` over {}. `sr ci` fails while a tracked one differs from its \
-         export. subrosa reads none of these files again.",
+        "Import writes {} from `subrosa.toml`. `sr ci` rejects changes to tracked exports. \
+         Run `sr audit` to check the full lock, including `Cargo.lock` when present. \
+         Add `supply-chain` to `[policy] required` to enforce the check before builds.",
         named(&over)
     );
     if removed {
         line.push_str(" `rust-toolchain.toml` takes the place of `rust-toolchain`.");
     }
-    match kept[..] {
-        [] => {}
-        [one] => write!(line, " It reads no `{one}` either, which stays.").unwrap_or_default(),
-        _ => write!(line, " It reads none of {} either, which stay.", named(&kept)).unwrap_or_default(),
+    if !kept.is_empty() {
+        write!(line, " Import leaves {} unchanged.", named(&kept)).unwrap_or_default();
     }
     line + "\n"
 }

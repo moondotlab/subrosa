@@ -1,8 +1,8 @@
 //! The text of the manifest of each member: its package, crates, cfgs, and lints.
 
 use super::{
-    APART, Given, Line, Member, Revisions, Text, dep_text, entry_dep, fact_line, given_lints, legacy, line, list_text,
-    merge, native_entries, never_built, publish_text, sourced, test_only,
+    APART, Given, Line, Member, Revisions, Text, dep_text, fact_line, given_lints, legacy, line, list_text, merge,
+    native_entries, publish_text, sourced,
 };
 use crate::project::cargo::CargoPackage;
 use crate::{
@@ -453,41 +453,15 @@ impl Manifest<'_, '_, '_> {
             member, names, file, ..
         } = *self;
         let (text, report) = (&mut *self.text, &mut *self.report);
-        // Features, in native semantics. Native has no `x?`, so each such feature enables `x` on each
-        // platform. Reports features where `x` does not apply on every platform. Also reports test-dependency `x/f`,
-        // which native features never reach.
         if !member.package.features.is_empty() {
             text.push_str("\n");
             text.item(&["features"]);
             text.push_str("[features]\n");
             for feature in &member.package.features {
                 let name = names.text(feature.name);
-                for item in feature.enables.iter().map(|&item| names.text(item)) {
-                    if let Some((dep, _)) = item.split_once('/')
-                        && test_only(member.package, names, dep)
-                    {
-                        let why = "native features never reach a test dependency";
-                        report.push(line("SR3004", file, format!("`{item}` in feature `{name}`"), why));
-                    }
-                    if entry_dep(item).is_some_and(|dep| never_built(member.package, names, dep)) {
-                        let why = "the dependency holds on no target, so native has no entry of it";
-                        report.push(line("SR3004", file, format!("`{item}` in feature `{name}`"), why));
-                    }
-                }
-                for dep in feature
-                    .enables
-                    .iter()
-                    .filter_map(|&item| names.text(item).strip_suffix('?'))
-                {
-                    let mut entries = (member.package.deps.iter()).filter(|own| names.text(own.name) == dep);
-                    if entries.all(|own| own.spec().when.is_some()) {
-                        let why = format!(
-                            "native enables the feature `{dep}` on each platform, Cargo only where `{dep}` applies"
-                        );
-                        report.push(line("SR3004", file, format!("`{dep}/…` in feature `{name}`"), &why));
-                    }
-                }
-                let items = string_array(native_entries(feature, member.package, names));
+                let items = string_array(native_entries(feature, member.package, names, |item, why| {
+                    report.push(line("SR3004", file, format!("`{item}` in feature `{name}`"), why));
+                }));
                 text.item(&["features", name]);
                 writeln!(text, "{} = {items}", key(name)).unwrap_or_default();
             }

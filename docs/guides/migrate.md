@@ -179,11 +179,12 @@ Declare the dependency in `[build-deps]` so Subrosa can build the artifact befor
 Stable Cargo cannot build that dependency. Check the [export limits](export.md#limits) before you adopt it.
 
 Import reads package, source, license, and advisory rules from `deny.toml` and `.cargo/audit.toml`.
-Import sets `scope = "full-lock"` and adds `supply-chain` to the required checks when it finds either file.
+Import keeps `sr audit` on the full lock even if neither file exists. It leaves required checks to your team.
 Review each reported setting and each exception. Check [the exported policies](export.md#dependency-policy) before changing CI.
 For custom databases, [review each source and configure the verifier](supply-chain/advisories.md#verify-a-signed-advisory-set).
 A detached lockfile audit skips that setting.
-Require `supply-chain` in the root policy and run `sr ci --locked` for your target and feature contexts. [Dependency policy](supply-chain.md)
+To [enforce the policy before builds](supply-chain.md#protect-everyday-builds), add `supply-chain` to `[policy] required`.
+Run `sr ci --locked` for your targets and features.
 
 An import preserves Cargo's `split-debuginfo` profile setting. Each compiler uses a layout that it supports for its target.
 For an older import, replace the generated `"-Csplit-debuginfo=unpacked"` entry in the profile's `rustflags` with `split-debuginfo = "unpacked"`.

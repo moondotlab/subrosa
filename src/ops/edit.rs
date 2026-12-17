@@ -2911,7 +2911,7 @@ impl Document {
         let enables = |table: &toml::Table<'_>| {
             (parsed.entries(table)).any(|(_, node)| match &node.value {
                 Value::Array(array) => (parsed.items(array))
-                    .any(|item| matches!(&item.value, Value::String(text) if text.strip_prefix("dep:") == Some(name))),
+                    .any(|item| matches!(&item.value, Value::String(text) if project::Entry::expand(text).any(|entry| entry == project::Entry::Dep(name)))),
                 _ => false,
             })
         };
@@ -2971,7 +2971,10 @@ impl Document {
                     continue;
                 };
                 let items = strings(&parsed, Some(array));
-                let kept: Vec<&String> = items.iter().filter(|item| !names(item, name)).collect();
+                let kept: Vec<&String> = items
+                    .iter()
+                    .filter(|item| project::Entry::dependency(item) != Some(name))
+                    .collect();
                 if kept.len() < items.len() {
                     features.push((key.name.to_string(), toml::string_array(&kept)));
                 }
@@ -3036,11 +3039,6 @@ impl Document {
 /// `path` and `key` as one dotted key.
 fn dotted(path: &[&str], key: &str) -> String {
     path.iter().chain([&key]).copied().collect::<Vec<_>>().join(".")
-}
-
-/// Whether the feature entry `item` names the dependency `name`: `dep:<name>` or `<name>/<feature>`.
-fn names(item: &str, name: &str) -> bool {
-    item.strip_prefix("dep:") == Some(name) || item.split_once('/').is_some_and(|(dep, _)| dep == name)
 }
 
 #[cfg(test)]

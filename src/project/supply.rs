@@ -315,7 +315,7 @@ pub(crate) const GIT_SPECS: [&str; 4] = ["any", "branch", "tag", "rev"];
 pub(super) const KEYS: &[ManifestKey] = &[
     key(
         "cargo-policy",
-        "Keep Cargo policy files for executable scans, cargo-audit and export. Export checks the rules and refuses independent edits.",
+        "Keep Cargo audit scope until enforcement. Preserve converted policy files for executable scans, cargo-audit and export.",
     ),
     key(
         "snapshot",
@@ -618,6 +618,17 @@ pub(super) const SKIP: &[ManifestKey] = &[
 ];
 
 impl Supply {
+    /// A Cargo workspace without policy files already has these audit settings.
+    pub(crate) fn cargo_defaults(&self) -> bool {
+        *self
+            == Self {
+                full_lock: true,
+                registry_advisories_only: true,
+                build_scripts_workspace: true,
+                ..Self::default()
+            }
+    }
+
     pub(crate) fn yank_level(&self) -> &str {
         let explicit = self.yanked.as_deref();
         let Some(audit) = &self.audit else {

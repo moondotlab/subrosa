@@ -3702,7 +3702,7 @@ fn sr_remove_removes_the_entry_and_each_feature_entry_that_names_it() {
                 .replace("\"features\":{}", &format!("\"features\":{features}")),
         );
     }
-    let features = "[features]\nfast = [\"dep:beta\", \"beta/x\", \"alpha/z\"]\n";
+    let features = "[features]\nfast = [\"dep:beta\", \"beta/x\", \"dep:beta/x\", \"alpha/z\"]\n";
     scratch.write(
         "project/subrosa.toml",
         &format!(
@@ -4085,6 +4085,49 @@ fn a_resolve_names_what_the_age_held_back() {
     // The `alpha` guess follows newest matching `^1` release `1.2.0`, reading `gamma`. No solve reads
     // `gamma`, so one guess is waste.
     assert!(text(&json.stdout).contains("\"wasted\":1}"), "{}", text(&json.stdout));
+}
+
+/// An imported Cargo ban must leave the locked version in place until the team requires enforcement.
+#[test]
+fn an_imported_ban_does_not_change_the_lock_before_opt_in() {
+    for extra in ["unknown=true\n", ""] {
+        let scratch = Scratch::new("imported-ban", "");
+        fs::remove_file(scratch.0.join("project/subrosa.toml")).unwrap();
+        scratch.write("project/src/lib.rs", "");
+        scratch.write(
+            "project/Cargo.toml",
+            "[package]\nname='app'\nversion='1.0.0'\nedition='2021'\n[dependencies]\nalpha='=1.0.0'\n",
+        );
+        scratch.write("project/Cargo.lock", &format!(
+            "version=4\n[[package]]\nname='app'\nversion='1.0.0'\ndependencies=['alpha']\n\
+             [[package]]\nname='alpha'\nversion='1.0.0'\nsource='registry+https://github.com/rust-lang/crates.io-index'\nchecksum='{}'\n", checksum('1')
+        ));
+        scratch.write(
+            "project/deny.toml",
+            &format!("[bans]\ndeny=[{{crate='alpha',reason='team decision'}}]\n{extra}"),
+        );
+        let imported = scratch.sr("registry", &["import"]);
+        assert_eq!(imported.status.code(), Some(0), "{}", text(&imported.stderr));
+        assert_eq!(text(&imported.stderr).contains("SR3003"), !extra.is_empty());
+        let locked = scratch.sr("registry", &["lock", "--locked"]);
+        assert_eq!(locked.status.code(), Some(0), "{}", text(&locked.stderr));
+        assert!(
+            scratch
+                .read("project/subrosa.lock")
+                .contains("[package.\"alpha 1\"]\nversion = \"1.0.0\"")
+        );
+        let policy = scratch
+            .read("project/subrosa.toml")
+            .replace("[policy]\n", "[policy]\nrequired=['check','test','supply-chain']\n");
+        scratch.write("project/subrosa.toml", &policy);
+        let conflict = scratch.sr("registry", &["lock"]);
+        assert_eq!(conflict.status.code(), Some(1));
+        assert!(
+            text(&conflict.stderr).contains("is denied by the project supply-chain policy (team decision)"),
+            "{}",
+            text(&conflict.stderr)
+        );
+    }
 }
 
 /// A denied version falls out of a fresh solve. A conflict identifies the ban when no alternative remains.

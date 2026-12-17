@@ -45,7 +45,10 @@ impl Query for Request {
         };
         let mut denied = Vec::new();
         let mut features = Vec::new();
-        if let Some(policy) = &settings.supply {
+        if let Some(policy) = &settings.supply
+            && (!policy.denied.is_empty() || !policy.features.is_empty())
+            && project::import::native_policy(cx, root, settings).await?
+        {
             // A scoped exception leaves the linked-context check to decide its dependents.
             let after = |package: &str, rule: &str| {
                 policy
@@ -137,8 +140,8 @@ impl Query for Request {
                 rust_version: package.rust_version.as_deref().and_then(release),
                 version: package.version.as_deref().cloned(),
             });
-            for &entry in package.features.iter().flat_map(|feature| &feature.enables) {
-                if let Entry::Weak(dep, feature) = Entry::parse(names.text(entry))
+            for entry in package.features.iter().flat_map(|feature| feature.entries(&names)) {
+                if let Entry::Weak(dep, feature) = entry
                     && let Some(dep) = names.get(dep.as_bytes())
                 {
                     asks.push((member, dep, feature.to_owned()));

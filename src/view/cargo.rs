@@ -2040,12 +2040,12 @@ fn table(mut parts: Vec<String>, dep: &Dep, owner: &str) -> String {
     format!("{{ {} }}", parts.join(", "))
 }
 
-/// The entries `enables` of a feature of `package`, as Cargo reads them. A native `x/f` never turns on
-/// `x`, and in Cargo only `x?/f` does not, so `x/f` on an optional `x` is `x?/f`. Each other entry is as written.
+/// For an optional dependency, Cargo writes `x/f` where native writes `dep:x/f`, and `x?/f` where native writes `x/f`.
 fn enabled(package: &Package, enables: &[String]) -> Vec<String> {
     let optional = |name: &str| (package.deps.iter()).any(|dep| dep.optional && dep.name == name);
     (enables.iter())
         .map(|item| match crate::project::Entry::parse(item) {
+            crate::project::Entry::Dep(forward) if forward.contains('/') => forward.to_owned(),
             crate::project::Entry::Weak(dep, feature) if optional(dep) => format!("{dep}?/{feature}"),
             _ => item.clone(),
         })

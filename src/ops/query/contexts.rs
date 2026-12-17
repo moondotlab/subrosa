@@ -531,9 +531,9 @@ impl Contexts {
                     let enabling = dep.spec().optional.then(|| {
                         (package.features.iter())
                             .filter(|feature| {
-                                (feature.enables.iter()).any(|&text| {
-                                    project::Entry::parse(names.text(text)) == project::Entry::Dep(names.text(dep.name))
-                                })
+                                feature
+                                    .entries(&names)
+                                    .any(|entry| entry == project::Entry::Dep(names.text(dep.name)))
                             })
                             .map(|feature| names.text(feature.name).to_owned())
                             .collect()

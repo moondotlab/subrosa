@@ -2368,6 +2368,37 @@ fn locked_archive(name: &str, index: &str) -> Scratch {
     scratch
 }
 
+/// A Cargo audit excludes the extra minimum Rust solution. Enforcement or removal of Cargo.lock must include it.
+#[test]
+fn full_lock_keeps_native_solutions_out_of_the_cargo_comparison() {
+    let index = super::sources::CFG_IF.replace("\"yanked\":false", "\"yanked\":true");
+    let scratch = locked_archive("supply-msrv", &index);
+    scratch.write("Cargo.lock", "version=4\n[[package]]\nname='util'\nversion='1.0.0'\n");
+    scratch.write(
+        "subrosa.lock",
+        "version = \"1.0\"\n\n[options]\nduplicates = \"deny-public\"\nmin-publish-age = \"1 week\"\n\n\
+         [member.util]\ndir = \"util\"\nrust-version = \"1.80.0\"\n\n[solution.\"msrv 1.80.0\"]\n\n\
+         [solution.\"msrv 1.80.0\".\"cfg-if 1\"]\nversion = \"1.0.4\"\n\
+         sha256 = \"9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801\"\n",
+    );
+    let audit = |policy: &str, code, evidence: &str| {
+        scratch.root(&["util"], &format!(
+            "{policy}\n[policy.supply-chain]\nscope='full-lock'\ncargo-policy={{}}\n\
+             snapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\n"
+        ));
+        let index = format!("index={}", scratch.0.join("registry").display());
+        let out = scratch.sr(&["audit", "--set", &index]);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{stderr}");
+        assert!(stderr.contains(evidence), "{stderr}");
+    };
+    let refusal = "package `cfg-if 1.0.4` violates `yanked`";
+    audit("", 0, "1 package · full lock · audit only");
+    audit("[policy]\nrequired=['supply-chain']", 1, refusal);
+    fs::remove_file(scratch.0.join("Cargo.lock")).unwrap();
+    audit("", 1, refusal);
+}
+
 /// Admission must keep the saved state on an unchanged check. New evidence for an unlinked package
 /// must still prevent reuse of the compiled member.
 #[test]

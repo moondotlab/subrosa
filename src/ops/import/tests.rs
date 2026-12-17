@@ -23,7 +23,7 @@ const DEPS: &str =
     "\n[profile.dev.deps]\nopt-level = 0\ndebug = \"full\"\n\n[profile.test.deps]\nopt-level = 0\ndebug = \"full\"\n";
 
 /// Cargo imports take dependency features from the selected packages.
-const POLICY: &str = "\n[policy]\nunify-exempt = [\"*\"]\n";
+const POLICY: &str = "\n[policy]\nunify-exempt = [\"*\"]\n\n[policy.supply-chain]\nscope = \"full-lock\"\nregistry-advisories-only = true\ncargo-policy = {}\n";
 
 fn write_files(root: &Path, files: &[(&str, &str)]) {
     for (path, text) in files {
@@ -225,7 +225,6 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
             ),
             conversion("SR3004", "crates/core/Cargo.toml: `core_use_libc` in `[cfg]`"),
             conversion("SR3004", "crates/core/Cargo.toml: `miri` in the platform of `memchr`"),
-            conversion("SR3004", "crates/core/Cargo.toml: `nix/…` in feature `posix`"),
             conversion(
                 "SR3004",
                 "crates/core/Cargo.toml: `serde/derive` in the `required-features` of `smoke`"
@@ -251,7 +250,8 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
          [profile.fast]\ninherits = \"dev\"\nopt-level = 2\n\n[profile.fast.deps]\nopt-level = 2\ndebug = \"line-tables\"\n\n[patch]\ncore = { path = \"crates/core\" }\n\n\
          [toolchain]\nchannel = \"1.90.0\"\ncomponents = [\"clippy\"]\nstd = [\"wasm32-unknown-unknown\"]\n\n\
          [registries]\ncorp = { index = \"sparse+https://corp.example/index/\" }\n\n[policy]\nunify-exempt = [\"*\"]\nmin-publish-age = \"31 days\"\n\n[[policy.allow.publish-age]]\nregistry = \"corp\"\n\
-         reason = \"imported\"\n"
+         reason = \"imported\"\n\
+         \n[policy.supply-chain]\nscope = \"full-lock\"\nregistry-advisories-only = true\ncargo-policy = {}\n"
     );
     assert_eq!(
         read("crates/app/subrosa.toml"),
@@ -273,8 +273,8 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
          libc = { version = \"0.2\", when = \"cfg(any(unix, windows))\" }\n\
          nix = { version = \"0.29\", optional = true, when = \"cfg(unix)\" }\n\
          memchr = { version = \"2\", when = \"cfg(all(not(false), not(false), not(core_use_libc)))\" }\n\n[features]\nstd = [\"serde/std\"]\n\
-         json = [\"dep:serde\", \"serde/derive\", \"serde\"]\nposix = [\"dep:nix\", \"nix/fs\", \"nix\"]\n\
-         trace = [\"dep:tracing\", \"tracing/log\", \"tracing\"]\ntracing = [\"trace\"]\n\
+         json = [\"dep:serde/derive\"]\nposix = [\"dep:nix/fs\"]\n\
+         trace = [\"dep:tracing/log\"]\ntracing = [\"trace\"]\n\
          serde = [\"dep:serde\"]\nnix = [\"dep:nix\"]\n\n\
          [crates.speed]\nkind = \"bench\"\nharness = true\n\n[crates.core]\n\
          kind = [\"cdylib\", \"lib\"]\ncrate-type = [\"rlib\"]\ndoctest = false\n\n[crates.smoke]\nkind = \"test\"\npath = \"tests/smoke.rs\"\nrequires = [\"json\"]\n\n\
@@ -408,7 +408,7 @@ fn cargo_workspace_members_inherit_their_root_settings() {
              lean = { version = \"1\", features = [\"x\"], default-features = false }\n\n\
              [lints]\nunsafe_code = \"forbid\"\nmissing_docs = \"allow\"\ndead_code = \"deny\"\n\n\
              [profile.dist]\nopt-level = 1\n\n[profile.dev]\nopt-level = 1\n\n[profile.dev.deps]\nopt-level = 1\ndebug = \"full\"\n\n\
-             [profile.test]\nopt-level = 1\n\n[profile.test.deps]\nopt-level = 1\ndebug = \"full\"\n\n[policy]\nunify-exempt = [\"*\"]\n\n[package]\nname = \"p\"\n\
+             [profile.test]\nopt-level = 1\n\n[profile.test.deps]\nopt-level = 1\ndebug = \"full\"\n\n[policy]\nunify-exempt = [\"*\"]\n\n[policy.supply-chain]\nscope = \"full-lock\"\nregistry-advisories-only = true\ncargo-policy = {}\n\n[package]\nname = \"p\"\n\
              version = \"0.0.0\"\nedition = \"2015\"\nlicense = \"MIT\"\ndescription = \"p\"\nkeywords = [\"x\"]\n\
              publish = []\ndiscover = [\"bin\", \"test\", \"bench\", \"example\", \"build\"]\n\n\
              [deps]\ngone = { path = \"vendor/gone\" }\nvendored = { member = \"vendored\", version = \"*\", features = [\"a\"] }\n\n\

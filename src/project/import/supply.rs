@@ -675,6 +675,9 @@ pub(super) fn convert(
             })
             .collect::<Vec<_>>();
         writeln!(text, "cargo-policy = {{ {} }}", files.join(", ")).unwrap_or_default();
+    } else {
+        // An empty table keeps Cargo audit scope even when there is no policy file to preserve.
+        text.push_str("cargo-policy = {}\n");
     }
     (text, report, std::mem::take(&mut exceptions.reviews))
 }
@@ -928,6 +931,17 @@ fn cargo_files<'d>(doc: &'d Document<'_>) -> Result<CargoFiles<'d>, Vec<Diagnost
     originals(doc, table).map_err(refused)
 }
 
+/// An imported policy keeps Cargo's version selection and audit scope until the team requires the check.
+/// Read the original table on demand. Its text stays out of the lock.
+pub(crate) async fn native_policy(reads: &mut impl Reads, root: &Root, settings: &Settings) -> Result<bool, Failure> {
+    if settings.required.contains(&"supply-chain") {
+        return Ok(true);
+    }
+    let bytes = reads.read(&root.native().join(crate::MANIFEST)).await?;
+    let doc = policy_document(bytes.as_deref().map(|b| &b[..]))?;
+    Ok(section(&doc).is_none_or(|table| doc.get(table, "cargo-policy").is_none()))
+}
+
 pub(crate) fn has_cargo_policy(bytes: Option<&[u8]>) -> Result<bool, Vec<Diagnostic>> {
     Ok(cargo_files(&policy_document(bytes)?)? != [None, None])
 }
@@ -990,7 +1004,7 @@ pub(crate) async fn export_policy(
     expected.snapshot_expires = native.snapshot_expires;
     expected.cargo_vet = native.cargo_vet;
     expected.require_reviews.clone_from(&native.require_reviews);
-    if &expected != native || !settings.required.contains(&"supply-chain") {
+    if &expected != native {
         return Err(refused(
             "the imported Cargo policy and the native supply-chain rules differ".into(),
         ));

@@ -165,43 +165,37 @@ fn deps_of(package: &Package, names: &Interner, revisions: &Revisions) -> Vec<St
     deps
 }
 
-/// The entries of `feature` of `package` as native writes them: `x?` becomes `x`, once, and `x/f` goes when `x` is a
-/// test dependency. An entry of a dependency that never builds goes, because native has no entry of it. A feature `x`
-/// that reaches `feature` keeps its entry: a feature that is on stays on.
-pub(super) fn native_entries<'n>(feature: &Feature, package: &Package, names: &'n Interner) -> Vec<&'n str> {
-    let reaches = |text: &str| {
-        entry_dep(text).is_none_or(|dep| !never_built(package, names, dep))
-            && text
-                .split_once('/')
-                .is_none_or(|(dep, _)| !test_only(package, names, dep))
-    };
-    let mut entries = Vec::new();
-    for &item in &feature.enables {
-        let text = names.text(item);
-        let text = text.strip_suffix('?').unwrap_or(text);
-        if !entries.contains(&text) && reaches(text) {
-            entries.push(text);
-        }
-    }
-    entries
-}
-
-/// The dependency that the feature entry `text` names: `dep:x`, `x?`, `x/f`, and `x?/f` name `x`. A feature names none.
-pub(super) fn entry_dep(text: &str) -> Option<&str> {
-    match Entry::parse(text) {
-        Entry::Dep(dep) | Entry::Implied(dep) => Some(dep),
-        Entry::Weak(dep, _) => Some(dep.strip_suffix('?').unwrap_or(dep)),
-        Entry::Feature(_) => None,
-    }
-}
-
-/// Whether each entry of the dependency `name` of `package` that a feature can enable, each but a test dependency,
-/// holds on no target, so the dependency never builds (indexmap: `serde` under `cfg(any())`, and a test dependency).
-pub(super) fn never_built(package: &Package, names: &Interner, name: &str) -> bool {
-    let mut entries = (package.deps.iter())
-        .filter(|dep| names.text(dep.name) == name && dep.class != DepClass::Test)
-        .peekable();
-    entries.peek().is_some() && entries.all(|dep| dep.spec().condition().is_some_and(Condition::never))
+/// Omit and report entries for dependencies that no native feature can enable.
+pub(super) fn native_entries<'n>(
+    feature: &Feature,
+    package: &Package,
+    names: &'n Interner,
+    mut omitted: impl FnMut(&str, &str),
+) -> Vec<&'n str> {
+    feature
+        .enables
+        .iter()
+        .map(|&item| names.text(item))
+        .filter(|&item| {
+            let Some(name) = Entry::dependency(item) else {
+                return true;
+            };
+            let mut reason = None;
+            for dep in package.deps.iter().filter(|dep| names.text(dep.name) == name) {
+                if dep.class == DepClass::Test {
+                    reason.get_or_insert("native features never reach a test dependency");
+                } else if dep.spec().condition().is_some_and(Condition::never) {
+                    reason = Some("the dependency holds on no target, so native has no entry of it");
+                } else {
+                    return true;
+                }
+            }
+            if let Some(why) = reason {
+                omitted(item, why);
+            }
+            reason.is_none()
+        })
+        .collect()
 }
 
 /// Each feature of `package` that the feature `start` reaches through the features that it enables, `start` too.
@@ -213,22 +207,17 @@ pub(super) fn reached<'n>(package: &Package, names: &'n Interner, start: &'n str
         }
         seen.push(name);
         let enabled = (package.features.iter()).find(|feature| names.text(feature.name) == name);
-        let enables = enabled.into_iter().flat_map(|feature| &feature.enables);
         pending.extend(
-            enables
-                .map(|&item| names.text(item))
-                .map(|text| text.strip_suffix('?').unwrap_or(text)),
+            enabled
+                .into_iter()
+                .flat_map(|feature| feature.entries(names))
+                .filter_map(|entry| match entry {
+                    Entry::Feature(name) | Entry::Implied(name) => Some(name),
+                    Entry::Dep(_) | Entry::Weak(_, _) => None,
+                }),
         );
     }
     seen
-}
-
-/// Whether each entry of `name` in `package` is a test dependency, which native features never reach (rustls).
-pub(super) fn test_only(package: &Package, names: &Interner, name: &str) -> bool {
-    let mut entries = (package.deps.iter())
-        .filter(|dep| names.text(dep.name) == name)
-        .peekable();
-    entries.peek().is_some() && entries.all(|dep| dep.class == DepClass::Test)
 }
 
 fn features_of(package: &Package, names: &Interner) -> Vec<String> {
@@ -237,7 +226,7 @@ fn features_of(package: &Package, names: &Interner) -> Vec<String> {
             format!(
                 "{} = {:?}",
                 names.text(feature.name),
-                native_entries(feature, package, names)
+                native_entries(feature, package, names, |_, _| {})
             )
         })
         .collect();

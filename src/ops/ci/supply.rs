@@ -392,17 +392,6 @@ async fn assess(
     let (project, _) = project::load_in(runtime, &mut session.engine, root).await?;
     let default = Supply::default();
     let policy = project.settings.supply.as_deref().unwrap_or(&default);
-    let cargo;
-    let policy = if root.trial.is_some() {
-        cargo = Supply {
-            full_lock: true,
-            registry_advisories_only: true,
-            ..policy.clone()
-        };
-        &cargo
-    } else {
-        policy
-    };
     let store = Store::new(session.store("supply-chain")?);
     let acquired = Instant::now();
     let snapshot = match session

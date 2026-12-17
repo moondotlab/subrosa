@@ -450,8 +450,8 @@ fn unplanned<'a>(packages: &'a [Value<Package>], names: &'a Interner) -> FastMap
         for dep in package.deps.iter().filter(|dep| when(dep)) {
             asks(dep, &mut conditional);
         }
-        for &text in package.features.iter().flat_map(|feature| &feature.enables) {
-            if let Entry::Weak(alias, feature) = Entry::parse(names.text(text)) {
+        for entry in package.features.iter().flat_map(|feature| feature.entries(names)) {
+            if let Entry::Weak(alias, feature) = entry {
                 let alias = alias.trim_end_matches('?');
                 if (package.deps.iter()).any(|dep| names.text(dep.name) == alias && when(dep)) {
                     weak(package, alias, feature, &mut conditional);
@@ -477,8 +477,8 @@ fn unplanned<'a>(packages: &'a [Value<Package>], names: &'a Interner) -> FastMap
                 continue;
             };
             let defined = (package.features.iter()).find(|defined| names.text(defined.name) == feature);
-            for &text in defined.into_iter().flat_map(|defined| &defined.enables) {
-                match Entry::parse(names.text(text)) {
+            for entry in defined.into_iter().flat_map(|feature| feature.entries(names)) {
+                match entry {
                     Entry::Feature(next) | Entry::Implied(next) => queue.push((member, next)),
                     Entry::Dep(alias) => {
                         for dep in package.deps.iter().filter(|dep| names.text(dep.name) == alias) {

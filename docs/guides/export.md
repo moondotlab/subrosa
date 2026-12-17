@@ -19,7 +19,8 @@ the root `[toolchain]` names a `channel`. It prints a line for each native item 
 Check the policy files before removing the native manifests. Cargo does not run cargo-deny or cargo-audit during a build.
 
 When import converts all rules, `cargo-policy` in `[policy.supply-chain]` keeps each original file and its path.
-Review the stored text, including comments, before you commit it. Keep the original files when import reports SR3003.
+Review the stored text, including comments, before you commit it.
+An empty `cargo-policy` table means the import preserved no policy file. Keep the original files when import reports SR3003.
 If SR3003 names an exception, review the package, version and rule in `[policy.supply-chain]`.
 Supply the missing reason or expiry for each approved entry. Replace the placeholder reason before you change the date.
 Keep any reason or expiry that Cargo supplied. See [how to convert the last day](supply-chain/policy.md#verify-a-migration).

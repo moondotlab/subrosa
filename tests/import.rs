@@ -1538,6 +1538,72 @@ fn an_import_preserves_the_requirements_of_member_paths() {
     );
 }
 
+/// The default build skips the locked codec. The `std` feature needs both of its features.
+fn imported_codec() -> scratch::Scratch {
+    let dir = scratch::Scratch::new("optional-codec").unwrap();
+    let ws = dir.join("ws");
+    write_files(
+        &ws,
+        &[
+            (
+                "rust-toolchain.toml",
+                format!("[toolchain]\nchannel='{}'\n", pinned::channel()).as_str(),
+            ),
+            (
+                "Cargo.toml",
+                "[package]\nname='app'\nversion='1.0.0'\nedition='2024'\nlicense='MIT'\n\
+                 [dependencies]\ncodec={package='other',path='codec',optional=true}\n\
+                 [features]\nstd=['alloc','codec/std','codec/io']\nalloc=[]\nweak=['codec?/std']\n\
+                 explicit=['dep:codec','codec?/std','codec']\ncodec=['dep:codec']\n",
+            ),
+            (
+                "Cargo.lock",
+                "version=4\n[[package]]\nname='app'\nversion='1.0.0'\ndependencies=['other']\n\
+                 [[package]]\nname='other'\nversion='1.0.0'\n",
+            ),
+            (
+                "src/lib.rs",
+                r#"#[cfg(all(feature="std", not(feature="codec")))] compile_error!("missing codec");
+                   #[cfg(feature="std")] pub fn run() { codec::both() }"#,
+            ),
+            (
+                "codec/Cargo.toml",
+                "[package]\nname='other'\nversion='1.0.0'\nedition='2024'\nlicense='ISC'\n[features]\nstd=[]\nio=[]\n",
+            ),
+            (
+                "codec/src/lib.rs",
+                r#"#[cfg(all(feature="std", feature="io"))] pub fn both() {}"#,
+            ),
+        ],
+    );
+    let (code, _, err) = native(&dir, &["import", "--offline"]);
+    assert_eq!(code, Some(0), "{err}");
+    dir
+}
+
+/// Cargo metadata distinguishes a strong forward from separate activation and weak forwarding.
+/// A clean export must preserve both declarations even when they activate the same features.
+#[test]
+fn export_preserves_optional_feature_declarations() {
+    let dir = imported_codec();
+    let ws = dir.join("ws");
+    let (code, _, err) = native(&dir, &["check", "--locked", "--offline", "--features", "std"]);
+    assert_eq!(code, Some(0), "{err}");
+    fs::remove_file(ws.join("Cargo.toml")).unwrap();
+    let (code, _, err) = native(&dir, &["export", "--locked", "--offline"]);
+    assert_eq!(code, Some(0), "{err}");
+    let output = cargo::consumer(&ws, &dir.join("home"))
+        .args(["metadata", "--offline", "--locked", "--format-version", "1"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let data = json::Json::parse(&String::from_utf8(output.stdout).unwrap());
+    let features = data.get("packages").items()[0].get("features");
+    assert_eq!(features.get("std").texts(), ["alloc", "codec/std", "codec/io"]);
+    assert_eq!(features.get("weak").texts(), ["codec?/std"]);
+    assert_eq!(features.get("explicit").texts(), ["dep:codec", "codec?/std", "codec"]);
+}
+
 /// Contract: an import keeps a dev-dependency of a package on itself, which gives the tests of the package the features
 /// of the edge. The native manifest holds it as a test edge to the library of the package, and the export writes it
 /// back. So the import changes no byte of `Cargo.lock`, and Cargo accepts the export with `--locked`. Catches an export
@@ -1853,8 +1919,9 @@ fn ended([unsupported, boundary, facility]: [usize; 3], files: &str) -> (String,
     };
     (
         format!(
-            "The import writes the export of `subrosa.toml` over {files}. `sr ci` fails while a tracked one differs from \
-             its export. subrosa reads none of these files again.\n"
+            "Import writes {files} from `subrosa.toml`. `sr ci` rejects changes to tracked exports. \
+             Run `sr audit` to check the full lock, including `Cargo.lock` when present. \
+             Add `supply-chain` to `[policy] required` to enforce the check before builds.\n"
         ),
         format!(" · {unsupported} unsupported, {boundary} at a boundary, {facilities}\n"),
     )
@@ -3629,7 +3696,8 @@ fn an_import_leaves_a_green_ci_and_keeps_each_comment() {
          [profile.test]\ndebug = \"line-tables\"\n\n[profile.test.deps]\nopt-level = 0\ndebug = \"line-tables\"\n\n\
          # The toolchain of the fixture.\n[toolchain]\nchannel = \"{pin}\"\nstd = [\"wasm32-unknown-unknown\"]\n\
          # rust-toolchain.toml: toolchain.profile\n# rustup installs less.\n\n# The formatter of `sr fmt`.\n\
-         components = [\"rustfmt\"]\n\n[policy]\nunify-exempt = [\"*\"]\n# The end of the file.\n"
+         components = [\"rustfmt\"]\n\n[policy]\nunify-exempt = [\"*\"]\n\
+         \n[policy.supply-chain]\nscope = \"full-lock\"\nregistry-advisories-only = true\ncargo-policy = {{}}\n# The end of the file.\n"
     );
     let app = "[package]\nname = \"app\"\n# Cargo.toml: package.version.workspace\n# The version of the workspace.\n\n\
                # Cargo.toml: package.authors\n# The authors stay in Cargo.\n\ndescription = \"one # two\"\npublish = true\n\n\
@@ -4074,7 +4142,7 @@ fn an_export_that_the_import_cannot_write_leaves_each_cargo_file() {
     assert!(stderr.contains(failed) && stderr.contains(note), "{stderr}");
     let left = "the export of `a/Cargo.toml` holds no `package.authors`, so the item leaves the project";
     assert!(
-        stderr.contains(left) && stderr.contains("subrosa reads none of these files again: "),
+        stderr.contains(left) && stderr.contains("Import leaves 2 `Cargo.toml` unchanged."),
         "{stderr}"
     );
     for (path, text) in team {
@@ -6628,6 +6696,25 @@ fn a_trial_writes_a_skeleton_that_builds_its_dependencies_alone() {
     );
 }
 
+fn with_advisories(ws: &Path) -> String {
+    fs::write(ws.join("fixed.gz"), include_bytes!("fixtures/advisory/fixed.tar.gz")).unwrap();
+    let manifest = fs::read_to_string(ws.join("subrosa.toml")).unwrap();
+    manifest
+        + "\n[policy.supply-chain.snapshot]\nsource='fixed.gz'\nsha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'\n"
+}
+
+/// Import must keep the license refusal for a locked optional dependency that the default build skips.
+#[test]
+fn import_keeps_the_full_lock_audit_without_a_cargo_policy() {
+    let dir = imported_codec();
+    let ws = dir.join("ws");
+    fs::write(ws.join("subrosa.toml"), with_advisories(&ws)).unwrap();
+    let (code, _, err) = native(&dir, &["audit", "--offline", "--deny-exit-code"]);
+    assert_eq!(code, Some(4), "{err}");
+    assert!(err.contains("package `other 1.0.0` violates `license`"), "{err}");
+    assert!(err.contains("2 packages · full lock · audit only"), "{err}");
+}
+
 /// Import preserves each package license, wrapper restriction, and feature rule. Unsupported settings name each leaf.
 #[test]
 fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
@@ -6672,11 +6759,11 @@ fn importing_supply_policy_preserves_requirements_and_reports_each_leaf() {
     assert_eq!(output.status.code(), Some(0), "{report}");
     let native = fs::read_to_string(root.join("subrosa.toml")).unwrap();
     assert!(!native.contains("file:///local/policy-fixture"));
+    assert!(!native.contains("required ="), "{native}");
     let example = fs::read_to_string(root.join("example/Cargo.toml")).unwrap();
     assert!(!example.lines().any(|line| line.starts_with("license")), "{example}");
     assert!(native.contains("license = \"MIT\""));
     for expected in [
-        "required = [\"check\", \"test\", \"supply-chain\"]",
         "exclude-dev = true",
         "exclude-unpublished = true",
         "graph-exclude = [\"other@1.0.0\"]",
@@ -7018,7 +7105,7 @@ fn license_review_survives_export_without_granting_a_different_exception() {
     assert_eq!(fs::read(ws.join("deny.toml")).unwrap(), policy.as_bytes());
 }
 
-/// A later date cannot turn the importer's request for a reason into approval for a build.
+/// The team chooses when builds enforce an imported policy. A later date alone cannot approve an exception.
 #[test]
 fn build_refuses_a_license_review_with_only_a_new_date() {
     let dir = scratch::Scratch::new("pending-reason").unwrap();
@@ -7036,17 +7123,15 @@ fn build_refuses_a_license_review_with_only_a_new_date() {
     );
     let (code, out, err) = native(&dir, &["import"]);
     assert_eq!(code, Some(0), "{out} {err}");
-    let manifest = ws.join("subrosa.toml");
-    let text = fs::read_to_string(&manifest).unwrap();
-    fs::write(ws.join("fixed.gz"), include_bytes!("fixtures/advisory/fixed.tar.gz")).unwrap();
-    let snapshot = "snapshot = { source = 'fixed.gz', sha256 = '653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f' }";
-    fs::write(
-        &manifest,
-        format!("{}\n{snapshot}\n", text.replace("1970-01-01", "2999-01-01")),
-    )
-    .unwrap();
     let pin = format!("toolchains.stable={}", pinned::sysroot());
-    let (code, out, err) = native(&dir, &["--set", &pin, "build", "--offline", "--locked"]);
+    let build = ["--set", &pin, "build", "--offline", "--locked"];
+    let (code, out, err) = native(&dir, &build);
+    assert_eq!(code, Some(0), "{out} {err}");
+    let required = with_advisories(&ws)
+        .replace("[policy]\n", "[policy]\nrequired = ['check', 'test', 'supply-chain']\n")
+        .replace("1970-01-01", "2999-01-01");
+    fs::write(ws.join("subrosa.toml"), required).unwrap();
+    let (code, out, err) = native(&dir, &build);
     assert_eq!(code, Some(1), "{out} {err}");
     assert!(err.contains("replace the imported reason"), "{err}");
 }
@@ -7101,7 +7186,7 @@ fn advisory_review_preserves_the_supplied_fields() {
         include_bytes!("fixtures/advisory/affected.tar.gz"),
     )
     .unwrap();
-    let snapshot = "snapshot = { source = 'affected.gz', sha256 = 'e9f1a49561884c9027bf77ac9ca7268b844d91dc5e4ed6df36cf07cd795d71ad' }";
+    let snapshot = "[policy.supply-chain.snapshot]\nsource='affected.gz'\nsha256='e9f1a49561884c9027bf77ac9ca7268b844d91dc5e4ed6df36cf07cd795d71ad'";
     let relative = reviewed.replacen("2999-01-01", "\"P1D\"", 1);
     fs::write(&manifest, format!("{relative}\n{snapshot}\n")).unwrap();
     let (code, out, err) = native(&dir, &["export", "--check", "--offline"]);

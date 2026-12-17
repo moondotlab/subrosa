@@ -17,7 +17,7 @@ use cargo_config::{env_text, policy_text, registries_text, sparse, toolchain_tex
 use census::{TRYBUILD, census, comments_of, fact_line};
 pub(crate) use census::{UPDATE_JOB, dependabot, schedule};
 pub(crate) use compare::compare;
-use compare::{entry_dep, native_entries, never_built, reached, test_only};
+use compare::{native_entries, reached};
 pub(crate) use members::FUZZ;
 use members::{APART, Member, glob, outside};
 pub(in crate::project) use members::{CargoMember, CargoMembership, apart};
@@ -620,12 +620,10 @@ fn config_text(
     if !workspace_features {
         policy.insert_str(0, "unify-exempt = [\"*\"]\n");
     }
-    if inherited.supply.is_some() {
-        policy.push_str("required = [\"check\", \"test\", \"supply-chain\"]\n");
-    }
     if !policy.is_empty() {
         write!(root_text, "\n[policy]\n{policy}").unwrap_or_default();
     }
+    root_text.push_str(&inherited.supply);
     report.extend(inherited.walk.report.iter().cloned());
     let mut lines = Lines {
         file: "the environment",
@@ -898,10 +896,6 @@ fn translate(
         root_text.push_str(&text);
         report.extend(lines);
     }
-    if let Some((policy, lines)) = inherited.supply {
-        root_text.push_str(&policy);
-        report.extend(lines);
-    }
     // The comments of `rust-toolchain.toml` go to the root manifest too.
     let mut sources = vec![(CargoFile::Manifest, "Cargo.toml", comments)];
     sources.extend((inherited.toolchain.iter()).map(|(file, _, comments)| (CargoFile::Toolchain, *file, comments)));
@@ -1115,7 +1109,7 @@ fn unified_tests(
 }
 
 /// The root policy and each setting that needs review. Cargo-deny uses the first file in its search order.
-async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<Option<(String, Vec<Line>)>, Failure> {
+async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<(String, Vec<Line>), Failure> {
     let mut deny = None;
     for path in supply::DENY {
         if let Some(bytes) = r.read(&root.join(path)).await? {
@@ -1125,9 +1119,6 @@ async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<Option<(String
     }
     let audit = r.read(&root.join(supply::AUDIT)).await?;
     let vet = r.read(&root.join(crate::format::vet::FILES[0])).await?.is_some();
-    if !vet && deny.is_none() && audit.is_none() {
-        return Ok(None);
-    }
     let (mut policy, mut lines, reviews) = supply::convert(
         [
             deny.as_ref().map(|(path, bytes)| (*path, &bytes[..])),
@@ -1142,28 +1133,27 @@ async fn supply_policy(r: &mut impl Reads, root: &Path) -> Result<Option<(String
             lines.push(line("SR3003", "supply-chain/", "the Cargo Vet policy".into(), &why));
         }
     }
-    Ok(Some((policy, lines)))
+    Ok((policy, lines))
 }
 
 /// An audit must refuse a policy that needs review before the trial selects a compiler.
 pub(crate) async fn audit_policy(r: &mut impl Reads, root: &Path) -> Result<(), Failure> {
-    if let Some((_, mut lines)) = supply_policy(r, root).await? {
-        if lines.iter().any(|line| line.diagnostic.code == "SR3006") {
-            let configured = r
-                .get::<super::config::Machine>(&"advisory-trust".to_owned())
-                .await?
-                .is_some();
-            lines.retain_mut(|line| {
-                if line.diagnostic.code == "SR3006" {
-                    line.diagnostic.code = "SR3003";
-                    return !configured;
-                }
-                true
-            });
-        }
-        if !lines.is_empty() {
-            return Err(supply::refuse(lines));
-        }
+    let (_, mut lines) = supply_policy(r, root).await?;
+    if lines.iter().any(|line| line.diagnostic.code == "SR3006") {
+        let configured = r
+            .get::<super::config::Machine>(&"advisory-trust".to_owned())
+            .await?
+            .is_some();
+        lines.retain_mut(|line| {
+            if line.diagnostic.code == "SR3006" {
+                line.diagnostic.code = "SR3003";
+                return !configured;
+            }
+            true
+        });
+    }
+    if !lines.is_empty() {
+        return Err(supply::refuse(lines));
     }
     Ok(())
 }
@@ -1265,7 +1255,7 @@ pub(crate) async fn plan(
         packages.push(package);
     }
     let nextest = r.read(&root.join(nextest::FILE)).await?;
-    let supply = supply_policy(r, &root).await?;
+    let (supply, mut lines) = supply_policy(r, &root).await?;
     // A virtual workspace has no root package, so its manifest is not a member.
     let virtual_root;
     let root_manifest = match members.iter().position(|member| member.dir.is_empty()) {
@@ -1318,7 +1308,7 @@ pub(crate) async fn plan(
         spelled,
     };
     // The trybuild tests of each member that become `ui` crates, and what became of each use of trybuild.
-    let (mut converted, mut lines, mut whole) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut converted, mut whole) = (Vec::new(), Vec::new());
     for (index, member) in members.iter().enumerate() {
         let (sets, more, uses) = trybuild(r, (&root, &member.dir), (&packages[index], &layouts[index].0)).await?;
         whole.push(uses);
@@ -1375,7 +1365,7 @@ pub(crate) async fn plan(
 
 mod nextest;
 pub(super) mod supply;
-pub(crate) use supply::{PolicyAction, export_policy, has_cargo_policy, vet};
+pub(crate) use supply::{PolicyAction, export_policy, has_cargo_policy, native_policy, vet};
 pub(crate) mod table;
 #[cfg(test)]
 mod tests;

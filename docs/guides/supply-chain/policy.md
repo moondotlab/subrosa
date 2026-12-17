@@ -9,7 +9,8 @@ See the [minimal configuration](../supply-chain.md#protect-everyday-builds). Kee
 
 Run `sr audit` to review findings. Run `sr ci --locked` to check the committed lock and run the required checks.
 A required policy also applies to native `sr check`, `sr build` and `sr test` before execution or reuse.
-An audit alone does not enable that protection. A package ban or a feature rule can still affect version selection.
+Native package bans and feature rules also affect version selection.
+For an imported policy, these rules affect version selection only when you require `supply-chain`.
 
 | Decision | Where to set it | If you omit it |
 | --- | --- | --- |
@@ -130,9 +131,12 @@ A private source permission still requires a license check. Set `private-license
 
 `sr import` reads `deny.toml` and `.cargo/audit.toml`. Review each reported key and set an expiry for each imported exception.
 Keep a separate check for any rule you still need outside the imported policy.
-Import sets `scope = "full-lock"` in `[policy.supply-chain]` when it finds a Cargo policy file.
+Import sets `scope = "full-lock"` in `[policy.supply-chain]` even without Cargo policy files.
+Run `sr audit` to check the rules. Add `supply-chain` to `[policy] required` to enforce the check before builds.
 The full-lock check reads each native lock and the root `Cargo.lock` when present. It also reads the separate `Cargo.lock` of an independent cargo-fuzz workspace.
 It includes optional packages and packages for other targets.
+With `cargo-policy` and a root `Cargo.lock`, a manual audit checks the default native solution and the Cargo locks.
+When you require `supply-chain` or remove `Cargo.lock`, the check also includes solutions for older Rust versions.
 Set `graph-features` to include an additional workspace plan for each target.
 Use `workspace-default-features` for members and `external-default-features` for dependencies outside the workspace.
 Each accepts `allow`, `warn`, or `deny`. A package feature rule can explicitly permit `default` for a reviewed version.
@@ -150,7 +154,7 @@ Subrosa ships the replacement list with the executable. Updating the RustSec sna
 ## Verify a migration
 
 1. Run `sr import` in a clean worktree. Review each reported input and set an expiry for each waiver.
-2. Run both checks against the same lock and advisory snapshot. Inspect the additional full-lock findings.
+2. Compare `sr audit` before and after import with the same lock and advisory snapshot. Check each finding and the exit status.
 3. Check the [exported policies](../export.md#dependency-policy) with the original tools before changing CI.
 
 The full-lock policy can check executable files in build packages and their dependencies.

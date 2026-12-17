@@ -205,6 +205,10 @@ native-tls = []
 tls = ["rustls", "native-tls"]
 ```
 
+Use `dep:x` to enable an optional dependency `x`. Use `dep:x/f` to enable `x` and its feature `f`.
+Like Cargo's `x/f`, this also enables the local feature `x` if it exists and the dependency applies to the target.
+Use `x/f` in `subrosa.toml` to request `f` only when `x` is active. Cargo writes this as `x?/f` for an optional dependency.
+
 `sr why feature` shows why each unit has a feature:
 
 ```console

@@ -729,13 +729,19 @@ impl Default for DepSpec {
     }
 }
 
-/// A feature and what it enables (`f`, `dep:x`, `x/f`, `x?/f`).
+/// A feature and its declarations. Each `dep:x/f` keeps the activation and the forward together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Feature {
     /// Its name.
     pub name: Sym,
     /// What it enables, as written.
     pub enables: Vec<Sym>,
+}
+
+impl Feature {
+    pub(crate) fn entries<'a>(&self, names: &'a Interner) -> impl Iterator<Item = Entry<&'a str>> {
+        self.enables.iter().flat_map(|&text| Entry::expand(names.text(text)))
+    }
 }
 
 /// One entry of a feature, with native semantics, over names of type `T`.
@@ -753,6 +759,27 @@ pub enum Entry<T> {
 }
 
 impl<'a> Entry<&'a str> {
+    /// The dependency that the declaration activates or names.
+    pub(crate) fn dependency(text: &'a str) -> Option<&'a str> {
+        match Self::expand(text).next()? {
+            Self::Dep(dep) | Self::Implied(dep) | Self::Weak(dep, _) => Some(dep),
+            Self::Feature(_) => None,
+        }
+    }
+
+    /// A strong forward activates the optional dependency and its matching feature where the dependency applies.
+    pub(crate) fn expand(text: &'a str) -> impl Iterator<Item = Self> {
+        let entries = match text.strip_prefix("dep:").and_then(|item| item.split_once('/')) {
+            Some((dep, feature)) => [
+                Some(Self::Dep(dep)),
+                Some(Self::Weak(dep, feature)),
+                Some(Self::Implied(dep)),
+            ],
+            None => [Some(Self::parse(text)), None, None],
+        };
+        entries.into_iter().flatten()
+    }
+
     /// The entry that `text` writes.
     #[must_use]
     pub fn parse(text: &'a str) -> Self {

@@ -1146,9 +1146,21 @@ impl Pkg {
         let dir = slashed(&package.dir);
         let features = (package.features.iter())
             .map(|feature| {
-                let enables = (feature.enables.iter())
-                    .map(|&item| Entry::read(cx.names(), item))
-                    .collect::<io::Result<_>>()?;
+                let mut enables = Vec::with_capacity(feature.enables.len());
+                for &item in &feature.enables {
+                    let entry = Entry::read(cx.names(), item)?;
+                    if let Entry::Dep(forward) = entry
+                        && let Entry::Weak(dep, wanted) = Entry::read(cx.names(), forward)?
+                    {
+                        enables.push(Entry::Dep(dep));
+                        enables.push(Entry::Weak(dep, wanted));
+                        if dep != feature.name && package.features.iter().any(|f| f.name == dep) {
+                            enables.push(Entry::Implied(dep));
+                        }
+                    } else {
+                        enables.push(entry);
+                    }
+                }
                 Ok((feature.name, enables))
             })
             .collect::<io::Result<_>>()

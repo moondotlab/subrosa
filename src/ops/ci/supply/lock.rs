@@ -1,4 +1,4 @@
-//! All package identities in the Cargo locks and each native solution.
+//! Package identities from the Cargo locks and native solutions in the audit scope.
 mod scan;
 use crate::{
     diagnostic::Diagnostic,
@@ -745,8 +745,15 @@ impl Query for Coverage {
                 )));
             };
             locked = true;
-            for records in std::iter::once(&lock.packages).chain(lock.solutions.iter().map(|(_, records)| records)) {
-                graph.native(records, &lock.members, &mut locals, &members)?;
+            graph.native(&lock.packages, &lock.members, &mut locals, &members)?;
+            // Cargo has no separate solutions for older Rust versions.
+            if !lock.solutions.is_empty()
+                && (project::import::native_policy(cx, root, &outline.settings).await?
+                    || cx.read(&root.dir.join("Cargo.lock")).await?.is_none())
+            {
+                for (_, records) in &lock.solutions {
+                    graph.native(records, &lock.members, &mut locals, &members)?;
+                }
             }
         }
         for file in cargo_locks {

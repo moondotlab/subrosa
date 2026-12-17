@@ -121,8 +121,8 @@ pub(super) fn graph<'v>(view: &'v View, lookup: &Lookup<'v>, selection: &'v Sele
                 let Some((_, enables)) = package.features.iter().find(|(feature, _)| feature == name) else {
                     return Err(format!("package `{}` declares no feature `{name}`", package.name));
                 };
-                for item in enables {
-                    match Entry::parse(item) {
+                for entry in enables.iter().flat_map(|item| Entry::expand(item)) {
+                    match entry {
                         Entry::Feature(name) => queue.push_back((package, Step::Feature(name))),
                         Entry::Implied(dep) => queue.push_back((package, Step::Implied(dep))),
                         Entry::Weak(dep, feature) => add_edges(&mut queue, package, dep, Some(feature)),
