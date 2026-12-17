@@ -90,6 +90,16 @@ impl<'a> Lines<'a> {
         Some(end)
     }
 
+    /// The bytes of a protocol range.
+    pub(super) fn bytes(&self, range: &str) -> Option<Range<usize>> {
+        let [start, end] = object(range, ["start", "end"])?;
+        let at = |point| {
+            let (line, column) = position(point)?;
+            self.offset(line, column)
+        };
+        Some(at(start?)?..at(end?)?)
+    }
+
     pub(super) fn range(&self, out: &mut Writer, bytes: Range<usize>) {
         out.object_start();
         for (key, at) in [("start", bytes.start), ("end", bytes.end)] {
@@ -143,16 +153,9 @@ pub(super) fn change(text: &mut String, encoding: Encoding, changes: &str) -> Op
         let [replacement, range] = fields(&mut reader, ["text", "range"])?;
         let replacement = string(replacement?)?;
         work = work.checked_sub(text.len() + replacement.len())?;
-        let bytes = if let Some(range) = range {
-            let [start, end] = object(range, ["start", "end"])?;
-            let lines = Lines::new(text, encoding);
-            let at = |p| {
-                let (line, col) = position(p)?;
-                lines.offset(line, col)
-            };
-            at(start?)?..at(end?)?
-        } else {
-            0..text.len()
+        let bytes = match range {
+            Some(range) => Lines::new(text, encoding).bytes(range)?,
+            None => 0..text.len(),
         };
         if bytes.start > bytes.end || text.len() - bytes.len() + replacement.len() > super::SOURCE_BYTES {
             return None;
