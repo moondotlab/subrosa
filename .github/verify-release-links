@@ -4,6 +4,7 @@
 import argparse
 import mmap
 import os
+import shutil
 import stat
 import subprocess
 import time
@@ -21,11 +22,27 @@ def verify(args):
     if any(k.endswith("_SIGNING_KEY") for k in os.environ):
         raise ValueError("keep signing keys out of release verification")
     deadline = time.monotonic() + 300
-    directory = args.directory
+    directory = args.stage or args.directory
+    if args.stage:
+        args.stage.mkdir()
+
+    def component(name, limit):
+        source = args.directory / name
+        size(source, limit)
+        if args.stage:
+            shutil.copyfile(source, directory / name)
+        return directory / name
+
     binary = args.binary
     size(binary, 4 << 30)
 
     def check(file, name, target):
+        note = component(name + ".note", 64 << 10)
+        component(note.name + ".map", 32 << 20)
+        component(note.name + ".inventory", 32 << 20)
+        # Only a signed call export belongs in a public bundle.
+        if not note.read_bytes().partition(b"\n")[0].endswith(b" -"):
+            component(note.name + ".calls", 32 << 20)
         trust = f"link-trust={args.verifier} {target} {args.toolchain}"
         subprocess.run(
             [
@@ -35,7 +52,7 @@ def verify(args):
                 "--binary",
                 file,
                 "--link-receipt",
-                directory / (name + ".note"),
+                note,
                 "--set",
                 trust,
                 "--format",
@@ -57,8 +74,8 @@ def verify(args):
         mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image,
     ):
         for name, target in tracers:
-            file = directory / name
-            length = size(file, 64 << 20)
+            file = component(name, 64 << 20)
+            length = file.stat().st_size
             check(file, name, target)
             with (
                 file.open("rb") as data,
@@ -79,6 +96,9 @@ for option in ("sr", "binary", "directory"):
     parser.add_argument("--" + option, type=Path, required=True)
 for option in ("target", "verifier", "toolchain"):
     parser.add_argument("--" + option, required=True)
+parser.add_argument(
+    "--stage", type=Path, help="copy only the verified inputs to a new directory"
+)
 try:
     verify(parser.parse_args())
 except (ValueError, OSError, subprocess.SubprocessError) as error:

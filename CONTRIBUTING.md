@@ -94,18 +94,24 @@ It builds six archives, verifies their checksums, and runs each executable on it
 Download the verified archives and installers from its `release-bundle` artifact.
 Rehearse on `main` before a production release. Keep the final link inputs on the trusted signing host.
 
-1. Create [signed receipts](docs/guides/supply-chain/releases.md#check-the-final-link) for the archived executable and each embedded tracer.
+1. Check each map for private paths before signing. A later link can change the executable.
+   Create [signed receipts](docs/guides/supply-chain/releases.md#check-the-final-link) for the archived executable and each embedded tracer.
    Use the SHA-256 digest of the pinned toolchain's `lib/rustlib/multirust-channel-manifest.toml`.
    Keep signing keys out of the rehearsal and verification jobs.
-2. Supply an Actions artifact named `release-links-<full commit>` in this repository.
+2. Supply an Actions artifact named `release-links-<full commit>` from a successful signing run on the same commit in this repository.
    Use one directory per target triple. Include `sr.note`, `tracer`, `tracer.note` and the map and inventory for each note.
+   Include a call export only when its receipt binds it.
    Each Linux directory also needs `tracer-musl` and its receipt. Use the GNU triple for `tracer` on both Linux variants.
 3. Set `SUBROSA_LINK_RUN` to the signing run ID and `SUBROSA_LINK_VERIFIER` to the public verifier in the `release` environment.
-4. Dispatch the same workflow with `dry_run=false` and the same commit.
+   Give consumers the public verifier and the pinned toolchain digest through a trusted channel.
+4. Run `gh workflow run release-receipts.yml --repo rebasedinc/subrosa --ref main` to check the receipts alone.
+   This workflow reads the successful rehearsal for the same commit. It checks six executables and ten embedded tracers without running them.
+   Inspect `subrosa-release-links.tar.gz` in the `verified-links-<attempt>` artifact. This workflow creates no tag or draft.
 
-The read-only job checks the current policy and each signed input before the draft job can use the bundle.
-The workflow creates the version tag, attests the rehearsed archives in the public repository, and stages a draft.
-Sign the six checksum files with the release key and upload their signatures to the draft.
+For publication, dispatch `release.yml` with `dry_run=false` and the same commit.
+The workflow checks the receipts before tagging and again before staging the draft.
+It checks the receipt bundle digest before upload. It attests the six archives and the receipt bundle.
+Sign all seven `.sha256` files with the release key and upload their signatures to the draft.
 Run `cargo xtask dist publish <tag>` from the clean tagged checkout.
 It verifies the installers, digests, signatures, and provenance before publication.
 It then dispatches the website update for both languages.

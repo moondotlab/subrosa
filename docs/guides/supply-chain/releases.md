@@ -15,6 +15,29 @@ A missing or invalid inventory fails with SR6021. A valid inventory gives an SR6
 The warning marks incomplete coverage. The inventory can omit native libraries and cannot prove which objects the linker included.
 The `packages` field counts only crates.io entries. The audit skips workspace rules and yanks. Vulnerabilities fail the check.
 
+## Verify a Subrosa release
+
+For releases that include `subrosa-release-links.tar.gz`, you can check the executable and its embedded tracers without running them.
+Use an independently trusted `sr` that supports `audit --link-receipt`.
+Obtain the public verifier and toolchain digest through a trusted channel outside the bundle.
+
+1. [Check the archive signature and provenance](../install.md#check-an-archive-by-hand) for your platform and the receipt bundle at the same tag.
+2. Extract both archives into an empty directory. Match your platform checksum against the line in `receipts/sha256.sum`.
+3. Use the verified source checkout for that tag. Run `sr audit --refresh` there to check the project policy.
+4. Set `target` to the exact release triple. Set `binary` to the extracted executable and `receipts` to the extracted `receipts` directory.
+5. Set `verifier` to the trusted public verifier and `pin` to the toolchain manifest SHA-256 in lowercase hexadecimal.
+6. Run this command from the checkout with Python 3. On Windows, use Git Bash and select `sr.exe`.
+
+```sh
+python3 .github/verify-release-links --sr "$(command -v sr)" --binary "$binary" \
+  --directory "$receipts/$target" --target "$target" --verifier "$verifier" --toolchain "$pin"
+```
+
+Require exit status zero. Check each `supply-chain` record for the artifact digest and input count.
+Expect three records for a Linux archive and two for macOS or Windows.
+The verifier checks that the executable contains the exact signed tracer bytes.
+Keep the workspace audit because link-time optimization can combine several packages in one object.
+
 ## Check the final link
 
 Use a protected release job. Keep the original link map and each object until the signing step.

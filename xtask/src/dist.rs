@@ -257,8 +257,8 @@ fn publish(tag: &str) -> Result<(), String> {
         }
     }
     let mut checksums = Vec::new();
-    for target in release::TARGETS {
-        let name = release::archive(target);
+    let archives = release::TARGETS.map(release::archive);
+    for name in archives.into_iter().chain(["subrosa-release-links.tar.gz".to_owned()]) {
         let checksum = release::checksum(&name, &Sha256::of(&file(&name)?));
         if file(&format!("{name}.sha256"))? != checksum.as_bytes()
             || !release::verified(&file(&format!("{name}.sha256.sig"))?, &checksum)
@@ -283,12 +283,13 @@ fn publish(tag: &str) -> Result<(), String> {
         )?;
         checksums.push((name, checksum));
     }
+    let expected_assets = 3 + 3 * checksums.len();
     checksums.sort_unstable();
     let aggregate: String = checksums.into_iter().map(|(_, checksum)| checksum).collect();
     if file("sha256.sum")? != aggregate.as_bytes() {
         return Err("sha256.sum differs from the signed archive checksums".into());
     }
-    if fs::read_dir(&*dir).map_err(named(&*dir))?.count() != 3 + 3 * release::TARGETS.len() {
+    if fs::read_dir(&*dir).map_err(named(&*dir))?.count() != expected_assets {
         return Err("the release draft contains unexpected assets".into());
     }
     step("publish the release", gh("edit").args(["--draft=false", "--latest"]))?;
