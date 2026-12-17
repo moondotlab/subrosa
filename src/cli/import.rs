@@ -237,47 +237,53 @@ fn confirm(files: &[String]) -> bool {
 
 /// Name the Cargo files that import writes and those it leaves unchanged.
 fn cargo_line(imported: &import::Imported) -> String {
-    let named = |files: &[&String]| {
-        let (manifests, others): (Vec<&String>, Vec<&String>) =
-            (files.iter()).partition(|file| Path::new(file).file_name() == Some("Cargo.toml".as_ref()));
-        let manifests = (!manifests.is_empty()).then(|| format!("{} `Cargo.toml`", manifests.len()));
-        let files: Vec<String> = (manifests.into_iter())
-            .chain(others.iter().map(|file| format!("`{file}`")))
-            .collect();
-        and(&files)
-    };
+    fn named<'a>(files: impl Iterator<Item = &'a str>) -> String {
+        let mut manifests = 0_usize;
+        let mut names = Vec::new();
+        for file in files {
+            if Path::new(file).file_name() == Some("Cargo.toml".as_ref()) {
+                manifests += 1;
+            } else {
+                names.push(format!("`{file}`"));
+            }
+        }
+        if manifests > 0 {
+            names.insert(0, format!("{manifests} `Cargo.toml`"));
+        }
+        and(&names)
+    }
+
     let (cargo, exported) = (&imported.cargo, &imported.exported);
     if exported.is_empty() {
         return format!(
             "Import leaves {} unchanged. Keep the files that your tools use.\n",
-            named(&cargo.iter().collect::<Vec<_>>())
+            named(cargo.iter().map(String::as_str))
         );
     }
-    // A legacy `rust-toolchain` goes, and the `rust-toolchain.toml` of the export takes its place.
     let removed =
         cargo.iter().any(|file| file == "rust-toolchain") && exported.iter().any(|file| file == "rust-toolchain.toml");
-    let kept: Vec<&String> = (cargo.iter())
-        .filter(|file| !exported.contains(file) && !(removed && *file == "rust-toolchain"))
-        .collect();
-    // The export writes over each file that the import read: the legacy file when it read no `rust-toolchain.toml`.
-    let legacy = "rust-toolchain".to_owned();
-    let over: Vec<&String> = (exported.iter())
-        .map(|file| match file.as_str() {
-            "rust-toolchain.toml" if removed && !cargo.contains(file) => &legacy,
-            _ => file,
-        })
-        .collect();
+    let kept = named(
+        cargo
+            .iter()
+            .filter(|file| !exported.contains(file) && !(removed && *file == "rust-toolchain"))
+            .map(String::as_str),
+    );
+    // Name the file that the user had before the export replaced it.
+    let over = exported.iter().map(|file| match file.as_str() {
+        "rust-toolchain.toml" if removed && !cargo.contains(file) => "rust-toolchain",
+        name => name,
+    });
     let mut line = format!(
         "Import writes {} from `subrosa.toml`. `sr ci` rejects changes to tracked exports. \
          Run `sr audit` to check the full lock, including `Cargo.lock` when present. \
          Add `supply-chain` to `[policy] required` to enforce the check before builds.",
-        named(&over)
+        named(over)
     );
     if removed {
         line.push_str(" `rust-toolchain.toml` takes the place of `rust-toolchain`.");
     }
     if !kept.is_empty() {
-        write!(line, " Import leaves {} unchanged.", named(&kept)).unwrap_or_default();
+        write!(line, " Import leaves {kept} unchanged.").unwrap_or_default();
     }
     line + "\n"
 }

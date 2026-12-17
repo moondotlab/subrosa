@@ -1058,9 +1058,8 @@ fn allowed_text(workspace: Option<&CargoWorkspace>, members: &[Member<'_>], text
     }
 }
 
-/// Reports the tests of `member` when other members enable features of it beyond its defaults, through the dependencies
-/// `incoming` of each other member on it. Cargo builds each member in one build, so the tests of `member` get those
-/// features too. subrosa builds them with the features that the request names, so a test that needs them names them.
+/// Warn when Cargo gives this member's tests extra features through other workspace members.
+/// Subrosa runs the tests with the requested features.
 fn unified_tests(
     member: &Member<'_>,
     incoming: &[(&Member<'_>, &CargoDep)],
@@ -1074,20 +1073,14 @@ fn unified_tests(
     let defaults = reached(member.package, names, "default");
     let (mut features, mut from) = (Vec::new(), Vec::new());
     for &(other, dep) in incoming {
-        let shared = cargo::shared(dep, workspace);
-        let added: Vec<&str> = (dep.enabled_features(shared).into_iter())
-            .filter(|feature| !defaults.contains(feature))
-            .collect();
+        let mut added = dep.enabled_features(cargo::shared(dep, workspace));
+        added.retain(|feature| !defaults.contains(feature));
         let other = names.text(other.package.name);
         if !added.is_empty() && !from.contains(&other) {
             from.push(other);
         }
-        features.extend(
-            added
-                .into_iter()
-                .filter(|feature| !features.contains(feature))
-                .collect::<Vec<_>>(),
-        );
+        added.retain(|feature| !features.contains(feature));
+        features.extend(added);
     }
     if !features.is_empty() {
         let list = |items: &[&str]| {

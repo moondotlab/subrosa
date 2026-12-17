@@ -198,7 +198,7 @@ pub(super) fn native_entries<'n>(
         .collect()
 }
 
-/// Each feature of `package` that the feature `start` reaches through the features that it enables, `start` too.
+/// Include `start` and the features it enables in the same package.
 pub(super) fn reached<'n>(package: &Package, names: &'n Interner, start: &'n str) -> Vec<&'n str> {
     let (mut pending, mut seen) = (vec![start], Vec::new());
     while let Some(name) = pending.pop() {
@@ -206,16 +206,14 @@ pub(super) fn reached<'n>(package: &Package, names: &'n Interner, start: &'n str
             continue;
         }
         seen.push(name);
-        let enabled = (package.features.iter()).find(|feature| names.text(feature.name) == name);
-        pending.extend(
-            enabled
-                .into_iter()
-                .flat_map(|feature| feature.entries(names))
-                .filter_map(|entry| match entry {
-                    Entry::Feature(name) | Entry::Implied(name) => Some(name),
-                    Entry::Dep(_) | Entry::Weak(_, _) => None,
-                }),
-        );
+        let Some(feature) = package.features.iter().find(|feature| names.text(feature.name) == name) else {
+            continue;
+        };
+        for entry in feature.entries(names) {
+            if let Entry::Feature(name) | Entry::Implied(name) = entry {
+                pending.push(name);
+            }
+        }
     }
     seen
 }
