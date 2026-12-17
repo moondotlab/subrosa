@@ -1456,7 +1456,7 @@ fn a_verified_copy_identifies_the_object_that_rustc_can_keep() {
 /// that fails the check starts cold. Catches a copy ahead that writes a file under the name of another, or that names
 /// a file by the digest of another: then each first edit in a new worktree compiles with no state. Oracle: the bytes
 /// that the test wrote. Three files of one directory hold 1 MiB or more each, so the seed takes them in three parts,
-/// and one file lies in a directory below.
+/// and a separate session holds two files. A write to the copy must leave the original object intact.
 #[test]
 fn a_seed_on_spare_tokens_gives_each_file_the_bytes_of_its_source() {
     use std::{fs, path::Path};
@@ -1470,6 +1470,7 @@ fn a_seed_on_spare_tokens_gives_each_file_the_bytes_of_its_source() {
         ("b.o", vec![b'b'; (1 << 20) + 1]),
         ("c.o", vec![b'c'; 1 << 20]),
         ("s/d.o", b"below".to_vec()),
+        ("s/e.o", b"kept".to_vec()),
     ];
     Runtime::new().unwrap().run(async |context| {
         let slot = |operation: &super::Operation, unit: &str| {
@@ -1490,6 +1491,7 @@ fn a_seed_on_spare_tokens_gives_each_file_the_bytes_of_its_source() {
             fs::write(source.state.join(name), bytes).unwrap();
         }
         first.complete_slot(&source, Some(context.tokens())).unwrap();
+        let original = source.dir.join("s/e.o");
         drop(source);
         first.end(&store, Vec::new(), true).unwrap();
         let second = store.begin(&crate::sys::fs::operation_id()).unwrap();
@@ -1500,6 +1502,8 @@ fn a_seed_on_spare_tokens_gives_each_file_the_bytes_of_its_source() {
                 "{name}"
             );
         }
+        fs::write(copy.state.join("s/e.o"), b"edit").unwrap();
+        assert_eq!(fs::read(original).unwrap(), b"kept");
         drop(copy);
         second.end(&store, Vec::new(), true).unwrap();
     });

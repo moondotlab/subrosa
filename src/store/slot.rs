@@ -76,6 +76,8 @@ struct Original {
 enum WalkKind<'a> {
     #[default]
     Read,
+    /// The caller checks the volume clock after the private copy exists.
+    Seed,
     Take(&'a mut Branches, &'a mut bool),
     /// The sorted walk visits the verified debug names before the compiler sessions.
     Seal(FastMap<(B3, bool), PathBuf>),
@@ -669,7 +671,7 @@ pub(super) fn contents(
         known: (known.files.iter())
             .map(|&(tuple, digest)| ((tuple.0, tuple.1), (tuple, digest)))
             .collect(),
-        kind: known.kind,
+        kind: if to.is_some() { WalkKind::Seed } else { known.kind },
         pins: known.pins.then(|| dir.join(DEBUG_NAMES)),
         floor: known.floor,
         tokens: known.tokens,
@@ -729,13 +731,6 @@ impl Walk<'_> {
                 }
             }
         }
-        self.hash.count(names.len());
-        if let Some(target) = to {
-            fs::create_dir(target)?;
-        }
-        if names.is_empty() {
-            return Ok(());
-        }
         let mut source = dir.to_owned();
         let mut target = to.map(Path::to_owned);
         let mut entries = Vec::with_capacity(names.len());
@@ -744,6 +739,25 @@ impl Walk<'_> {
             entries.push((metadata(&source)?, name));
             source.pop();
         }
+        if let Some(target) = to {
+            // Clone a bounded session directory in one call. Verify the private directory from scratch.
+            // A volume without directory clones still supports the file copy below.
+            #[cfg(target_os = "macos")]
+            if self.pins.is_none()
+                && entries.len() > 1
+                && entries.iter().all(|(file, _)| file.is_file())
+                && entries
+                    .iter()
+                    .try_fold(self.remaining, |left, (file, _)| left.checked_sub(file.len()))
+                    .is_some()
+                && crate::sys::fs::clone_dir(dir, target).is_ok()
+            {
+                self.entries += entries.len();
+                return self.dir(target, None, depth);
+            }
+            fs::create_dir(target)?;
+        }
+        self.hash.count(entries.len());
         if let WalkKind::Take(branches, _) = &mut self.kind
             && self.pins.as_deref() != Some(dir)
             && entries.iter().any(|(file, _)| file.is_dir())
@@ -797,7 +811,7 @@ impl Walk<'_> {
                 None => copied(source, target, metadata, pinned)?,
             };
             if !pinned {
-                self.settled.push((tuple, digest));
+                self.settle(tuple, digest);
             }
             return Ok(digest);
         }
@@ -929,9 +943,9 @@ impl Walk<'_> {
         Ok(ahead)
     }
 
-    /// Keeps the file of `tuple` and `digest` for a later walk, when its change time is before the floor.
+    /// A seed checks the clock after copying. Other walks use the floor from before the walk.
     fn settle(&mut self, tuple: Tuple, digest: B3) {
-        if self.floor.is_some_and(|floor| tuple.4 < floor) {
+        if matches!(self.kind, WalkKind::Seed) || self.floor.is_some_and(|floor| tuple.4 < floor) {
             self.settled.push((tuple, digest));
         }
     }
