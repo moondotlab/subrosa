@@ -47,7 +47,9 @@ jobs:
           fi
           [[ "$SIGNED" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Set SUBROSA_LINK_RUN in the release environment."; exit 1; }
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SIGNED" |
-            jq -e '.head_sha == env.GITHUB_SHA and .head_repository.full_name == env.GITHUB_REPOSITORY and .conclusion == "success"'
+            jq -e '.head_sha == env.GITHUB_SHA and .head_repository.full_name == env.GITHUB_REPOSITORY
+              and .path == ".github/workflows/release-sign.yml" and .event == "workflow_dispatch"
+              and .head_branch == "main" and .conclusion == "success"'
           gh run download "$REHEARSAL" --name release-bundle --dir publish
           gh run download "$SIGNED" --name "release-links-$GITHUB_SHA" --dir links
       - id: verify

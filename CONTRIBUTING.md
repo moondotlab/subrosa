@@ -92,21 +92,36 @@ gh workflow run release.yml --repo rebasedinc/subrosa --ref "$BRANCH" -f sha="$C
 The rehearsal requires passing native CI and Linux self-hosting on the same commit.
 It builds six archives, verifies their checksums, and runs each executable on its native host.
 Download the verified archives and installers from its `release-bundle` artifact.
-Rehearse on `main` before a production release. Keep the final link inputs on the trusted signing host.
+Rehearse on `main` before a production release. Retain the final linker inputs privately at build time.
+The public archives cannot supply the original objects. A later link can change the executable.
 
-1. Check each map for private paths before signing. A later link can change the executable.
-   Create [signed receipts](docs/guides/supply-chain/releases.md#check-the-final-link) for the archived executable and each embedded tracer.
-   Use the SHA-256 digest of the pinned toolchain's `lib/rustlib/multirust-channel-manifest.toml`.
-   Keep signing keys out of the rehearsal and verification jobs.
-2. Supply an Actions artifact named `release-links-<full commit>` from a successful signing run on the same commit in this repository.
-   Use one directory per target triple. Include `sr.note`, `tracer`, `tracer.note` and the map and inventory for each note.
-   Include a call export only when its receipt binds it.
-   Each Linux directory also needs `tracer-musl` and its receipt. Use the GNU triple for `tracer` on both Linux variants.
-3. Set `SUBROSA_LINK_RUN` to the signing run ID and `SUBROSA_LINK_VERIFIER` to the public verifier in the `release` environment.
-   Give consumers the public verifier and the pinned toolchain digest through a trusted channel.
-4. Run `gh workflow run release-receipts.yml --repo rebasedinc/subrosa --ref main` to check the receipts alone.
-   This workflow reads the successful rehearsal for the same commit. It checks six executables and ten embedded tracers without running them.
+### Sign the final links
+
+1. Restrict the [`release-signing` environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) to `main` and require reviewer approval.
+   Set its `SUBROSA_LINK_SIGNING_KEY` secret to a separate Ed25519 seed of 64 lowercase hexadecimal digits.
+   Derive the public verifier with `sr audit --link-verifier ci` on the trusted key host.
+   Set `SUBROSA_LINK_VERIFIER` to that value in both `release-signing` and `release`.
+   Keep the private key out of rehearsal, build and verification jobs.
+2. Prepare a private gzip tar archive with one directory per target triple.
+   Include the original `sr` (`sr.exe` on Windows) and `tracer` in each directory.
+   Each Linux directory needs the GNU tracer as `tracer` and the musl tracer as `tracer-musl`.
+   For each image, include [the map and inventory](docs/guides/supply-chain/releases.md#check-the-final-link) under its receipt name.
+   Use the prefixes `sr.note`, `tracer.note` and, on Linux, `tracer-musl.note`. Append `.map` and `.inventory` to each prefix.
+   Include a `.calls` file only for a matching compiler export.
+   Keep each original object and archive at its relative path from the target directory. Use regular files without links.
+   Review all maps and inventories for private paths and check each source and license before approval.
+3. In `release-signing`, set the secret `SUBROSA_LINK_INPUTS_URL` to a short-lived direct HTTPS download URL.
+   Set `SUBROSA_LINK_INPUTS_SHA256` to the 64 lowercase hexadecimal digits from `cargo xtask sha256 inputs.tar.gz`. Omit `sha256:`.
+   Use the trusted local copy for this digest. The archive limits are 4 GiB compressed and 8 GiB expanded.
+4. Run `gh workflow run release-sign.yml --repo rebasedinc/subrosa --ref main -f sha="$CAND"`.
+   Check the commit and input digest before approval. Signing reads the existing rehearsal and creates no tag or draft.
+   The workflow compares the retained binaries with all six archives. It signs those executables and ten embedded tracers.
+   Only the public evidence enters `release-links-<full commit>`. Set `SUBROSA_LINK_RUN` in `release` to the successful signing run ID.
+   Give consumers the verifier and the SHA-256 digest of the pinned toolchain's `lib/rustlib/multirust-channel-manifest.toml` through a trusted channel.
+5. Run `gh workflow run release-receipts.yml --repo rebasedinc/subrosa --ref main` to check the receipts alone.
    Inspect `subrosa-release-links.tar.gz` in the `verified-links-<attempt>` artifact. This workflow creates no tag or draft.
+
+### Publish the release
 
 For publication, dispatch `release.yml` with `dry_run=false` and the same commit.
 The workflow checks the receipts before tagging and again before staging the draft.
@@ -119,6 +134,8 @@ Publication of the GitHub release starts the container image workflow.
 It verifies the provenance of both static Linux archives and publishes their executables under the release version on GHCR.
 The workflow signs a provenance attestation for the image index and prints its digest.
 The rehearsal builds a local OCI image from both verified static Linux archives.
+
+### Local checks
 
 The local gate and native CI lanes run these steps.
 

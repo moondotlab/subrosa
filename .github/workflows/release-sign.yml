@@ -1,0 +1,120 @@
+name: Sign release links
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit of the reviewed main rehearsal
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      rehearsal: ${{ steps.source.outputs.rehearsal }}
+      pin: ${{ steps.build.outputs.pin }}
+      artifact: ${{ steps.build.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: source
+        name: Select the successful rehearsal of the reviewed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          test "$GITHUB_REPOSITORY" = rebasedinc/subrosa
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$SHA"
+          rehearsal=$(.github/verified-run release.yml main 'Verify the six archives and installers')
+          echo "rehearsal=$rehearsal" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/rust
+        with:
+          host-triple: x86_64-unknown-linux-gnu
+          cache: 'false'
+      - id: build
+        name: Build the signer without signing credentials
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin sr
+          pin=$(cargo xtask sha256 "$(rustc --print sysroot)/lib/rustlib/multirust-channel-manifest.toml" | cut -d' ' -f1)
+          echo "pin=${pin#sha256:}" >> "$GITHUB_OUTPUT"
+          echo "artifact=signer-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.build.outputs.artifact }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            target/debug/sr
+            target/debug/xtask
+
+  sign:
+    needs: tools
+    environment: release-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the reviewed tools and archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REHEARSAL: ${{ needs.tools.outputs.rehearsal }}
+          TOOLS: ${{ needs.tools.outputs.artifact }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          gh run download "$GITHUB_RUN_ID" --name "$TOOLS" --dir "$RUNNER_TEMP/tools"
+          gh run download "$REHEARSAL" --name release-bundle --dir "$RUNNER_TEMP/publish"
+          chmod 700 "$RUNNER_TEMP/tools/"{sr,xtask}
+      - name: Match the private link inputs to the six archived executables
+        env:
+          INPUTS_URL: ${{ secrets.SUBROSA_LINK_INPUTS_URL }}
+          DIGEST: ${{ vars.SUBROSA_LINK_INPUTS_SHA256 }}
+        run: |
+          set -euo pipefail
+          tag=$(.github/release-tag)
+          cd "$RUNNER_TEMP"
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Set SUBROSA_LINK_INPUTS_SHA256."; exit 1; }
+          curl --disable --fail --silent --globoff --proto '=https' --max-time 300 --max-filesize 4294967296 \
+            --url "${INPUTS_URL:?Missing private link inputs}" --output inputs.tar.gz
+          unset INPUTS_URL
+          if [[ $(tools/xtask sha256 inputs.tar.gz) != "sha256:$DIGEST  inputs.tar.gz" ]]; then
+            echo "::error::The private link inputs differ from the approved digest."
+            exit 1
+          fi
+          python3 -B "$GITHUB_WORKSPACE/.github/prepare-release-links.py" "${tag#subrosa-v} $GITHUB_SHA" > plan
+          test "$(wc -l < plan)" -eq 16
+      - name: Sign only the matched executables and tracers
+        env:
+          SUBROSA_LINK_SIGNING_KEY: ${{ secrets.SUBROSA_LINK_SIGNING_KEY }}
+          VERIFIER: ${{ vars.SUBROSA_LINK_VERIFIER }}
+          PIN: ${{ needs.tools.outputs.pin }}
+        run: |
+          set -euo pipefail
+          : "${SUBROSA_LINK_SIGNING_KEY:?Missing link key}" "${VERIFIER:?Missing link verifier}"
+          while read -r directory binary note target; do
+            cd "$RUNNER_TEMP/inputs/$directory"
+            receipt="$RUNNER_TEMP/links/$directory/$note.note"
+            "$RUNNER_TEMP/tools/sr" audit --offline --binary "$binary" --format json \
+              --sign-link "$receipt" --set "link-trust=$VERIFIER $target $PIN" </dev/null
+            test -s "$receipt"
+          done < "$RUNNER_TEMP/plan"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-links-${{ github.sha }}
+          path: ${{ runner.temp }}/links/
+          if-no-files-found: error
+      - name: Report the signing run
+        run: echo "SUBROSA_LINK_RUN=$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
