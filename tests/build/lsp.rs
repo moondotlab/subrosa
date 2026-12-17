@@ -2,6 +2,7 @@
 
 use super::{Scratch, exit_of, json::Json, pinned, reaped::Reaped};
 use std::{
+    collections::VecDeque,
     fs,
     io::{BufRead, BufReader, Read, Write},
     process::Stdio,
@@ -9,9 +10,12 @@ use std::{
     time::Duration,
 };
 
+const PUBLISH: &str = "textDocument/publishDiagnostics";
+
 struct Server {
     child: Reaped,
     replies: mpsc::Receiver<String>,
+    pushed: VecDeque<String>,
 }
 
 impl Server {
@@ -49,6 +53,7 @@ impl Server {
         Self {
             child: Reaped(Some(child)),
             replies,
+            pushed: VecDeque::new(),
         }
     }
 
@@ -65,11 +70,30 @@ impl Server {
         self.send(&format!(
             r#"{{"jsonrpc":"2.0","method":"{method}","id":"pull","params":{params}}}"#
         ));
-        let body = self.receive();
+        // A compiler result can arrive before the reply.
+        let body = loop {
+            let body = self.receive();
+            if body.contains(r#""id":"pull""#) {
+                break body;
+            }
+            self.pushed.push_back(body);
+        };
         assert!(!body.contains(r#""error":{"#), "{body}");
         let reply = Json::parse(&body);
         assert_eq!(reply.get("id").text(), "pull");
         reply
+    }
+
+    /// The parameters of the next message that the server starts. A cold compile can outlast a syntax reply.
+    fn pushed(&mut self, method: &str) -> Json {
+        let body = self
+            .pushed
+            .pop_front()
+            .unwrap_or_else(|| self.replies.recv_timeout(Duration::from_secs(120)).unwrap());
+        let params = body
+            .strip_prefix(&format!(r#"{{"jsonrpc":"2.0","method":"{method}","params":"#))
+            .and_then(|rest| rest.strip_suffix('}'));
+        Json::parse(params.unwrap_or_else(|| panic!("{body}")))
     }
 
     fn notify(&mut self, method: &str, params: &str) {
@@ -306,4 +330,405 @@ fn trial_syntax_tracks_includes_and_multiline_ranges() {
     for path in ["subrosa.toml", "subrosa.lock", "Cargo.lock"] {
         assert!(!root.0.join(path).try_exists().unwrap(), "{path}");
     }
+}
+
+/// A save delivers the verdict of `sr check` for the saved bytes of one document version, and syntax stays available.
+/// The repair has the length of the error, so a check of the path and the length keeps the old error. Catches a
+/// reply for a version that a newer edit replaced, and compiler diagnostics that stay after an edit.
+/// Oracle: `false` is at bytes 25..30 of line 0, read by hand. A fresh `sr check` gives the same E0308.
+/// A native project and a Cargo trial give the same result.
+#[test]
+fn a_save_delivers_the_compiler_verdict_of_the_saved_version() {
+    for trial in [false, true] {
+        saved_and_repaired(trial);
+    }
+}
+
+fn saved_and_repaired(trial: bool) {
+    let root = Scratch(super::scratch::Scratch::new(if trial { "lsp-save-trial" } else { "lsp-save" }).unwrap());
+    let manifest = "[package]\nname='member'\nversion='0.1.0'\nedition='2024'\n";
+    let file = if trial {
+        root.write("Cargo.toml", manifest);
+        // The trial names the pinned compiler, as the native root does. With no name, it takes `stable` from the host.
+        let pin = format!("[toolchain]\nchannel = \"{}\"\n", pinned::channel());
+        root.write("rust-toolchain.toml", &pin);
+        "src/lib.rs"
+    } else {
+        root.root(&["nested"], "");
+        root.write("nested/subrosa.toml", "[package]\nname='member'\nedition='2024'\n");
+        "nested/src/lib.rs"
+    };
+    let source = |value: &str| format!("pub fn f() {{ let _: u8 = {value}; }}\n");
+    root.write(file, &source("false"));
+    let uri = uri(&root, file);
+    let doc = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
+    let change = |version: u8, value: &str| {
+        format!(
+            r#"{{"textDocument":{{"uri":"{uri}","version":{version}}},"contentChanges":[{{"range":{{"start":{{"line":0,"character":25}},"end":{{"line":0,"character":30}}}},"text":"{value}"}}]}}"#
+        )
+    };
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() {{ let _: u8 = false; }}\n"}}}}"#));
+    let syntax = server.call("textDocument/diagnostic", &doc);
+    assert_eq!(syntax.get("result").get("items"), &Json::Array(vec![]));
+    server.notify("textDocument/didSave", &doc);
+    let symbols = server.call("textDocument/documentSymbol", &doc);
+    assert_eq!(symbols.get("result").items()[0].get("name").text(), "f");
+    let failed = server.pushed(PUBLISH);
+    assert_eq!(failed.get("uri").text(), uri);
+    assert_eq!(failed.get("version"), &Json::Number(1));
+    let [error] = failed.get("diagnostics").items() else {
+        panic!("{failed:?}")
+    };
+    assert_eq!(error.get("source").text(), "rustc");
+    assert_eq!(error.get("code").text(), "E0308");
+    assert_eq!(error.get("severity"), &Json::Number(1));
+    assert_eq!(error.get("message").text(), "mismatched types");
+    assert_eq!(
+        error.get("range"),
+        &Json::parse(r#"{"start":{"line":0,"character":25},"end":{"line":0,"character":30}}"#)
+    );
+    assert_eq!(error.get("data").get("coverage").text(), "compiler");
+    let (status, fresh) = root.sr_in("fresh", &["check", "--format", "json"]);
+    assert_eq!(status, Some(1), "{fresh}");
+    let [mismatch] = fresh
+        .lines()
+        .filter(|line| line.contains("E0308\""))
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("{fresh}")
+    };
+    assert!(mismatch.contains(r#""byte_start":25,"byte_end":30"#), "{mismatch}");
+    // The edit clears the error before the next save. The clean verdict names the repaired version.
+    root.write(file, &source("42_u8"));
+    server.notify("textDocument/didChange", &change(2, "42_u8"));
+    let cleared = server.pushed(PUBLISH);
+    assert_eq!(cleared.get("version"), &Json::Null);
+    assert_eq!(cleared.get("diagnostics"), &Json::Array(vec![]));
+    server.notify("textDocument/didSave", &doc);
+    let clean = server.pushed(PUBLISH);
+    assert_eq!(clean.get("version"), &Json::Number(2));
+    assert_eq!(clean.get("diagnostics"), &Json::Array(vec![]));
+    // Version 4 replaces version 3 while its compiler runs. The next result must belong to version 4.
+    root.write(file, &source("'x'  "));
+    server.notify("textDocument/didChange", &change(3, "'x'  "));
+    server.notify("textDocument/didSave", &doc);
+    root.write(file, &source("7_u8 "));
+    server.notify("textDocument/didChange", &change(4, "7_u8 "));
+    server.notify("textDocument/didSave", &doc);
+    let symbols = server.call("textDocument/documentSymbol", &doc);
+    assert_eq!(symbols.get("result").items()[0].get("name").text(), "f");
+    let current = server.pushed(PUBLISH);
+    assert_eq!(current.get("version"), &Json::Number(4));
+    assert_eq!(current.get("diagnostics"), &Json::Array(vec![]));
+    server.notify("textDocument/didClose", &doc);
+    server.close();
+    // A trial stays a Cargo checkout.
+    assert_eq!(root.0.join("subrosa.toml").try_exists().unwrap(), !trial);
+    if trial {
+        assert_eq!(fs::read_to_string(root.0.join("Cargo.toml")).unwrap(), manifest);
+    }
+}
+
+/// One save gives the compiler result of each file of the check, and that result replaces the earlier one.
+/// Catches an error in a file that is not open and stays hidden, a clean result for `lib.rs` while its build fails
+/// in changed bytes of `other.rs`, an error that stays after the save that removes it, a first document that gets
+/// no result when a second save follows, and a result for saved bytes that differ from the open version.
+/// Catches the loss of the result of a second package with an open document after a save in the first package,
+/// and a result that stays after the last document of the project closes.
+/// Oracle: rustc gives E0308 at bytes 19..24 of the file that holds `false`, read by hand.
+#[test]
+fn a_save_replaces_the_compiler_result_of_each_file() {
+    let root = Scratch(super::scratch::Scratch::new("lsp-save-files").unwrap());
+    root.root(&["nested", "second"], "");
+    root.write("nested/subrosa.toml", "[package]\nname='member'\nedition='2024'\n");
+    root.write("second/subrosa.toml", "[package]\nname='second'\nedition='2024'\n");
+    root.write("nested/src/lib.rs", "mod other;\n");
+    let wrong = "pub fn g() -> u8 { false }\n";
+    root.write("nested/src/other.rs", wrong);
+    root.write("second/src/lib.rs", wrong);
+    let second = uri(&root, "second/src/lib.rs");
+    let other = uri(&root, "nested/src/other.rs");
+    let uri = uri(&root, "nested/src/lib.rs");
+    let doc = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
+    let there = format!(r#"{{"textDocument":{{"uri":"{other}"}}}}"#);
+    let text = |uri: &str, version: u8, text: &str| {
+        let text = text.replace('\n', "\\n");
+        format!(r#"{{"textDocument":{{"uri":"{uri}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#)
+    };
+    let mismatch = |server: &mut Server, other: &str, version: Json| {
+        let result = server.pushed(PUBLISH);
+        assert_eq!(result.get("uri").text(), other);
+        assert_eq!(result.get("version"), &version);
+        let [error] = result.get("diagnostics").items() else {
+            panic!("{result:?}")
+        };
+        assert_eq!(error.get("code").text(), "E0308");
+        assert_eq!(error.get("data").get("start"), &Json::Number(19));
+        assert_eq!(error.get("data").get("end"), &Json::Number(24));
+    };
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    // The check of each later save includes the package of this open document. Its result stays.
+    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{second}","languageId":"rust","version":1,"text":"pub fn g() -> u8 {{ false }}\n"}}}}"#));
+    server.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{second}"}}}}"#),
+    );
+    mismatch(&mut server, &second, Json::Number(1));
+    server.notify(
+        "textDocument/didOpen",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"mod other;\n"}}}}"#),
+    );
+    // The file with the error is not open. Its result has no version.
+    server.notify("textDocument/didSave", &doc);
+    mismatch(&mut server, &other, Json::Null);
+    // The document opens with the bytes of the result and keeps it. An edit clears it.
+    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{other}","languageId":"rust","version":1,"text":"pub fn g() -> u8 {{ false }}\n"}}}}"#));
+    let symbols = server.call("textDocument/documentSymbol", &there);
+    assert_eq!(symbols.get("result").items()[0].get("name").text(), "g");
+    assert!(server.pushed.is_empty());
+    server.notify(
+        "textDocument/didChange",
+        &text(&other, 2, "pub fn g() -> u8 { false } "),
+    );
+    assert_eq!(server.pushed(PUBLISH).get("diagnostics"), &Json::Array(vec![]));
+    // The open bytes of `other.rs` differ from the saved file. No file can show its error, and `lib.rs` is not clean.
+    server.notify("textDocument/didSave", &doc);
+    let hidden = server.pushed("window/logMessage");
+    assert_eq!(
+        hidden.get("message").text(),
+        "SR5003: the build failed with an error that no current file shows"
+    );
+    // One write of both documents gives the result once, with the version of the open document.
+    server.notify("textDocument/didChange", &text(&other, 3, wrong));
+    server.notify("textDocument/didSave", &there);
+    server.notify("textDocument/didSave", &doc);
+    mismatch(&mut server, &other, Json::Number(3));
+    // The next save removes `other.rs` from the crate. Its error leaves with the new result.
+    let moved = "pub fn h() -> u8 { false }\n";
+    root.write("nested/src/lib.rs", moved);
+    server.notify("textDocument/didChange", &text(&uri, 2, moved));
+    server.notify("textDocument/didSave", &doc);
+    let current = server.pushed(PUBLISH);
+    assert_eq!(current.get("uri").text(), uri);
+    assert_eq!(current.get("version"), &Json::Number(2));
+    assert_eq!(current.get("diagnostics").items().len(), 1);
+    let obsolete = server.pushed(PUBLISH);
+    assert_eq!(obsolete.get("uri").text(), other);
+    assert_eq!(obsolete.get("diagnostics"), &Json::Array(vec![]));
+    server.notify("textDocument/didChange", &text(&uri, 3, "mod other; "));
+    assert_eq!(server.pushed(PUBLISH).get("diagnostics"), &Json::Array(vec![]));
+    server.notify("textDocument/didSave", &doc);
+    let unsaved = server.pushed("window/logMessage");
+    assert_eq!(
+        unsaved.get("message").text(),
+        "SR5038: the saved file differs from the open document"
+    );
+    let symbols = server.call("textDocument/documentSymbol", &doc);
+    assert_eq!(symbols.get("result").items()[0].get("name").text(), "other");
+    // The closed document shows its saved error at the next save. The last close of the project clears each result.
+    let here = format!(r#"{{"textDocument":{{"uri":"{second}"}}}}"#);
+    server.notify("textDocument/didClose", &doc);
+    server.notify("textDocument/didSave", &here);
+    let closed = server.pushed(PUBLISH);
+    assert_eq!(closed.get("uri").text(), uri);
+    assert_eq!(closed.get("version"), &Json::Null);
+    assert_eq!(closed.get("diagnostics").items().len(), 1);
+    server.notify("textDocument/didClose", &here);
+    let cleared = server.pushed(PUBLISH);
+    assert_eq!(cleared.get("uri").text(), second);
+    assert_eq!(cleared.get("diagnostics"), &Json::Array(vec![]));
+    server.notify("textDocument/didClose", &there);
+    let cleared = server.pushed(PUBLISH);
+    assert_eq!(cleared.get("uri").text(), uri);
+    assert_eq!(cleared.get("diagnostics"), &Json::Array(vec![]));
+    server.close();
+}
+
+/// A save of a project file shows each manifest error at its exact range, and the repair clears it.
+/// Catches a manifest error that only a log line names, a save of a manifest that starts no check, a clean result
+/// for the document while the project does not load, and an error that stays after its repair.
+/// Oracle: `absent` is at bytes 46..52 of the member manifest, on line 4. The root manifest lacks `]` at byte 10.
+/// SR1006 and SR1001 are the codes of `sr check` for both files.
+#[test]
+fn a_save_shows_each_manifest_error_at_its_range() {
+    let root = Scratch(super::scratch::Scratch::new("lsp-save-manifest").unwrap());
+    root.root(&["nested"], "");
+    let member = "[package]\nname='member'\nedition='2024'\n";
+    root.write("nested/subrosa.toml", member);
+    root.write("nested/src/lib.rs", "pub fn f() {}\n");
+    let workspace = fs::read_to_string(root.0.join("subrosa.toml")).unwrap();
+    let uri = uri(&root, "nested/src/lib.rs");
+    let doc = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.notify(
+        "textDocument/didOpen",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() {{}}\n"}}}}"#),
+    );
+    let clean = |server: &mut Server| {
+        let result = server.pushed(PUBLISH);
+        assert_eq!(result.get("uri").text(), uri);
+        assert_eq!(result.get("version"), &Json::Number(1));
+        assert_eq!(result.get("diagnostics"), &Json::Array(vec![]));
+    };
+    server.notify("textDocument/didSave", &doc);
+    clean(&mut server);
+    for (file, saved, broken, code, range, bytes) in [
+        (
+            "nested/subrosa.toml",
+            member,
+            format!("{member}[deps]\nabsent = true\n"),
+            "SR1006",
+            r#"{"start":{"line":4,"character":0},"end":{"line":4,"character":6}}"#,
+            (46, 52),
+        ),
+        (
+            "subrosa.toml",
+            workspace.as_str(),
+            workspace.replacen(']', "", 1),
+            "SR1001",
+            r#"{"start":{"line":0,"character":10},"end":{"line":1,"character":0}}"#,
+            (10, 11),
+        ),
+    ] {
+        let manifest = super::lsp::uri(&root, file);
+        let saved_file = format!(r#"{{"textDocument":{{"uri":"{manifest}"}}}}"#);
+        root.write(file, &broken);
+        server.notify("textDocument/didSave", &saved_file);
+        let result = server.pushed(PUBLISH);
+        assert_eq!(result.get("uri").text(), manifest);
+        assert_eq!(result.get("version"), &Json::Null);
+        let [error] = result.get("diagnostics").items() else {
+            panic!("{result:?}")
+        };
+        assert_eq!(error.get("source").text(), "sr");
+        assert_eq!(error.get("code").text(), code);
+        assert_eq!(error.get("severity"), &Json::Number(1));
+        assert_eq!(error.get("range"), &Json::parse(range));
+        assert_eq!(error.get("data").get("start"), &Json::Number(bytes.0));
+        assert_eq!(error.get("data").get("end"), &Json::Number(bytes.1));
+        root.write(file, saved);
+        server.notify("textDocument/didSave", &saved_file);
+        clean(&mut server);
+        let repaired = server.pushed(PUBLISH);
+        assert_eq!(repaired.get("uri").text(), manifest);
+        assert_eq!(repaired.get("diagnostics"), &Json::Array(vec![]));
+    }
+    server.close();
+}
+
+/// A saved document gets the checked edit of its compiler diagnostic, and only its version can take it.
+/// Catches an edit with a wrong range, an edit without the version of its bytes, an edit for another range, and an
+/// edit that a newer version of the document still gets.
+/// Oracle: a fresh `sr editor check` gives the rustc record. Its primary span is `x` at bytes 27..28 of line 0, and
+/// its suggestion removes `mut ` at bytes 23..27. That removal gives `let x`, read by hand.
+#[test]
+fn a_saved_document_gets_the_checked_edit_of_its_version() {
+    let root = Scratch(super::scratch::Scratch::new("lsp-save-edit").unwrap());
+    root.root(&["nested"], "");
+    root.write("nested/subrosa.toml", "[package]\nname='member'\nedition='2024'\n");
+    root.write("nested/src/lib.rs", "pub fn f() -> u8 { let mut x = 1; x }\n");
+    let uri = uri(&root, "nested/src/lib.rs");
+    let doc = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
+    let at = |start: u8, end: u8| {
+        format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"range":{{"start":{{"line":0,"character":{start}}},"end":{{"line":0,"character":{end}}}}},"context":{{"diagnostics":[]}}}}"#
+        )
+    };
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() -> u8 {{ let mut x = 1; x }}\n"}}}}"#));
+    server.notify("textDocument/didSave", &doc);
+    let result = server.pushed(PUBLISH);
+    let [warning] = result.get("diagnostics").items() else {
+        panic!("{result:?}")
+    };
+    assert_eq!(warning.get("code").text(), "unused_mut");
+    assert_eq!(warning.get("severity"), &Json::Number(2));
+    assert_eq!(warning.get("data").get("start"), &Json::Number(27));
+    assert_eq!(warning.get("data").get("end"), &Json::Number(28));
+    let path = root.0.join("nested/src/lib.rs");
+    let (status, fresh) = root.sr_in("fresh", &["editor", "check", path.to_str().unwrap()]);
+    assert_eq!(status, Some(0), "{fresh}");
+    let [record] = fresh
+        .lines()
+        .filter(|line| line.contains("unused_mut"))
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("{fresh}")
+    };
+    let primary = r#""byte_start":27,"byte_end":28,"line_start":1,"line_end":1,"column_start":28,"column_end":29,"is_primary":true"#;
+    assert!(record.contains(primary), "{record}");
+    let removal = r#""byte_start":23,"byte_end":27,"line_start":1,"line_end":1,"column_start":24,"column_end":28,"is_primary":true"#;
+    assert!(
+        record.contains(removal) && record.contains(r#""suggested_replacement":"""#),
+        "{record}"
+    );
+    let actions = server.call("textDocument/codeAction", &at(27, 27));
+    assert_eq!(
+        actions.get("result"),
+        &Json::parse(&format!(
+            r#"[{{"title":"variable does not need to be mutable","kind":"quickfix","edit":{{"documentChanges":[{{"textDocument":{{"uri":"{uri}","version":1}},"edits":[{{"range":{{"start":{{"line":0,"character":23}},"end":{{"line":0,"character":27}}}},"newText":""}}]}}]}}}}]"#
+        ))
+    );
+    let elsewhere = server.call("textDocument/codeAction", &at(0, 3));
+    assert_eq!(elsewhere.get("result"), &Json::Array(vec![]));
+    // The edit applies to version 1 only. Version 2 has no checked edit before its own save.
+    server.notify("textDocument/didChange",&format!(r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"range":{{"start":{{"line":0,"character":23}},"end":{{"line":0,"character":27}}}},"text":""}}]}}"#));
+    assert_eq!(server.pushed(PUBLISH).get("diagnostics"), &Json::Array(vec![]));
+    let stale = server.call("textDocument/codeAction", &at(23, 24));
+    assert_eq!(stale.get("result"), &Json::Array(vec![]));
+    root.write("nested/src/lib.rs", "pub fn f() -> u8 { let x = 1; x }\n");
+    server.notify("textDocument/didSave", &doc);
+    let clean = server.pushed(PUBLISH);
+    assert_eq!(clean.get("version"), &Json::Number(2));
+    assert_eq!(clean.get("diagnostics"), &Json::Array(vec![]));
+    server.close();
+}
+
+/// A saved syntax error appears one time. rsc shows it, and the saved check does not repeat it from rustc.
+/// Catches the second copy of one syntax error, which rustc reports with no code.
+/// Oracle: `;` follows `=` at byte 25, where an expression must start, read by hand.
+#[test]
+fn a_saved_syntax_error_appears_one_time() {
+    let root = Scratch(super::scratch::Scratch::new("lsp-save-syntax").unwrap());
+    root.root(&["nested", "second"], "");
+    root.write("nested/subrosa.toml", "[package]\nname='member'\nedition='2024'\n");
+    root.write("second/subrosa.toml", "[package]\nname='second'\nedition='2024'\n");
+    root.write("nested/src/lib.rs", "pub fn f() { let _: u8 = ; }\n");
+    root.write("second/src/lib.rs", "pub fn g() -> u8 { false }\n");
+    let second = uri(&root, "second/src/lib.rs");
+    let uri = uri(&root, "nested/src/lib.rs");
+    let doc = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{second}","languageId":"rust","version":1,"text":"pub fn g() -> u8 {{ false }}\n"}}}}"#));
+    server.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{second}"}}}}"#),
+    );
+    let shown = server.pushed(PUBLISH);
+    assert_eq!(shown.get("uri").text(), second);
+    assert_eq!(shown.get("diagnostics").items().len(), 1);
+    server.notify("textDocument/didOpen",&format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"pub fn f() {{ let _: u8 = ; }}\n"}}}}"#));
+    let syntax = server.call("textDocument/diagnostic", &doc);
+    let [error] = syntax.get("result").get("items").items() else {
+        panic!("{syntax:?}")
+    };
+    assert_eq!(error.get("code").text(), "syntax");
+    assert_eq!(error.get("data").get("start"), &Json::Number(25));
+    // Another program repairs the second package. Its cleared result is the first message of the next check.
+    // A list of rustc for the rejected document comes before it.
+    root.write("second/src/lib.rs", "pub fn g() -> u8 { 1 }\n");
+    server.notify("textDocument/didSave", &doc);
+    let cleared = server.pushed(PUBLISH);
+    assert_eq!(cleared.get("uri").text(), second);
+    assert_eq!(cleared.get("diagnostics"), &Json::Array(vec![]));
+    let symbols = server.call("textDocument/documentSymbol", &doc);
+    assert_eq!(symbols.get("result").items()[0].get("name").text(), "f");
+    assert!(server.pushed.is_empty());
+    server.close();
 }

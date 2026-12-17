@@ -4,12 +4,12 @@ use super::text::Encoding;
 use crate::{
     format::{
         json::{self, Event, Reader, Writer},
-        percent_decoded,
+        percent_decoded, percent_encoded,
     },
     sys::fs::normal,
 };
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 pub(super) fn fields<'a, const N: usize>(reader: &mut Reader<'a>, names: [&str; N]) -> Option<[Option<&'a str>; N]> {
     let mut values = [None; N];
@@ -135,8 +135,13 @@ impl Call {
     }
 }
 
-/// Only absolute local file URIs refer to Rust source. Decode each percent sequence exactly once.
+/// Only absolute local file URIs refer to Rust source.
 pub(super) fn path(uri: &str) -> Option<PathBuf> {
+    file(uri).filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+}
+
+/// The absolute local file of a URI. Decode each percent sequence exactly once.
+pub(super) fn file(uri: &str) -> Option<PathBuf> {
     if uri.len() > 12288 || uri.contains(['?', '#']) {
         return None;
     }
@@ -154,8 +159,24 @@ pub(super) fn path(uri: &str) -> Option<PathBuf> {
     if name.contains('\0') || name.starts_with("//") || cfg!(windows) && name.starts_with('\\') {
         return None;
     }
-    let path = normal(std::path::Path::new(name));
-    (path.is_absolute() && path.extension().is_some_and(|ext| ext == "rs")).then_some(path)
+    Some(normal(Path::new(name))).filter(|path| path.is_absolute())
+}
+
+/// The file URI of an absolute path. Each name is one RFC 3986 segment. A drive keeps its colon, as editors write it.
+pub(super) fn uri(path: &Path) -> Option<String> {
+    let mut out = "file://".to_owned();
+    for part in path.components() {
+        let name = part.as_os_str().to_str()?;
+        let name = match part {
+            Component::RootDir => continue,
+            Component::Normal(_) => percent_encoded(name, false),
+            Component::Prefix(_) => name.to_owned(),
+            Component::CurDir | Component::ParentDir => return None,
+        };
+        out.push('/');
+        out.push_str(&name);
+    }
+    Some(out)
 }
 
 pub(super) struct Fault(pub(super) i32, pub(super) Cow<'static, str>);

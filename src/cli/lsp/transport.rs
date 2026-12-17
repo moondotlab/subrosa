@@ -10,8 +10,8 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    Call, Client, EXIT_FAILED, Encoding, Environment, Failed, Fault, Format, LIMIT, MESSAGE_BYTES, Parsed, Session,
-    inputs, message, rt,
+    Call, Client, EXIT_FAILED, Encoding, Environment, Failed, Fault, Format, LIMIT, MESSAGE_BYTES, Parsed, Saved,
+    Session, inputs, message, render, rt,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -142,9 +142,11 @@ fn initialize(encoding: Encoding) -> String {
     out.key("positionEncoding");
     out.string(encoding.name());
     out.key("textDocumentSync");
-    out.raw(r#"{"openClose":true,"change":2}"#);
+    out.raw(r#"{"openClose":true,"change":2,"save":true}"#);
     out.key("diagnosticProvider");
     out.raw(r#"{"interFileDependencies":true,"workspaceDiagnostics":false}"#);
+    out.key("codeActionProvider");
+    out.raw(r#"{"codeActionKinds":["quickfix"]}"#);
     for name in [
         "documentFormattingProvider",
         "documentSymbolProvider",
@@ -165,7 +167,7 @@ fn initialize(encoding: Encoding) -> String {
     out.finish()
 }
 
-fn log(reason: impl std::fmt::Display) -> String {
+pub(super) fn log(reason: impl std::fmt::Display) -> String {
     message::notification("window/logMessage", |out| {
         out.key("type");
         out.u64(1);
@@ -183,7 +185,25 @@ enum Phase {
 async fn run(client: &mut Client<'_>) -> io::Result<()> {
     let (mut inbox, writer) = pipes()?;
     let mut phase = Phase::Start;
-    while let Some(packet) = inbox.next().await? {
+    let mut check: Option<Saved<'_>> = None;
+    loop {
+        // The compiler runs in other processes. Syntax requests keep their order and deadlines.
+        let packet = match &mut check {
+            None => inbox.next().await?,
+            Some(saved) => match rt::until(saved.outcome(), inbox.next()).await {
+                Ok(packet) => packet?,
+                Err(outcome) => {
+                    let texts = check.take().map(|saved| client.checked(&saved.uri, outcome));
+                    client.saved.pop_front();
+                    check = client.check();
+                    for text in texts.into_iter().flatten() {
+                        send(&writer, text).await?;
+                    }
+                    continue;
+                }
+            },
+        };
+        let Some(packet) = packet else { break };
         let call = match packet {
             Ok(call) => call,
             Err(error) => {
@@ -199,11 +219,34 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                         _ => Err(io::Error::other("exit before shutdown")),
                     };
                 }
+                "textDocument/didSave" if matches!(phase, Phase::Ready) => {
+                    // A pending check of the same document already reads this version.
+                    // Each other save changes the files of the pending check, so the check starts again.
+                    if let Some(saved) = call.uri()
+                        && let Some(uri) = client.reader(&saved)
+                        && (uri != saved || check.as_ref().is_none_or(|pending| pending.uri != uri))
+                    {
+                        if !client.saved.contains(&uri) {
+                            client.saved.push_back(uri);
+                        }
+                        check = client.check();
+                    }
+                }
                 "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
                     if matches!(phase, Phase::Ready) =>
                 {
+                    // A new revision cancels the check of the old bytes and clears their compiler diagnostics.
+                    let uri = call.uri();
+                    client.saved.retain(|saved| Some(saved.as_str()) != uri.as_deref());
+                    check.take_if(|saved| Some(saved.uri.as_str()) == uri.as_deref());
                     if let Err(error) = client.synchronize(&call) {
                         send(&writer, log(format_args!("SR8301: {}", error.1))).await?;
+                    }
+                    for uri in client.retire(&call) {
+                        send(&writer, render::published(&uri, None, "[]")).await?;
+                    }
+                    if check.is_none() {
+                        check = client.check();
                     }
                 }
                 _ => {}
@@ -223,11 +266,17 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
             (Phase::Shutdown, _) | (_, "initialize") => Err(Fault::REQUEST),
             (Phase::Ready, "shutdown") => {
                 phase = Phase::Shutdown;
+                check = None;
+                client.saved.clear();
+                client.shown.clear();
                 client.open.clear();
                 client.workspace = None;
                 Ok("null".to_owned())
             }
-            (Phase::Ready, _) => inbox.answer(client, &call).await?,
+            (Phase::Ready, _) => match &mut check {
+                Some(saved) => saved.beside(inbox.answer(client, &call)).await?,
+                None => inbox.answer(client, &call).await?,
+            },
         };
         let mut text = message::response(Some(id), answer);
         if text.len() > MESSAGE_BYTES {

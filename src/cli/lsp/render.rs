@@ -1,8 +1,15 @@
 //! Both clients render the same checked report. Protocol positions never enter the analysis key.
 
-use super::{Method, message::Fault, text::Lines};
+use super::{
+    Method,
+    message::{self, Fault},
+    text::Lines,
+};
 use crate::{
-    format::json::Writer,
+    diagnostic::{Diagnostic, Severity},
+    digest::B3,
+    exec::Given,
+    format::{json::Writer, rustc::Span},
     ops::editor::{
         syntax::{Report, ResultKind},
         workspace::Source,
@@ -10,7 +17,7 @@ use crate::{
     project,
 };
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode};
-use std::ops::Range;
+use std::{ops::Range, path::Path};
 
 pub(super) fn fits(out: &Writer) -> Result<(), Fault> {
     if out.text().len() > super::MESSAGE_BYTES {
@@ -123,6 +130,134 @@ impl Diagnostics<'_, '_> {
         out.object_end();
         Ok(())
     }
+}
+
+/// The array of diagnostics of one file after a saved check: those that rustc located in it, then the coded errors
+/// of the project. The caller supplies the bytes of that file in `lines`. Only an open document has a version.
+pub(super) fn listed(
+    lines: &Lines<'_>,
+    (path, version, digest): (&Path, Option<i32>, B3),
+    spans: &[(Span, &Given)],
+    coded: &[&Diagnostic],
+) -> Result<String, Fault> {
+    let mut out = Writer::new();
+    out.array_start();
+    let mut item = |range: Range<usize>, source: &str, severity: u64, code: Option<&str>, message: &str| {
+        out.object_start();
+        out.key("range");
+        lines.range(&mut out, range.clone());
+        out.key("source");
+        out.string(source);
+        out.key("severity");
+        out.u64(severity);
+        if let Some(code) = code {
+            out.key("code");
+            out.string(code);
+        }
+        out.key("message");
+        out.string(message);
+        out.key("data");
+        out.object_start();
+        out.key("path");
+        out.display(path.display());
+        if let Some(version) = version {
+            out.key("version");
+            out.i64(i64::from(version));
+        }
+        out.key("digest");
+        out.display(digest);
+        out.key("coverage");
+        out.string(if source == "rustc" { "compiler" } else { "project" });
+        out.key("start");
+        out.u64(range.start as u64);
+        out.key("end");
+        out.u64(range.end as u64);
+        out.object_end();
+        out.object_end();
+        fits(&out)
+    };
+    for (span, given) in spans {
+        let reported = &given.reported;
+        let (Ok(start), Ok(end)) = (usize::try_from(span.start), usize::try_from(span.end)) else {
+            continue;
+        };
+        let severity = match (given.denied || reported.is_error(), reported.is_warning()) {
+            (true, _) => 1,
+            (false, true) => 2,
+            (false, false) => 3,
+        };
+        item(start..end, "rustc", severity, reported.code(), &reported.message())?;
+    }
+    for error in coded {
+        if let Some(label) = error.located() {
+            let severity = if error.severity == Severity::Error { 1 } else { 2 };
+            item(label.span.clone(), "sr", severity, Some(error.code), &error.message)?;
+        }
+    }
+    out.array_end();
+    Ok(out.finish())
+}
+
+/// One quick fix for each checked edit group. Each edit names the document version, so a newer version refuses it.
+pub(super) fn actions<'a>(
+    lines: &Lines<'_>,
+    uri: &str,
+    version: i32,
+    fixes: impl Iterator<Item = &'a super::Fix>,
+) -> Result<String, Fault> {
+    let mut out = Writer::new();
+    out.array_start();
+    for fix in fixes {
+        out.object_start();
+        out.key("title");
+        out.string(&fix.title);
+        out.key("kind");
+        out.string("quickfix");
+        out.key("edit");
+        out.object_start();
+        out.key("documentChanges");
+        out.array_start();
+        out.object_start();
+        out.key("textDocument");
+        out.object_start();
+        out.key("uri");
+        out.string(uri);
+        out.key("version");
+        out.i64(i64::from(version));
+        out.object_end();
+        out.key("edits");
+        out.array_start();
+        for (range, text) in &fix.edits {
+            out.object_start();
+            out.key("range");
+            lines.range(&mut out, range.clone());
+            out.key("newText");
+            out.string(text);
+            out.object_end();
+        }
+        out.array_end();
+        out.object_end();
+        out.array_end();
+        out.object_end();
+        out.object_end();
+        fits(&out)?;
+    }
+    out.array_end();
+    Ok(out.finish())
+}
+
+/// An empty array clears the compiler diagnostics of earlier bytes.
+pub(super) fn published(uri: &str, version: Option<i32>, items: &str) -> String {
+    message::notification("textDocument/publishDiagnostics", |out| {
+        out.key("uri");
+        out.string(uri);
+        if let Some(version) = version {
+            out.key("version");
+            out.i64(i64::from(version));
+        }
+        out.key("diagnostics");
+        out.raw(items);
+    })
 }
 
 pub(super) fn result(

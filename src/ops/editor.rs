@@ -37,22 +37,37 @@ const KINDS: [CrateKind; 7] = [
 /// lexical, as the editor names it. Gives the root as `request.start` names it, and the build. SR4003 for a directory
 /// that no package holds. The other errors are those of [`query::execute`].
 pub async fn check(runtime: &rt::Context, request: &Request<'_>) -> Answer<(PathBuf, Build)> {
-    checked(runtime, request, None).await
+    let (root, answer) = checked(runtime, request, &[], None).await;
+    answer.map(|build| (root, build))
+}
+
+/// The check of a save in an editor: [`check`] with the package of each directory of `others` in the request.
+/// A directory outside the project adds no package. Gives the root also for a request that fails after its discovery.
+/// The root is empty before that.
+#[cfg(feature = "toolchain")]
+pub(crate) async fn saved(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    others: &[PathBuf],
+) -> (PathBuf, Answer<Build>) {
+    checked(runtime, request, others, None).await
 }
 
 async fn checked(
     runtime: &rt::Context,
     request: &Request<'_>,
+    others: &[PathBuf],
     view: Option<Arc<Candidate>>,
-) -> Answer<(PathBuf, Build)> {
+) -> (PathBuf, Answer<Build>) {
     let mut named = PathBuf::new();
     let plan = async |session: &mut Session, root: &Root| {
         (*root.dir).clone_into(&mut named);
         session.engine.candidate = view;
-        Ok((self::request(runtime, session, root, request.start).await?.0, None))
+        let request = self::request(runtime, session, root, request.start, others).await?;
+        Ok((request.0, None))
     };
     let answer = query::built(runtime, request, (plan, Mode::Check, false), (false, None, None)).await;
-    answer.map(|build| (named, build))
+    (named, answer)
 }
 
 /// Checks one unsaved document in a private candidate slot. A read of saved workspace bytes refuses the verdict.
@@ -85,8 +100,8 @@ pub(crate) async fn buffer(
             ..*request
         };
         rt::coordinator::draft(digest);
-        let answer = checked(runtime, &candidate, Some(Arc::clone(&view))).await;
-        let (_, mut build) = answer.result?;
+        let (_, answer) = checked(runtime, &candidate, &[], Some(Arc::clone(&view))).await;
+        let mut build = answer.result?;
         if let Some(stale) = build.stale.take() {
             return Err(vec![stale]);
         }
@@ -147,7 +162,7 @@ pub async fn project(runtime: &rt::Context, request: &Request<'_>) -> Answer<Pro
     Session::stored(runtime, request, "build", async |session, root, store| {
         let start = session.start_dir().to_path_buf();
         session.lend_resolves(request.locked);
-        let (plan, dir) = self::request(runtime, session, root, &start).await?;
+        let (plan, dir) = self::request(runtime, session, root, &start, &[]).await?;
         let buildfile = root.dir.join(dir).join(crate::MANIFEST);
         let key = ((**root).clone(), plan, (store.clone(), buildfile.clone()));
         let (project, report) = (session.traced_query::<Editor>(runtime, (root, &store), &key)).await;
@@ -181,7 +196,8 @@ fn keep(file: &Path, given: &str) {
     }
 }
 
-/// The plan request of an editor in the project at `root`: the package that holds the directory `start`,
+/// The plan request of an editor in the project at `root`: the package that holds the directory `start`, the
+/// package that holds each directory of `others` below the root,
 /// then each member that a dependency entry of a root package names, in each table, until no member joins. The
 /// packages sort by name, and each takes each kind. Also gives the directory of the package of `start`, relative to the
 /// root. SR4003 when no package holds `start`.
@@ -190,6 +206,7 @@ async fn request(
     session: &mut Session,
     root: &Root,
     start: &Path,
+    others: &[PathBuf],
 ) -> Result<(plan::Request, PathBuf), Vec<Diagnostic>> {
     let (project, _) = project::load_in(runtime, &mut session.engine, root).await?;
     let dir = start.strip_prefix(&root.dir).unwrap_or_else(|_| Path::new(""));
@@ -208,6 +225,14 @@ async fn request(
     }
     let dir = packages[index].dir.clone();
     let mut roots = vec![packages[index].name];
+    for other in others {
+        if let Ok(dir) = other.strip_prefix(&*root.dir)
+            && let Some(index) = project.member_of(dir)?
+            && !roots.contains(&packages[index].name)
+        {
+            roots.push(packages[index].name);
+        }
+    }
     let mut next = 0;
     while let Some(&name) = roots.get(next) {
         next += 1;

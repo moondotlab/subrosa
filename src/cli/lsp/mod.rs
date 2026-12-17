@@ -1,5 +1,6 @@
 //! Private LSP 3.17 and direct agent adapters. The project owner chooses all language settings.
-//! Only the connection owns the editable document and the prior diagnostic report.
+//! Only the connection owns the editable document, the prior diagnostic report and one saved project check.
+//! The result of that check replaces the compiler diagnostics that the client shows for its project.
 
 mod message;
 mod render;
@@ -8,22 +9,28 @@ mod transport;
 
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::{self, Read, Write},
-    path::PathBuf,
+    ops::Range,
+    path::{Path, PathBuf},
+    pin::{Pin, pin},
+    task::Poll,
     time::{Duration, Instant},
 };
 
 use super::{EXIT_FAILED, EXIT_USAGE, Environment, Failed, Format, args::Parsed, editor, query::inputs};
 use crate::{
     diagnostic::Diagnostic,
+    digest::B3,
+    exec::Given,
     format::json::Writer,
+    format::rustc::Span,
     ops::{
         editor::{
             syntax::{Action, Document, Error, ResultId, ResultKind, SOURCE_BYTES, Session},
             workspace::Workspace,
         },
-        query::Request,
+        query::{Build, Request},
     },
     sys::{fs, rt},
 };
@@ -33,6 +40,10 @@ use text::{Encoding, Lines};
 pub(super) use transport::serve;
 
 const MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+/// One check reads at most this number of files that its diagnostics name.
+const FILES: usize = 64;
+/// One document keeps at most this number of checked edit groups.
+const FIXES: usize = 256;
 const LIMIT: Duration = Duration::from_secs(5);
 
 fn failed(errors: &[Diagnostic]) -> Fault {
@@ -88,7 +99,88 @@ struct Buffer<'s> {
     version: i32,
     document: Document<'s>,
     prior: Option<(String, ResultId)>,
+    /// The client has the syntax diagnostics of this version, and rsc rejects its bytes.
+    rejected: bool,
     charge: rt::Reservation,
+}
+
+/// The root, the build or the errors of its request, and the saved bytes of the document and of each file that a
+/// diagnostic names. The root is empty when the request fails before its discovery.
+type Checked = (PathBuf, Result<Build, Vec<Diagnostic>>, BTreeMap<PathBuf, rt::Bytes>);
+
+/// The coded errors of a check: those of its request, or those of its build.
+fn coded(build: &Result<Build, Vec<Diagnostic>>) -> &[Diagnostic] {
+    match build {
+        Ok(build) => build.outcome.as_ref().err().map_or(&[], Vec::as_slice),
+        Err(errors) => errors,
+    }
+}
+
+/// The saved project check of one document version. A new revision of that document drops it.
+struct Saved<'s> {
+    uri: String,
+    work: Pin<Box<dyn Future<Output = Checked> + 's>>,
+    done: Option<Checked>,
+}
+
+/// The compiler diagnostics that the client shows for one file: its URI and project, the digest of the file bytes,
+/// the digest of the diagnostics, and the checked edits of an open document.
+struct Shown {
+    uri: String,
+    root: PathBuf,
+    bytes: B3,
+    items: B3,
+    fixes: Vec<Fix>,
+}
+
+/// One complete group of checked edits for the compiler diagnostic at `at`. Each range is in bytes of one document.
+struct Fix {
+    at: Range<usize>,
+    title: String,
+    edits: Vec<(Range<usize>, String)>,
+}
+
+/// The edit groups that `Reported::suggestions` qualifies for the diagnostics of the file `name`.
+/// A group with an edit in another file is not complete in one document.
+fn fixes(name: &str, spans: &[(Span, &Given)]) -> Vec<Fix> {
+    let mut fixes = Vec::new();
+    for (span, given) in spans {
+        for group in given.reported.suggestions() {
+            let bytes = |span: &Span| Some(usize::try_from(span.start).ok()?..usize::try_from(span.end).ok()?);
+            let edits = (group.into_iter())
+                .map(|edit| Some((bytes(&edit.span).filter(|_| edit.span.file == name)?, edit.replacement)))
+                .collect::<Option<Vec<_>>>();
+            if let (Some(at), Some(edits), true) = (bytes(span), edits, fixes.len() < FIXES) {
+                let title = given.reported.message();
+                fixes.push(Fix { at, title, edits });
+            }
+        }
+    }
+    fixes
+}
+
+impl Saved<'_> {
+    /// Advances the check while a request runs. Neither can wait for a permit that the other holds.
+    async fn beside<T>(&mut self, request: impl Future<Output = T>) -> T {
+        let mut request = pin!(request);
+        std::future::poll_fn(|context| {
+            if self.done.is_none()
+                && let Poll::Ready(outcome) = self.work.as_mut().poll(context)
+            {
+                self.done = Some(outcome);
+            }
+            request.as_mut().poll(context)
+        })
+        .await
+    }
+
+    /// The result, one time.
+    async fn outcome(&mut self) -> Checked {
+        match self.done.take() {
+            Some(outcome) => outcome,
+            None => self.work.as_mut().await,
+        }
+    }
 }
 
 struct Client<'s> {
@@ -98,6 +190,9 @@ struct Client<'s> {
     encoding: Encoding,
     workspace: Option<Workspace>,
     open: BTreeMap<String, Buffer<'s>>,
+    /// The open documents that wait for the result of a save, in the order of their saves.
+    saved: VecDeque<String>,
+    shown: BTreeMap<PathBuf, Shown>,
 }
 
 impl<'s> Client<'s> {
@@ -109,6 +204,8 @@ impl<'s> Client<'s> {
             encoding,
             workspace: None,
             open: BTreeMap::new(),
+            saved: VecDeque::new(),
+            shown: BTreeMap::new(),
         }
     }
 
@@ -128,8 +225,231 @@ impl<'s> Client<'s> {
             version,
             document,
             prior: None,
+            rejected: false,
             charge: bytes,
         })
+    }
+
+    /// Starts `sr check` for the packages of the open documents, from the first saved document.
+    /// The connection advances it beside its requests.
+    fn check(&self) -> Option<Saved<'s>> {
+        let uri = self.saved.front()?;
+        let path = self.open.get(uri)?.path.clone();
+        let mut others: Vec<PathBuf> = (self.open.values())
+            .filter_map(|doc| Some(doc.path.parent()?.to_owned()))
+            .collect();
+        others.sort_unstable();
+        others.dedup();
+        let runtime = self.runtime;
+        let request = Request {
+            start: self.request.start,
+            ..self.request
+        };
+        let work = async move {
+            let start = path.parent().unwrap_or(&path);
+            let request = Request { start, ..request };
+            let (root, answer) = crate::ops::editor::saved(runtime, &request, &others).await;
+            // A changed input gives no verdict.
+            let build = answer.result.and_then(|mut build| match build.stale.take() {
+                Some(stale) => Err(vec![stale]),
+                None => Ok(build),
+            });
+            let located = (build.iter().flat_map(|build| &build.report.rendered))
+                .filter_map(|given| Some(root.join(given.reported.primary()?.file)));
+            let sources = (coded(&build).iter()).filter_map(|error| Some(root.join(&error.source.as_ref()?.name)));
+            let mut named: BTreeSet<PathBuf> = located.chain(sources).collect();
+            named.remove(&path);
+            let mut files = BTreeMap::new();
+            for file in std::iter::once(path).chain(named.into_iter().take(FILES)) {
+                // A name with no root is no file of the project.
+                if !file.is_absolute() {
+                    continue;
+                }
+                let (file, read) = runtime.read(file).await;
+                if let Ok((_, Some(bytes))) = read
+                    && bytes.len() <= SOURCE_BYTES
+                {
+                    files.insert(file, bytes);
+                }
+            }
+            (root, build, files)
+        };
+        Some(Saved {
+            uri: uri.clone(),
+            work: Box::pin(work),
+            done: None,
+        })
+    }
+
+    /// The messages of a finished check for the document `uri`. Each file that a diagnostic names gets its list:
+    /// the diagnostics of rustc, and the coded errors of the project with their ranges.
+    /// The lists replace the earlier result of the project. A document with other bytes than the saved file gets no
+    /// list, and a failed check gives no clean result.
+    fn checked(&mut self, uri: &str, (root, build, files): Checked) -> Vec<String> {
+        // The first coded error that no file lists gives the reason of a failure.
+        let (mut named, mut unlisted) = (BTreeMap::<_, (Vec<(Span, &Given)>, Vec<&Diagnostic>)>::new(), None);
+        // The client shows the syntax errors of a document that rsc rejects. rustc repeats them with no code.
+        let rejected: BTreeSet<&Path> = (self.open.values().filter(|doc| doc.rejected))
+            .map(|doc| doc.path.as_path())
+            .collect();
+        let mut failure = false;
+        for given in build.iter().flat_map(|build| &build.report.rendered) {
+            if let Some(span) = given.reported.primary() {
+                let file = root.join(&span.file);
+                if given.reported.code().is_none() && given.reported.is_error() && rejected.contains(file.as_path()) {
+                    failure = true;
+                } else {
+                    named.entry(file).or_default().0.push((span, given));
+                }
+            }
+        }
+        for error in coded(&build) {
+            match error.source.as_ref().filter(|_| error.located().is_some()) {
+                Some(source) => named.entry(root.join(&source.name)).or_default().1.push(error),
+                None => unlisted = unlisted.or(Some(error)),
+            }
+        }
+        // No file lists a hidden error.
+        let (mut out, mut listed, mut hidden) = (Vec::new(), BTreeSet::new(), false);
+        for (file, (spans, errors)) in &named {
+            let open = self.open.iter().find(|(_, doc)| doc.path == *file);
+            let error =
+                !errors.is_empty() || (spans.iter()).any(|(_, given)| given.denied || given.reported.is_error());
+            let list = || {
+                let saved = std::str::from_utf8(files.get(file)?).ok()?;
+                let text = Some(saved).filter(|text| open.is_none_or(|(_, doc)| doc.text == *text))?;
+                // The owner of a coded error names its file for people. Only equal bytes prove which file it is.
+                let read = |error: &&Diagnostic| error.source.as_ref().is_some_and(|source| source.text == text);
+                errors.iter().all(read).then_some(())?;
+                let (uri, version) = match open {
+                    Some((uri, doc)) => (uri.clone(), Some(doc.version)),
+                    None => (message::uri(file)?, None),
+                };
+                let bytes = B3::of(text.as_bytes());
+                let lines = Lines::new(text, self.encoding);
+                let items = render::listed(&lines, (file, version, bytes), spans, errors).ok()?;
+                Some((uri, version, bytes, items))
+            };
+            let Some((uri, version, bytes, items)) = list() else {
+                hidden |= error;
+                unlisted = unlisted.or_else(|| errors.first().copied());
+                continue;
+            };
+            failure |= error;
+            listed.insert(file.as_path());
+            let digest = B3::of(items.as_bytes());
+            if self.shown.get(file).is_none_or(|shown| shown.items != digest) {
+                out.push(render::published(&uri, version, &items));
+            }
+            // Only a version can refuse an edit of older bytes.
+            let fixes = match (version, spans.first()) {
+                (Some(_), Some((span, _))) => fixes(&span.file, spans),
+                _ => Vec::new(),
+            };
+            let (root, items) = (root.clone(), digest);
+            self.shown.insert(
+                file.clone(),
+                Shown {
+                    uri,
+                    root,
+                    bytes,
+                    items,
+                    fixes,
+                },
+            );
+        }
+        let mut reason = None;
+        if let Ok(build) = &build
+            && let Some(doc) = self.open.get(uri)
+        {
+            if files.get(&doc.path).is_none_or(|bytes| **bytes != *doc.text.as_bytes()) {
+                reason = Some(Cow::Borrowed("SR5038: the saved file differs from the open document"));
+            } else if build.outcome.is_ok() && !named.contains_key(&doc.path) {
+                self.shown.remove(&doc.path);
+                out.push(render::published(uri, Some(doc.version), "[]"));
+            }
+        }
+        // A result with no known project goes at the next check, because no later check can name its project.
+        let unknown = |root: &PathBuf| root.as_os_str().is_empty();
+        self.shown.retain(|file, shown| {
+            let kept =
+                listed.contains(file.as_path()) || !(unknown(&root) || unknown(&shown.root) || shown.root == root);
+            if !kept {
+                out.push(render::published(&shown.uri, None, "[]"));
+            }
+            kept
+        });
+        let passed = build.as_ref().is_ok_and(|build| build.outcome.is_ok());
+        if reason.is_none() && !passed {
+            let named = |error: &Diagnostic| failed(std::slice::from_ref(error)).1;
+            reason = match (unlisted, &build) {
+                (Some(error), _) => Some(named(error)),
+                (None, Ok(_)) if hidden || !failure => Some(Cow::Borrowed(
+                    "SR5003: the build failed with an error that no current file shows",
+                )),
+                _ => None,
+            };
+        }
+        out.extend(reason.map(transport::log));
+        out
+    }
+
+    /// The checked edits of the compiler diagnostics that touch a range of an open document.
+    /// Only the bytes of the result take its edits, and each edit names their version.
+    fn fixes(&self, call: &Call) -> Result<String, Fault> {
+        let uri = call.uri().ok_or(Fault::PARAMS)?;
+        let buffer = self.open.get(uri.as_ref()).ok_or(Fault::STALE)?;
+        let lines = Lines::new(&buffer.text, self.encoding);
+        let range = object(&call.params, ["range"]).and_then(|range| lines.bytes(range[0]?));
+        let range = range.ok_or(Fault::PARAMS)?;
+        let current = |shown: &&Shown| shown.bytes == B3::of(buffer.text.as_bytes());
+        let fixes = self
+            .shown
+            .get(&buffer.path)
+            .filter(current)
+            .map_or(&[][..], |shown| &shown.fixes);
+        let touched = fixes
+            .iter()
+            .filter(|fix| fix.at.start <= range.end && range.start <= fix.at.end);
+        render::actions(&lines, &uri, buffer.version, touched)
+    }
+
+    /// The open document whose check reads a saved file: that document, or a document beside or below another file.
+    /// With no such document, the first open document reads the project.
+    fn reader(&self, uri: &str) -> Option<String> {
+        if self.open.contains_key(uri) {
+            return Some(uri.to_owned());
+        }
+        let file = message::file(uri)?;
+        let dir = file.parent()?;
+        let below = self.open.iter().find(|(_, doc)| doc.path.starts_with(dir));
+        below.or_else(|| self.open.iter().next()).map(|(uri, _)| uri.clone())
+    }
+
+    /// Forgets the compiler diagnostics of a document after its change or close, and gives each URI to clear.
+    /// A document that opens with the bytes and the URI of the result keeps them. No later save can replace the
+    /// result of a project after its last document closes, so that result goes too.
+    fn retire(&mut self, call: &Call) -> Vec<String> {
+        let mut cleared = Vec::new();
+        if let Some(uri) = call.uri()
+            && let Some(path) = message::path(&uri)
+            && let Some(shown) = self.shown.get(&path)
+            && !(call.method == "textDocument/didOpen"
+                && shown.uri == uri
+                && (self.open.get(uri.as_ref())).is_some_and(|doc| B3::of(doc.text.as_bytes()) == shown.bytes))
+        {
+            cleared.extend(self.shown.remove(&path).map(|shown| shown.uri));
+        }
+        if call.method == "textDocument/didClose" {
+            self.shown.retain(|_, shown| {
+                let kept = (self.open.values()).any(|doc| doc.path.starts_with(&shown.root));
+                if !kept {
+                    cleared.push(std::mem::take(&mut shown.uri));
+                }
+                kept
+            });
+        }
+        cleared
     }
 
     fn synchronize(&mut self, call: &Call) -> Result<(), Fault> {
@@ -170,6 +490,7 @@ impl<'s> Client<'s> {
                 .map_err(|_| Error::Limit("editor bytes"))?;
             buffer.version = version;
             buffer.prior = None;
+            buffer.rejected = false;
             buffer
         };
         self.open.insert(uri.into_owned(), next);
@@ -177,40 +498,50 @@ impl<'s> Client<'s> {
     }
 
     async fn answer(&mut self, call: &Call, deadline: Instant) -> Result<String, Fault> {
+        if call.method == "textDocument/codeAction" {
+            return self.fixes(call);
+        }
         let method = Method::of(call)?;
         let uri = call.uri().ok_or(Fault::PARAMS)?;
         let prior = object(&call.params, ["previousResultId"]).ok_or(Fault::PARAMS)?[0].and_then(string);
         let buffer = self.open.get_mut(uri.as_ref()).ok_or(Fault::STALE)?;
-        // Keep only a complete observation. A canceled read may leave its engine in a later revision.
-        let mut workspace = if let Some(mut old) = self.workspace.take()
-            && old.file == buffer.path
-            // Even a successful verification can extend the input history of a long-lived connection.
-            && old.engine.work().computed.len() < 65_536
-            && old
-                .engine
-                .drifted(self.runtime)
-                .await
-                .map_err(|e| failed(&e))?
-                .is_none()
-        {
-            old
-        } else {
-            Workspace::open(self.runtime, &self.request, &buffer.path)
-                .await
-                .map_err(|e| failed(&e))?
-        };
-        let output = buffer
-            .read(
-                &mut workspace,
-                self.encoding,
-                &method,
-                prior.as_deref(),
-                deadline,
-                false,
-            )
-            .await?;
-        self.workspace = Some(workspace);
-        Ok(output)
+        // A project input can change during the read. The saved check writes the lock of a new project.
+        // One new observation then answers with the current inputs.
+        for last in [false, true] {
+            // Keep only a complete observation. A canceled read may leave its engine in a later revision.
+            let mut workspace = if let Some(mut old) = self.workspace.take()
+                && old.file == buffer.path
+                // Even a successful verification can extend the input history of a long-lived connection.
+                && old.engine.work().computed.len() < 65_536
+                && old
+                    .engine
+                    .drifted(self.runtime)
+                    .await
+                    .map_err(|e| failed(&e))?
+                    .is_none()
+            {
+                old
+            } else {
+                Workspace::open(self.runtime, &self.request, &buffer.path)
+                    .await
+                    .map_err(|e| failed(&e))?
+            };
+            let output = buffer
+                .read(
+                    &mut workspace,
+                    self.encoding,
+                    &method,
+                    prior.as_deref(),
+                    deadline,
+                    false,
+                )
+                .await;
+            if last || !matches!(output, Err(Fault(-32801, _))) {
+                self.workspace = output.is_ok().then_some(workspace);
+                return output;
+            }
+        }
+        Err(Fault::STALE)
     }
 }
 
@@ -254,6 +585,7 @@ impl Buffer<'_> {
         if !direct {
             if matches!(method, Method::Diagnostics) {
                 self.prior = Some((id, report.id.clone()));
+                self.rejected = report.tree.diagnostics().iter().any(|found| found.rejects_parse());
             }
             return Ok(result);
         }
