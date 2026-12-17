@@ -2543,6 +2543,59 @@ pub(in crate::cli) const LSP: Command = Command {
 };
 
 #[cfg(feature = "toolchain")]
+pub(in crate::cli) const CODE: Command = Command {
+    name: "code",
+    summary: "Read the compiler facts of saved code at one position",
+    detail: "Give a file path or an editor request with path and version. The facts come from the saved check, and the \
+             answer starts no compile.",
+    group: Group::Inspect,
+    hidden: true,
+    options: &[
+        Opt {
+            long: "operation",
+            short: None,
+            value: Some("name"),
+            values: &["definition", "references", "hover", "symbols"],
+            repeatable: false,
+            summary: "Select an operation",
+        },
+        Opt {
+            long: "position",
+            short: None,
+            value: Some("line,column"),
+            values: &[],
+            repeatable: false,
+            summary: "Select the name at this zero-based position",
+        },
+        Opt {
+            long: "query",
+            short: None,
+            value: Some("text"),
+            values: &[],
+            repeatable: false,
+            summary: "Find the symbols whose names hold these letters in order",
+        },
+        Opt {
+            long: "encoding",
+            short: None,
+            value: Some("name"),
+            values: &["utf-8", "utf-16"],
+            repeatable: false,
+            summary: "Use UTF-8 or UTF-16 columns (default UTF-16)",
+        },
+    ],
+    args: &[Arg {
+        name: "path",
+        summary: "A Rust file or versioned editor request",
+        required: true,
+        rest: false,
+        many: false,
+        values: &[],
+    }],
+    subcommands: &[],
+};
+
+#[cfg(feature = "toolchain")]
 pub(in crate::cli) const SYNTAX: Command = Command {
     name: "syntax",
     summary: "Read native Rust syntax for one saved file or draft",

@@ -127,8 +127,8 @@ impl Query for Retained {
 
 impl Retained {
     /// The facts of each record, from the result of its producer. A result that is gone or holds another output tree
-    /// makes its producer missing work.
-    pub(crate) fn facts(store: &Store, records: Vec<Record>) -> Vec<Known> {
+    /// makes its producer missing work. A result of `held` with the same output tree gives its decoded facts again.
+    pub(crate) fn facts(store: &Store, records: Vec<Record>, held: &[Known]) -> Vec<Known> {
         records
             .into_iter()
             .map(|mut record| {
@@ -143,9 +143,17 @@ impl Retained {
                     record.producer = None;
                     record.missing = Some("result".to_owned());
                 }
+                let output = |known: &Known| known.record.producer.as_ref().map(|producer| producer.output);
+                let decoded = (held.iter())
+                    .find(|known| {
+                        output(known).is_some() && output(known) == record.producer.as_ref().map(|p| p.output)
+                    })
+                    .and_then(Known::collected)
+                    .cloned();
                 let facts = result.map_or_else(Vec::new, |result| {
                     let mut facts = rustc::facts(&result.diagnostics);
-                    if let Some(collected) = Collected::read(&store.path(&result.dir)).map(Arc::new) {
+                    let collected = decoded.or_else(|| Collected::read(&store.path(&result.dir)).map(Arc::new));
+                    if let Some(collected) = collected {
                         facts.extend(
                             [(Kind::Items, Coverage::Complete), (Kind::References, Coverage::Partial)].map(
                                 |(kind, coverage)| Fact {

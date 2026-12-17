@@ -148,10 +148,14 @@ fn initialize(encoding: Encoding) -> String {
     out.key("codeActionProvider");
     out.raw(r#"{"codeActionKinds":["quickfix"]}"#);
     for name in [
+        "definitionProvider",
         "documentFormattingProvider",
         "documentSymbolProvider",
         "foldingRangeProvider",
+        "hoverProvider",
+        "referencesProvider",
         "selectionRangeProvider",
+        "workspaceSymbolProvider",
     ] {
         out.key(name);
         out.bool(true);
@@ -235,6 +239,9 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                     continue;
                 }
                 Err(Some(outcome)) => {
+                    if let Some(facts) = &mut client.facts {
+                        facts.checked();
+                    }
                     let texts = check.take().map(|saved| client.checked(&saved.uri, outcome));
                     client.saved.pop_front();
                     check = client.check();
@@ -314,6 +321,7 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                 client.shown.clear();
                 client.open.clear();
                 client.workspace = None;
+                client.facts = None;
                 Ok("null".to_owned())
             }
             (Phase::Ready, _) => match &mut check {

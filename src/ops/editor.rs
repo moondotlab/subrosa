@@ -1,6 +1,8 @@
 //! `sr editor`: the plan request of the file that an editor opened, and `sr editor check`.
 
 #[cfg(feature = "toolchain")]
+pub(crate) mod facts;
+#[cfg(feature = "toolchain")]
 pub mod syntax;
 #[cfg(feature = "toolchain")]
 pub(crate) mod workspace;

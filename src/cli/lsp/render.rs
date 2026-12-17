@@ -3,7 +3,7 @@
 use super::{
     Method,
     message::{self, Fault},
-    text::Lines,
+    text::{Encoding, Lines},
 };
 use crate::{
     diagnostic::{Diagnostic, Severity},
@@ -11,13 +11,18 @@ use crate::{
     exec::Given,
     format::{json::Writer, rustc::Span},
     ops::editor::{
+        facts::{Answer, Located},
         syntax::{Report, ResultKind},
         workspace::Source,
     },
     project,
 };
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode};
-use std::{ops::Range, path::Path};
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 pub(super) fn fits(out: &Writer) -> Result<(), Fault> {
     if out.text().len() > super::MESSAGE_BYTES {
@@ -365,6 +370,93 @@ pub(super) fn result(
     }
     fits(&out)?;
     Ok(out.finish())
+}
+
+/// The protocol result of an answer of the compiler facts: locations, a hover, or symbol information. `texts` holds the
+/// text of each file that a place names. A place in a file with no text goes.
+pub(super) fn coded(answer: &Answer, texts: &BTreeMap<PathBuf, String>, encoding: Encoding) -> Result<String, Fault> {
+    let lines: BTreeMap<&Path, Lines<'_>> = (texts.iter())
+        .map(|(file, text)| (file.as_path(), Lines::new(text, encoding)))
+        .collect();
+    let found = |place: &Located| Some((message::uri(&place.file)?, lines.get(place.file.as_path())?));
+    let mut out = Writer::new();
+    match answer {
+        Answer::Places(places) => {
+            out.array_start();
+            for place in places {
+                if let Some(found) = found(place) {
+                    location(&mut out, found, place);
+                    fits(&out)?;
+                }
+            }
+            out.array_end();
+        }
+        Answer::Hover(None) => out.null(),
+        Answer::Hover(Some((place, text))) => {
+            out.object_start();
+            out.key("contents");
+            out.object_start();
+            out.key("kind");
+            out.string("markdown");
+            out.key("value");
+            out.string(text);
+            out.object_end();
+            if let Some((_, lines)) = found(place) {
+                out.key("range");
+                lines.range(&mut out, place.range.clone());
+            }
+            out.object_end();
+        }
+        Answer::Symbols(symbols) => {
+            out.array_start();
+            for symbol in symbols {
+                let Some(found) = found(&symbol.place) else { continue };
+                out.object_start();
+                out.key("name");
+                out.string(&symbol.name);
+                out.key("kind");
+                out.u64(kind(symbol.kind));
+                out.key("location");
+                location(&mut out, found, &symbol.place);
+                if !symbol.container.is_empty() {
+                    out.key("containerName");
+                    out.string(&symbol.container);
+                }
+                out.object_end();
+                fits(&out)?;
+            }
+            out.array_end();
+        }
+    }
+    fits(&out)?;
+    Ok(out.finish())
+}
+
+/// An LSP location: the URI of a file, and the range of `place` in its lines.
+fn location(out: &mut Writer, (uri, lines): (String, &Lines<'_>), place: &Located) {
+    out.object_start();
+    out.key("uri");
+    out.string(&uri);
+    out.key("range");
+    lines.range(out, place.range.clone());
+    out.object_end();
+}
+
+/// The LSP symbol kind of a kind name of the collector, with the numbers that [`symbol`] gives the items of a document.
+fn kind(kind: &str) -> u64 {
+    match kind {
+        "module" => 2,
+        "method" => 6,
+        "field" => 8,
+        "enum" => 10,
+        "trait" => 11,
+        "function" | "macro" => 12,
+        "constant" => 14,
+        "variant" => 22,
+        "struct" | "union" => 23,
+        "type" => 26,
+        _ => 13,
+    }
 }
 
 /// Only report an item when rsc places its declaration keyword and its name directly on the item.

@@ -676,6 +676,8 @@ async fn respond(
         ["editor", "lsp"] => boxed!(lsp::serve, parsed),
         #[cfg(feature = "toolchain")]
         ["query", "syntax"] => boxed!(lsp::query, parsed),
+        #[cfg(feature = "toolchain")]
+        ["query", "code"] => boxed!(lsp::code, parsed),
         ["editor", "project"] => boxed!(editor::project, parsed),
         ["editor", "check"] => boxed!(editor::check, parsed),
         ["why", "feature"] => boxed!(plan::why, parsed),
@@ -760,7 +762,7 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
         | ["ci", "verify"]
         | ["editor", _] => Ok(()),
         #[cfg(feature = "toolchain")]
-        ["lint"] | ["query", "syntax"] => Ok(()),
+        ["lint"] | ["query", "syntax" | "code"] => Ok(()),
         ["ci"] if !ci::sharded(parsed) => Ok(()),
         ["fmt"] if parsed.flag("stdin") => Ok(()),
         ["query"] if parsed.value("view") == Some("skeleton") => Ok(()),

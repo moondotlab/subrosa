@@ -380,7 +380,7 @@ impl Contexts {
         let retained = (*self.session.engine.get::<crate::exec::Retained>(runtime, &key).await?).clone();
         let held = crate::store::Store::new(store.to_path_buf());
         let known = runtime
-            .blocking(0, move || crate::exec::Retained::facts(&held, retained))
+            .blocking(0, move || crate::exec::Retained::facts(&held, retained, &[]))
             .await;
         let nightly = compiler.nightly();
         let unstable = unstable(&mut self.session.engine, runtime, &self.root, (&units, nightly)).await?;

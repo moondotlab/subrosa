@@ -266,7 +266,7 @@ fn rejects_invalid_messages_and_expired_documents() {
     server.send(r#"{"jsonrpc":"2.0","method":"textDocument/diagnostic","id":3}"#);
     assert!(server.receive().contains(r#""code":-32002"#));
     server.initialize("utf-16");
-    server.send(r#"{"jsonrpc":"2.0","method":"textDocument/hover","id":7}"#);
+    server.send(r#"{"jsonrpc":"2.0","method":"textDocument/completion","id":7}"#);
     assert!(server.receive().contains(r#""code":-32601"#));
     server.send(r#"{"jsonrpc":"2.0","method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///closed.rs"}},"id":9}"#);
     assert!(server.receive().contains(r#""code":-32801"#));
@@ -841,5 +841,166 @@ fn a_saved_syntax_error_appears_one_time() {
     let symbols = server.call("textDocument/documentSymbol", &doc);
     assert_eq!(symbols.get("result").items()[0].get("name").text(), "f");
     assert!(server.pushed.is_empty());
+    server.close();
+}
+
+/// Contract: after a save, the editor answers definition, references, hover and workspace symbols from the compiler
+/// facts of the saved check. `sr query code` gives the same answer with no compile, and a document with unsaved bytes
+/// gets a declined answer with its reason (task 14a, V4).
+/// Catches a place in a wrong file or range, a reference in another member or in a `use` item that the answer loses, a
+/// `Self` that names no type, a hover with no signature, parent or documentation above a plain comment, a symbol that the lib and the
+/// test compile give two times, an agent answer that differs from the editor answer, an answer that starts a compile, and an answer for bytes
+/// that are not saved.
+/// Oracle: the line and column of each name, counted by hand in the two sources, and the definition that each name
+/// resolves to under the rules of the language.
+#[test]
+fn a_saved_check_answers_navigation_and_hover() {
+    let root = Scratch::new("lsp-facts");
+    let util = "pub struct Point {\n    pub x: u8,\n}\n\nimpl Point {\n    pub fn double(&self) -> u8 {\n        self.x * 2\n    }\n\n\
+                \x20   pub fn next(&self) -> Self {\n        Self { x: self.x + 1 }\n    }\n}\n\n\
+                /// Makes a point.\n// A plain comment.\npub fn make(x: u8) -> Point {\n    Point { x: x + 1 }\n}\n";
+    let app = "use util::make;\n\nfn main() {\n    let point = make(1);\n    println!(\"{}\", point.double());\n}\n";
+    root.write("util/src/lib.rs", util);
+    root.write("app/src/main.rs", app);
+    let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
+    let at = |uri: &str, line: u8, column: u8| {
+        format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{column}}}}}"#)
+    };
+    let named = |uri: &str, line: u8, column: u8, declaration: bool| {
+        format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{column}}},"context":{{"includeDeclaration":{declaration}}}}}"#
+        )
+    };
+    let place = |uri: &str, line: u8, (start, end): (u8, u8)| {
+        format!(
+            r#"{{"uri":"{uri}","range":{{"start":{{"line":{line},"character":{start}}},"end":{{"line":{line},"character":{end}}}}}}}"#
+        )
+    };
+    let mut server = Server::new(&root);
+    server.initialize("utf-16");
+    for (uri, text) in [(&lib, util), (&main, app)] {
+        let text = text.replace('"', "\\\"").replace('\n', "\\n");
+        server.notify(
+            "textDocument/didOpen",
+            &format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"{text}"}}}}"#),
+        );
+    }
+    server.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{main}"}}}}"#),
+    );
+    let clean = server.pushed(PUBLISH);
+    assert_eq!(
+        (clean.get("uri").text(), clean.get("diagnostics")),
+        (main.as_str(), &Json::Array(vec![]))
+    );
+    server.checked();
+    let made = server.call("textDocument/definition", &at(&main, 3, 17));
+    assert_eq!(
+        made.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 16, (7, 11))))
+    );
+    let bound = server.call("textDocument/definition", &at(&main, 4, 21));
+    assert_eq!(
+        bound.get("result"),
+        &Json::parse(&format!("[{}]", place(&main, 3, (8, 13))))
+    );
+    let calls = server.call("textDocument/references", &named(&lib, 16, 8, true));
+    // The name of the `use` item is a reference too.
+    let expected = [
+        place(&main, 0, (10, 14)),
+        place(&main, 3, (16, 20)),
+        place(&lib, 16, (7, 11)),
+    ]
+    .join(",");
+    assert_eq!(calls.get("result"), &Json::parse(&format!("[{expected}]")));
+    // `Self` names the type of its impl.
+    let named_self = server.call("textDocument/definition", &at(&lib, 9, 27));
+    assert_eq!(
+        named_self.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 0, (11, 16))))
+    );
+    let points = server.call("textDocument/references", &named(&lib, 0, 12, false));
+    let expected = [(4, (5, 10)), (9, (26, 30)), (10, (8, 12)), (16, (22, 27)), (17, (4, 9))]
+        .map(|(line, range)| place(&lib, line, range))
+        .join(",");
+    assert_eq!(points.get("result"), &Json::parse(&format!("[{expected}]")));
+    for (line, column, value, range) in [
+        (
+            4,
+            27,
+            "```rust\nutil::Point\n```\n\n```rust\npub fn double(&self) -> u8\n```",
+            (25, 31),
+        ),
+        (
+            3,
+            17,
+            "```rust\nutil\n```\n\n```rust\npub fn make(x: u8) -> Point\n```\n\n---\n\nMakes a point.",
+            (16, 20),
+        ),
+        (3, 10, "```rust\nlet point: Point\n```", (8, 13)),
+    ] {
+        let hover = server.call("textDocument/hover", &at(&main, line, column));
+        assert_eq!(hover.get("result").get("contents").get("value").text(), value);
+        let range = Json::parse(&place(&main, line, range));
+        assert_eq!(hover.get("result").get("range"), range.get("range"));
+    }
+    let symbols = server.call("workspace/symbol", r#"{"query":"mak"}"#);
+    let [symbol] = symbols.get("result").items() else {
+        panic!("{symbols:?}")
+    };
+    assert_eq!(
+        (symbol.get("name").text(), symbol.get("containerName").text()),
+        ("make", "util")
+    );
+    assert_eq!(symbol.get("kind"), &Json::Number(12));
+    assert_eq!(symbol.get("location"), &Json::parse(&place(&lib, 16, (7, 11))));
+    // An agent gets the answer of the editor from the stored facts, with no compile.
+    let trace = root.0.join("code.trace.json");
+    let path = root.0.join("app/src/main.rs");
+    let args = [
+        "query",
+        "code",
+        "--operation",
+        "definition",
+        "--position",
+        "3,17",
+        path.to_str().unwrap(),
+    ];
+    let output = root.sr(&[&args[..], &["--trace", trace.to_str().unwrap()]].concat());
+    assert_eq!(output.status.code(), Some(0));
+    let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
+    assert_eq!(
+        (agent.get("result"), agent.get("coverage").text()),
+        (made.get("result"), "partial")
+    );
+    let trace = fs::read_to_string(&trace).unwrap();
+    for compiler in ["rustc", "rustc.exe", "clippy-driver", "clippy-driver.exe"] {
+        assert!(
+            !trace.contains(&format!("\"name\":\"{compiler}\",\"cat\":\"process\"")),
+            "query starts {compiler}"
+        );
+    }
+    // Unsaved bytes have no facts until rsc maps their positions.
+    server.notify(
+        "textDocument/didChange",
+        &format!(r#"{{"textDocument":{{"uri":"{main}","version":2}},"contentChanges":[{{"text":"\n"}}]}}"#),
+    );
+    server.send(&format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/definition","id":"pull","params":{}}}"#,
+        at(&main, 1, 23)
+    ));
+    let declined = loop {
+        let body = server.receive();
+        if body.contains(r#""id":"pull""#) {
+            break body;
+        }
+    };
+    // The reply has an error code below zero, which the JSON value of the tests does not hold.
+    let reason = r#""message":"SR8302: the document differs from its saved file""#;
+    assert!(
+        declined.contains(r#""code":-32803"#) && declined.contains(reason),
+        "{declined}"
+    );
     server.close();
 }

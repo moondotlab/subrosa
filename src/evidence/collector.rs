@@ -234,6 +234,13 @@ impl<'tcx> Facts<'tcx> {
                 self.reference(ident, target, owner);
             }
             Res::Local(binding) => self.reference(ident, Target::Local(binding), owner),
+            // `Self` names the type of its impl, or the type that holds it.
+            Res::SelfTyAlias { alias_to: id, .. } | Res::SelfCtor(id) => {
+                if let Some(adt) = self.tcx.type_of(id).skip_binder().ty_adt_def() {
+                    let target = Target::Def(self.def(adt.did()));
+                    self.reference(ident, target, owner);
+                }
+            }
             _ => {}
         }
     }
@@ -313,6 +320,16 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
         let outer = self.typeck.replace(self.tcx.typeck_body(id));
         self.visit_body(self.tcx.hir_body(id));
         self.typeck = outer;
+    }
+
+    fn visit_path(&mut self, path: &hir::Path<'tcx>, id: HirId) {
+        // The last name of a `use` path has no resolution of its own. Its path has one for each namespace.
+        if let Some(last) = path.segments.last()
+            && matches!(last.res, Res::Err)
+        {
+            self.resolved(last.ident, path.res, id.owner);
+        }
+        intravisit::walk_path(self, path);
     }
 
     fn visit_path_segment(&mut self, segment: &'tcx hir::PathSegment<'tcx>) {

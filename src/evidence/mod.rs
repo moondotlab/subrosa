@@ -120,11 +120,11 @@ impl Known {
 
     /// The facts of the collector, when the producer of the unit loaded it.
     #[must_use]
-    pub fn collected(&self) -> Option<&collected::Collected> {
+    pub fn collected(&self) -> Option<&std::sync::Arc<collected::Collected>> {
         (self.facts.iter())
             .filter(|_| self.record.producer.is_some())
             .find_map(|fact| match &fact.data {
-                Data::Collected(collected) => Some(&**collected),
+                Data::Collected(collected) => Some(collected),
                 Data::Diagnostics(_) | Data::Unused(_) => None,
             })
     }

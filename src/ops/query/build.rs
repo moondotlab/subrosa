@@ -186,7 +186,7 @@ pub async fn evidence(
                 let records = (*records).clone();
                 Ok(runtime
                     .blocking(0, move || {
-                        crate::exec::Retained::facts(&crate::store::Store::new(store), records)
+                        crate::exec::Retained::facts(&crate::store::Store::new(store), records, &[])
                     })
                     .await)
             }

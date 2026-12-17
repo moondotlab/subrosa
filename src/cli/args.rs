@@ -88,6 +88,7 @@ pub(crate) fn find_command(
         ([], "lint") => return Ok(&super::surface::LINT),
         ([root], "lsp") if root.name == "editor" => return Ok(&super::surface::LSP),
         ([root], "syntax") if root.name == "query" => return Ok(&super::surface::SYNTAX),
+        ([root], "code") if root.name == "query" => return Ok(&super::surface::CODE),
         _ => {}
     }
     let choices = parents.last().map_or(surface.commands, |command| command.subcommands);

@@ -30,6 +30,7 @@ use crate::{
     format::rustc::Span,
     ops::{
         editor::{
+            facts::{self, Asked, Facts},
             syntax::{Action, Document, Error, ResultId, ResultKind, SOURCE_BYTES, Session},
             workspace::Workspace,
         },
@@ -96,6 +97,91 @@ impl Method {
             _ => return Err(Fault(-32601, Cow::Borrowed("Method not found"))),
         })
     }
+}
+
+/// A request for the compiler facts of the name at a position, or for the symbols of a project.
+enum Coded {
+    At(Asked, (usize, usize)),
+    Symbols(String),
+}
+
+impl Coded {
+    fn of(call: &Call) -> Result<Option<Self>, Fault> {
+        let at = |asked| {
+            let position = object(&call.params, ["position"])
+                .and_then(|p| p[0])
+                .and_then(text::position);
+            Ok(Some(Self::At(asked, position.ok_or(Fault::PARAMS)?)))
+        };
+        match call.method.as_str() {
+            "textDocument/definition" => at(Asked::Definition),
+            "textDocument/hover" => at(Asked::Hover),
+            "textDocument/references" => {
+                let context = object(&call.params, ["context"]).and_then(|c| c[0]);
+                let declaration = context.and_then(|c| object(c, ["includeDeclaration"])?[0]);
+                at(Asked::References(declaration == Some("true")))
+            }
+            "workspace/symbol" => {
+                let query = object(&call.params, ["query"]).and_then(|q| q[0]).and_then(string);
+                Ok(Some(Self::Symbols(query.ok_or(Fault::PARAMS)?.into_owned())))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The answer of `facts` for the document `file` with the text `text`.
+    async fn answer(
+        self,
+        runtime: &rt::Context,
+        facts: &Facts,
+        (file, text): (&Path, &str),
+        encoding: Encoding,
+    ) -> Result<facts::Answer, Diagnostic> {
+        match self {
+            Self::Symbols(query) => Ok(facts.symbols(&query)),
+            Self::At(asked, (line, column)) => {
+                let at = Lines::new(text, encoding).offset(line, column);
+                let at = at.ok_or_else(|| Diagnostic::error("SR0004", "the position is outside the file"))?;
+                facts.answer(runtime, (file, text.as_bytes(), at), asked).await
+            }
+        }
+    }
+}
+
+/// The protocol result of `answer`, which names places in the document `file` with the text `text` and in saved files.
+/// The editor and `sr query code` give this one result.
+async fn rendered(
+    runtime: &rt::Context,
+    answer: &facts::Answer,
+    (file, text): (&Path, &str),
+    encoding: Encoding,
+) -> Result<String, Fault> {
+    let named: BTreeSet<&Path> = match answer {
+        facts::Answer::Places(places) => places.iter().map(|place| place.file.as_path()).collect(),
+        facts::Answer::Hover(hover) => hover.iter().map(|(place, _)| place.file.as_path()).collect(),
+        facts::Answer::Symbols(symbols) => symbols.iter().map(|symbol| symbol.place.file.as_path()).collect(),
+    };
+    let mut texts = BTreeMap::new();
+    for named in named {
+        let read = if named == file {
+            Some(text.to_owned())
+        } else {
+            let (_, read) = runtime.read(named.to_owned()).await;
+            read.ok().and_then(|(_, bytes)| String::from_utf8(bytes?.to_vec()).ok())
+        };
+        texts.extend(read.map(|read| (named.to_owned(), read)));
+    }
+    render::coded(answer, &texts, encoding)
+}
+
+/// The directory of each open document, once: the packages of a saved check.
+fn dirs(open: &BTreeMap<String, Buffer<'_>>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = (open.values())
+        .filter_map(|doc| Some(doc.path.parent()?.to_owned()))
+        .collect();
+    dirs.sort_unstable();
+    dirs.dedup();
+    dirs
 }
 
 struct Buffer<'s> {
@@ -222,6 +308,8 @@ struct Client<'s> {
     /// The open documents that wait for the result of a save, in the order of their saves.
     saved: VecDeque<String>,
     shown: BTreeMap<PathBuf, Shown>,
+    /// The compiler facts of the last request for them.
+    facts: Option<Facts>,
 }
 
 impl<'s> Client<'s> {
@@ -236,6 +324,7 @@ impl<'s> Client<'s> {
             open: BTreeMap::new(),
             saved: VecDeque::new(),
             shown: BTreeMap::new(),
+            facts: None,
         }
     }
 
@@ -265,11 +354,7 @@ impl<'s> Client<'s> {
     fn check(&self) -> Option<Saved<'s>> {
         let uri = self.saved.front()?;
         let path = self.open.get(uri)?.path.clone();
-        let mut others: Vec<PathBuf> = (self.open.values())
-            .filter_map(|doc| Some(doc.path.parent()?.to_owned()))
-            .collect();
-        others.sort_unstable();
-        others.dedup();
+        let others = dirs(&self.open);
         let runtime = self.runtime;
         let request = Request {
             start: self.request.start,
@@ -586,9 +671,30 @@ impl<'s> Client<'s> {
         Ok(())
     }
 
+    /// The answer of a request for compiler facts, from the saved check of the project of its document. A symbol
+    /// search reads the project of the first open document.
+    async fn coded(&mut self, call: &Call, coded: Coded) -> Result<String, Fault> {
+        let buffer = match call.uri() {
+            Some(uri) => self.open.get(uri.as_ref()).ok_or(Fault::STALE)?,
+            None => {
+                (self.open.values().next()).ok_or_else(|| Fault::failed("SR8302: open a Rust file of the project"))?
+            }
+        };
+        let others = dirs(&self.open);
+        let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
+        let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);
+        let document = (buffer.path.as_path(), buffer.text.as_str());
+        let answer = coded.answer(self.runtime, facts, document, self.encoding).await;
+        let answer = answer.map_err(|error| failed(std::slice::from_ref(&error)))?;
+        rendered(self.runtime, &answer, document, self.encoding).await
+    }
+
     async fn answer(&mut self, call: &Call, deadline: Instant) -> Result<String, Fault> {
         if call.method == "textDocument/codeAction" {
             return self.fixes(call);
+        }
+        if let Some(coded) = Coded::of(call)? {
+            return self.coded(call, coded).await;
         }
         let method = Method::of(call)?;
         let uri = call.uri().ok_or(Fault::PARAMS)?;
@@ -716,6 +822,106 @@ impl Buffer<'_> {
     }
 }
 
+/// The column encoding of a query, UTF-16 unless `--encoding` selects UTF-8.
+fn encoding(parsed: &Parsed) -> Encoding {
+    match parsed.value("encoding") {
+        Some("utf-8") => Encoding::Utf8,
+        _ => Encoding::Utf16,
+    }
+}
+
+/// The zero-based line and column of `--position`.
+fn position(parsed: &Parsed) -> Option<(usize, usize)> {
+    let (line, column) = parsed.value("position")?.split_once(',')?;
+    Some((line.parse().ok()?, column.parse().ok()?))
+}
+
+/// The bytes of a draft on standard input, at most one more than [`SOURCE_BYTES`].
+async fn drafted() -> Result<Vec<u8>, Fault> {
+    rt::request_io("sr-query-draft", || {
+        let mut bytes = Vec::new();
+        io::stdin()
+            .lock()
+            .take(SOURCE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+    .await
+    .map_err(|err| Fault::failed(err.to_string()))
+}
+
+/// `sr query code`: the answer of the editor for the name at a position, or for a symbol search, from the saved check.
+/// A one-shot agent reads the saved bytes unless the editor argument supplies a version.
+pub(super) async fn code(
+    runtime: &rt::Context,
+    parsed: &Parsed,
+    _format: Format,
+    _env: Environment,
+    (stdout, _): (&mut impl Write, &mut String),
+) -> Result<(), Failed> {
+    let (path, draft) = editor::argument(parsed, true)?;
+    let inputs = inputs(parsed)?;
+    let encoding = encoding(parsed);
+    let operation = parsed.value("operation").unwrap_or_default();
+    let coded = match (operation, position(parsed)) {
+        ("definition", Some(at)) => Coded::At(Asked::Definition, at),
+        ("references", Some(at)) => Coded::At(Asked::References(true), at),
+        ("hover", Some(at)) => Coded::At(Asked::Hover, at),
+        ("symbols", None) => Coded::Symbols(parsed.value("query").unwrap_or_default().to_owned()),
+        _ => {
+            let error = Diagnostic::error(
+                "SR0004",
+                "give `--operation symbols`, or another operation and `--position`",
+            );
+            return Err(super::fail(error, EXIT_USAGE));
+        }
+    };
+    let request = inputs.request();
+    let work = async {
+        let bytes = match draft {
+            Some(_) => drafted()
+                .await
+                .map_err(|error| vec![Diagnostic::error("SR0012", error.1)])?,
+            None => {
+                let (_, read) = runtime.read(path.clone()).await;
+                let read = read.ok().and_then(|(_, bytes)| Some(bytes?.to_vec()));
+                read.ok_or_else(|| vec![Diagnostic::error("SR0012", "cannot read the Rust file")])?
+            }
+        };
+        let text =
+            String::from_utf8(bytes).map_err(|_| vec![Diagnostic::error("SR8301", "Rust source must be UTF-8")])?;
+        let facts = Facts::read(None, runtime, &request, (&path, &[])).await?;
+        let answer = coded
+            .answer(runtime, &facts, (&path, &text), encoding)
+            .await
+            .map_err(|error| vec![error])?;
+        let result = rendered(runtime, &answer, (&path, &text), encoding).await;
+        result.map_err(|error| vec![Diagnostic::error("SR8301", error.1)])
+    };
+    let result = rt::until(rt::sleep(rt::coordinator::LIMIT), work)
+        .await
+        .unwrap_or_else(|()| Err(vec![Diagnostic::error("SR8301", "the request outlasted its limit")]))
+        .map_err(|errors| (errors, EXIT_FAILED))?;
+    let mut out = Writer::new();
+    out.object_start();
+    out.key("type");
+    out.string("code");
+    out.key("path");
+    out.display(path.display());
+    out.key("operation");
+    out.string(operation);
+    // A name at a position needs a reference, and the references of the facts are partial.
+    out.key("coverage");
+    out.string(if operation == "symbols" { "complete" } else { "partial" });
+    out.key("positionEncoding");
+    out.string(encoding.name());
+    out.key("result");
+    out.raw(&result);
+    out.object_end();
+    writeln!(stdout, "{}", out.finish())
+        .map_err(|err| super::fail(Diagnostic::error("SR0012", err.to_string()), EXIT_FAILED))
+}
+
 /// A one-shot agent reads saved bytes unless the existing editor argument supplies a version.
 pub(super) async fn query(
     runtime: &rt::Context,
@@ -726,14 +932,8 @@ pub(super) async fn query(
 ) -> Result<(), Failed> {
     let (path, draft) = editor::argument(parsed, true)?;
     let inputs = inputs(parsed)?;
-    let encoding = match parsed.value("encoding") {
-        Some("utf-8") => Encoding::Utf8,
-        _ => Encoding::Utf16,
-    };
-    let position = parsed
-        .value("position")
-        .and_then(|s| s.split_once(','))
-        .and_then(|(l, c)| Some((l.parse().ok()?, c.parse().ok()?)));
+    let encoding = encoding(parsed);
+    let position = position(parsed);
     let method = match (parsed.value("operation"), parsed.value("position").is_some()) {
         (Some("diagnostics") | None, false) => Method::Diagnostics,
         (Some("format"), false) => Method::Format,
@@ -763,17 +963,7 @@ pub(super) async fn query(
             .await
             .map_err(|e| failed(&e))?;
         let (version, bytes) = if let Some(draft) = draft {
-            let bytes = rt::request_io("sr-query-draft", || {
-                let mut bytes = Vec::new();
-                io::stdin()
-                    .lock()
-                    .take(SOURCE_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)?;
-                Ok(bytes)
-            })
-            .await
-            .map_err(|err| Fault::failed(err.to_string()))?;
-            (draft.version, bytes)
+            (draft.version, drafted().await?)
         } else {
             let raw = workspace
                 .engine

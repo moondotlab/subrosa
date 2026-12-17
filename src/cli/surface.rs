@@ -16,9 +16,9 @@ mod keys;
 
 pub(super) use codes::TOOLCHAIN_CODES;
 pub(super) use commands::LOCKED;
-pub(crate) use commands::{COLOR, FORMAT, HELP, JOBS, OFFLINE, SET, TRACE, UNSTABLE, VERSION};
 #[cfg(feature = "toolchain")]
-pub(super) use commands::{LINT, LSP, SYNTAX};
+pub(super) use commands::{CODE, LINT, LSP, SYNTAX};
+pub(crate) use commands::{COLOR, FORMAT, HELP, JOBS, OFFLINE, SET, TRACE, UNSTABLE, VERSION};
 
 use crate::diagnostic::Diagnostic;
 

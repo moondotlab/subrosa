@@ -132,7 +132,7 @@ pub(super) fn positions(value: &str) -> Option<Vec<(usize, usize)>> {
     })
 }
 
-fn position(value: &str) -> Option<(usize, usize)> {
+pub(super) fn position(value: &str) -> Option<(usize, usize)> {
     let [line, column] = object(value, ["line", "character"])?;
     Some((line?.parse().ok()?, column?.parse().ok()?))
 }

@@ -216,6 +216,45 @@ impl Collected {
         })
     }
 
+    /// The bytes that the decoded facts hold, which their reader charges to its budget.
+    #[cfg(feature = "toolchain")]
+    pub(crate) fn bytes(&self) -> usize {
+        let names = (self.definitions.iter()).flat_map(|definition| [&definition.name, &definition.path]);
+        let types = self.bindings.iter().map(|binding| &binding.ty);
+        let text: usize = self.files.iter().chain(names).chain(types).map(String::capacity).sum();
+        text + self.files.capacity() * size_of::<String>()
+            + self.definitions.capacity() * size_of::<Definition>()
+            + self.references.capacity() * size_of::<Reference>()
+            + self.bindings.capacity() * size_of::<Binding>()
+    }
+
+    /// The name that holds byte `at` of the file `file`, and what it names: the target of a reference, else the binding
+    /// or the local definition of that name. A name also holds the byte after it, where a cursor stops after a word.
+    #[cfg(feature = "toolchain")]
+    pub(crate) fn at(&self, file: u32, at: u32) -> Option<(Place, Target)> {
+        let holds = |place: &Place| place.file == file && place.start <= at && at <= place.end;
+        let last = |count: usize| count.checked_sub(1);
+        let before = |place: &Place| (place.file, place.start) <= (file, at);
+        let referenced = last(self.references.partition_point(|reference| before(&reference.place)))
+            .map(|index| &self.references[index])
+            .filter(|reference| holds(&reference.place))
+            .map(|reference| (reference.place, reference.target));
+        let bound = || {
+            let index = last(self.bindings.partition_point(|binding| before(&binding.place)))?;
+            let place = self.bindings[index].place;
+            holds(&place).then_some((place, Target::Binding(u32::try_from(index).ok()?)))
+        };
+        let defined = || {
+            let index = (self.definitions.iter())
+                .position(|definition| definition.local && definition.name_place.as_ref().is_some_and(holds))?;
+            Some((
+                self.definitions[index].name_place?,
+                Target::Definition(u32::try_from(index).ok()?),
+            ))
+        };
+        referenced.or_else(bound).or_else(defined)
+    }
+
     /// The local definitions and bindings, as the JSON array `items` of `sr query evidence`.
     pub(crate) fn items(&self, w: &mut Json) {
         w.array_start();

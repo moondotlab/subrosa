@@ -2016,6 +2016,12 @@ pub(in crate::cli) const TOOLCHAIN_CODES: &[Code] = &[
         explanation: "Check the file, version and project settings. Open the current bytes again after a synchronization error.",
     },
     Code {
+        code: "SR8302",
+        summary: "the editor has no compiler fact for the request",
+        explanation: "Save the file and wait for its check. Facts need a nightly toolchain with rustc-dev and a check with \
+                      no error. A document with unsaved changes gets facts after its save.",
+    },
+    Code {
         code: "SR8101",
         summary: "lint policy needs attention",
         explanation: "Use supported definitions in subrosa.rules. Check unknown names and levels. \
