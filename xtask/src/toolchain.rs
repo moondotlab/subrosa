@@ -27,18 +27,21 @@ pub(crate) const OLD_RUSTC: &str = "1.78.0";
 /// `cargo xtask tools`: installs every pinned tool that is missing or at
 /// another version, from source with the pinned nightly and `--locked`. Then
 /// it installs the old compiler through rustup when rustup does not have it.
-/// The mutation audit needs only Nextest and cargo-mutants.
+/// The mutation audit and the supply-chain comparison each need only two tools.
 pub(crate) fn install(args: &[String]) -> Result<(), String> {
-    let mutation = match args {
-        [] => false,
-        [mode] if mode == "mutation" => true,
-        _ => return Err("usage: cargo xtask tools [mutation]".to_owned()),
+    let (only, extra) = match args {
+        [] => (None, None),
+        [mode] if mode == "mutation" => (
+            Some("nextest"),
+            Some(("cargo-mutants", "mutants", crate::mutants::VERSION)),
+        ),
+        [mode] if mode == "supply-chain" => (Some("deny"), Some(("cargo-audit", "audit", "0.23.0"))),
+        _ => return Err("usage: cargo xtask tools [mutation|supply-chain]".to_owned()),
     };
-    let extra = mutation.then_some(("cargo-mutants", "mutants", crate::mutants::VERSION));
     for (krate, subcommand, version) in TOOLS
         .iter()
         .copied()
-        .filter(|tool| !mutation || tool.1 == "nextest")
+        .filter(|tool| only.is_none_or(|name| tool.1 == name))
         .chain(extra)
     {
         if installed_version(subcommand).as_deref() == Some(version) {
@@ -65,7 +68,7 @@ pub(crate) fn install(args: &[String]) -> Result<(), String> {
             return Err(format!("{krate} did not report {version} after installation"));
         }
     }
-    if mutation {
+    if only.is_some() {
         return Ok(());
     }
     if old_rustc().as_deref() != Some(OLD_RUSTC) {

@@ -1,5 +1,26 @@
 name: Migration
 on:
+  workflow_call:
+    inputs:
+      projects:
+        type: string
+        required: true
+      platform:
+        type: string
+        required: true
+    outputs:
+      complete:
+        description: Every selected project returned a result
+        value: ${{ jobs.compare.outputs.complete }}
+      findings:
+        description: Affected projects per platform, including warnings
+        value: ${{ jobs.compare.outputs.findings }}
+      migration_failures:
+        description: Failed comparisons per platform
+        value: ${{ jobs.compare.outputs.migration_failures }}
+      artifact:
+        description: Name of the report artifact
+        value: ${{ jobs.compare.outputs.artifact }}
   workflow_dispatch:
     inputs:
       projects:

@@ -29,8 +29,11 @@ on:
         description: Affected projects across checks and platforms, including index findings
         value: ${{ jobs.report.outputs.findings }}
       migration_failures:
-        description: Projects with a blocked round trip or changed build metadata
+        description: Projects with a blocked round trip, unstable output, changed policy or changed Cargo metadata
         value: ${{ jobs.report.outputs.migration_failures }}
+      supply_chain_differences:
+        description: Projects with changed audit results, policy changes or blocked checks
+        value: ${{ jobs.report.outputs.supply_chain_differences }}
       resolution_differences:
         description: Roots with different graphs or a failure from one resolver only
         value: ${{ jobs.report.outputs.resolution_differences }}
@@ -108,6 +111,9 @@ jobs:
         with:
           host-triple: ${{ matrix.triple }}
           cache: 'false'
+      - name: Prepare Cargo Audit and Cargo Deny
+        if: matrix.operation == 'supply-chain'
+        run: cargo xtask tools supply-chain
       - name: Compare the assigned projects
         shell: bash
         env:
@@ -135,6 +141,7 @@ jobs:
       complete: ${{ steps.collect.outputs.complete }}
       findings: ${{ steps.collect.outputs.findings }}
       migration_failures: ${{ steps.collect.outputs.migration_failures }}
+      supply_chain_differences: ${{ steps.collect.outputs.supply_chain_differences }}
       resolution_differences: ${{ steps.collect.outputs.resolution_differences }}
       cargo_only: ${{ steps.collect.outputs.cargo_only }}
       artifact: ${{ steps.upload.outcome == 'success' && env.ARTIFACT || '' }}

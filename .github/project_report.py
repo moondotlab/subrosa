@@ -1,15 +1,16 @@
 """Validate worker evidence and retain only actionable differences or diagnostics."""
-from collections import Counter
 import csv
 import filecmp
 import gzip
 import json
 import os
-from pathlib import Path
 import re
 import shutil
+from collections import Counter
+from pathlib import Path
 
 SHARD = 1000
+MIGRATION = ("imported", "deterministic", "exported", "equivalent", "policy_preserved")
 INDEX = {"index reader", "candidate"}
 GRAPH = {"other versions", "other features or bindings", "fewer duplicates"}
 FAILURES = {
@@ -42,8 +43,12 @@ def label(plan):
     return f"{check}_{subject}_{hosts}_{plan['revision'][:7]}"
 
 
+def batch_size(operation):
+    return 250 if operation in ("migration", "supply-chain") else SHARD
+
+
 def assigned(plan, job):
-    return plan["projects"][job["start"]:job["start"] + SHARD]
+    return plan["projects"][job["start"]:job["start"] + batch_size(job["operation"])]
 
 
 def graph_example(row):
@@ -133,10 +138,35 @@ def validate(row, operation):
             )
             if error != (row[tool] == "failed"):
                 raise ValueError(f"Inconsistent {tool} error for {project}")
+    elif operation == "supply-chain":
+        if (type(row.get("consistent")) is not bool or (not row["consistent"] and not issues)
+                or not row.get("workspaces") or sorted(row["audits"]) != sorted(row["workspaces"])
+                or not re.fullmatch("[0-9a-f]{64}", row["snapshot"])):
+            raise ValueError(f"Inconsistent audit result for {project}")
+        for workspace, checks in row["audits"].items():
+            if not re.fullmatch("sha256:[0-9a-f]{64}", checks["lock"]):
+                raise ValueError(f"Invalid lock digest for {project}")
+            required = {"registry", "file", "cargo", "native", "exported", "exported-registry"}
+            required.update("exported-" + k for k in ("cargo-audit", "cargo-deny") if k in checks)
+            if not required <= checks.keys():
+                blocked = any(w["workspace"] == workspace and w.get("blocked") for w in issues)
+                if row["consistent"] or not blocked:
+                    raise ValueError(f"Missing audit for {project} in {workspace}")
+            if row["consistent"] and (checks["cargo"] != checks["native"] or checks["cargo"] != checks["exported"]
+                                      or checks["registry"] != checks["exported-registry"]):
+                raise ValueError(f"Unreported audit difference for {project}")
+            for name, check in checks.items():
+                if name == "lock":
+                    continue
+                if (type(check["exit"]) is not int or not 0 <= check["exit"] <= 15
+                        or not isinstance(check["findings"], list) or (check["exit"] and not check["findings"])
+                        or any(len(f) != 4 or f[3] not in ("error", "warning") for f in check["findings"])):
+                    raise ValueError(f"Invalid {name} evidence for {project}")
     else:
-        stages = [row.get(key) for key in ("imported", "exported", "equivalent")]
-        if (not all(type(value) is bool for value in stages) or stages != sorted(stages, reverse=True)
-                or (not stages[-1] and not issues) or not row.get("workspaces")):
+        stages = [row.get(key) for key in MIGRATION]
+        if (not all(type(value) is bool for value in stages) or stages[:3] != sorted(stages[:3], reverse=True)
+                or (not row["exported"] and (row["equivalent"] or row["policy_preserved"]))
+                or (not all(stages) and not issues) or not row.get("workspaces")):
             raise ValueError(f"Missing or inconsistent migration result for {project}")
 
 
@@ -164,8 +194,8 @@ def collect(plan, jobs, parts, out, examples=None):
                 rows[project] = row
     missing = sorted(set(plan["projects"]) - rows.keys())
     unavailable = sorted(key for key, row in rows.items() if row.get("unavailable"))
-    summary = dict(selected=len(plan["projects"]), completed=len(rows) - len(unavailable),
-                   complete=not (missing or unavailable))
+    summary = {"selected": len(plan["projects"]), "completed": len(rows) - len(unavailable),
+                   "complete": not (missing or unavailable)}
     if missing:
         summary["missing"] = missing
     if unavailable:
@@ -184,11 +214,24 @@ def collect(plan, jobs, parts, out, examples=None):
                 outcomes[f"cargo {cargo}, sr {sr}"] += 1
         summary["counts"] = dict(outcomes)
         summary["cargo_only"] = outcomes["cargo pass, sr failed"]
+    elif operation == "supply-chain":
+        differences = sum(not row["consistent"] for row in rows.values() if not row.get("unavailable"))
+        summary["supply_chain_differences"] = differences
+        summary["counts"] = {"consistent": summary["completed"] - differences, "different or blocked": differences}
+        inputs = {(row["snapshot"], tuple(row["tools"])) for row in rows.values() if "snapshot" in row}
+        if len(inputs) > 1:
+            raise ValueError("The batches used different tools or RustSec snapshots")
+        if inputs:
+            summary["snapshot"], summary["tools"] = inputs.pop()
+        with (out / "audits.jsonl").open("w", encoding="utf-8") as stream:
+            for project, row in sorted(rows.items()):
+                for workspace, checks in sorted(row.get("audits", {}).items()):
+                    print(json.dumps(dict(project=project, workspace=workspace, **checks), separators=(",", ":")), file=stream)
     else:
-        for stage in ("imported", "exported", "equivalent"):
+        for stage in MIGRATION:
             summary[stage] = sum(bool(row.get(stage)) for row in rows.values())
         summary["migration_failures"] = sum(
-            not row.get("equivalent") and not row.get("unavailable") for row in rows.values()
+            not all(row.get(k) for k in MIGRATION) and not row.get("unavailable") for row in rows.values()
         )
         roots = {p: r["workspaces"] for p, r in rows.items() if r.get("workspaces") and r["workspaces"] != ["."]}
         if roots:
@@ -196,20 +239,20 @@ def collect(plan, jobs, parts, out, examples=None):
     affected = [row for _, row in sorted(rows.items()) if row["issues"]]
     summary["affected"] = len(affected)
     if affected:
-        affected.sort(key=lambda row: not (row.get("unavailable") or row.get("equivalent") is False
+        affected.sort(key=lambda row: not (row.get("unavailable") or any(row.get(k) is False for k in (*MIGRATION, "consistent"))
                                           or "failed" in (row.get("sr"), row.get("cargo"))))
         warnings = Counter()
         with (out / "issues.jsonl").open("w", encoding="utf-8") as stream:
             for row in affected:
                 entries = row["issues"]
-                if operation == "migration":
+                if operation != "build":
                     entries = [i for w in entries for i in w.get("issues", [w])]
                 for entry in entries:
                     diagnostic = entry.get("diagnostic", {})
                     if diagnostic.get("severity") == "warning":
                         warnings[diagnostic.get("code") or entry["stage"]] += 1
                 if entries and len(examples) < 5:
-                    first = min(entries, key=lambda i: i.get("diagnostic", {}).get("severity") == "warning")
+                    first = min(entries, key=lambda i: ("error" not in i, i.get("diagnostic", {}).get("severity") == "warning"))
                     diagnostic = first.get("diagnostic", {})
                     reason = diagnostic.get("message") or first.get("error")
                     if "changes" in first:
@@ -239,7 +282,7 @@ def report(plan, parts, out, *, actions=False):
         except (OSError, EOFError, ValueError, KeyError, TypeError) as error:
             item = {"complete": False, "error": str(error)}
         summaries[group] = item
-        counts = item.get("counts", {key: item[key] for key in ("imported", "exported", "equivalent") if key in item})
+        counts = item.get("counts", {key: item[key] for key in MIGRATION if key in item})
         text = ", ".join(f"{key} {value}" for key, value in counts.items())
         if not item["complete"]:
             text = "Incomplete. See summary.json"
@@ -276,7 +319,11 @@ def report(plan, parts, out, *, actions=False):
     summary = {key: value for key, value in plan.items() if key != "jobs"}
     summary["results"] = summaries
     summary["complete"] = all(item["complete"] for item in summaries.values())
-    counters = ("migration_failures", "resolution_differences", "cargo_only")
+    if "rustsec" in plan:
+        inputs = {(item["snapshot"], item["tools"]) for item in summaries.values() if "snapshot" in item}
+        if len(inputs) != 1:
+            summary.update(complete=False, error="Expected the same tools and RustSec snapshot across all platforms")
+    counters = ("migration_failures", "supply_chain_differences", "resolution_differences", "cargo_only")
     for key in counters:
         if any(key in item for item in summaries.values()):
             summary[key] = sum(item.get(key, 0) for item in summaries.values())
@@ -292,7 +339,9 @@ def report(plan, parts, out, *, actions=False):
                     print(f"{key}={json.dumps(summary[key])}", file=stream)
     lines += ["", "Coverage is complete." if summary["complete"] else "**Incomplete.** Check missing inputs and errors in summary.json."]
     if any("migration_failures" in s for s in summaries.values()):
-        lines.append("Migration checks Cargo metadata and dependency bindings. Warnings can identify omitted settings.")
+        lines.append("Migration compares two clean imports and exports, policy files and locked Cargo metadata.")
+    if "rustsec" in plan:
+        lines.append(f"RustSec `{plan['rustsec']}`. Compare decisions in audits.jsonl. Review policy changes in issues.jsonl.")
     if any("cargo_only" in s for s in summaries.values()):
         lines.append("Build results compare locked compilation. They do not cover tests or runtime behavior.")
     if "index" in plan:

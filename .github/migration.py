@@ -1,6 +1,10 @@
 """Compare the Cargo view of a disposable checkout before import and after export."""
-from collections import Counter
+import filecmp
 import json
+import shutil
+import tempfile
+import tomllib
+from collections import Counter
 from pathlib import Path
 
 from benchmark import graph
@@ -63,49 +67,92 @@ def workspaces(tree, cargo, run, results):
                 continue
         except (OSError, ValueError, KeyError) as error:
             issues.append({"stage": "discover", "error": str(error)})
-        results.append(dict(workspace=manifest.parent.relative_to(tree).as_posix(), unavailable=True, issues=issues))
+        results.append({"workspace": manifest.parent.relative_to(tree).as_posix(), "unavailable": True, "issues": issues})
     return sorted(roots)
 
 
-def migrate(tree, cargo, sr, run):
-    results = []
-    for root in workspaces(tree, cargo, run, results):
-        item = {"workspace": root.relative_to(tree).as_posix(), "issues": []}
-        results.append(item)
-        issues = item["issues"]
+AUDIT = ".cargo/audit.toml"
+DENY = ("deny.toml", ".deny.toml", ".cargo/deny.toml", ".config/deny.toml")
 
-        def invoke(stage, command):
-            try:
-                return run(command, root, stage, issues)
-            except (OSError, ValueError, KeyError) as error:
-                item["unavailable"] = True
-                issues.append({"stage": stage, "error": str(error)})
-                return None
 
-        def native(stage, args, manifest):
-            events = invoke(stage, [*sr, "--format", "json", *args])
-            if events is None:
-                return False
-            if not any(event.get("type") == stage and event.get("file") == manifest for event in events):
-                item["unavailable"] = True
-                issues.append({"stage": stage, "error": "Missing root manifest in the command result"})
-                return False
-            return True
+def policies(root):
+    return {name: (root / name).read_bytes() for name in (*DENY, AUDIT) if (root / name).is_file()}
 
-        args = [cargo, "metadata", "--format-version", "1", "--all-features"]
-        locked = (root / "Cargo.lock").is_file()
-        original = invoke("baseline", [*args, "--locked"] if locked else args)
-        item["imported"] = native("import", ["import"], "subrosa.toml")
-        if not item["imported"]:
-            continue
-        item["exported"] = native("export", ["export", "--locked"], "Cargo.toml")
-        if not item["exported"]:
-            continue
-        exported = invoke("read export", [*args, "--locked"])
-        if original is None or exported is None:
-            continue
-        changes = list(differences(metadata(original, root), metadata(exported, root)))
-        item["equivalent"] = not changes
-        if changes:
-            issues.append({"stage": "compare", "changes": changes})
-    return results
+
+def policy_changes(root, original, issues, stage):
+    """A tool configuration alone cannot authorize a new mandatory check."""
+    current = policies(root)
+    changed = sorted(k for k in original.keys() | current.keys() if original.get(k) != current.get(k))
+    if changed:
+        issues.append({"stage": stage, "error": "Changed policy files", "files": changed})
+    if stage == "import":
+        if any(i.get("diagnostic", {}).get("code") == "SR3003" for i in issues):
+            issues.append({"stage": stage, "error": "A Cargo setting needs review before migration"})
+        policy = tomllib.loads((root / "subrosa.toml").read_text(encoding="utf-8")).get("policy", {})
+        supply = policy.get("supply-chain", {})
+        if "supply-chain" in policy.get("required", []):
+            issues.append({"stage": stage, "error": "Import requires a supply-chain check", "scope": supply.get("scope")})
+        saved = {name: text.encode() for name, text in supply.get("cargo-policy", {}).items()}
+        if saved != original:
+            issues.append({"stage": stage, "error": "Native policy does not preserve the Cargo policy text",
+                               "original": sorted(original), "saved": sorted(saved)})
+
+
+def translate(root, sr, run, stage, issues):
+    command, manifest = (["import"], "subrosa.toml") if stage == "import" else (["export", "--locked"], "Cargo.toml")
+    events = run([*sr, "--format", "json", *command], root, stage, issues)
+    if events is None:
+        return False
+    if not any(e.get("type") == stage and e.get("file") == manifest for e in events) or not (root / manifest).is_file():
+        raise ValueError(f"Missing {manifest} in the {stage} result")
+    return True
+
+
+def changed_files(tree, twin):
+    """Compare native and Cargo documents, including independent locks and member manifests."""
+    def files(base):
+        return {p.relative_to(base) for p in base.rglob("*")
+                if (p.suffix in (".toml", ".lock") or p.name in ("rust-toolchain", "config"))
+                and ".git" not in p.relative_to(base).parts and p.is_file()}
+
+    left, right = files(tree), files(twin)
+    return sorted(p.as_posix() for p in left | right
+                  if p not in left or p not in right or not filecmp.cmp(tree / p, twin / p, shallow=False))
+
+
+def diagnostics(issues, tree):
+    return json.dumps(issues).replace(json.dumps(str(tree))[1:-1], "<root>")
+
+
+def migrate(tree, root, cargo, sr, run, item):
+    issues = item["issues"]
+    args = [cargo, "metadata", "--format-version", "1", "--all-features", "--locked"]
+    original = run(args, root, "baseline", issues)
+    policy = policies(root)
+    with tempfile.TemporaryDirectory(dir=tree.parent) as temp:
+        twin = shutil.copytree(tree, Path(temp) / "repeat", symlinks=True)
+        second = twin / root.relative_to(tree)
+        repeat = [*sr, "--set", f"store={temp}/store"]
+        for stage in ("import", "export"):
+            first, other = [], []
+            accepted = translate(root, sr, run, stage, first)
+            repeated = translate(second, repeat, run, stage, other)
+            issues.extend(first)
+            item["imported" if stage == "import" else "exported"] = accepted
+            changed = changed_files(tree, twin)
+            if changed or accepted != repeated or diagnostics(first, tree) != diagnostics(other, twin):
+                issues.append({"stage": stage, "error": "The clean repeats differ", "files": changed, "repeat": other})
+                return
+            if not accepted:
+                return
+            policy_changes(root, policy, issues, stage)
+            if stage == "import":
+                item["deterministic"] = True
+    item["policy_preserved"] = not any("error" in i for i in issues)
+    exported = run(args, root, "read export", issues)
+    if original is None or exported is None:
+        return
+    changes = list(differences(metadata(original, root), metadata(exported, root)))
+    item["equivalent"] = not changes
+    if changes:
+        issues.append({"stage": "compare", "changes": changes})

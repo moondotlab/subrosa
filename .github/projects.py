@@ -1,14 +1,14 @@
 """Freeze one selection for local checks or Actions, then account for every expected result."""
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
 import uuid
+from pathlib import Path
 
 from benchmark_checks import ROOT
-from project_report import SHARD, assigned, label, report
+from project_report import assigned, batch_size, label, report
 from project_worker import CHANNEL, INDEX, XTASK, execute, packages, resolution
 
 HOSTS = {"linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu",
@@ -50,17 +50,18 @@ def matrix(operation, platforms, count, pool=""):
                 runner, environment = f"subrosa-resolve-{host}", "rebased-ci"
             elif check == "build" and host != "macos-arm64" and pool:
                 runner, environment = f"subrosa-projects-{host}", pool
-            for start in range(0, 1 if check == "resolution" else count, SHARD):
-                jobs.append(dict(id=f"{check}-{host}-{start // SHARD}", operation=check, platform=host,
-                                 start=start, runner=runner, environment=environment, triple=HOSTS[host]))
+            size = batch_size(check)
+            for start in range(0, 1 if check == "resolution" else count, size):
+                jobs.append({"id": f"{check}-{host}-{start // size}", "operation": check, "platform": host,
+                                 "start": start, "runner": runner, "environment": environment, "triple": HOSTS[host]})
     if not 1 <= len(jobs) <= 256:
         raise ValueError(f"Selection requires {len(jobs)} jobs. Select 1 to 256 jobs.")
     return jobs
 
 
 def plan(operation, selection, platforms=None):
-    if operation not in ("migration", "resolution", "build", "all"):
-        raise ValueError("Select migration, resolution, build or all")
+    if operation not in ("migration", "supply-chain", "resolution", "build", "all"):
+        raise ValueError("Select migration, supply-chain, resolution, build or all")
     if platforms is None:
         triple = execute(["rustc", "-vV"]).split("host: ")[1].splitlines()[0]
         hosts = [next(host for host, target in HOSTS.items() if target == triple)]
@@ -72,20 +73,26 @@ def plan(operation, selection, platforms=None):
             raise ValueError("Select distinct platforms from " + ", ".join(HOSTS))
         if operation == "resolution" and not all(h.startswith("linux-") for h in hosts):
             raise ValueError("Select Linux hosts for resolution")
-    data = dict(revision=execute(["git", "rev-parse", "HEAD"]), toolchain=CHANNEL, selection=selection)
+    data = {"revision": execute(["git", "rev-parse", "HEAD"]), "toolchain": CHANNEL, "selection": selection}
+    if operation == "supply-chain":
+        # The CLI uses the release pin in each fresh store. Both Cargo tools need the same Git revision.
+        source = (ROOT / "src/source/advisory.rs").read_text(encoding="utf-8")
+        commit, = re.findall(r'const REVISION: &str = "([a-f0-9]{40})";', source)
+        data["rustsec"] = commit
+    workspace = operation in ("migration", "supply-chain")
     git = re.fullmatch(r"(?:github:|https://github.com/)([\w.-]+/[\w.-]+)/?(?:@([\w./-]+))?", selection)
     if selection == "all":
         if operation != "resolution":
-            raise ValueError("Use top:N or a crate list for a bounded build or migration")
+            raise ValueError("Use top:N or a crate list for a bounded project check")
         projects = []
-    elif git and operation == "migration":
+    elif git and workspace:
         owner, repo = git[1].removesuffix(".git").split("/")
         if not all(re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", part) for part in (owner, repo)):
             raise ValueError("Invalid GitHub repository")
         url = f"https://github.com/{owner}/{repo}.git"
         data["repository"] = url
         projects = [f"github:{owner}/{repo} {revision(url, git[2] or 'HEAD')}"]
-    elif operation == "migration" and platforms is None and (
+    elif workspace and platforms is None and (
         selection.startswith((".", "/", "~")) or Path(selection).is_absolute()
     ):
         data["local"] = str(Path(selection).expanduser().resolve(strict=True))
@@ -103,7 +110,7 @@ def plan(operation, selection, platforms=None):
     if platforms is None:
         for job in jobs:
             job["platform"] = hosts[0]
-    return data | dict(projects=projects, jobs=jobs)
+    return data | {"projects": projects, "jobs": jobs}
 
 
 def worker(plan, job, parts, *, local=False):

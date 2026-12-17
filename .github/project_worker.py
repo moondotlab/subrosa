@@ -1,9 +1,7 @@
 """Run comparisons in private directories. Keep diagnostics and discard progress output."""
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 import json
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
@@ -12,10 +10,14 @@ import tempfile
 import threading
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 
 from benchmark import diagnostics, stop
 from benchmark_checks import EXE, ROOT
-from migration import migrate
+from migration import migrate, workspaces
+from project_report import MIGRATION
+from supply_chain import DATABASE, supply_chain
 
 INDEX = "https://github.com/rust-lang/crates.io-index.git"
 XTASK = Path(os.environ.get("XTASK", ROOT / "target/debug" / ("xtask" + EXE)))
@@ -75,7 +77,7 @@ def run_tool(command, cwd, env, stage, issues):
     start = len(issues)
 
     def record(**fields):
-        item = dict(stage=stage, diagnostic={k: v for k, v in fields.items() if v})
+        item = {"stage": stage, "diagnostic": {k: v for k, v in fields.items() if v}}
         if item not in issues[start:]:
             issues.append(item)
 
@@ -167,6 +169,74 @@ def build(row, tree, cargo, sr, env, cutoff, run):
             row["issues"].append({"stage": tool, "error": str(error)})
 
 
+def prepare_reference(plan, directory):
+    """Acquire both representations of the release RustSec pin once per batch."""
+    versions = []
+    for tool in ("cargo-audit", "cargo-deny"):
+        path = shutil.which(tool)
+        if not path:
+            raise ValueError(f"Missing {tool}. Run cargo xtask tools supply-chain.")
+        versions.append(tool + " " + execute([path, "--version"]).split()[1])
+        shutil.copy2(path, directory / (tool + EXE))
+    checkout("https://github.com/RustSec/advisory-db", plan["rustsec"], directory / DATABASE)
+    lock = directory / "Cargo.lock"
+    lock.write_text('version = 4\n[[package]]\nname = "seed"\nversion = "1.0.0"\n', encoding="utf-8")
+    report = json.loads(execute([ROOT / "target/debug" / ("sr" + EXE), "--set", f"store={directory / 'store'}",
+                                 "--format", "json", "audit", "--file", lock], directory))
+    if report["type"] != "supply-chain" or report["packages"] != 0:
+        raise ValueError("Cannot verify the RustSec snapshot")
+    if sys.platform == "linux":
+        # The isolated user reads only this public seed through a read-only mount.
+        directory.chmod(0o755)
+        (directory / "store").chmod(0o755)
+    return plan | {"reference": str(directory), "snapshot": report["snapshot"], "tools": versions}
+
+
+def compare_workspaces(row, plan, tree, cargo, sr, run, env):
+    results = []
+    roots = workspaces(tree, cargo, run, results)
+    auditing = "reference" in plan
+
+    def digest(path):
+        return execute([XTASK, "sha256", path]).split()[0]
+
+    for source_root in roots:
+        relative = source_root.relative_to(tree)
+        item = {"workspace": relative.as_posix(), "issues": []}
+        results.append(item)
+        try:
+            with tempfile.TemporaryDirectory(dir=tree.parent) as temp:
+                # Never import a nested workspace in a checkout changed by another import.
+                checkout = tree if len(roots) == 1 else shutil.copytree(tree, Path(temp) / "source", symlinks=True)
+                root = checkout / relative
+                if (root / "subrosa.toml").exists():
+                    raise ValueError("The selected workspace already has a native manifest")
+                lock = root / "Cargo.lock"
+                if not lock.exists():
+                    cutoff = ["--publish-time", plan["published"]] if "published" in plan else []
+                    execute([cargo, "-Zunstable-options", "generate-lockfile", *cutoff], root, env=env)
+                if auditing:
+                    item["lock"] = digest(lock)
+                    item["audits"] = {}
+                    supply_chain(root, cargo, sr, run, item, env, plan, digest)
+                else:
+                    migrate(checkout, root, cargo, sr, run, item)
+        except (OSError, RuntimeError, ValueError, KeyError) as error:
+            item["unavailable"] = True
+            item["issues"].append({"stage": "workspace", "error": str(error)})
+    row["workspaces"] = [item["workspace"] for item in results]
+    if any(item.get("unavailable") for item in results):
+        row["unavailable"] = True
+    stages = ("consistent",) if auditing else MIGRATION
+    for stage in stages:
+        row[stage] = all(item.get(stage, False) for item in results)
+    if auditing:
+        row["snapshot"] = plan["snapshot"]
+        row["tools"] = plan["tools"]
+        row["audits"] = {item["workspace"]: dict(lock=item.get("lock"), **item.pop("audits", {})) for item in results}
+    row["issues"] = [item for item in results if item["issues"]]
+
+
 def compare(plan, operation, project, sysroot, jobs):
     row = {"project": project, "issues": []}
     try:
@@ -184,19 +254,18 @@ def compare(plan, operation, project, sysroot, jobs):
             # Both trial builds and imports report Cargo and rustup overrides as project settings.
             native = {k: v for k, v in env.items() if not k.startswith(("CARGO_", "RUSTUP_"))}
 
-            def run(command, cwd, stage, issues):
-                return run_tool(command, cwd, env if command[0] == cargo else native, stage, issues)
+            def run(command, cwd, stage=None, issues=None):
+                settings = native if command[0] == sr[0] else env
+                if stage is None:
+                    return execute(command, cwd, env=settings, with_status=True)
+                return run_tool(command, cwd, settings, stage, issues)
 
             if operation == "build":
                 build(row, tree, cargo, sr, env, plan["published"], run)
             else:
-                results = migrate(tree, cargo, sr, run)
-                row["workspaces"] = [item["workspace"] for item in results]
-                if any(item.get("unavailable") for item in results):
-                    row["unavailable"] = True
-                for stage in ("imported", "exported", "equivalent"):
-                    row[stage] = all(item.get(stage, False) for item in results)
-                row["issues"] = [item for item in results if item["issues"]]
+                if operation == "supply-chain":
+                    shutil.copytree(Path(plan["reference"]) / "store", work / "store")
+                compare_workspaces(row, plan, tree, cargo, sr, run, env)
             # Temporary checkout paths do not identify the input on another host.
             row = json.loads(json.dumps(row).replace(json.dumps(str(work))[1:-1], "<work>"))
     except (ValueError, RuntimeError, OSError) as error:
@@ -210,6 +279,9 @@ def isolated(plan, operation, project, sysroot, jobs):
     inputs = {key: plan[key] for key in ("published", "repository") if key in plan}
     paths = [".github", "rust-toolchain.toml", "target/debug/sr", "target/debug/xtask"]
     mounts = [f"{ROOT / path}:/opt/check/{path}" for path in paths] + [f"{sysroot}:/opt/rust"]
+    if operation == "supply-chain":
+        mounts.append(f"{plan['reference']}:/opt/reference")
+        inputs.update(reference="/opt/reference", snapshot=plan["snapshot"], tools=plan["tools"])
     command = [
         "sudo", "-n", "/usr/bin/systemd-run", "--wait", "--pipe", "--quiet", "--collect",
         "-p", "DynamicUser=yes", "-p", "PrivateTmp=yes", "-p", "ProtectHome=tmpfs",
@@ -242,10 +314,13 @@ def packages(plan, operation, projects, out, *, local, hosted):
         try:
             return run(plan, operation, project, sysroot, cores // workers)
         except (OSError, RuntimeError, ValueError, KeyError) as error:
-            return dict(project=project, unavailable=True, issues=[dict(stage="worker", error=str(error))])
+            return {"project": project, "unavailable": True, "issues": [{"stage": "worker", "error": str(error)}]}
 
     unavailable = 0
-    with (out / "rows.jsonl").open("w", encoding="utf-8") as log, ThreadPoolExecutor(workers) as pool:
+    with (tempfile.TemporaryDirectory() as temp, (out / "rows.jsonl").open("w", encoding="utf-8") as log,
+          ThreadPoolExecutor(workers) as pool):
+        if operation == "supply-chain":
+            plan = prepare_reference(plan, Path(temp).resolve())
         pending = [pool.submit(check, project) for project in projects]
         for count, future in enumerate(as_completed(pending), 1):
             row = future.result()

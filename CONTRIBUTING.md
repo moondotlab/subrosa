@@ -229,16 +229,21 @@ Select the Subrosa branch or tag in Actions. Each workflow also has a local comm
 
 | Manual workflow | Example from this checkout | Default in Actions |
 | --- | --- | --- |
+| Supply chain | `cargo xtask supply-chain itoa@1.0.15` | `tokio` |
 | Migration | `cargo xtask migrate github:tokio-rs/tokio` | `tokio` |
 | Resolution | `cargo xtask resolve-compare` | `all` |
 | Build compatibility | `cargo xtask compat build top:5000` | `top:5000` |
-| Project comparisons | `cargo xtask projects top:100` | All three checks on the same 100 versions |
+| Project comparisons | `cargo xtask projects top:100` | Migration, resolution and builds on the same 100 versions |
 
 1. Give a crate name, an exact version such as `itoa@1.0.15`, a comma-separated list, or `top:N`.
    The ranking uses lifetime downloads. An unversioned name selects the newest stable non-yanked release.
-   Migration also accepts a public GitHub URL or `github:OWNER/REPO@REF`. A local run also accepts a directory.
+   Supply chain and Migration also accept a public GitHub URL or `github:OWNER/REPO@REF`.
+   Use a full commit to pin a repository. A local run also accepts a directory.
+   Use the repository to test policy and workspace files that a published crate omits.
 2. Select one platform, both Linux platforms, both with Windows x64, or `all`. The reusable workflow also accepts a comma-separated list.
-   Migration and builds assign up to 1,000 projects to each worker on each selected platform.
+   Supply chain and Migration assign up to 250 projects per job. Builds assign up to 1,000.
+   Each of the first two workflows plans 160 comparison jobs for `top:10000` on `all`.
+   Start with one project. Check job time and cost before increasing the selection.
    Resolution accepts either Linux platform or both. Each uses the same index commit and reads all target tables.
    A combined run resolves once on the first selected Linux host or Linux ARM64.
 3. Read the summary in Actions. Download the report named for the check, selection, platforms, Subrosa commit and invocation.
@@ -250,12 +255,38 @@ Platforms with identical evidence share one file. The report omits empty diagnos
 
 | Check | Evidence |
 | --- | --- |
+| Supply chain | `audits.jsonl` records each lock digest, exit status and finding. `issues.jsonl` keeps diagnostics and differences. |
 | Migration | `issues.jsonl` identifies the project, workspace, stage, diagnostics and changed Cargo metadata. |
 | Resolution | `differences.jsonl` records unique packages, features, bindings and resolver errors. The full index uses `differences.jsonl.gz`. |
 | Build | `results.csv` records both outcomes and each lock digest. The file `issues.jsonl` keeps diagnostics from either tool, including warnings on success. |
 
-Migration imports and exports each Cargo workspace in a copy. It compares Cargo metadata and locked dependency bindings without building the project.
+### Supply chain and migration
+
+Both checks discover Cargo workspaces in disposable copies. Neither runs an agent or the migration skill.
+Each workflow freezes its own selection. Give both workflows the same exact versions or commit to compare identical roots.
+
+**Supply chain.** The workflow runs `cargo xtask tools supply-chain` to prepare Cargo Audit and Cargo Deny.
+Local comparisons use the installed tools. Each batch uses the RustSec revision that the candidate pins.
+The report identifies the tool versions, revision and snapshot checksum. Registry withdrawals can change during a run.
+
+1. Compare `sr audit --offline --file Cargo.lock` with Cargo Audit outside the project. Exclude yanks and workspace rules from this comparison.
+2. Run Cargo Audit for `.cargo/audit.toml` and Cargo Deny for an existing Deny configuration.
+   Use `sr audit --deny-exit-code` in the original Cargo workspace.
+   Compare package, version, rule, severity and exit bits. Keep both missing and additional findings.
+3. Run the workspace audit after import and again on the Cargo export. Repeat the original Cargo checks on the export.
+   Review changed package counts even when all commands pass. A smaller scope can hide a finding.
+   A matching refusal can show that a rule survived. A missing report cannot establish a match.
+
+**Migration.** The worker runs `sr import` and `sr export --locked` in two clean copies with separate stores.
+It compares diagnostics and file bytes after each command. It also compares locked Cargo metadata, enabled features and dependency bindings.
+The report separates repeatable imports, equivalent metadata and policy preservation.
+Both checks flag changes to Cargo policy text and new mandatory supply-chain checks. Neither check approves a stricter rule.
+Keep the original check until the team reviews each difference. These comparisons do not establish build or test equivalence.
+
 For collections, `before` and `after` show the removed and added entries. Unchanged dependencies and targets are absent.
+
+### Resolution and builds
+
 Resolution checks every non-yanked version by default. An equal graph contributes only to the count.
 Build compatibility compares plain builds. Both tools start with the same archive and lock.
 Both builds use the repository compiler. The worker sets that channel in each root toolchain file in the two build copies.
@@ -269,33 +300,41 @@ The combined report remains available for 30 days.
 
 ### Call a comparison from another workflow
 
-Use this job in a workflow in this repository. Set `operation` to `migration`, `resolution`, `build` or `all`.
+Call either workflow independently. Each supports manual dispatch and `workflow_call`.
+Use `projects.yml` for a combined run of migration, resolution and builds with `operation: all`.
 
 ```yaml
+permissions:
+  contents: read
 jobs:
   compare:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/projects.yml
+    uses: ./.github/workflows/supply-chain.yml
     with:
-      operation: all
-      projects: top:100
+      projects: itoa@1.0.15
+      platform: linux-x64
+  migrate:
+    uses: ./.github/workflows/migration.yml
+    with:
+      projects: itoa@1.0.15
       platform: linux-x64
 ```
 
 Require `needs.compare.result == 'success'` and `needs.compare.outputs.complete == 'true'` before using the counts.
-Each caller gets the report name in `artifact`. The `findings` output counts affected projects per check and platform plus index issues.
-It includes build and migration warnings. A check that did not run has no count.
+Apply the same conditions to `needs.migrate`. Check the relevant count against the string `'0'` to require agreement.
+Treat an absent count as missing evidence. Each caller gets the report name in `artifact`.
+The `findings` output counts affected projects per check and platform plus index issues.
+It includes warnings and matched policy findings. A check that did not run has no count.
 
 | Output | Count |
 | --- | --- |
-| `migration_failures` | Projects where import, export or Cargo metadata failed, or the build metadata changed |
+| `supply_chain_differences` | Projects with changed decisions, package counts, enforcement, policy files or blocked checks |
+| `migration_failures` | Projects with failed commands, different repeats, changed metadata or policy changes |
 | `resolution_differences` | Roots with different graphs or a failure from only one resolver |
 | `cargo_only` | Builds that passed with Cargo and failed with Subrosa |
 
 These counts describe the selected versions. They do not measure a change from a previous release.
 
-Use trusted Subrosa revisions. Do not pass secrets. Migration uses disposable GitHub hosts.
+Use trusted Subrosa revisions. Do not pass secrets. Supply chain and Migration use disposable GitHub hosts.
 Builds use the same host types by default. For long builds, set the repository variable `PROJECTS_RUNS_ON_ENV` to a separate RunsOn environment.
 Use a stack without access to release credentials, caches or private services.
 The build matrix assigns ten 16-CPU workers per Linux or Windows platform for `top:10000` on that stack.

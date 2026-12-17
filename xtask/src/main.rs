@@ -38,6 +38,7 @@ Commands
   gate [--check]
                       The full gate: each fix, then each check. CI passes --check, which writes nothing
   tools               Install or repair the pinned tools (cargo-nextest, cargo-deny, rustc 1.78.0)
+  tools supply-chain  Install or repair cargo-audit and cargo-deny for the project comparison
   tools mutation      Install or repair cargo-nextest and cargo-mutants for the mutation audit
   tools-check         Verify the pinned toolchain, components, and tools, installing nothing
   sha256 FILE...      Print each file's SHA-256 digest through rscrypto
@@ -61,10 +62,11 @@ Commands
   mutants release [--list]  Check hashing, version selection, signed reviews and advisory indexes
   mutants --since REV       Mutation audit since REV (--jobs N, repeat --file GLOB to select files, --filter REGEX, --shard I/N, --list)
   compat list [--count N]   Write the N crates of crates.io with the most downloads (1000) to benches/compat/crates.txt
-  migrate PROJECTS          Compare Cargo metadata before import and after export. Also accepts a path or github:OWNER/REPO
+  migrate PROJECTS          Repeat import and compare Cargo metadata before and after export
+  supply-chain PROJECTS     Compare audit decisions before import, after import and after export
   resolve-compare [PROJECTS] Compare dependency graphs. Default to every non-yanked version on crates.io
   compat build PROJECTS     Compare plain Cargo and Subrosa builds. Use top:N or a list such as tokio,serde@1.0.228
-  projects PROJECTS         Run all three checks against one selection
+  projects PROJECTS         Run migration, resolution and build checks against one selection
   compat run [--count N] [--jobs J] [--seconds S] [--work DIR] [NAME...]
                             The compatibility gate: compare the build and the tests of each crate of the list under subrosa
                             with those under Cargo, and give the share that builds as under Cargo
@@ -143,6 +145,7 @@ fn execute(args: Vec<OsString>) -> Result<(), String> {
     let args = text(args)?;
     match verb {
         "compat" => compat::run(&args),
+        "supply-chain" => compat::projects("supply-chain", &args),
         "migrate" => compat::projects("migration", &args),
         "resolve-compare" => compat::projects("resolution", &args),
         "projects" => compat::projects("all", &args),
