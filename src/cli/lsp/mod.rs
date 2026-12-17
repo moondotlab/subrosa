@@ -108,6 +108,9 @@ struct Buffer<'s> {
 /// diagnostic names. The root is empty when the request fails before its discovery.
 type Checked = (PathBuf, Result<Build, Vec<Diagnostic>>, BTreeMap<PathBuf, rt::Bytes>);
 
+/// The diagnostics of one file: those that rustc located in it, and the coded errors of the project.
+type Listed<'b> = (Vec<(Span, &'b Given)>, Vec<&'b Diagnostic>);
+
 /// The coded errors of a check: those of its request, or those of its build.
 fn coded(build: &Result<Build, Vec<Diagnostic>>) -> &[Diagnostic] {
     match build {
@@ -281,28 +284,90 @@ impl<'s> Client<'s> {
         })
     }
 
-    /// The messages of a finished check for the document `uri`. Each file that a diagnostic names gets its list:
-    /// the diagnostics of rustc, and the coded errors of the project with their ranges.
-    /// The lists replace the earlier result of the project. A document with other bytes than the saved file gets no
-    /// list, and a failed check gives no clean result.
-    fn checked(&mut self, uri: &str, (root, build, files): Checked) -> Vec<String> {
-        // The first coded error that no file lists gives the reason of a failure.
-        let (mut named, mut unlisted) = (BTreeMap::<_, (Vec<(Span, &Given)>, Vec<&Diagnostic>)>::new(), None);
-        // The client shows the syntax errors of a document that rsc rejects. rustc repeats them with no code.
+    /// Each rustc diagnostic of `given` by the file that it names below `root`, and whether rsc shows one of them.
+    /// The client shows the syntax errors of a document that rsc rejects. rustc repeats them with no code.
+    fn located<'b>(
+        &self,
+        root: &Path,
+        given: impl IntoIterator<Item = &'b Given>,
+    ) -> (BTreeMap<PathBuf, Listed<'b>>, bool) {
         let rejected: BTreeSet<&Path> = (self.open.values().filter(|doc| doc.rejected))
             .map(|doc| doc.path.as_path())
             .collect();
-        let mut failure = false;
-        for given in build.iter().flat_map(|build| &build.report.rendered) {
+        let (mut named, mut shown) = (BTreeMap::<_, Listed<'b>>::new(), false);
+        for given in given {
             if let Some(span) = given.reported.primary() {
                 let file = root.join(&span.file);
                 if given.reported.code().is_none() && given.reported.is_error() && rejected.contains(file.as_path()) {
-                    failure = true;
+                    shown = true;
                 } else {
                     named.entry(file).or_default().0.push((span, given));
                 }
             }
         }
+        (named, shown)
+    }
+
+    /// Gives `file` the list of its diagnostics, when that list is new, and keeps what the client shows for it.
+    /// `saved` holds the bytes of the file. A document with other bytes than the saved file gets no list, and a
+    /// coded error of other bytes gives none.
+    fn show(
+        &mut self,
+        root: &Path,
+        (file, saved): (&Path, Option<&rt::Bytes>),
+        (spans, errors): (&[(Span, &Given)], &[&Diagnostic]),
+        out: &mut Vec<String>,
+    ) -> bool {
+        let open = self.open.iter().find(|(_, doc)| doc.path == *file);
+        let list = || {
+            let saved = std::str::from_utf8(saved?).ok()?;
+            let text = Some(saved).filter(|text| open.is_none_or(|(_, doc)| doc.text == *text))?;
+            // The owner of a coded error names its file for people. Only equal bytes prove which file it is.
+            let read = |error: &&Diagnostic| error.source.as_ref().is_some_and(|source| source.text == text);
+            errors.iter().all(read).then_some(())?;
+            let (uri, version) = match open {
+                Some((uri, doc)) => (uri.clone(), Some(doc.version)),
+                None => (message::uri(file)?, None),
+            };
+            let bytes = B3::of(text.as_bytes());
+            let lines = Lines::new(text, self.encoding);
+            let items = render::listed(&lines, (file, version, bytes), spans, errors).ok()?;
+            Some((uri, version, bytes, items))
+        };
+        let Some((uri, version, bytes, items)) = list() else {
+            return false;
+        };
+        let digest = B3::of(items.as_bytes());
+        if self.shown.get(file).is_none_or(|shown| shown.items != digest) {
+            out.push(render::published(&uri, version, &items));
+        }
+        // Only a version can refuse an edit of older bytes.
+        let fixes = match (version, spans.first()) {
+            (Some(_), Some((span, _))) => fixes(&span.file, spans),
+            _ => Vec::new(),
+        };
+        let (root, file, items) = (root.to_owned(), file.to_owned(), digest);
+        self.shown.insert(
+            file,
+            Shown {
+                uri,
+                root,
+                bytes,
+                items,
+                fixes,
+            },
+        );
+        true
+    }
+
+    /// The messages of a finished check for the document `uri`. Each file that a diagnostic names gets its list:
+    /// the diagnostics of rustc, and the coded errors of the project with their ranges.
+    /// The lists replace the earlier result of the project. A document with other bytes than the saved file gets no
+    /// list, and a failed check gives no clean result.
+    fn checked(&mut self, uri: &str, (root, build, files): Checked) -> Vec<String> {
+        let (mut named, mut failure) = self.located(&root, build.iter().flat_map(|build| &build.report.rendered));
+        // The first coded error that no file lists gives the reason of a failure.
+        let mut unlisted = None;
         for error in coded(&build) {
             match error.source.as_ref().filter(|_| error.located().is_some()) {
                 Some(source) => named.entry(root.join(&source.name)).or_default().1.push(error),
@@ -312,51 +377,15 @@ impl<'s> Client<'s> {
         // No file lists a hidden error.
         let (mut out, mut listed, mut hidden) = (Vec::new(), BTreeSet::new(), false);
         for (file, (spans, errors)) in &named {
-            let open = self.open.iter().find(|(_, doc)| doc.path == *file);
             let error =
                 !errors.is_empty() || (spans.iter()).any(|(_, given)| given.denied || given.reported.is_error());
-            let list = || {
-                let saved = std::str::from_utf8(files.get(file)?).ok()?;
-                let text = Some(saved).filter(|text| open.is_none_or(|(_, doc)| doc.text == *text))?;
-                // The owner of a coded error names its file for people. Only equal bytes prove which file it is.
-                let read = |error: &&Diagnostic| error.source.as_ref().is_some_and(|source| source.text == text);
-                errors.iter().all(read).then_some(())?;
-                let (uri, version) = match open {
-                    Some((uri, doc)) => (uri.clone(), Some(doc.version)),
-                    None => (message::uri(file)?, None),
-                };
-                let bytes = B3::of(text.as_bytes());
-                let lines = Lines::new(text, self.encoding);
-                let items = render::listed(&lines, (file, version, bytes), spans, errors).ok()?;
-                Some((uri, version, bytes, items))
-            };
-            let Some((uri, version, bytes, items)) = list() else {
+            if self.show(&root, (file, files.get(file)), (spans, errors), &mut out) {
+                failure |= error;
+                listed.insert(file.as_path());
+            } else {
                 hidden |= error;
                 unlisted = unlisted.or_else(|| errors.first().copied());
-                continue;
-            };
-            failure |= error;
-            listed.insert(file.as_path());
-            let digest = B3::of(items.as_bytes());
-            if self.shown.get(file).is_none_or(|shown| shown.items != digest) {
-                out.push(render::published(&uri, version, &items));
             }
-            // Only a version can refuse an edit of older bytes.
-            let fixes = match (version, spans.first()) {
-                (Some(_), Some((span, _))) => fixes(&span.file, spans),
-                _ => Vec::new(),
-            };
-            let (root, items) = (root.clone(), digest);
-            self.shown.insert(
-                file.clone(),
-                Shown {
-                    uri,
-                    root,
-                    bytes,
-                    items,
-                    fixes,
-                },
-            );
         }
         let mut reason = None;
         if let Ok(build) = &build
