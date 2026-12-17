@@ -59,7 +59,9 @@ Build and test an existing Cargo workspace twice to check which results Subrosa 
 
 ## Performance
 
-Compare elapsed time, CPU, peak memory, and disk use for your workload. Each measured row identifies the comparison tool. [v0.2 candidate results](../../benchmarks/raw/v0.2/README.md) · [Phase comparisons](../../benchmarks/raw/v0.2/comparisons.md)
+Compare elapsed time, CPU time, peak memory and disk use for your workflow.
+The December 17 study compares Subrosa `5c2eb32` with Cargo on three projects and four platforms.
+[Coverage and inputs](../../benchmarks/studies/2026-12-17/README.md) · [Workflow comparisons](../../benchmarks/comparisons.md) · [Earlier studies](../../benchmarks/README.md)
 
 ## Coding agents
 

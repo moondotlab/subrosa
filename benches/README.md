@@ -46,8 +46,18 @@ Keep the upstream lock digest in the table below. Record the benchmark lock dige
 The release runner copies `locks/<project>-<revision>.lock` over the upstream lock when the file exists.
 Both tools start from the same bytes. Keep the compatibility and regression controls at their original commits.
 
-The [December study](../benchmarks/studies/2026-12-16/README.md) used these four releases. Each replacement changes one package and its checksum.
-Preview the same inputs without starting a host.
+The [December 17 study](../benchmarks/studies/2026-12-17/README.md) compared Oxc, ripgrep and Tokio on four platforms.
+Its 16 workflows exclude the three additional worktree comparisons. Preview the 192 pairs before you reserve a host.
+
+```sh
+cargo xtask lab run oxc,ripgrep,tokio cold,warm,edits,resolve all --plan
+```
+
+Oxc needs Rust 1.100.1 with Clippy for `check`. Tokio and ripgrep use `nightly-2026-12-05` at this revision.
+Check the [policy inputs](../benchmarks/studies/2026-12-17/README.md#policy-inputs) before you run the resolution workflows.
+
+The [December 16 study](../benchmarks/studies/2026-12-16/README.md) also included hd-lang and the worktree comparisons.
+Each replacement below changes one package and its checksum. Preview that selection with the following command.
 
 ```sh
 cargo xtask lab run oxc,ripgrep,tokio,hd-lang all all --plan
@@ -224,7 +234,9 @@ The existing time targets still apply. A resource miss does not block a release.
 The [original four-project study](../benchmarks/studies/2026-12-16/README.md#benchmark-drivers) combines four driver revisions.
 Keep that study separate from the release report. The publisher refuses to overwrite either `v0.3` or `v0.3.0` under `benchmarks/raw/`.
 
-1. Collect saved release host directories for one candidate and one driver. The publisher rejects local studies and duplicate hosts.
+1. Collect saved release host directories for one candidate and one driver. Include native macOS results in the release evidence.
+   The `--local` flag selects the current host. It does not affect eligibility for the release report.
+   The publisher rejects duplicate hosts, additional [development workflows](#compare-local-development-workflows) and comparisons with extra tools.
 2. Generate the report from those records. Use the full candidate commit and the intended release version.
 
    ```sh

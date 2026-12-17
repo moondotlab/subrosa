@@ -1,5 +1,24 @@
 # Subrosa compared with Cargo
 
+## Three projects on four platforms
+
+Each cell gives three counts for Subrosa [`5c2eb32`](https://github.com/rebasedinc/subrosa/commit/5c2eb32818a056500e054433e73a16695352e792) against Cargo. The order is **faster / tie / slower**.
+A tie means the elapsed times differed by at most 10% of Cargo’s time.
+Each verified pair measures one run per tool.
+We excluded 12 fresh locks because the tools selected different dependency graphs.
+
+| Workflow group | Tokio | ripgrep | Oxc | All projects |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 0 / 15 / 5 | 1 / 19 / 0 | 1 / 14 / 5 | 2 / 48 / 10 |
+| Edits | 7 / 6 / 3 | 8 / 7 / 1 | 9 / 3 / 4 | 24 / 16 / 8 |
+| Lock | 6 / 0 / 2 | 6 / 0 / 2 | 4 / 1 / 3 | 16 / 1 / 7 |
+| Warm | 16 / 0 / 0 | 16 / 0 / 0 | 16 / 0 / 0 | 48 / 0 / 0 |
+| **All** | 29 / 21 / 10 | 31 / 26 / 3 | 30 / 18 / 12 | 90 / 65 / 25 |
+
+[Elapsed time ratios](../README.md#benchmarks) · [Mac timings](../README.md#macos-arm64) · [Platform coverage](studies/2026-12-17/README.md) · [Individual timings](studies/2026-12-17/timings.csv)
+
+## Subrosa v0.2 compared with Cargo
+
 [Read the v0.2 phase comparisons](raw/v0.2/comparisons.md) for Linux x64, Linux Arm64, and Windows x64 at `04f0ce2`.
 
 ## Subrosa v0.1 compared with Cargo

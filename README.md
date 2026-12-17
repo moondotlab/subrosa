@@ -5,8 +5,9 @@
 Run `sr` in an existing Cargo project. Worktrees, editors, and coding agents share verified build outputs and test passes.
 Their commands share one CPU and memory budget.
 
-On three hosts, five concurrent ripgrep builds used 63% to 64% less disk space with Subrosa than with Cargo.
-Elapsed time fell by 72% to 75%. CPU time fell by 80% to 82%. [v0.2 measurements](benchmarks/raw/v0.2/README.md)
+Subrosa took over 10% less time than Cargo in all 48 verified repeats without edits.
+With empty output directories, Subrosa finished faster in 2 comparisons, tied in 48 and took longer in 10.
+[Mac timings](#macos-arm64) · [Measurements and limits](benchmarks/studies/2026-12-17/README.md)
 
 [Install](#install) · [Try it](#try-it-on-your-cargo-project) · [Benchmarks](#benchmarks) · [Guides](docs/guides/README.md) · [subrosa.sh](https://subrosa.sh)
 
@@ -93,40 +94,67 @@ To return to Cargo, run `sr export` and review its warnings. [Export limits](doc
 
 ## Benchmarks
 
-We compared Subrosa [`1599e04`](https://github.com/rebasedinc/subrosa/commit/1599e04704efbe613f89452ab94663b4d42a67a9) with Cargo on macOS Arm64, Linux x64, Linux Arm64 and Windows x64.
-Each verified comparison measures each tool once. Oxc and hd-lang used Cargo 1.100.1. Tokio and ripgrep used Cargo 1.102.0-nightly.
+We compared Subrosa [`5c2eb32`](https://github.com/rebasedinc/subrosa/commit/5c2eb32818a056500e054433e73a16695352e792) with Cargo on macOS Arm64, Linux x64, Linux Arm64 and Windows x64.
+Oxc used Cargo 1.100.1. Tokio and ripgrep used Cargo 1.102.0-nightly.
+Each verified pair measures one run of each tool.
 
-For each platform, we divided Cargo's elapsed time by Subrosa's elapsed time. Each ratio shows the geometric mean across all four platforms.
-A value above 1× means Subrosa took less time on average. For incomplete rows, the count after the dash shows how many platforms passed verification.
-Windows reached its time limit before the first hd-lang measurement. The Mac hd-lang documentation check failed. Fresh locks produced different graphs.
+We divided Cargo’s elapsed time by Subrosa’s time on each platform.
+Each cell shows the geometric mean of the four ratios. A ratio above 1× means Subrosa took less time on average.
+A dash marks different dependency graphs. The count shows how many platforms supplied comparable timings.
 
-The totals count individual comparisons. Differences within 10% of Cargo's time count as ties.
+Cold commands start with empty output directories. Warm commands repeat the preceding command without edits.
+The totals count individual pairs. Differences within 10% of Cargo’s elapsed time count as ties.
+We excluded 12 fresh locks because the tools selected different dependency graphs.
 
-| Group | Workflow | Tokio | ripgrep | Oxc | hd-lang |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Cold | Build | 0.87× | 1.03× | 0.98× | — (3/4) |
-| | Check | 0.92× | 0.99× | 0.79× | — (3/4) |
-| | Test | 0.91× | 0.93× | 0.98× | — (2/4) |
-| | Documentation | 0.74× | 1.02× | 0.75× | — (0/4) |
-| | Release build | 0.91× | 1.00× | 0.94× | — (1/4) |
-| Edits | Application edit | 0.83× | 1.31× | 1.19× | — (3/4) |
-| | Dependency edit | 0.80× | 1.21× | 1.44× | — (3/4) |
-| | Check after an edit | 0.84× | 1.25× | 0.78× | — (3/4) |
-| | Test after an edit | 0.94× | 1.22× | 0.99× | — (2/4) |
-| Worktrees | Second worktree | 15.67× | 24.33× | 18.92× | — (3/4) |
-| | First edit in the second worktree | 0.65× | 1.20× | 0.75× | — (3/4) |
-| | Eight concurrent worktrees | 1.18× | 1.42× | 1.97× | — (0/4) |
-| Lock | Create a lock | — (0/4) | — (0/4) | — (0/4) | — (0/4) |
-| | Check the existing lock | 2.74× | 3.29× | 4.76× | — (0/4) |
-| | Update one package | 1.11× | 0.75× | 0.72× | — (0/4) |
-| Warm | Build | 0.84× | 3.79× | 1.43× | — (3/4) |
-| | Check | 0.71× | 4.83× | 1.07× | — (3/4) |
-| | Test | 0.86× | 2.10× | 0.70× | — (2/4) |
-| | Documentation | 0.76× | 4.78× | 0.89× | — (0/4) |
-| **All** | **Verified pairs** | 72/76 | 72/76 | 72/76 | 34/76 |
-| | **Faster / tie / slower** | 20 / 19 / 33 | 42 / 25 / 5 | 28 / 18 / 26 | 7 / 11 / 16 |
+| Group | Workflow | Tokio | ripgrep | Oxc |
+| --- | --- | ---: | ---: | ---: |
+| Cold | Build | 0.92× | 1.00× | 1.02× |
+|  | Check | 0.95× | 1.02× | 0.91× |
+|  | Test | 0.96× | 1.00× | 0.97× |
+|  | Documentation | 0.95× | 1.04× | 0.97× |
+|  | Release build | 0.96× | 0.99× | 0.99× |
+| Edits | Application edit | 1.08× | 1.30× | 1.22× |
+|  | Dependency edit | 0.84× | 1.17× | 0.92× |
+|  | Check after an edit | 1.23× | 1.26× | 1.70× |
+|  | Test after an edit | 1.19× | 1.19× | 1.07× |
+| Lock | Create a lock | — (0/4) | — (0/4) | — (0/4) |
+|  | Check the existing lock | 5.46× | 3.47× | 4.09× |
+|  | Update one package | 1.07× | 0.81× | 0.64× |
+| Warm | Build | 3.87× | 5.90× | 7.43× |
+|  | Check | 3.59× | 5.56× | 6.02× |
+|  | Test | 4.04× | 3.00× | 3.10× |
+|  | Documentation | 5.31× | 5.51× | 5.96× |
+| **All** | **Verified pairs** | 60/64 | 60/64 | 60/64 |
+|  | **Faster / tie / slower** | 29 / 21 / 10 | 31 / 26 / 3 | 30 / 18 / 12 |
 
-[Results for each platform](benchmarks/studies/2026-12-16/report.json) · [Coverage and inputs](benchmarks/studies/2026-12-16/README.md) · [Methods and reproduction](benches/README.md) · [Earlier v0.2 results](benchmarks/raw/v0.2/README.md)
+[Results by platform](benchmarks/studies/2026-12-17/report.json) · [Coverage and inputs](benchmarks/studies/2026-12-17/README.md) · [Reproduction](benches/README.md#select-stable-releases) · [Earlier worktree results](benchmarks/studies/2026-12-16/README.md)
+
+### macOS Arm64
+
+On an Apple M1 Pro with 16 GiB of memory, each tool could use eight jobs.
+Subrosa finished faster in 25 comparisons, tied in 17 and took longer in 3.
+Each cell shows **Cargo / Subrosa** elapsed time in milliseconds. We rounded the times to one decimal place.
+The three fresh locks produced different dependency graphs.
+
+| Group | Workflow | Tokio | ripgrep | Oxc |
+| --- | --- | ---: | ---: | ---: |
+| Cold | Build | 4,347.1 / 4,544.2 | 4,426.0 / 4,608.3 | 14,889.3 / 16,527.4 |
+|  | Check | 3,661.6 / 3,793.5 | 2,449.7 / 2,460.2 | 12,301.9 / 14,237.9 |
+|  | Test | 6,466.4 / 6,957.6 | 5,399.1 / 5,506.7 | 13,772.6 / 14,561.4 |
+|  | Documentation | 3,846.8 / 4,021.2 | 2,571.4 / 2,519.0 | 12,950.8 / 14,181.7 |
+|  | Release build | 4,429.4 / 4,639.5 | 9,749.0 / 10,070.2 | 25,017.7 / 24,182.4 |
+| Edits | Application edit | 258.2 / 208.1 | 588.0 / 552.1 | 363.2 / 184.5 |
+|  | Dependency edit | 961.8 / 1,170.3 | 614.5 / 621.4 | 4,123.8 / 4,448.3 |
+|  | Check after an edit | 227.3 / 167.3 | 254.3 / 167.5 | 317.9 / 167.8 |
+|  | Test after an edit | 628.5 / 502.2 | 1,061.3 / 784.3 | 1,663.7 / 1,526.5 |
+| Lock | Create a lock | — | — | — |
+|  | Check the existing lock | 134.9 / 11.3 | 93.9 / 10.6 | 505.2 / 80.1 |
+|  | Update one package | 232.7 / 138.2 | 88.4 / 74.2 | 517.8 / 345.3 |
+| Warm | Build | 130.6 / 46.1 | 121.2 / 11.4 | 289.5 / 56.7 |
+|  | Check | 130.6 / 45.1 | 122.2 / 11.3 | 304.4 / 58.0 |
+|  | Test | 287.0 / 33.2 | 376.7 / 38.1 | 278.5 / 89.2 |
+|  | Documentation | 136.5 / 13.3 | 124.7 / 11.6 | 290.4 / 60.4 |
+| **All** | **Faster / tie / slower** | 9 / 5 / 1 | 8 / 7 / 0 | 8 / 5 / 2 |
 
 ## Compatibility
 

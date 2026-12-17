@@ -1,5 +1,22 @@
 # Subrosa benchmarks
 
+## Three-project study of December 17, 2026
+
+We verified 180 of 192 planned pairs for Subrosa [`5c2eb32`](https://github.com/rebasedinc/subrosa/commit/5c2eb32818a056500e054433e73a16695352e792) and Cargo.
+Each pair covers one workflow on one platform. Each tool ran once per verified pair.
+The totals use a 10% tie range around Cargo’s elapsed time.
+We excluded 12 fresh locks because the tools selected different dependency graphs.
+
+| Platform | Verified | All counters | Different graphs | Faster | Tie | Slower |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| macOS Arm64 | 45/48 | 16 | 3 | 25 | 17 | 3 |
+| Linux x64 | 45/48 | 16 | 3 | 23 | 19 | 3 |
+| Linux Arm64 | 45/48 | 18 | 3 | 23 | 18 | 4 |
+| Windows x64 | 45/48 | 20 | 3 | 19 | 11 | 15 |
+| **All** | 180/192 | 70 | 12 | 90 | 65 | 25 |
+
+[Mac timings](../README.md#macos-arm64) · [Study and inputs](studies/2026-12-17/README.md) · [Workflow comparisons](comparisons.md) · [Timings](studies/2026-12-17/timings.csv) · [Raw measurements](studies/2026-12-17/metrics.csv) · [Report data](studies/2026-12-17/report.json)
+
 ## Four-project study of December 16, 2026
 
 The [original study](studies/2026-12-16/README.md) verified 250 of 304 planned pairs across four hosts.
