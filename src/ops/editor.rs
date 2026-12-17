@@ -13,7 +13,7 @@ use std::{
 use super::query::{self, Answer, Build, Request, Session};
 use crate::{
     diagnostic::Diagnostic,
-    engine::{Value, inputs::Candidate},
+    engine::{Engine, Value, inputs::Candidate},
     exec::{Editor, Feed, Given},
     plan,
     project::{self, CrateKind, Root, Target},
@@ -71,7 +71,7 @@ async fn checked(
             drop(found.set(named.clone()));
         }
         session.engine.candidate = view;
-        let request = self::request(runtime, session, root, request.start, others).await?;
+        let request = self::request(runtime, &mut session.engine, root, request.start, others).await?;
         Ok((request.0, None))
     };
     let answer = query::built(runtime, request, (plan, Mode::Check, false), (false, feed, None)).await;
@@ -170,7 +170,7 @@ pub async fn project(runtime: &rt::Context, request: &Request<'_>) -> Answer<Pro
     Session::stored(runtime, request, "build", async |session, root, store| {
         let start = session.start_dir().to_path_buf();
         session.lend_resolves(request.locked);
-        let (plan, dir) = self::request(runtime, session, root, &start, &[]).await?;
+        let (plan, dir) = self::request(runtime, &mut session.engine, root, &start, &[]).await?;
         let buildfile = root.dir.join(dir).join(crate::MANIFEST);
         let key = ((**root).clone(), plan, (store.clone(), buildfile.clone()));
         let (project, report) = (session.traced_query::<Editor>(runtime, (root, &store), &key)).await;
@@ -211,12 +211,12 @@ fn keep(file: &Path, given: &str) {
 /// root. SR4003 when no package holds `start`.
 async fn request(
     runtime: &rt::Context,
-    session: &mut Session,
+    engine: &mut Engine,
     root: &Root,
     start: &Path,
     others: &[PathBuf],
 ) -> Result<(plan::Request, PathBuf), Vec<Diagnostic>> {
-    let (project, _) = project::load_in(runtime, &mut session.engine, root).await?;
+    let (project, _) = project::load_in(runtime, engine, root).await?;
     let dir = start.strip_prefix(&root.dir).unwrap_or_else(|_| Path::new(""));
     let Some(index) = project.member_of(dir)? else {
         let error = Diagnostic::error(
