@@ -105,8 +105,8 @@ fn diagnostic_sources_keep_relative_content_digests() {
     );
 }
 
-/// A read-only action lookup checks saved file stamps together and consumes them in record order.
-/// Catch one job per input, a stale digest and a missing path that appeared.
+/// Check new sources and saved stamps in batches. Keep the recorded order in each checkout.
+/// Catch a serial read per source, a stale digest and a missing path that appeared.
 #[test]
 fn a_saved_path_set_batches_file_and_kind_checks_in_record_order() {
     use crate::{
@@ -134,7 +134,7 @@ fn a_saved_path_set_batches_file_and_kind_checks_in_record_order() {
         deps: false,
     };
     let mut expected = store::Observed::default();
-    for n in 0..64 {
+    for n in 0..128 {
         let file = format!("f{n}.rs");
         let text = format!("// file {n}");
         fs::write(dir.join(&file), &text).unwrap();
@@ -144,32 +144,38 @@ fn a_saved_path_set_batches_file_and_kind_checks_in_record_order() {
         expected.paths.push((format!("f{n}/mod.rs").into(), Look::Kind, None));
     }
     age(&dir);
+    rt::tests::past_change(&dir);
     let trace = dir.join("trace.json");
     rt::Runtime::new().unwrap().run(async |runtime| {
         let mut engine = Engine::new(runtime, Default::default());
         // A different order gives each request a new key with no saved dependencies.
         let key = |observed: &store::Observed| (root.clone(), observed.path_set());
+        runtime.start_trace(&trace).unwrap();
         assert_eq!(*engine.get::<Paths>(runtime, &key(&expected)).await.unwrap(), expected);
         expected.paths.reverse();
         engine.next_revision();
-        runtime.start_trace(&trace).unwrap();
         assert_eq!(*engine.get::<Paths>(runtime, &key(&expected)).await.unwrap(), expected);
         assert!(runtime.end_trace().is_none());
 
         fs::write(dir.join("f0.rs"), "changed").unwrap();
         fs::create_dir(dir.join("f0")).unwrap();
         fs::write(dir.join("f0/mod.rs"), "").unwrap();
-        expected.paths[127].2 = Some(B3::of(b"changed"));
-        expected.paths[126].2 = Some(B3::of(&0_u32.to_le_bytes()));
+        expected.paths[255].2 = Some(B3::of(b"changed"));
+        expected.paths[254].2 = Some(B3::of(&0_u32.to_le_bytes()));
         expected.paths.swap(0, 1);
         engine.next_revision();
         assert_eq!(*engine.get::<Paths>(runtime, &key(&expected)).await.unwrap(), expected);
     });
     let spans = rt::tests::spans(&fs::read(trace).unwrap());
+    let jobs = spans
+        .iter()
+        .filter(|span| span.category == "job" && span.name == "digest");
+    assert_eq!(jobs.count(), 2, "split the 128 source reads between the file workers");
     let stats = spans
         .iter()
+        .skip_while(|span| span.name != "test-Paths")
         .filter(|span| span.category == "job" && span.name == "stat");
-    assert_eq!(stats.count(), 2, "one batch for 64 files and 64 absent modules");
+    assert_eq!(stats.count(), 2, "one batch for 128 files and 128 absent modules");
 }
 
 /// A workspace: a library `util` with one warning, a library `mid` that re-exports it, and a binary `app` that calls

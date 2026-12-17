@@ -140,6 +140,48 @@ impl Context {
         digest
     }
 
+    /// Prime the command's digest cache for a fresh checkout. The reader checks the stamp again in input order.
+    /// Leave large files to their shared notes. A failed prefetch supplies no value or error to a later read.
+    pub(crate) async fn digest_ahead(&self, paths: impl Iterator<Item = PathBuf>, noted: u64) {
+        let mut files = paths.take(super::STAT_INPUT_BATCH).peekable();
+        while files.peek().is_some() {
+            let count = files
+                .size_hint()
+                .1
+                .unwrap_or(super::INPUT_BATCH)
+                .min(super::INPUT_BATCH);
+            let Ok(mut jobs) = self.graph().vec(count) else { return };
+            for path in files.by_ref().take(count) {
+                let Ok(space) = self.graph().reserve(path.capacity()) else {
+                    return;
+                };
+                jobs.push((path, space));
+            }
+            if jobs.len() < 2 {
+                return;
+            }
+            let per_job = jobs.len().div_ceil(WORKERS);
+            let digests = self.digests.clone();
+            let mark = fs::changes_from();
+            let batch = self
+                .start_batch("digest", per_job, &mut jobs.into_iter(), move |(path, _space)| {
+                    if let Ok(Metadata {
+                        kind: fs::EntryKind::File,
+                        tuple,
+                    }) = fs::metadata(&path)
+                        && tuple.2 < noted
+                        && tuple.3.max(tuple.4) < mark
+                        && let Ok(digest) = fs::digest(&path)
+                        && fs::metadata(&path).is_ok_and(|after| after.tuple == tuple)
+                    {
+                        digests.lock().insert(path, (tuple, digest));
+                    }
+                })
+                .await;
+            batch.finish().await;
+        }
+    }
+
     pub(crate) async fn real_path<P: Borrow<Path> + Send + 'static>(&self, path: P) -> io::Result<PathBuf> {
         self.submit(&self.slots, "real path", true, move || fs::real(path.borrow()))
             .await

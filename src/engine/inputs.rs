@@ -1612,8 +1612,20 @@ impl Cx<'_> {
     ) {
         use crate::store::Look;
 
-        // The first revision has no earlier stamps. Short batches can already run inline.
-        if self.engine.revision == 1 || paths.len() <= rt::BATCH {
+        // A new checkout has no stamps. Planning can already supply the crate root.
+        if self.engine.revision == 1 {
+            let files = paths.iter().filter_map(|(name, look)| {
+                if *look != Look::Content || Path::new(name).is_absolute() {
+                    return None;
+                }
+                let path = resolve(name);
+                (self.engine.unread::<Digest>(&path) && self.engine.current::<FileDigest>(&path).is_none())
+                    .then_some(path)
+            });
+            self.runtime.digest_ahead(files, NOTED).await;
+            return;
+        }
+        if paths.len() <= rt::BATCH {
             return;
         }
         let Ok(mut jobs) = self.runtime.graph().vec(paths.len()) else {
