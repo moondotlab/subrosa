@@ -248,6 +248,7 @@ impl Operation {
                         }
                         _ => {
                             discard(&state)?;
+                            copied = false;
                             store.refund_snapshot(old)?;
                             false
                         }
@@ -293,12 +294,13 @@ impl Operation {
                 settled,
                 original,
             };
-            // The Windows token names the slot by its stable path, so the state keeps its ACE from one take to the
-            // next, and the grant changes no DACL after the first take.
+            // A seed grants access before it copies. A take keeps the grant of the stable slot name.
             #[cfg(windows)]
-            fs::create_dir_all(&slot.state)
-                .and_then(|()| crate::sys::fs::grant_as(&slot.state, &slot.dir))
-                .at(&slot.state)?;
+            if !copied || slot.original.is_some() {
+                fs::create_dir_all(&slot.state)
+                    .and_then(|()| crate::sys::fs::grant_as(&slot.state, &slot.dir))
+                    .at(&slot.state)?;
+            }
             if slot.split.is_some() {
                 let names = slot.state.join(DEBUG_NAMES);
                 match fs::rename(&names, slot.state.with_extension("dwo")) {
@@ -578,7 +580,7 @@ fn seed(
             tokens,
             ..Known::default()
         };
-        let (found, length, copied) = contents(&source, name, bytes, Some(state), None, known)?;
+        let (found, length, copied) = contents(&source, name, bytes, Some((state, dir)), None, known)?;
         if (found, length) != (digest, bytes) {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -647,14 +649,14 @@ fn stats(dir: &Path, tree: B3) -> Vec<Settled> {
 }
 
 /// Computes the digest and logical size of the compiler files. Returns each file that the walk settled.
-/// With `to`, returns stamps of the private copies for the caller to check against the volume clock.
+/// A seed names the private directory and its stable slot. The caller checks the private stamps against the volume clock.
 /// With no copy, a file in `known` takes its digest from there ([`Known`]).
 /// The byte limit bounds reads and copies. The nesting and entry limits bound the directory walk.
 pub(super) fn contents(
     dir: &Path,
     name: &std::ffi::OsStr,
     limit: u64,
-    to: Option<&Path>,
+    seed: Option<(&Path, &Path)>,
     physical: Option<&mut u64>,
     known: Known<'_>,
 ) -> io::Result<(B3, u64, Vec<Settled>)> {
@@ -670,13 +672,13 @@ pub(super) fn contents(
             .map(|&(tuple, digest)| ((tuple.0, tuple.1), (tuple, digest)))
             .collect(),
         kind: known.kind,
-        seed: to,
+        seed,
         pins: known.pins.then(|| dir.join(DEBUG_NAMES)),
         floor: known.floor,
         tokens: known.tokens,
         settled: Vec::new(),
     };
-    walk.dir(dir, walk.seed, 16)?;
+    walk.dir(dir, seed.map(|(state, _)| state), 16)?;
     Ok((walk.hash.finish(), limit - walk.remaining, walk.settled))
 }
 
@@ -691,7 +693,7 @@ struct Walk<'a> {
     /// The files of [`Known`], by device and file number, with its other fields.
     known: FastMap<(u64, u64), Settled>,
     kind: WalkKind<'a>,
-    seed: Option<&'a Path>,
+    seed: Option<(&'a Path, &'a Path)>,
     pins: Option<PathBuf>,
     floor: Option<i64>,
     tokens: Option<&'a Tokens>,
@@ -756,6 +758,13 @@ impl Walk<'_> {
                 return self.dir(target, None, depth);
             }
             fs::create_dir(target)?;
+            // Let new files inherit the rule. A later grant rewrites the access list of each child.
+            #[cfg(windows)]
+            if let Some((root, slot)) = self.seed
+                && root == target
+            {
+                crate::sys::fs::grant_as(root, slot)?;
+            }
         }
         self.hash.count(entries.len());
         if let WalkKind::Take(branches, _) = &mut self.kind
@@ -978,11 +987,12 @@ fn write_copy(input: fs::File, target: &Path, source: &fs::Metadata, detach: boo
     if detach {
         output.set_modified(source.modified()?)?;
     }
-    let permissions = source.permissions();
-    output.set_permissions(if detach || cfg!(windows) {
-        crate::sys::fs::writable(permissions)
+    // Windows creates a writable file with the directory's access rule.
+    #[cfg(unix)]
+    output.set_permissions(if detach {
+        crate::sys::fs::writable(source.permissions())
     } else {
-        permissions
+        source.permissions()
     })?;
     let tuple = Metadata::of_file(&output)?.tuple;
     if tuple.2 != source.len() {

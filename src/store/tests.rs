@@ -1445,8 +1445,15 @@ fn a_verified_copy_identifies_the_object_that_rustc_can_keep() {
     let (source, copy) = (root.join("source"), root.join("copy"));
     fs::create_dir(&source).unwrap();
     fs::write(source.join("kept.o"), b"object").unwrap();
-    let (_, _, files) =
-        super::slot::contents(&source, "unit".as_ref(), 6, Some(&copy), None, Default::default()).unwrap();
+    let (_, _, files) = super::slot::contents(
+        &source,
+        "unit".as_ref(),
+        6,
+        Some((&copy, &copy)),
+        None,
+        Default::default(),
+    )
+    .unwrap();
     let private = fs::File::open(copy.join("kept.o")).unwrap();
     assert_eq!(files, [(Metadata::of_file(&private).unwrap().tuple, B3::of(b"object"))]);
 }
@@ -1665,10 +1672,9 @@ fn a_take_reads_only_the_files_that_its_stat_record_does_not_settle() {
     }
 }
 
-/// Contract: on Windows, the state of a slot holds one ACE that it did not inherit, also after each later take. The
-/// write rule names the slot by its stable path, so a take finds the ACE of its last take and writes no
-/// DACL. Catches a grant of a SID that each take names again: the state then holds one more ACE after each take, and
-/// Windows gives the new DACL to each file of the slot. Oracle: the DACL that Windows gives for the state.
+/// Windows grants one explicit access rule to a new slot, a private copy and each later take.
+/// A missing grant blocks compiler writes. A grant with a new name rewrites the access list of every child.
+/// Read the Windows access list and require the original object across worktrees.
 #[cfg(windows)]
 #[test]
 fn each_take_of_a_slot_keeps_its_one_ace_on_windows() {
@@ -1719,25 +1725,30 @@ fn each_take_of_a_slot_keeps_its_one_ace_on_windows() {
     let root = crate::scratch::Scratch::new("acl-slot").unwrap();
     let store = super::Store::new(root.clone());
     let mut counts = Vec::new();
-    for _ in 0..3 {
+    for unit in ["first/unit", "second/unit", "second/unit", "second/unit"] {
         let operation = store.begin(&crate::sys::fs::operation_id()).unwrap();
         let slot = operation
             .slot(
                 store.clone(),
-                (Path::new("unit"), "build", false),
+                (Path::new(unit), "build", true),
                 (None, false),
                 &[],
                 Default::default(),
                 None,
             )
             .unwrap();
-        fs::write(slot.state.join("object.o"), b"object").unwrap();
+        let object = slot.state.join("object.o");
+        if counts.is_empty() {
+            fs::write(object, b"object").unwrap();
+        } else {
+            assert_eq!(fs::read(object).unwrap(), b"object");
+        }
         counts.push(explicit(&slot.state));
         operation.complete_slot(&slot, None).unwrap();
         drop(slot);
         operation.end(&store, Vec::new(), true).unwrap();
     }
-    assert_eq!(counts, [1, 1, 1]);
+    assert_eq!(counts, [1, 1, 1, 1]);
 }
 
 /// A previous boot supplies a verified snapshot only after its operation finished its flush.
