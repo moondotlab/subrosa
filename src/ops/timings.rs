@@ -139,12 +139,12 @@ impl Timings {
             }
         }
         let mut tokens: Vec<u64> = Vec::new();
-        for run in runs(&log) {
+        visit_runs(&log, |run| {
             if tokens.len() <= run.token {
                 tokens.resize(run.token + 1, 0);
             }
             tokens[run.token] = tokens[run.token].saturating_add(run.end - run.start);
-        }
+        });
         Self {
             wall: log.events.last().map_or(0, |event| event.at),
             ends: ends[0],
@@ -162,10 +162,15 @@ impl Timings {
 /// A wait after the start ends the attempt and frees its token.
 #[must_use]
 pub fn runs(log: &Log) -> Vec<Run> {
+    let mut runs = Vec::new();
+    visit_runs(log, |run| runs.push(run));
+    runs
+}
+
+fn visit_runs(log: &Log, mut visit: impl FnMut(Run)) {
     // The token and the start of each run, and its end once it waits again.
     let mut held: Vec<Option<(usize, u64, Option<u64>)>> = vec![None; log.actions.len()];
     let mut free: Vec<bool> = Vec::new();
-    let mut runs = Vec::new();
     for event in &log.events {
         let index = event.action as usize;
         match event.kind {
@@ -179,30 +184,28 @@ pub fn runs(log: &Log) -> Vec<Run> {
                     free[before] = true;
                 }
             }
-            Kind::Wait(_) => {
-                if let Some((token, _, end @ None)) = &mut held[index] {
+            Kind::Wait(_) | Kind::End(..) => {
+                let Some((token, start, end)) = &mut held[index] else {
+                    continue;
+                };
+                let end = *end.get_or_insert_with(|| {
                     free[*token] = true;
-                    *end = Some(event.at);
-                }
-            }
-            Kind::End(how, _) => {
-                if let Some((token, start, end)) = held[index].take() {
-                    if end.is_none() {
-                        free[token] = true;
-                    }
-                    runs.push(Run {
+                    event.at
+                });
+                if let Kind::End(how, _) = event.kind {
+                    visit(Run {
                         action: event.action,
-                        token,
-                        start,
-                        end: end.unwrap_or(event.at),
+                        token: *token,
+                        start: *start,
+                        end,
                         how,
                     });
+                    held[index] = None;
                 }
             }
             Kind::Metadata => {}
         }
     }
-    runs
 }
 
 /// The chain of the action that ended last, from the first. Each action before an action is the one that it needs that
