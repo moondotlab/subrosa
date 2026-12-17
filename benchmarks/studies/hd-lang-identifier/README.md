@@ -1,6 +1,7 @@
 # Keep the caller when the build identifier changes
 
-On two hd-lang edits, stock rustc kept the large caller and replaced one 1,000-byte object after a [source change](../../../docs/guides/concepts/reuse.md#find-a-build-identifier-that-delays-linking).
+After a [source change](../../../docs/guides/concepts/reuse.md#find-a-build-identifier-that-delays-linking), stock rustc kept the large caller across two hd-lang edits.
+It replaced one 1,000-byte object per edit.
 Both Cargo and Subrosa can build this source. Subrosa never applies this change to a project.
 
 ## Inputs
@@ -21,10 +22,10 @@ The test was `hd_command`'s library test `limit_tests::a_leading_format_flag_mov
 
 ## Results
 
-| Edit | Original driver objects kept | With static | Bytes changed in the static | Sampled driver instructions, original → static |
-| --- | ---: | ---: | ---: | ---: |
-| Error prefix | 152 of 153 | 153 of 154 | 14 | 52.69 → 8.65 billion |
-| Keyword class | 152 of 153 | 153 of 154 | 15 | 52.76 → 8.75 billion |
+| Edit | Original driver objects kept | With static | Bytes changed in the static | Sampled instructions, original driver | Sampled instructions, driver with static |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Error prefix | 152 of 153 | 153 of 154 | 14 | 52.69 billion | 8.65 billion |
+| Keyword class | 152 of 153 | 153 of 154 | 15 | 52.76 billion | 8.75 billion |
 
 For each edit, the new identifier, diagnostics, pages and selected test matched a clean Cargo build of that source.
 The next unchanged Subrosa build reused all 165 actions. The saved executables kept their original behavior.

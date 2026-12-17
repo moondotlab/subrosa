@@ -13,7 +13,7 @@ The ten-project release plan requires 760 pairs with all readings for full cover
 - [Command inventory](commands.csv) includes every planned comparison. Check the reason before interpreting a missing value.
 - [Methods](../../../benches/README.md) describe the counters and comparison checks. The commands select workflows. Use the recorded inputs below for this study.
 
-A difference within 10% of Cargo’s elapsed time counts as a tie. The root README divides Cargo’s time by Subrosa’s time and takes the geometric mean across all four hosts.
+A difference within 10% of Cargo's elapsed time counts as a tie. The root README divides Cargo's time by Subrosa's time and takes the geometric mean across all four hosts.
 Each platform has equal weight. A missing platform leaves the mean unavailable. Each verified pair still counts toward the platform totals.
 
 A short command can finish before the first storage or memory sample. Missing counters do not invalidate verified elapsed times.
@@ -107,6 +107,6 @@ The single-driver release command cannot recreate this combined study.
 | `11a7489533edb9e23e00943431f9ad9fa1f57748` | 3 | Mac ripgrep tests with the upstream executable lookup |
 | `d006928c8f45f52b357b2e65c01a81ddda0c326b` | 213 | Remaining Mac measurements and all guest measurements |
 
-The driver validates multi-crate rustdoc’s variable crate name separately on `help.html` and `settings.html`.
+The driver validates multi-crate rustdoc's variable crate name separately on `help.html` and `settings.html`.
 It compares every other public HTML byte. The graph check accepts an exact union of target conditions within the same dependency kind.
 The checks retain both original graphs.

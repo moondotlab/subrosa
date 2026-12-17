@@ -167,17 +167,14 @@ impl Config {
     }
 }
 
-/// The lowercase sparse-index path for package `name`. One-byte and two-byte names use `1/<name>` and
-/// `2/<name>`. Three-byte names use `3/<first byte>/<name>`. Longer names use `<bytes 1–2>/<bytes 3–4>/<name>`. A
-/// package name is ASCII.
+/// Return the lowercase sparse-index path for the ASCII package name `name`.
 #[must_use]
 pub fn path(name: &str) -> String {
     let name = name.to_ascii_lowercase();
     format!("{}/{name}", prefix(&name))
 }
 
-/// The directory of the sparse path of the package `name`, in the case of `name`: `1`, `2`, `3/<first byte>`, or
-/// `<bytes 1–2>/<bytes 3–4>`.
+/// Preserve the case of `name` for registries that use `{prefix}` in the download URL.
 fn prefix(name: &str) -> String {
     let part = |from: usize, to: usize| name.get(from..to).unwrap_or_default();
     match name.len() {

@@ -2,10 +2,11 @@
 
 **Subrosa is a build system, package manager, and test runner for Rust. Its command is `sr`.**
 
-Use it in the Cargo project that you have now. Worktrees, editors, and coding agents share one store of verified build outputs and test passes.
-Their `sr` commands also share one CPU and memory budget.
+Run `sr` in an existing Cargo project. Worktrees, editors, and coding agents share verified build outputs and test passes.
+Their commands share one CPU and memory budget.
 
-Five concurrent ripgrep builds used **63–64% less disk space**, **72–75% less elapsed time**, and **80–82% less CPU time** than Cargo on three hosts. [v0.2 measurements](benchmarks/raw/v0.2/README.md)
+On three hosts, five concurrent ripgrep builds used 63% to 64% less disk space with Subrosa than with Cargo.
+Elapsed time fell by 72% to 75%. CPU time fell by 80% to 82%. [v0.2 measurements](benchmarks/raw/v0.2/README.md)
 
 [Install](#install) · [Try it](#try-it-on-your-cargo-project) · [Benchmarks](#benchmarks) · [Guides](docs/guides/README.md) · [subrosa.sh](https://subrosa.sh)
 
@@ -15,16 +16,16 @@ Five concurrent ripgrep builds used **63–64% less disk space**, **72–75% les
 
 ## Highlights
 
-- **No migration to try it.** Subrosa reads your Cargo manifests and `Cargo.lock`. It puts its own outputs under `target/.subrosa/`.
-- **One build for each machine.** A second worktree reuses each output whose inputs match. On supported file systems, the store uses clones or hard links, not copies.
+- **Try a Cargo project.** Subrosa reads your Cargo manifests and `Cargo.lock`. It puts its own outputs under `target/.subrosa/`.
+- **Reuse across worktrees.** A second worktree reuses each output whose inputs match. The store uses clones or hard links when the file system supports them.
 - **One budget for concurrent work.** Builds from terminals, editors, and agents reserve CPU and memory from one budget. When two commands need the same eligible action, one run can supply both.
 - **The stock Rust compiler.** Subrosa runs the stock `rustc`. Before it reuses an output, it checks the compiler, backend, settings, and observed inputs.
 - **Reused test passes.** `sr test` runs tests and doctests. An eligible passing test can reuse its result while its observed inputs match. [Limits](docs/guides/concepts/reuse.md)
-- **CI that proves its coverage.** `sr ci --locked` checks and tests each workspace member. A native project can split its checks across jobs. `sr ci verify` finds each missing assignment.
+- **CI coverage.** `sr ci --locked` checks and tests each workspace member. A native project can split its checks across jobs. `sr ci verify` finds each missing assignment.
 - **Signed team builds.** A protected CI job signs eligible release libraries. Other machines verify the signature and the files before they reuse them.
 - **A cooldown for new dependencies.** By default, Subrosa does not select a registry release that is younger than seven days. [Exceptions](docs/guides/supply-chain/policy.md#set-a-cooldown)
 - **The same tools for each developer.** Declare Rust tools in `subrosa.toml`. With `subrosa.lock` committed, developers and CI run the same tool versions.
-- **Made for coding agents.** `sr --format json test` writes each result as a JSON record. `sr why rebuild <crate>` explains why a crate compiled again.
+- **JSON output for coding agents.** `sr --format json test` writes each result as a JSON record. `sr why rebuild <crate>` explains why a crate compiled again.
 - **A way back to Cargo.** `sr export` writes Cargo manifests again. In the Bun study, the exported `Cargo.lock` matched the original byte for byte.
 
 ## Install
@@ -95,11 +96,11 @@ To return to Cargo, run `sr export` and review its warnings. [Export limits](doc
 We compared Subrosa [`1599e04`](https://github.com/rebasedinc/subrosa/commit/1599e04704efbe613f89452ab94663b4d42a67a9) with Cargo on macOS Arm64, Linux x64, Linux Arm64 and Windows x64.
 Each verified comparison measures each tool once. Oxc and hd-lang used Cargo 1.100.1. Tokio and ripgrep used Cargo 1.102.0-nightly.
 
-Each ratio is the geometric mean of Cargo’s elapsed time divided by Subrosa’s across all four platforms.
+For each platform, we divided Cargo's elapsed time by Subrosa's elapsed time. Each ratio shows the geometric mean across all four platforms.
 A value above 1× means Subrosa took less time on average. For incomplete rows, the count after the dash shows how many platforms passed verification.
 Windows reached its time limit before the first hd-lang measurement. The Mac hd-lang documentation check failed. Fresh locks produced different graphs.
 
-The totals count individual comparisons. Differences within 10% of Cargo’s time count as ties.
+The totals count individual comparisons. Differences within 10% of Cargo's time count as ties.
 
 | Group | Workflow | Tokio | ripgrep | Oxc | hd-lang |
 | --- | --- | ---: | ---: | ---: | ---: |

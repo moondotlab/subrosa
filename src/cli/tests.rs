@@ -329,12 +329,8 @@ fn json_mode_writes_only_typed_json_records() {
     }
 }
 
-/// Contract: JSON help holds the facts that human help shows. These are the
-/// command path, its summary, the visible subcommands, the arguments, and the
-/// options of the command, then the global options. Catches dropped options or
-/// arguments, hidden commands that leak in, and missing global options. The
-/// snapshots were reviewed against the human `help` and `help-explain`
-/// snapshots.
+/// JSON help must match the human help for each command.
+/// The reviewed snapshots catch hidden commands, missing arguments and missing local or global options.
 #[test]
 fn help_has_a_json_record() {
     snapshot("help-json", &sr(&["--format", "json"]).stdout);
@@ -379,11 +375,8 @@ fn completions_json_carries_the_exact_script() {
     }
 }
 
-/// Contract: `sr debug surface` is the machine-readable reference docs and
-/// tools are generated from, so every table field reaches it under its
-/// documented name. Catches a dropped or renamed member (`required`,
-/// `values`, `hidden`, ...). The snapshot was reviewed field by field
-/// against the tables of `surface/`.
+/// Tools use the field names that `sr debug surface` exports.
+/// The snapshot matches the tables in `surface/` and catches missing or renamed fields.
 #[test]
 fn surface_dump_is_the_whole_table() {
     let output = sr(&["debug", "surface"]);
@@ -391,14 +384,8 @@ fn surface_dump_is_the_whole_table() {
     snapshot("surface", &output.stdout);
 }
 
-/// Contract: `sr debug reference` writes each reference page of the guides from its source. The command page
-/// holds the help of `sr` and of each command that help lists, as `--help` prints it. The codes page holds the title
-/// and the explanation of each code, as `sr explain` gives them. The page of the manifest keys holds each key table of
-/// the manifest parse and each legacy form. The pages of the configuration and the environment hold each key and each
-/// variable of the surface table. Each page is pinned in `docs/guides/reference/`, so the test fails when a source
-/// changes and its page does not. Catches a stale page, a command, a code, a key, or a variable left out, a hidden
-/// command listed, and help that differs from `sr --help`. The published guides, read line by line, and the help
-/// snapshot give the expected text.
+/// `sr debug reference` must reproduce the published guides, including the exact help for each visible command.
+/// The guides and help snapshot catch stale pages, hidden commands and missing codes, keys or variables.
 #[test]
 fn the_reference_pages_hold_each_command_code_key_and_variable() {
     let help = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/cli/snapshots/help.txt");

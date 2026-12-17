@@ -5,7 +5,7 @@ Check a Rust inventory or verify the exact linked inputs of a release without ru
 ## Check a binary
 
 1. Obtain a binary that the producer built with [cargo-auditable](https://github.com/rust-secure-code/cargo-auditable).
-2. Check the producer’s signature and provenance against the release digest. See [Check an archive by hand](../install.md#check-an-archive-by-hand) for Subrosa releases.
+2. Check the producer's signature and provenance against the release digest. See [Check an archive by hand](../install.md#check-an-archive-by-hand) for Subrosa releases.
 3. Run `sr audit --binary path/to/program --format json`. Check the exit status and each `diagnostic` record.
 
 Subrosa accepts little-endian ELF64, 64-bit Mach-O and PE files up to 64 MiB.
@@ -17,14 +17,14 @@ The `packages` field counts only crates.io entries. The audit skips workspace ru
 
 ## Verify a Subrosa release
 
-For releases that include `subrosa-release-links.tar.gz`, you can check the executable and its embedded tracers without running them.
+Use `subrosa-release-links.tar.gz` when the release includes it. The verification checks the executable and its embedded tracers without running them.
 Use an independently trusted `sr` that supports `audit --link-receipt`.
 Obtain the public verifier and toolchain digest through a trusted channel outside the bundle.
 
-1. [Check the archive signature and provenance](../install.md#check-an-archive-by-hand) for your platform and the receipt bundle at the same tag.
+1. [Check the signature and provenance](../install.md#check-an-archive-by-hand) of the platform archive and receipt bundle. Use the same tag for both.
 2. Extract both archives into an empty directory. Match your platform checksum against the line in `receipts/sha256.sum`.
 3. Use the verified source checkout for that tag. Run `sr audit --refresh` there to check the project policy.
-4. Set `target` to the exact release triple. Set `binary` to the extracted executable and `receipts` to the extracted `receipts` directory.
+4. Set `target` to the exact release triple. Set `binary` to the extracted executable. Set `receipts` to the extracted `receipts` directory.
 5. Set `verifier` to the trusted public verifier and `pin` to the toolchain manifest SHA-256 in lowercase hexadecimal.
 6. Run this command from the checkout with Python 3. On Windows, use Git Bash and select `sr.exe`.
 
@@ -65,7 +65,7 @@ Subrosa verifies each object digest before signing. It cannot establish who ran 
 3. Set `link-trust` outside the project on both machines. Separate the verifier, target triple and toolchain SHA-256 digest with spaces.
 4. Ask the linker for `release.note.map`. Preserve all its inputs, including the exact archive members.
 5. Write `release.note.inventory` from the release records. Use one line per object except the linker itself.
-6. Run `sr audit --binary app --sign-link release.note` in the linker’s working directory after the final change to the executable.
+6. After the final change to the executable, run `sr audit --binary app --sign-link release.note` in the linker's working directory.
 7. Distribute the executable, note, map, inventory and any signed call export together. Check the map for private paths before distribution.
 8. Run `sr audit --binary app --link-receipt release.note --format json` in the project that sets the license policy.
 

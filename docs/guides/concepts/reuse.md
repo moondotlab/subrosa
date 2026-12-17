@@ -54,7 +54,7 @@ These excerpts show a dependency edit in hd-lang `19b08b83` on macOS Arm64 with 
 
    The label shows the final uninterrupted time after metadata when no other action in this build ran.
    Subrosa omits the label when that time is zero.
-   It includes publication while the action holds its slot. A faster compiler might save only part of that time.
+   The time includes publication while the action holds its slot. A faster compiler may save only part of that time.
 
 2. Check which input changed. Substitute your crate name for `hd_driver`.
 

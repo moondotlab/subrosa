@@ -3,12 +3,9 @@ use std::{fs, path::PathBuf};
 use super::compare;
 use crate::{diagnostic::Diagnostic, engine::Engine, project::Dependency, sys::rt::Runtime};
 
-/// Contract (SR3004 and SR3005): verification names crate roots that only native builds (SR3004). It
-/// names other package lowering differences as SR3005, and nothing else. It compares each publication setting. It compares the name and settings of each target. Catches
-/// missed differences that hide import bugs and reports of equal parts as differences. Catches native-added roots
-/// reported incorrectly or omitted. Catches a rename that the comparison overlooks. Oracle: two hand-read manifests
-/// differ in version, publish settings, the `log` requirement, and one feature. Only the first package has a test
-/// file. A bench file's crate is `gone-bench` in the first package.
+/// Import reports extra native crate roots with SR3004 and other package differences with SR3005.
+/// The two manifests differ in version, publication settings, bench name, `log` requirement and features.
+/// Only the first package has an extra test. Comparing it with itself catches false reports.
 #[test]
 fn the_verification_names_each_part_that_differs() {
     let root = crate::scratch::Scratch::new("compare").unwrap();

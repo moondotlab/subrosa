@@ -566,13 +566,13 @@ jobs:
           submit-dependencies: true
 ```
 
-The step runs `sr query inventory github --locked` after `sr`, with the store of the job. `--locked` fails the step
-when a lock needs a change. In GitHub Actions, the snapshot names the commit, its ref, and the job from the variables
-of the run: `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_RUN_ID`, `GITHUB_WORKFLOW`, and `GITHUB_JOB`. GitHub answers a snapshot
-that it takes with status 201. For an error status, the step prints the answer of GitHub and fails.
+After the requested command, the step runs `sr query inventory github --locked` with the same store.
+The step fails if a lock needs a change.
+The snapshot identifies the commit, ref and job through `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_RUN_ID`, `GITHUB_WORKFLOW` and `GITHUB_JOB`.
+GitHub returns status 201 when it accepts the snapshot. On error, the step prints the response and fails.
 
 Enable the dependency graph and Dependabot alerts in repository settings.
-Open **Security → Dependabot alerts** and check the manifest path on the alert.
+Under **Security**, open **Dependabot alerts**. Check the manifest path on the alert.
 On 2026-12-10, GitHub accepted snapshot `133622884` from a private fixture with only native manifests and locks.
 Dependabot opened alert #1 for `shlex` 1.1.0 and named `subrosa.lock` as its manifest.
 The update publisher opened one pull request for the fix in 1.3.0.

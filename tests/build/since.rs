@@ -1547,7 +1547,7 @@ fn since_through_a_junction_selects_as_at_the_real_path() {
 
 /// A Git comparison can miss a runtime input. Both cases must execute when their records lack coverage evidence.
 /// The affected run, a full run, and stock Cargo must agree on the failing ordinary Rust test.
-/// The ignored file and the tracked file each change one verdict. A renamed case cannot inherit a deleted case’s pass.
+/// The ignored file and the tracked file each change one verdict. A renamed case cannot inherit a deleted case's pass.
 #[test]
 fn since_runs_cases_without_coverage_even_when_git_sees_no_change() {
     let scratch = since_fixture("since-test");
