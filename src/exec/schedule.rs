@@ -1795,6 +1795,15 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             let mut ready = false;
             match message {
                 Message::Diagnostic(text) => {
+                    // Rustc reports imports before linking. Stop a wrong prediction as soon as it needs the archive.
+                    // A reset removes the prediction, so the next compile waits for the complete library.
+                    if !text.renders()
+                        && let Some((_, alias)) = self.exec.test_metadata.get(&index)
+                        && text.unused_externs().is_none_or(|unused| !unused.contains(alias))
+                    {
+                        self.schedule.reset(std::iter::once(index));
+                        continue;
+                    }
                     #[cfg(feature = "toolchain")]
                     self.exec.check_edits(self.cx, index, std::slice::from_ref(&text)).await;
                     self.exec.rendered(self.cx, index, std::slice::from_ref(&text), None);
@@ -2104,21 +2113,16 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             drop((miss, token, emitted));
             return;
         }
-        // A changed alias requires a full link. Discard the private attempt and its diagnostics before
-        // admitting that link. A reset removes the prediction, so this transition can happen only once.
-        if let Some((_, alias)) = self.exec.test_metadata.get(&index)
+        // A successful compile without an unused dependency report cannot confirm the prediction.
+        if self.exec.test_metadata.contains_key(&index)
             && let Ok(result) = &ended
-            && matches!(result.status, Status::Exited(0 | 1))
+            && result.status == Status::Exited(0)
             && !result.memory.oom
             && result.cleaned
             && !result.leaked
             && result.stderr.complete()
             && refused.is_empty()
-            && emitted
-                .rendered
-                .iter()
-                .find_map(Reported::unused_externs)
-                .map_or_else(|| result.status == Status::Exited(0), |unused| !unused.contains(alias))
+            && emitted.rendered.iter().all(Reported::renders)
         {
             self.schedule.reset(std::iter::once(index));
             return;

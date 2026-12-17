@@ -2689,7 +2689,7 @@ fn a_consumer_starts_at_the_metadata_of_its_producer() {
     assert!(most_at_once(&spans) <= 2, "{spans:?}");
 }
 
-/// A library test can start at its own library's metadata. A generated test can start using that library on the next edit.
+/// A library test can start at metadata. A generated import after an edit must see the new library value.
 /// Hold the producer until the first test waits to publish. The second test must link the current archive.
 #[test]
 fn machine_lease_a_generated_test_can_start_using_its_own_library() {
@@ -2706,7 +2706,7 @@ fn machine_lease_a_generated_test_can_start_using_its_own_library() {
             ),
             (
                 "src/lib.rs",
-                "pub fn value() -> u32 { 41 }\n#[cfg(test)]\ninclude!(concat!(env!(\"OUT_DIR\"), \"/case.rs\"));\n",
+                "pub fn value() -> u32 { include!(\"value\") }\n#[cfg(test)]\ninclude!(concat!(env!(\"OUT_DIR\"), \"/case.rs\"));\n",
             ),
             (
                 "build.rs",
@@ -2716,6 +2716,7 @@ fn machine_lease_a_generated_test_can_start_using_its_own_library() {
     std::fs::copy("case", out.join("case.rs")).unwrap();
 }"#,
             ),
+            ("src/value", "41"),
             ("case", "#[test] fn local() { assert_eq!(value(), 41); }\n"),
         ],
     );
@@ -2760,7 +2761,8 @@ fn machine_lease_a_generated_test_can_start_using_its_own_library() {
     let (same, processes) = scratch.limited(&root, Mode::Build, Some(2), false);
     passed(&same, "edited");
     assert!(!processes.iter().any(|span| span.name == "rustc"), "{processes:?}");
-    write("#[test] fn imported() { assert_eq!(::own::value(), 41); }\n");
+    fs::write(root.join("src/value"), "42").unwrap();
+    write("#[test] fn imported() { assert_eq!(::own::value(), 42); }\n");
     passed(&scratch.limited(&root, Mode::Build, Some(2), false).0, "imported");
 }
 
@@ -7799,7 +7801,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (488, "58959e8e38c9e9fec669845b6d339f135dd2e6b137e50886cff9a33e4bf1ff5d");
+    const PINNED: (u32, &str) = (489, "3fcc56121879c298a9bcf4dd6e7c4960d5a519a634370fa6027ea578c7e5aacf");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
