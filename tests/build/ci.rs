@@ -2970,14 +2970,22 @@ fn each_build_names_one_file_below_the_root_in_its_annotations() {
 }
 
 /// A slow check in GitHub Actions reports completed actions while it runs. Its result ends the plain log.
-/// A build script waits for six seconds. Its compile ends first. The script run, library check, and app check wait.
+/// Reuse the script compile so the five-second checkpoint does not depend on compiler speed.
+/// The script waits six seconds after an input change. Both crates wait for the script.
 #[test]
-fn a_slow_ci_check_prints_a_plain_checkpoint() {
+fn machine_lease_a_slow_ci_check_prints_a_plain_checkpoint() {
     let scratch = required("ci-checkpoint", r#"["check"]"#);
     scratch.write(
         "util/build.rs",
-        "fn main() { std::thread::sleep(std::time::Duration::from_secs(6)); }\n",
+        r#"fn main() {
+    println!("cargo::rerun-if-changed=slow");
+    if std::path::Path::new("slow").exists() {
+        std::thread::sleep(std::time::Duration::from_secs(6));
+    }
+}"#,
     );
+    assert_eq!(scratch.sr(&["check", "-p", "util"]).status.code(), Some(0));
+    scratch.write("util/slow", "");
     let output = scratch.command(&["ci"]).env("GITHUB_ACTIONS", "true").output().unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(0), "{stderr}");
