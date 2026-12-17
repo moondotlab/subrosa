@@ -218,13 +218,7 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
             conversion("SR3004", "Cargo.toml: `profile.profiling.inherits`"),
             conversion("SR3004", "Cargo.toml: `workspace.resolver`"),
             conversion("SR3004", "crates/app/Cargo.toml: `default-features = false` of `serde`"),
-            conversion("SR3004", "crates/app/Cargo.toml: `dep:phantom` in feature `shadow`"),
-            conversion(
-                "SR3004",
-                "crates/app/Cargo.toml: the platform `cfg(any())` of `phantom`"
-            ),
             conversion("SR3004", "crates/core/Cargo.toml: `core_use_libc` in `[cfg]`"),
-            conversion("SR3004", "crates/core/Cargo.toml: `miri` in the platform of `memchr`"),
             conversion(
                 "SR3004",
                 "crates/core/Cargo.toml: `serde/derive` in the `required-features` of `smoke`"
@@ -257,8 +251,9 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
         read("crates/app/subrosa.toml"),
         "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2015\"\ndefault-run = \"app\"\n\n[deps]\ncore = { member = \"core\", version = \"0.1\" }\n\
          log = [{ version = \"0.4\" }, { version = \"0.4\", features = [\"std\"], optional = true, when = \"cfg(unix)\" }]\n\
-         serde = [{}, { when = \"cfg(unix)\" }]\n\n\
-         [test-deps]\ncore = { member = \"core\", version = \"0.1\" }\nphantom = \"1\"\n\n[build-deps]\ncore = { git = \"https://example.com/core/\", tag = \"v1\", artifact = \"cdylib\", target = \"target\", lib = true }\n\n[features]\nshadow = []\nlog = [\"dep:log\"]\n\n\
+         serde = [{}, { when = \"cfg(unix)\" }]\n\
+         phantom = { version = \"1\", optional = true, when = \"cfg(any())\" }\n\n\
+         [test-deps]\ncore = { member = \"core\", version = \"0.1\" }\nphantom = \"1\"\n\n[build-deps]\ncore = { git = \"https://example.com/core/\", tag = \"v1\", artifact = \"cdylib\", target = \"target\", lib = true }\n\n[features]\nshadow = [\"dep:phantom\"]\nlog = [\"dep:log\"]\n\n\
          [crates.flow]\nkind = \"test\"\npath = \"tests/flow/main.rs\"\n\n\
          [crates.app]\nkind = \"lib\"\nedition = \"2021\"\n\n[lints]\nworkspace = false\n"
     );
@@ -270,9 +265,9 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
          json2 = { version = \"1.0.100\", registry = \"crates-io\", package = \"serde_json\" }\n\
          tracing = [{ version = \"0.1\", optional = true }, \
          { version = \"0.1\", features = [\"std\"], optional = true, when = \"cfg(unix)\" }]\n\
-         libc = { version = \"0.2\", when = \"cfg(any(unix, windows))\" }\n\
+         libc = [{ version = \"0.2\", when = \"cfg(unix)\" }, { version = \"0.2\", when = \"cfg(windows)\" }]\n\
          nix = { version = \"0.29\", optional = true, when = \"cfg(unix)\" }\n\
-         memchr = { version = \"2\", when = \"cfg(all(not(false), not(false), not(core_use_libc)))\" }\n\n[features]\nstd = [\"serde/std\"]\n\
+         memchr = { version = \"2\", when = \"cfg(all(not(miri), not(false), not(core_use_libc)))\" }\n\n[features]\nstd = [\"serde/std\"]\n\
          json = [\"dep:serde/derive\"]\nposix = [\"dep:nix/fs\"]\n\
          trace = [\"dep:tracing/log\"]\ntracing = [\"trace\"]\n\
          serde = [\"dep:serde\"]\nnix = [\"dep:nix\"]\n\n\
@@ -478,7 +473,7 @@ fn importing_an_excluded_package_preserves_the_parent_workspace() {
     assert!(!root.join("subrosa.toml").exists());
 }
 
-/// A lone package keeps named test and bench targets and reports unsupported feature and patch settings.
+/// A lone package keeps named targets and forwards features to test dependencies. Import reports unsupported patches.
 /// The fixture declares the target names and unsupported settings. Import must neither discard targets nor
 /// apply the unsupported keys.
 #[test]
@@ -486,7 +481,7 @@ fn cargo_import_preserves_lone_package_targets_and_dependencies() {
     let root = crate::scratch::Scratch::new("cargo-import").unwrap();
     let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
     // A lone package keeps its path dependency outside the workspace. Its test, example, and bench keep their names.
-    // A feature cannot enable a test dependency. A dependency on the package itself needs its library.
+    // A dependency on the package itself needs its library.
     write_files(
         &root,
         &[
@@ -522,7 +517,6 @@ fn cargo_import_preserves_lone_package_targets_and_dependencies() {
         (
             vec![
                 conversion("SR3003", "Cargo.toml: `patch.other.log`"),
-                conversion("SR3004", "Cargo.toml: `probe/fast` in feature `full`"),
                 conversion("SR3004", "Cargo.toml: `replace`"),
                 conversion("SR3004", "Cargo.toml: git patch `log`"),
                 conversion("SR3004", "Cargo.toml: the dependency of `a` on itself, with `full`"),
@@ -534,7 +528,7 @@ fn cargo_import_preserves_lone_package_targets_and_dependencies() {
             format!(
                 "{DEPS}\n[patch]\nlog = {{ git = \"https://example.com/log\", branch = \"HEAD\" }}\n{POLICY}\n\
                  [package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\nkeywords = [\"x\"]\npublish = []\n\n\
-                 [deps]\ninner = {{ path = \"inner\" }}\n\n[test-deps]\nprobe = {{ path = \"probe\" }}\n\n[features]\nfull = []\n\n\
+                 [deps]\ninner = {{ path = \"inner\" }}\n\n[test-deps]\nprobe = {{ path = \"probe\" }}\n\n[features]\nfull = [\"probe/fast\"]\n\n\
                  [crates.\"test:client\"]\npath = \"tests/client.rs\"\nrequires = [\"full\"]\n\n\
                  [crates.\"test:deep\"]\npath = \"tests/deep/describe.rs\"\n\n\
                  [crates.\"example:client\"]\nrequires = [\"full\"]\n\n\

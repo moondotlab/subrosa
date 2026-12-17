@@ -1,8 +1,8 @@
 //! The text of the manifest of each member: its package, crates, cfgs, and lints.
 
 use super::{
-    APART, Given, Line, Member, Revisions, Text, dep_text, fact_line, given_lints, legacy, line, list_text, merge,
-    native_entries, publish_text, sourced,
+    APART, Given, Line, Member, Revisions, Text, dep_text, fact_line, given_lints, legacy, line, list_text,
+    publish_text, sourced,
 };
 use crate::project::cargo::CargoPackage;
 use crate::{
@@ -299,7 +299,7 @@ impl Manifest<'_, '_, '_> {
         ] {
             let table = class.table();
             let mut entries = text.part();
-            let mut deps: Vec<&CargoDep> = member
+            let deps: Vec<&CargoDep> = member
                 .manifest
                 .deps
                 .iter()
@@ -318,20 +318,6 @@ impl Manifest<'_, '_, '_> {
                     headers.push(path);
                 }
             }
-            // An entry whose platform, such as `cfg(any())`, holds on no target never builds.
-            deps.retain(|dep| match &dep.platform {
-                Some((platform, condition)) if condition.never() => {
-                    let why = "it holds on no target, so the dependency never builds";
-                    report.push(line(
-                        "SR3004",
-                        file,
-                        format!("the platform `{platform}` of `{}`", dep.name),
-                        why,
-                    ));
-                    false
-                }
-                _ => true,
-            });
             // Keep declaration order. Only a repeated name needs storage for the other platform entries.
             let mut groups = crate::model::hash::FastMap::default();
             for &dep in &deps {
@@ -340,26 +326,12 @@ impl Manifest<'_, '_, '_> {
                     .and_modify(|others: &mut Vec<_>| others.push(dep))
                     .or_default();
             }
-            for original in deps {
-                let Some(others) = groups.remove(original.name.as_str()) else {
+            for dep in deps {
+                let Some(others) = groups.remove(dep.name.as_str()) else {
                     continue;
                 };
-                let mut group;
-                let group = if others.is_empty() {
-                    std::slice::from_ref(original)
-                } else {
-                    group = std::iter::once(original)
-                        .chain(others.iter().copied())
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    if let Some(merged) = merge(&group) {
-                        explained.push(original.name.clone());
-                        group.clear();
-                        group.push(merged);
-                    }
-                    &group[..]
-                };
-                let dep = &group[0];
+                // Keep each target key. Even a condition that never holds can constrain the lock.
+                let group = std::iter::once(dep).chain(others.iter().copied());
                 let shared = cargo::shared(dep, context.workspace);
                 let target = cargo::member_of(dep, shared, Path::new(member.dir), context);
                 // A dependency of a package on itself names its library, as a test dependency on a crate of the
@@ -397,7 +369,8 @@ impl Manifest<'_, '_, '_> {
                     && (local_crate(package) || context.members.iter().any(|member| member.name == package));
                 // A shared requirement that `[workspace.deps]` cannot hold is written at each use.
                 let repeated = |shared: &CargoDep| repeated.iter().any(|held| held.name == shared.name);
-                let mut texts: Vec<String> = (group.iter())
+                let mut texts: Vec<String> = group
+                    .clone()
                     .map(|dep| match cargo::shared(dep, context.workspace) {
                         // The paths of a shared entry of its own workspace start at the package.
                         shared if away || (own && shared.is_some()) || shared.is_some_and(repeated) => {
@@ -433,7 +406,7 @@ impl Manifest<'_, '_, '_> {
                     texts = vec![format!("[{}]", tables.join(", "))];
                 }
                 // The native entry is the native line of each entry of Cargo that it holds.
-                for other in std::iter::once(original).chain(others) {
+                for other in group {
                     let mut path = cargo_path(other, cargo_table);
                     path.push(&other.name);
                     entries.item(&path);
@@ -450,18 +423,15 @@ impl Manifest<'_, '_, '_> {
     /// Writes the `[features]` table.
     fn features(&mut self) {
         let Self {
-            member, names, file, ..
-        } = *self;
-        let (text, report) = (&mut *self.text, &mut *self.report);
+            member, names, text, ..
+        } = self;
         if !member.package.features.is_empty() {
             text.push_str("\n");
             text.item(&["features"]);
             text.push_str("[features]\n");
             for feature in &member.package.features {
                 let name = names.text(feature.name);
-                let items = string_array(native_entries(feature, member.package, names, |item, why| {
-                    report.push(line("SR3004", file, format!("`{item}` in feature `{name}`"), why));
-                }));
+                let items = string_array(feature.enables.iter().map(|&item| names.text(item)));
                 text.item(&["features", name]);
                 writeln!(text, "{} = {items}", key(name)).unwrap_or_default();
             }

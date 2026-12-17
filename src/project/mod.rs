@@ -3124,10 +3124,7 @@ impl Resolver<'_, '_> {
                 continue;
             };
             let name = self.cx.intern(&reference.name)?;
-            let target = deps
-                .iter()
-                .find(|dep| dep.name == name && dep.class != DepClass::Test)
-                .map(|dep| &dep.target);
+            let target = deps.iter().find(|dep| dep.name == name).map(|dep| &dep.target);
             match target {
                 Some(Target::Crate(_)) => errors.push(crateless(draft, &reference.name, reference.span)),
                 Some(&Target::Member(member)) => {

@@ -1,4 +1,4 @@
-"""Tokio 1.54.2 exports three libc conditions as one disjunction. Dropping any condition must still fail."""
+"""Earlier exports of Tokio 1.54.2 combined three libc conditions. Dropping any condition must still fail."""
 
 from pathlib import Path
 from unittest import TestCase

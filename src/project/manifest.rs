@@ -1265,37 +1265,40 @@ impl<'d, 'a> Cx<'d, 'a> {
         })
     }
 
-    /// Checks the feature entries and the policy list against the dependencies
-    /// and features of the package. `dep:x` names an optional dependency. Some
-    /// `dep:` enables each optional dependency. `x/f` names a dependency that
-    /// is not test-only.
+    /// `dep:x` activates an optional dependency. `x/f` requests a feature only where the dependency applies.
     fn references(&mut self, parts: &Parts) {
-        let usable = || parts.uses.iter().filter(|dep| dep.class != DepClass::Test);
         for reference in &parts.refs {
             let (name, span) = (reference.name.as_str(), reference.span);
-            let error = if !usable().any(|dep| dep.name == name) {
-                if parts.uses.iter().any(|dep| dep.name == name) {
-                    let message = format!("`{name}` is a test dependency, which features never reach");
-                    self.read.error("SR1013", span, message, "test-only")
-                } else {
-                    let message = format!("no dependency of this package is named `{name}`");
-                    let error = self.read.error("SR1013", span, message, "no such dependency");
-                    match closest(name, usable().map(|dep| dep.name.as_str())) {
-                        Some(close) => error.help(format!("did you mean `{close}`?")),
-                        None => error,
-                    }
+            let error = if !parts.uses.iter().any(|dep| dep.name == name) {
+                let message = format!("no dependency of this package is named `{name}`");
+                let error = self.read.error("SR1013", span, message, "no such dependency");
+                match closest(name, parts.uses.iter().map(|dep| dep.name.as_str())) {
+                    Some(close) => error.help(format!("did you mean `{close}`?")),
+                    None => error,
                 }
-            } else if reference.feature.is_none() && !usable().any(|dep| dep.name == name && dep.spec.optional) {
+            } else if reference.feature.is_none() && !parts.uses.iter().any(|dep| dep.name == name && dep.spec.optional)
+            {
                 let message = format!("`{name}` is not optional, so `dep:{name}` cannot enable it");
-                self.read
-                    .error("SR1013", span, message, "not optional")
-                    .help(format!("mark `{name}` `optional = true`, or remove `dep:{name}`"))
+                let error = self.read.error("SR1013", span, message, "not optional");
+                if parts
+                    .uses
+                    .iter()
+                    .any(|dep| dep.name == name && dep.class != DepClass::Test)
+                {
+                    error.help(format!("mark `{name}` `optional = true`, or remove `dep:{name}`"))
+                } else {
+                    error.help(format!("remove `dep:{name}` because tests already include `{name}`"))
+                }
             } else {
                 continue;
             };
             self.read.push(error);
         }
-        for dep in usable().filter(|dep| dep.spec.optional) {
+        for dep in parts
+            .uses
+            .iter()
+            .filter(|dep| dep.spec.optional && dep.class != DepClass::Test)
+        {
             if !parts
                 .refs
                 .iter()
@@ -1910,6 +1913,7 @@ impl<'d, 'a> Cx<'d, 'a> {
             predicate.options(&mut |name, value| options.push((name, value)));
             for (name, value) in options {
                 let found = match (case, name, value) {
+                    (_, "miri", None) => None,
                     (true, "feature", Some(feature)) if feature_name(feature) => None,
                     (true, "rustversion", Some(atom)) => {
                         let any = crate::format::semver::Version::new(1, 0, 0);

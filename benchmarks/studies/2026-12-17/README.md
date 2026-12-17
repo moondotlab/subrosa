@@ -33,7 +33,7 @@ One observation per pair gives no estimate of variation.
 - [Elapsed time](timings.csv) gives one row per planned pair. The times use nanoseconds. Incomparable or missing times stay blank.
 - [Measurements](metrics.csv) give the counters, their collection methods, compiler versions and revisions for each verified pair.
 - [Command inventory](commands.csv) lists the workflow, status and reproduction command for each pair.
-- [Report data](report.json) lists Cargo first and Subrosa second. It uses seconds for time and MiB for memory and disk space.
+- [Report data](../../raw/v0.3/report.json) lists Cargo first and Subrosa second. It uses seconds for time and MiB for memory and disk space.
 
 The version and tag fields in `report.json` identify the planned v0.3 release. The executable reported `0.2.0` at the measured commit.
 The resolution, compatibility and distribution sections retain their own earlier revisions. They supply no timings for this study.

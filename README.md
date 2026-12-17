@@ -127,7 +127,7 @@ We excluded 12 fresh locks because the tools selected different dependency graph
 | **All** | **Verified pairs** | 60/64 | 60/64 | 60/64 |
 |  | **Faster / tie / slower** | 29 / 21 / 10 | 31 / 26 / 3 | 30 / 18 / 12 |
 
-[Results by platform](benchmarks/studies/2026-12-17/report.json) · [Coverage and inputs](benchmarks/studies/2026-12-17/README.md) · [Reproduction](benches/README.md#select-stable-releases) · [Earlier worktree results](benchmarks/studies/2026-12-16/README.md)
+[Results by platform](benchmarks/raw/v0.3/report.json) · [Coverage and inputs](benchmarks/studies/2026-12-17/README.md) · [Reproduction](benches/README.md#select-stable-releases) · [Earlier worktree results](benchmarks/studies/2026-12-16/README.md)
 
 ### macOS Arm64
 

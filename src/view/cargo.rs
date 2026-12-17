@@ -966,7 +966,7 @@ fn targets(package: &Package) -> Vec<Built<'_>> {
                 // cargo-fuzz builds a fuzz crate as a binary that Cargo neither tests nor documents.
                 "bin" if crate_kind == CrateKind::Fuzz => [false, false, false],
                 "bin" => [krate.doc, false, krate.test],
-                "test" | "example" => [false, false, krate.test],
+                "test" | "example" | "bench" => [false, false, krate.test],
                 _ => [false, false, false],
             };
             let name = target_name(crate_kind, &krate.name);
@@ -1371,8 +1371,8 @@ fn manifest(package: &Package, entry: impl Fn(&Dep) -> String) -> String {
         // A crate that `sr test` does not test is one that `cargo test` does not test, and so for
         // `sr doc` and `cargo doc`.
         let [doc, doctest, test] = target.flags;
-        if matches!(table, "[lib]" | "[[bin]]" | "[[test]]") && !test {
-            text.push_str("test = false\n");
+        if test != matches!(table, "[lib]" | "[[bin]]" | "[[test]]") {
+            writeln!(text, "test = {test}").unwrap_or_default();
         }
         if table == "[lib]" && !doctest {
             text.push_str("doctest = false\n");

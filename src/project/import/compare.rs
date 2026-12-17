@@ -3,9 +3,8 @@
 use super::{Line, Revisions, full, line};
 use crate::{
     diagnostic::Diagnostic,
-    format::cfg::Condition,
     model::Interner,
-    project::{DepClass, Entry, Feature, Package, discover::display},
+    project::{Entry, Package, discover::display},
 };
 use std::path::Path;
 
@@ -104,9 +103,8 @@ fn crates_of(package: &Package, names: &Interner, built: impl Fn(&str) -> bool, 
 
 /// The dependencies of `package` as text, each short `rev` with the full revision that `revisions` gives.
 fn deps_of(package: &Package, names: &Interner, revisions: &Revisions) -> Vec<String> {
-    let entries = (package.deps.iter()).filter(|dep| !dep.spec().condition().is_some_and(Condition::never));
     let mut deps = Vec::with_capacity(package.deps.len());
-    for dep in entries {
+    for dep in &package.deps {
         let spec = dep.spec();
         let target = match &dep.target {
             crate::project::Target::Member(name) => format!("member {}", names.text(*name)),
@@ -165,39 +163,6 @@ fn deps_of(package: &Package, names: &Interner, revisions: &Revisions) -> Vec<St
     deps
 }
 
-/// Omit and report entries for dependencies that no native feature can enable.
-pub(super) fn native_entries<'n>(
-    feature: &Feature,
-    package: &Package,
-    names: &'n Interner,
-    mut omitted: impl FnMut(&str, &str),
-) -> Vec<&'n str> {
-    feature
-        .enables
-        .iter()
-        .map(|&item| names.text(item))
-        .filter(|&item| {
-            let Some(name) = Entry::dependency(item) else {
-                return true;
-            };
-            let mut reason = None;
-            for dep in package.deps.iter().filter(|dep| names.text(dep.name) == name) {
-                if dep.class == DepClass::Test {
-                    reason.get_or_insert("native features never reach a test dependency");
-                } else if dep.spec().condition().is_some_and(Condition::never) {
-                    reason = Some("the dependency holds on no target, so native has no entry of it");
-                } else {
-                    return true;
-                }
-            }
-            if let Some(why) = reason {
-                omitted(item, why);
-            }
-            reason.is_none()
-        })
-        .collect()
-}
-
 /// Include `start` and the features it enables in the same package.
 pub(super) fn reached<'n>(package: &Package, names: &'n Interner, start: &'n str) -> Vec<&'n str> {
     let (mut pending, mut seen) = (vec![start], Vec::new());
@@ -224,7 +189,7 @@ fn features_of(package: &Package, names: &Interner) -> Vec<String> {
             format!(
                 "{} = {:?}",
                 names.text(feature.name),
-                native_entries(feature, package, names, |_, _| {})
+                feature.enables.iter().map(|&item| names.text(item)).collect::<Vec<_>>()
             )
         })
         .collect();

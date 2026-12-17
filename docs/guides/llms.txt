@@ -64,5 +64,5 @@ Read [the Markdown index](https://subrosa.sh/llms.txt) for individual website pa
 
 - [December 17 study](../../benchmarks/studies/2026-12-17/README.md) — Check the workloads, coverage and limits for `5c2eb32`.
 - [Timings](../../benchmarks/studies/2026-12-17/timings.csv) — Check each pair’s status before comparing elapsed times.
-- [Report data](../../benchmarks/studies/2026-12-17/report.json) — Read the platform results and retained file sizes.
+- [Report data](../../benchmarks/raw/v0.3/report.json) — Read the platform results and retained file sizes.
 - [Earlier studies](../../benchmarks/README.md) — Keep each measurement with its source revision.

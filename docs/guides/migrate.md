@@ -144,8 +144,12 @@ CI and agents must pass the flag to apply the edits. Review any remaining comman
    The import preserves nightly Cargo's workspace-wide setting when the project enables it.
    For Cargo's per-package setting, the import report explains how to build each package separately.
 
-   In semver 1.0.28, SR3004 names a `serde` dependency under `cfg(any())`. That condition selects no target.
-   The import removes that edge from `Cargo.lock`. Run `cargo metadata --locked --offline` to check the imported lock with Cargo.
+   Import keeps separate target entries for the same dependency. For example, `cfg(any())` selects no build target.
+   Cargo still uses that dependency to constrain versions. Subrosa keeps the constraint for the next update.
+   Export also keeps `cfg(miri)` so that Cargo can select the right dependencies when you use the Miri interpreter.
+
+   A feature can request a feature of a test dependency. Subrosa applies the request only when the build uses that dependency.
+   A normal library build skips the test dependency. Export keeps `test = true` on examples and benchmarks that run as tests.
 
    For the default crates.io index, Subrosa reads regular `.crate` files from Cargo's sparse registry cache.
    Subrosa uses `CARGO_HOME` first. Otherwise it reads `.cargo` under `HOME` on Unix or `USERPROFILE` on Windows.

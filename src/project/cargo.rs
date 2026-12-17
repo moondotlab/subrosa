@@ -103,6 +103,14 @@ fn inheritance(file: &str, name: &str) -> Failure {
     )]
 }
 
+/// Miri supplies its own compiler facts. Keep its condition for dependency selection and export.
+pub(super) fn dependency_default(name: &str, value: Option<&str>) -> Option<bool> {
+    if name == "miri" && value.is_none() {
+        return None;
+    }
+    cfg::build_default(name, value)
+}
+
 impl CargoPackage {
     /// The value of the field `name`, when written.
     pub(super) fn field(&self, name: &str) -> Option<&Field<String>> {
@@ -929,9 +937,13 @@ impl<'d, 'a> Read<'_, 'd, 'a> {
             return;
         };
         for (key, node) in self.reader.document.entries(table) {
-            // A build name takes the default of rustc, as Cargo gives it.
             let platform = match Condition::parse(&key.name) {
-                Ok(condition) => (key.name.to_string(), condition.with_defaults()),
+                Ok(mut condition) => {
+                    if let Condition::Cfg(predicate) = &mut condition {
+                        predicate.substitute(dependency_default);
+                    }
+                    (key.name.to_string(), condition)
+                }
                 Err(error) => {
                     let message = format!("`{}` is not a platform: {}", key.name, error.message());
                     self.reader

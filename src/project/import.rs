@@ -17,7 +17,7 @@ use cargo_config::{env_text, policy_text, registries_text, sparse, toolchain_tex
 use census::{TRYBUILD, census, comments_of, fact_line};
 pub(crate) use census::{UPDATE_JOB, dependabot, schedule};
 pub(crate) use compare::compare;
-use compare::{native_entries, reached};
+use compare::reached;
 pub(crate) use members::FUZZ;
 use members::{APART, Member, glob, outside};
 pub(in crate::project) use members::{CargoMember, CargoMembership, apart};
@@ -36,8 +36,8 @@ use walk::{ALIASES, Inherited, Toolchain, set, sets, setters, variable_line, wal
 pub(crate) use workspace::full;
 pub(super) use workspace::given_lints;
 use workspace::{
-    Given, default_text, dep_text, domain_text, git_lines, list_text, merge, publish_text, shared_kept, source_text,
-    sourced, unresolved, workspace_text,
+    Given, default_text, dep_text, domain_text, git_lines, list_text, publish_text, shared_kept, source_text, sourced,
+    unresolved, workspace_text,
 };
 
 use std::{
@@ -215,8 +215,7 @@ pub(crate) struct Translation {
     pub(crate) files: Vec<(String, String)>,
     /// One coded line for each key that does not translate, and for each change of meaning.
     pub(crate) report: Vec<Line>,
-    /// The dependencies of each member that repeat for platforms, by directory. The translation explains them, so the
-    /// verification load leaves them out.
+    /// Dependencies that import cannot represent, by directory. The report explains each omission.
     pub(crate) repeated: Vec<(String, Vec<String>)>,
     /// Each short `rev` that the revisions of the translation do not give, by its URL and as written.
     pub(crate) unresolved: Vec<(String, String)>,
@@ -733,7 +732,7 @@ fn members_text<'m>(
 struct Manifests {
     /// The text of each manifest but the root, by the directory of its member.
     files: Vec<(String, String)>,
-    /// The dependencies that each member names again, by its directory.
+    /// Dependencies that import omits and explains, by member directory.
     repeated: Vec<(String, Vec<String>)>,
 }
 

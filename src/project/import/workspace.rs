@@ -4,7 +4,7 @@ use super::FUZZ;
 use super::{Line, Member, Revisions, Text, line, outside};
 use crate::{
     format::{
-        cfg::{self, Condition, Predicate},
+        cfg::Condition,
         toml::{key, quote, string_array, tables},
     },
     project::{
@@ -393,35 +393,6 @@ pub(super) fn sourced(dep: &CargoDep, shared: Option<&CargoDep>, (dir, edition):
     }
 }
 
-/// Combines entries that share a name and differ only by platform. Uses no platform if any entry lacks one.
-/// Otherwise, combines predicates with `cfg(any(…))`. `None` when they differ in more, or when a platform is a target
-/// name.
-pub(super) fn merge(group: &[CargoDep]) -> Option<CargoDep> {
-    let without = |dep: &CargoDep| CargoDep {
-        platform: None,
-        ..dep.clone()
-    };
-    let first = without(group.first()?);
-    if group[1..].iter().any(|dep| without(dep) != first) {
-        return None;
-    }
-    if group.iter().any(|dep| dep.platform.is_none()) {
-        return Some(first);
-    }
-    let mut predicates = Vec::new();
-    for dep in group {
-        match &dep.platform {
-            Some((_, Condition::Cfg(predicate))) => predicates.push(predicate.clone()),
-            _ => return None,
-        }
-    }
-    let condition = Condition::Cfg(Predicate::Any(predicates));
-    Some(CargoDep {
-        platform: Some((condition.to_string(), condition)),
-        ..first
-    })
-}
-
 /// The native entry of one dependency.
 pub(super) fn dep_text(
     (dep, edition): (&CargoDep, Edition),
@@ -485,12 +456,12 @@ pub(super) fn dep_text(
     if dep.public {
         extra.push("public = true".to_owned());
     }
-    // A build name of a platform takes the default of rustc, and the report names it.
+    // Report only the build names that the dependency takes from the defaults of rustc.
     if let Some((platform, condition)) = &dep.platform {
         let mut builds: Vec<String> = Vec::new();
         if let Ok(Condition::Cfg(written)) = Condition::parse(platform) {
             written.options(&mut |name, value| {
-                if cfg::build_default(name, value).is_some() && !builds.iter().any(|known| known == name) {
+                if cargo::dependency_default(name, value).is_some() && !builds.iter().any(|known| known == name) {
                     builds.push(name.to_owned());
                 }
             });

@@ -1258,7 +1258,8 @@ fn an_msrv_check_uses_the_exact_minimum_compiler_and_its_solution() {
 /// example, a dependency on itself that the import drops, so a test does not compile or does not run, and a feature of
 /// a proc macro that reaches only the host build of the member, so its test silently does not run. Oracle:
 /// `cargo test --workspace` of these files, run by hand with the pinned toolchain, runs these six tests, and each
-/// passes.
+/// passes. A locked export must retain the test selection of each example and bench.
+/// The example also needs a feature that only a request on a test dependency supplies.
 #[test]
 fn sr_test_runs_the_test_set_of_cargo_test() {
     let scratch = Scratch::new("test-set");
@@ -1267,7 +1268,7 @@ fn sr_test_runs_the_test_set_of_cargo_test() {
     };
     let extra = "#[cfg(feature = \"extra\")]\npub fn extra() -> u8 {\n    1\n}\n";
     let base = format!(
-        "{extra}\n#[cfg(test)]\nmod tests {{\n    #[cfg(feature = \"extra\")]\n    #[test]\n    fn extra_runs() {{\n        \
+        "{extra}\npub const CHECKED: bool = cfg!(feature = \"checked\");\n\n#[cfg(test)]\nmod tests {{\n    #[cfg(feature = \"extra\")]\n    #[test]\n    fn extra_runs() {{\n        \
          assert_eq!(super::extra(), 1);\n    }}\n\n    #[test]\n    fn always_runs() {{}}\n}}\n"
     );
     let files = [
@@ -1283,13 +1284,14 @@ fn sr_test_runs_the_test_set_of_cargo_test() {
             "show/Cargo.toml",
             package(
                 "show",
-                "\n[[example]]\nname = \"ex\"\ntest = true\n\n[[bench]]\nname = \"speed\"\ntest = true\n",
+                "\n[features]\ndefault = [\"base/checked\"]\n\n[target.'cfg(not(miri))'.dev-dependencies]\nbase.path = \"../base\"\n\n\
+                 [[example]]\nname = \"ex\"\ntest = true\n\n[[bench]]\nname = \"speed\"\ntest = true\n",
             ),
         ),
         ("show/src/lib.rs", "pub fn e() {}\n".to_owned()),
         (
             "show/examples/ex.rs",
-            "fn main() {}\n\n#[test]\nfn example_test_runs() {}\n".to_owned(),
+            "fn main() {}\n\n#[test]\nfn example_test_runs() { assert!(base::CHECKED); }\n".to_owned(),
         ),
         ("show/examples/plain.rs", "fn main() {}\n".to_owned()),
         ("show/benches/speed.rs", "#[test]\nfn bench_test_runs() {}\n".to_owned()),
@@ -1307,7 +1309,10 @@ fn sr_test_runs_the_test_set_of_cargo_test() {
             "#[test]\nfn extra_is_on() {\n    assert_eq!(own::extra(), 1);\n}\n".to_owned(),
         ),
         ("own/tests/gated.rs", "#[test]\nfn gated_runs() {}\n".to_owned()),
-        ("base/Cargo.toml", package("base", "\n[features]\nextra = []\n")),
+        (
+            "base/Cargo.toml",
+            package("base", "\n[features]\nextra = []\nchecked = []\n"),
+        ),
         ("base/src/lib.rs", base),
         (
             "mac/Cargo.toml",
@@ -1332,6 +1337,34 @@ fn sr_test_runs_the_test_set_of_cargo_test() {
     let imported = ws(&["import"]);
     let stderr = String::from_utf8_lossy(&imported.stderr);
     assert_eq!(imported.status.code(), Some(0), "{stderr}");
+    let exported = ws(&["export", "--locked"]);
+    assert_eq!(exported.status.code(), Some(0), "{exported:?}");
+    let metadata = cargo::consumer(&scratch.0.join("ws"), &scratch.0.join("cargo-home"))
+        .args(["metadata", "--format-version", "1", "--offline", "--locked"])
+        .output()
+        .unwrap();
+    assert_eq!(metadata.status.code(), Some(0), "{metadata:?}");
+    let data = Json::parse(std::str::from_utf8(&metadata.stdout).unwrap());
+    let show = data
+        .get("packages")
+        .items()
+        .iter()
+        .find(|p| p.get("name").text() == "show")
+        .unwrap();
+    let mut tested = show
+        .get("targets")
+        .items()
+        .iter()
+        .filter(|target| target.get("test") == &Json::Bool(true))
+        .map(|target| target.get("name").text())
+        .collect::<Vec<_>>();
+    tested.sort_unstable();
+    assert_eq!(tested, ["ex", "show", "speed"]);
+    assert_eq!(show.get("features").get("default").texts(), ["base/checked"]);
+    assert_eq!(
+        show.get("dependencies").items()[0].get("target").text(),
+        "cfg(not(miri))"
+    );
     let tested = ws(&["--format", "json", "test"]);
     let stdout = String::from_utf8(tested.stdout).unwrap();
     let cases = super::case_fields(&stdout, ["package", "crate", "kind", "name", "outcome"]);

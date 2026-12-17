@@ -290,7 +290,7 @@ def resolve_args(p, phase, sr):
 
 
 def export_kinds(clauses):
-    """Mirror the importer's union of target predicates on a single dependency of one kind."""
+    """Compare separate conditions with the equivalent union from earlier exports."""
     groups = {}
     for clause in clauses:
         groups.setdefault(clause["kind"], []).append(clause)

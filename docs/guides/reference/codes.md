@@ -132,11 +132,11 @@ A package published to a registry has at most one library crate. Publish each li
 
 ## SR1013: feature entry names nothing it can
 
-A feature entry names a feature of this package (`f`) or an optional dependency to enable (`dep:x`). It can also name a feature of a package dependency that is not test-only (`x/f`, which never enables `x`). Some `dep:` enables each optional dependency. A feature can reach itself, because a feature that is on stays on. A `[policy] features` list takes declared features and entries such as `mode:default`. A member has each feature requested of it. Correct the feature reference or declare the missing feature on the package that supplies it.
+A feature entry names a feature of this package (`f`) or an optional dependency to enable (`dep:x`). Use `x/f` to request feature `f` only when the build uses dependency `x`. This also works for test dependencies. Some `dep:` enables each optional dependency. A feature can reach itself, because a feature that is on stays on. A `[policy] features` list takes declared features and entries such as `mode:default`. A member has each feature requested of it. Correct the feature reference or declare the missing feature on the package that supplies it.
 
 ## SR1014: undeclared or reserved cfg name
 
-The `cfg` list of a dependency passes bare cfg names, which the package of the target must declare in its `[cfg]` (`name = []`). `[cfg]` cannot hold `feature`, because subrosa declares `cfg(feature)` from `[features]`. For another cfg of rustc, it can add values. A `when` condition names platform facts of rustc (`target_*`, `unix`, `windows`) and the declared cfgs of its package. A build name such as `debug_assertions` or `test` is not a platform fact: use a feature instead. The condition of a `[target]` entry names platform facts alone, because the entry holds for each unit of a target. Declare custom cfg names on the package that reads them. Use only platform conditions in `[target]`.
+The `cfg` list of a dependency passes bare cfg names, which the package of the target must declare in its `[cfg]` (`name = []`). `[cfg]` cannot hold `feature`, because subrosa declares `cfg(feature)` from `[features]`. For another cfg of rustc, it can add values. A `when` condition names platform facts of rustc (`target_*`, `unix`, `windows`), `miri`, and the declared cfgs of its package. A build name such as `debug_assertions` or `test` is not a platform fact: use a feature instead. The condition of a `[target]` entry names platform facts alone, because the entry holds for each unit of a target. Declare custom cfg names on the package that reads them. Use only platform conditions in `[target]`.
 
 ## SR1015: unsupported rustflags option or option with another home
 

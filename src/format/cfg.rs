@@ -395,10 +395,11 @@ impl Condition {
     /// The condition with each build name that [`build_default`] answers as that literal.
     #[must_use]
     pub fn with_defaults(&self) -> Self {
-        match self {
-            Self::Cfg(predicate) => Self::Cfg(predicate.with_defaults()),
-            Self::Target(_) => self.clone(),
+        let mut condition = self.clone();
+        if let Self::Cfg(predicate) = &mut condition {
+            predicate.substitute(build_default);
         }
+        condition
     }
 }
 
@@ -417,15 +418,21 @@ pub fn build_default(name: &str, value: Option<&str>) -> Option<bool> {
 }
 
 impl Predicate {
-    fn with_defaults(&self) -> Self {
+    /// Replace only the options that have a fixed value in this context.
+    pub(crate) fn substitute(&mut self, value: fn(&str, Option<&str>) -> Option<bool>) {
         match self {
-            Self::Option(name, value) => {
-                build_default(name, value.as_deref()).map_or_else(|| self.clone(), Self::Literal)
+            Self::Option(name, argument) => {
+                if let Some(holds) = value(name, argument.as_deref()) {
+                    *self = Self::Literal(holds);
+                }
             }
-            Self::All(list) => Self::All(list.iter().map(Self::with_defaults).collect()),
-            Self::Any(list) => Self::Any(list.iter().map(Self::with_defaults).collect()),
-            Self::Not(inner) => Self::Not(Box::new(inner.with_defaults())),
-            Self::Literal(_) => self.clone(),
+            Self::All(list) | Self::Any(list) => {
+                for item in list {
+                    item.substitute(value);
+                }
+            }
+            Self::Not(inner) => inner.substitute(value),
+            Self::Literal(_) => {}
         }
     }
 

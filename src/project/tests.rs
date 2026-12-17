@@ -1109,7 +1109,7 @@ fn a_bang_entry_of_members_holds_no_member() {
 /// - `x/f` is always weak, so the `x?/f` of Cargo is SR1013.
 /// - `dep:x` names an optional dependency, and some `dep:` enables each
 ///   optional dependency.
-/// - `x/f` never names a test-only dependency.
+/// - `x/f` can forward a feature to a test dependency. `dep:x` cannot activate a test dependency.
 /// - Plain entries and the policy list name features of this package.
 /// - A feature can reach itself, as in Cargo: a feature that is on stays on.
 /// - A feature name takes the characters of Cargo (SR1005).
@@ -1149,10 +1149,13 @@ fn feature_and_cfg_declarations_are_checked() {
         ),
         (
             "[deps]\nserde = \"1\"\n\n[test-deps]\nproptest = \"1\"\n\n\
-             [features]\nx = [\"serd/derive\", \"proptest/std\"]\n",
+             [features]\nx = [\"serd/derive\", \"proptest/std\", \"dep:proptest\"]\n",
             &[
                 ("SR1013", "no dependency of this package is named `serd`"),
-                ("SR1013", "`proptest` is a test dependency, which features never reach"),
+                (
+                    "SR1013",
+                    "`proptest` is not optional, so `dep:proptest` cannot enable it",
+                ),
             ],
         ),
         (
