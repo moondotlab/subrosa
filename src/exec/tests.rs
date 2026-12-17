@@ -494,7 +494,7 @@ impl Scratch {
     let lines = || args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>().join("\n");
     let response = response.map(|path| std::fs::read_to_string(path).unwrap()).unwrap_or_else(lines);
     let value = |name: &str| response.lines().zip(response.lines().skip(1)).find_map(|(key, value)| (key == name).then_some(value));
-    let producer = value("--crate-name") == Some(producer);
+    let producer = value("--crate-name") == Some(producer) && !response.lines().any(|arg| arg == "--test");
     if producer {{
         let group = std::path::Path::new(value("--out-dir").unwrap()).join("producer.group");
         let partial = group.with_extension("partial");
@@ -2621,6 +2621,81 @@ fn a_consumer_starts_at_the_metadata_of_its_producer() {
         );
     }
     assert!(most_at_once(&spans) <= 2, "{spans:?}");
+}
+
+/// A library test can start at its own library's metadata. A generated test can start using that library on the next edit.
+/// Hold the producer until the first test waits to publish. The second test must link the current archive.
+#[test]
+fn machine_lease_a_generated_test_can_start_using_its_own_library() {
+    let mut scratch = Scratch::new();
+    scratch.tests = true;
+    scratch.request.tests = true;
+    scratch.request.kinds = vec![crate::project::CrateKind::Test];
+    let root = scratch.write(
+        "self",
+        &[
+            (
+                "subrosa.toml",
+                "[package]\nname = \"own\"\n[test-deps]\nown = { path = \".\" }\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub fn value() -> u32 { 41 }\n#[cfg(test)]\ninclude!(concat!(env!(\"OUT_DIR\"), \"/case.rs\"));\n",
+            ),
+            (
+                "build.rs",
+                r#"fn main() {
+    println!("cargo::rerun-if-changed=case");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::copy("case", out.join("case.rs")).unwrap();
+}"#,
+            ),
+            ("case", "#[test] fn local() { assert_eq!(value(), 41); }\n"),
+        ],
+    );
+    let gate = scratch.gate("own", false, None);
+    gate.unlock().unwrap();
+    scratch.feed = None;
+    let passed = |build: &Build, name: &str| {
+        let report = &build.report;
+        assert!(report.failed.is_empty(), "{:?} {:?}", report.failed, report.rendered);
+        assert!(
+            !report.rendered.iter().any(|given| given.reported.is_error()),
+            "{:?}",
+            report.rendered
+        );
+        let cases: Vec<_> = report
+            .tests
+            .as_ref()
+            .unwrap()
+            .ran
+            .iter()
+            .flat_map(|(_, run)| run.cases.iter())
+            .collect();
+        assert_eq!(cases, [&(name.to_owned(), super::Case::Passed)]);
+    };
+    passed(&scratch.limited(&root, Mode::Build, Some(2), false).0, "local");
+    scratch.feed = Some(Arc::default());
+    let scratch = Arc::new(scratch);
+    let write = |case| fs::write(root.join("case"), case).unwrap();
+    write("#[test] fn edited() { assert_eq!(value(), 41); }\n");
+    gate.lock().unwrap();
+    let (first, _) = gated(
+        &scratch,
+        root.clone(),
+        move || drop(gate),
+        2,
+        false,
+        &[("own", Kind::Wait(Wait::Producer))],
+    );
+    passed(&first, "edited");
+    let mut scratch = Arc::into_inner(scratch).unwrap();
+    scratch.feed = None;
+    let (same, processes) = scratch.limited(&root, Mode::Build, Some(2), false);
+    passed(&same, "edited");
+    assert!(!processes.iter().any(|span| span.name == "rustc"), "{processes:?}");
+    write("#[test] fn imported() { assert_eq!(::own::value(), 41); }\n");
+    passed(&scratch.limited(&root, Mode::Build, Some(2), false).0, "imported");
 }
 
 /// Contract: a peer runs metadata consumers before the holder exits, without publishing their records.
@@ -7658,7 +7733,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (485, "e218ed31221d44ccc0e2e8b74d73b439a0da42664604392c4a44156e528ccd0e");
+    const PINNED: (u32, &str) = (486, "ec9d9c94a536963e73efd374fa85d2ab6f1ffb38dd4cc4988c380d44bc88fd54");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

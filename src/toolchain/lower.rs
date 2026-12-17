@@ -632,6 +632,18 @@ impl Lowering {
     /// Writes the invocation of action `index` of the plan `units`, whose names `names` holds, into `sink`. The steps
     /// of a doc request follow the actions (`Lowering::doc`).
     pub fn lower(&self, units: &Units, names: &Interner, index: usize, sink: &mut impl Sink) {
+        self.lower_with(units, names, index, None, sink);
+    }
+
+    /// A library test can take its own package's metadata while all other inputs keep their normal form.
+    pub(crate) fn lower_with(
+        &self,
+        units: &Units,
+        names: &Interner,
+        index: usize,
+        metadata: Option<usize>,
+        sink: &mut impl Sink,
+    ) {
         if let Some(step) = index.checked_sub(self.len()) {
             return self.doc(units, names, step, sink);
         }
@@ -642,7 +654,7 @@ impl Lowering {
         };
         match index.checked_sub(self.package.len()) {
             Some(run) => self.run(units, names, (run, false), &mut out),
-            None => self.compile(units, names, index, &mut out),
+            None => self.compile(units, names, index, metadata, &mut out),
         }
     }
 
@@ -667,7 +679,14 @@ impl Lowering {
 
     /// The compile of the unit at `unit`. A host library with a twin takes the settings and the ID of its twin, and keeps
     /// its own inputs: the inputs of the twin, or their twins. So it lowers to the invocation of its twin.
-    fn compile(&self, units: &Units, names: &Interner, unit: usize, out: &mut Parts<'_, impl Sink>) {
+    fn compile(
+        &self,
+        units: &Units,
+        names: &Interner,
+        unit: usize,
+        metadata: Option<usize>,
+        out: &mut Parts<'_, impl Sink>,
+    ) {
         let inputs = &units.units[unit].inputs;
         let u = &units.units[self.twin(unit)];
         let abi = &self.abi[self.package[unit] as usize];
@@ -842,7 +861,7 @@ impl Lowering {
                     units,
                     names,
                     library.index(),
-                    self.reads_metadata(units, unit),
+                    self.reads_metadata(units, unit) || metadata == Some(library.index()),
                     |file| {
                         out.arg(&["--extern"]);
                         out.arg_at(&[&crate_name(names.text(name)), "="], Symbol::Link(library.raw()), file);

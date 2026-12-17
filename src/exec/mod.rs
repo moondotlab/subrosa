@@ -465,6 +465,7 @@ impl Query for Built {
                 exec.impure.insert((done.unit, done.run), reason.clone());
             }
         }
+        exec.predict_tests(cx.runtime()).await;
         let weights = weights(cx.runtime(), &exec, previous.as_deref()).await;
         let weights = (&weights.0[..], &weights.1[..], &weights.2[..]);
         // A doc request builds only the actions that its steps need.
@@ -938,6 +939,7 @@ async fn scope<'p>(
         corpora: FastMap::default(),
         built: false,
         released: (0..lowering.len()).map(|_| None).collect(),
+        test_metadata: FastMap::default(),
         speculative: vec![0; lowering.len()],
         deferred: std::cell::RefCell::default(),
         closures: std::cell::RefCell::new(vec![[None; 2]; lowering.len()]),
@@ -1287,9 +1289,7 @@ impl Exec<'_> {
                 Some(observed) => report.needs_sources().then(|| sources(observed)).flatten(),
                 None => self.bases.get(&index).cloned(),
             };
-            if self.speculative.get(index).is_some_and(|&count| count != 0)
-                || recorded.is_some() && self.local_doc(index)
-            {
+            if self.provisional(index) || recorded.is_some() && self.local_doc(index) {
                 self.deferred.borrow_mut().entry(index).or_default().push(Deferred {
                     reported: diagnostics.to_vec(),
                     named,
@@ -1303,6 +1303,10 @@ impl Exec<'_> {
                 report.diagnostic(&self.root, index, diagnostic.clone(), unit, recorded.is_some());
             }
         });
+    }
+
+    fn provisional(&self, index: usize) -> bool {
+        self.speculative.get(index).is_some_and(|&count| count != 0) || self.test_metadata.contains_key(&index)
     }
 
     /// Reports the saved diagnostics once the result is final.

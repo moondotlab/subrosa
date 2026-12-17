@@ -124,6 +124,8 @@ pub(super) struct Exec<'p> {
     pub(super) built: bool,
     /// The metadata of each running library that released the actions that need only it.
     pub(super) released: Vec<Option<Released>>,
+    /// Each test that takes its own library as metadata, with the library and its direct alias.
+    pub(super) test_metadata: FastMap<usize, (usize, String)>,
     /// The provisional producers whose metadata can still change. Their consumers defer diagnostics and publication.
     pub(super) speculative: Vec<u32>,
     /// Diagnostics that depend on a provisional producer or a pending decision to reuse documentation.
@@ -1001,15 +1003,27 @@ impl Exec<'_> {
     /// it has now. So builds of equal inputs compile the unit once (P8-1), also in two worktrees, and a build after an
     /// edit waits for no compile of the earlier text. With no path set yet, the prediction is the invocation. An action
     /// whose result serves its workspace alone takes its claim in that workspace ([`Exec::bound_key`]).
-    pub(super) async fn cached(
-        &mut self,
-        cx: &mut Cx<'_>,
-        index: usize,
-        invocation: B3,
-    ) -> Result<Result<Done, B3>, Failed> {
+    pub(super) async fn cached(&mut self, cx: &mut Cx<'_>, index: usize) -> Result<Result<Done, B3>, Failed> {
         let identity = self.identity(index);
         let slot = self.lowering.slot(self.units, &self.names.read(), index).is_some();
         let impure = self.impure.contains_key(&identity);
+        let mut invocation = self.invocation(index);
+        // A ready archive needs no prediction. Reuse a previous metadata result only if its inputs still match.
+        if let Some(library) = self.test_library(index)
+            && self.done[library].is_some()
+        {
+            if !impure
+                && self
+                    .before
+                    .get(&identity)
+                    .is_some_and(|&(prior, _)| prior == invocation)
+                && let Ok(reused) = self.lookup(cx, (index, invocation), Access::Cached).await?
+            {
+                return Ok(Ok(reused.done));
+            }
+            self.test_metadata.remove(&index);
+            invocation = self.invocation(index);
+        }
         if impure || !slot && self.before.get(&identity).is_none_or(|&(key, _)| key != invocation) {
             return Ok(Err(self.bound_key(index, invocation)));
         }
@@ -1273,6 +1287,68 @@ impl Exec<'_> {
         }
     }
 
+    /// A test can import its own package through a development dependency. Only the compiler knows whether
+    /// generated code uses that alias. Its last verdict predicts scheduling. The new verdict controls publication.
+    pub(super) async fn predict_tests(&mut self, runtime: &rt::Context) {
+        if !self.lowering.tests || !self.lowering.pipelined || self.before.is_empty() {
+            return;
+        }
+        let mut candidates = Vec::new();
+        for (index, unit) in self.units.units.iter().enumerate() {
+            if !unit.harness
+                || unit.kind != CrateKind::Lib
+                || !self.lowering.unused_externs[index]
+                || self.lowering.checks(index)
+                || !self.units.codegen[unit.codegen.index()].rustflags.is_empty()
+            {
+                continue;
+            }
+            let Some(&prior) = self.before.get(&(unit.id, false)) else {
+                continue;
+            };
+            let mut own = unit.inputs.iter().filter_map(|input| match *input {
+                Input::Link { name, unit } if self.lowering.package[unit.index()] == self.lowering.package[index] => {
+                    Some((name, unit.index()))
+                }
+                _ => None,
+            });
+            let Some((name, library)) = own.next() else { continue };
+            let producer = &self.units.units[library];
+            // The other archives must still reach the link through complete direct inputs.
+            if own.next().is_some()
+                || producer.kind != CrateKind::Lib
+                || !producer.crate_types.0.is_empty()
+                || producer
+                    .inputs
+                    .iter()
+                    .any(|input| matches!(input, Input::Link { .. }) && !unit.inputs.contains(input))
+            {
+                continue;
+            }
+            let alias = crate::toolchain::lower::crate_name(self.names.read().text(name)).into_owned();
+            candidates.push((index, library, alias, prior));
+        }
+        if !candidates.is_empty() {
+            let (store, workspace) = (self.store.clone(), self.workspace.clone());
+            self.test_metadata = runtime
+                .blocking(0, move || {
+                    candidates
+                        .into_iter()
+                        .filter_map(|(index, library, alias, prior)| {
+                            let record = super::recorded(&store, prior, &workspace)?;
+                            let unused = record.diagnostics.iter().find_map(Reported::unused_externs)?;
+                            unused.contains(&alias).then_some((index, (library, alias)))
+                        })
+                        .collect()
+                })
+                .await;
+        }
+    }
+
+    pub(super) fn test_library(&self, index: usize) -> Option<usize> {
+        self.test_metadata.get(&index).map(|&(library, _)| library)
+    }
+
     pub(super) fn invocation(&self, index: usize) -> B3 {
         self.encode(index, Files::Current)
     }
@@ -1305,7 +1381,10 @@ impl Exec<'_> {
         };
         let found = |run: u32| self.found(run);
         let names = self.names.read();
-        let closures = |library: u32, metadata: bool| self.closure_digest(&names, library as usize, metadata);
+        let test = self.test_library(index);
+        let closures = |library: u32, metadata: bool| {
+            self.closure_digest(&names, library as usize, metadata || test == Some(library as usize))
+        };
         let closures = matches!(files, Files::Current).then_some(&closures as &dyn Fn(u32, bool) -> B3);
         let outputs = (!matches!(files, Files::Names)).then_some(&outputs as &dyn Fn(u32, &str) -> B3);
         let mut key = self
@@ -1332,7 +1411,7 @@ impl Exec<'_> {
             self.loader(self.loaded(index), &mut env);
             key.backend_host(crate::sys::fs::boot().unwrap_or_default(), &env, &backend.library);
         }
-        self.lowering.lower(self.units, &names, index, &mut key);
+        self.lowering.lower_with(self.units, &names, index, test, &mut key);
         super::doc::arguments(self.lowering, index, self.doc_parts, &mut key);
         if let Some(view) = &self.candidate {
             key.candidate(&view.saved, view.document.as_ref().map(|(_, path)| path.as_path()));
@@ -1414,12 +1493,14 @@ impl Exec<'_> {
     /// Each library counts once. A file without a result yet adds its current size, if available.
     fn mapped(&self, index: usize) -> u64 {
         let metadata = self.lowering.reads_metadata(self.units, index);
-        let slot = usize::from(metadata);
+        let test = self.test_library(index);
         let names = self.names.read();
         let mut sizes = self.sizes.borrow_mut();
         let mut bytes = 0u64;
         for library in &self.units.libraries(index) {
             let at = library.index();
+            let metadata = metadata || test == Some(at);
+            let slot = usize::from(metadata);
             let size = sizes[at][slot].unwrap_or_else(|| {
                 let mut size = 0u64;
                 if let Some(dir) = self.dir(at) {
@@ -2429,7 +2510,9 @@ impl Exec<'_> {
         let mut resolved = self.resolved(&names, (compiler_out, slot), self.started(!run));
         match miss.copy.is_some() {
             true => (self.lowering).lower_copy(self.units, &names, index, &mut resolved),
-            false => self.lowering.lower(self.units, &names, index, &mut resolved),
+            false => self
+                .lowering
+                .lower_with(self.units, &names, index, self.test_library(index), &mut resolved),
         }
         let Resolved {
             program,
@@ -3382,12 +3465,14 @@ impl Exec<'_> {
     fn library_files(&self, unit: usize) -> Vec<PathBuf> {
         let mut files = Vec::new();
         let names = self.names.read();
+        let test = self.test_library(unit);
         for library in &self.units.libraries(unit) {
-            let Some(done) = &self.done[library.index()] else {
+            let at = library.index();
+            let Some(dir) = self.dir(at) else {
                 return Vec::new();
             };
-            let dir = self.store.path(&done.dir);
-            self.lowering.file(self.units, &names, library.index(), false, |parts| {
+            let dir = self.store.path(dir);
+            self.lowering.file(self.units, &names, at, test == Some(at), |parts| {
                 files.push(dir.join(parts[1..].concat()));
             });
         }

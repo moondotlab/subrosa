@@ -547,7 +547,17 @@ impl<'p> Schedule<'p> {
                 }
                 needs
             }
-            Runs::Action => exec.lowering.needs(exec.units, index),
+            Runs::Action => {
+                let mut needs = exec.lowering.needs(exec.units, index);
+                if let Some(library) = exec.test_library(index) {
+                    for need in &mut needs {
+                        if need.action as usize == library && need.artifact == Artifact::Library {
+                            need.artifact = Artifact::Metadata;
+                        }
+                    }
+                }
+                needs
+            }
             Runs::Doc(node) => doc::needs(exec, node),
         }
     }
@@ -1014,6 +1024,7 @@ impl<'p> Schedule<'p> {
                 exec.released[index] = None;
                 exec.closures.borrow_mut()[index] = [None; 2];
                 exec.sizes.borrow_mut()[index] = [None; 2];
+                exec.test_metadata.remove(&index);
                 exec.bases.remove(&index);
                 exec.rejected.remove(&index);
                 exec.deferred.borrow_mut().remove(&index);
@@ -1646,14 +1657,14 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     process: true,
                     unsaid: Vec::new(),
                 };
-                self.schedule.failure(index, failure, self.exec.speculative[index] != 0);
+                self.schedule.failure(index, failure, self.exec.provisional(index));
             }
             Stepped::Done(index, done, end) => {
                 self.schedule.validate(self.exec, index, &done);
-                self.exec.flush_diagnostics(self.cx, index);
                 if end == End::Reused && self.schedule.nodes[index].ahead > 0 {
                     self.schedule.park(index, Parked::Reused(done));
                 } else {
+                    self.exec.flush_diagnostics(self.cx, index);
                     self.exec.done[index] = Some(done);
                     self.schedule.done(index, end);
                 }
@@ -1714,7 +1725,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                         .into_iter()
                         .collect(),
                 };
-                self.schedule.failure(index, failure, self.exec.speculative[index] != 0);
+                self.schedule.failure(index, failure, self.exec.provisional(index));
                 self.discard(index);
             }
         }
@@ -2093,6 +2104,25 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             drop((miss, token, emitted));
             return;
         }
+        // A changed alias requires a full link. Discard the private attempt and its diagnostics before
+        // admitting that link. A reset removes the prediction, so this transition can happen only once.
+        if let Some((_, alias)) = self.exec.test_metadata.get(&index)
+            && let Ok(result) = &ended
+            && matches!(result.status, Status::Exited(0 | 1))
+            && !result.memory.oom
+            && result.cleaned
+            && !result.leaked
+            && result.stderr.complete()
+            && refused.is_empty()
+            && emitted
+                .rendered
+                .iter()
+                .find_map(Reported::unused_externs)
+                .map_or_else(|| result.status == Status::Exited(0), |unused| !unused.contains(alias))
+        {
+            self.schedule.reset(std::iter::once(index));
+            return;
+        }
         if !std::mem::replace(&mut self.schedule.nodes[index].ran, true) {
             report(self.cx, |report| report.ran += 1);
         }
@@ -2156,7 +2186,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                     .collect(),
             },
         };
-        self.schedule.failure(index, failure, self.exec.speculative[index] != 0);
+        self.schedule.failure(index, failure, self.exec.provisional(index));
         self.retire(index, token);
     }
 
@@ -2949,14 +2979,11 @@ impl<'p> Exec<'p> {
     /// Takes one step of the engine lane. A publication creates its records only when `record` holds.
     async fn step<'r>(&mut self, runtime: &'r rt::Context, cx: &mut Cx<'_>, step: Step, record: bool) -> Stepped<'r> {
         match step {
-            Step::Prepare(index, None) => {
-                let invocation = self.invocation(index);
-                match self.cached(cx, index, invocation).await {
-                    Ok(Ok(done)) => Stepped::Done(index, done, End::Reused),
-                    Ok(Err(claim)) => Stepped::Unclaimed(index, claim),
-                    Err(failure) => Stepped::Failed(index, failure),
-                }
-            }
+            Step::Prepare(index, None) => match self.cached(cx, index).await {
+                Ok(Ok(done)) => Stepped::Done(index, done, End::Reused),
+                Ok(Err(claim)) => Stepped::Unclaimed(index, claim),
+                Err(failure) => Stepped::Failed(index, failure),
+            },
             Step::Prepare(index, claim) => match self.prepare(cx, index, claim).await {
                 Ok(Ok(done)) => Stepped::Done(index, done, End::Reused),
                 Ok(Err((miss, why))) => Stepped::Miss(index, miss, why),
