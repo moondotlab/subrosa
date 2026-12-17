@@ -166,6 +166,7 @@ const AF_UNIX: u16 = 1;
 /// The variable that names subrosa to the tracer, which starts subrosa in place of each program that loads no tracer (Linux).
 const SUPERVISOR: &[u8] = b"SUBROSA_TRACE_SUPERVISOR";
 const SERVE: &[u8] = b"SUBROSA_TRACE_SERVE";
+const LOADER: &[u8] = b"SUBROSA_TRACE_LOADER";
 /// The variable that names the package of a run of a build script in the store, one prefix on each line.
 const SOURCE: &[u8] = b"SUBROSA_TRACE_SOURCE";
 /// The private workspace of a draft build script.
@@ -262,6 +263,8 @@ struct State {
     supervisor: Text<PATH>,
     /// `SUBROSA_TRACE_ENTROPY=<key>`, as each child gets it: the key of the entropy of a test run, or nothing.
     entropy: Text<96>,
+    /// Only the compiler gets the private loader settings. Its children keep their own settings.
+    loader: bool,
     /// The stream of the entropy of the image, or none: the image serves no request.
     stream: Option<entropy::Stream>,
     pid: c_int,
@@ -280,6 +283,7 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     preload: Text::new(),
     supervisor: Text::new(),
     entropy: Text::new(),
+    loader: false,
     stream: None,
     pid: 0,
 }));
@@ -378,6 +382,7 @@ fn start(state: &mut State) -> bool {
     {
         state.supervisor.truncate(0);
     }
+    state.loader = variable(LOADER) == Some(b"1");
     let key = variable(ENTROPY).unwrap_or_default();
     if key.is_empty() || !(state.entropy.push(ENTROPY) && state.entropy.push(b"=") && state.entropy.push(key)) {
         state.entropy.truncate(0);
@@ -1891,6 +1896,14 @@ fn child_env(
         let name = text.split(|&byte| byte == b'=').next().unwrap_or_default();
         match name {
             b"SUBROSA_TRACE" | b"SUBROSA_TRACE_ID" | b"SUBROSA_TRACE_SKIP" => {}
+            _ if state.loader
+                && matches!(
+                    text,
+                    b"SUBROSA_TRACE_LOADER=1"
+                        | b"DYLD_PRINT_SEARCHING=1"
+                        | b"DYLD_PRINT_LIBRARIES=1"
+                        | b"LD_DEBUG=libs,files"
+                ) => {}
             name if name == SUPERVISOR
                 || name == SERVE
                 || name == SOURCE

@@ -2558,6 +2558,8 @@ impl Exec<'_> {
         }
         self.loader(self.loaded(index), &mut env);
         if observe_loader {
+            // Only rustc loads the backend. Rustc reports loader logs from the linker as warnings.
+            env.push(("SUBROSA_TRACE_LOADER".into(), "1".into()));
             if cfg!(target_os = "macos") {
                 env.extend([
                     ("DYLD_PRINT_SEARCHING".into(), "1".into()),

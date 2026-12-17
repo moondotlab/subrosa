@@ -12,10 +12,19 @@ unsafe extern "C" {
     fn execvp(path: *const c_char, argv: *const *const c_char) -> i32;
 }
 
+const LOADER: (&str, &str) = if cfg!(target_os = "macos") {
+    ("DYLD_PRINT_LIBRARIES", "1")
+} else {
+    ("LD_DEBUG", "libs,files")
+};
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("leaf") {
         assert_eq!(std::env::var("EXEC_KEEP").unwrap(), "kept");
+        assert_eq!(std::env::var_os("SUBROSA_TRACE_LOADER"), None);
+        let expected = (args[3] == "execvp").then_some(LOADER.1);
+        assert_eq!(std::env::var(LOADER.0).ok().as_deref(), expected);
         if !args[2].is_empty() {
             let token = std::env::var("SUBROSA_TRACE_ID").unwrap();
             assert_ne!(token, args[2], "exec must give the new image its own trace");
@@ -75,8 +84,13 @@ fn main() {
     let fallback = std::path::Path::new("fallback").is_file();
     for mode in ["execv", "execvp"].into_iter().chain(fallback.then_some("fallback")) {
         let path = if mode == "fallback" { std::env::current_dir().unwrap() } else { program.parent().unwrap().to_owned() };
-        let status = Command::new(&program)
+        let mut child = Command::new(&program);
+        if mode == "execv" {
+            child.env("SUBROSA_TRACE_LOADER", "1");
+        }
+        let status = child
             .arg(mode)
+            .env(LOADER.0, LOADER.1)
             .env("PATH", path)
             .env("EXEC_KEEP", "kept")
             .env("EXEC_OUT", &output)

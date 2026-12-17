@@ -7733,7 +7733,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (486, "ec9d9c94a536963e73efd374fa85d2ab6f1ffb38dd4cc4988c380d44bc88fd54");
+    const PINNED: (u32, &str) = (487, "e47cbd96c2fec76dec9060a913e3d3f05cea797f1394c044201e528c4022d8d3");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -7798,6 +7798,7 @@ fn the_observation_version_pins_its_sources() {
 /// Catches temporary process-wide replacement with a child environment whose storage can expire.
 /// Oracle: both missing programs return ENOENT. The trace token stays equal during and after both calls.
 /// Successful calls keep child variables, native PATH search, shell fallback, and the trace of each child read.
+/// A linker inherits user loader settings (`execvp`). Inheriting private settings (`execv`) causes spurious warnings.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn failed_exec_calls_preserve_the_environment_for_other_threads() {
