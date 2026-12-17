@@ -93,7 +93,7 @@ Choose one host and add `--local`. The following groups extend the same plan. Th
 | Group | Timed work |
 | --- | --- |
 | `session` | Build, edit the leaf, edit a dependency, edit the leaf again, undo, redo, switch away and switch back. |
-| `agents` | Build in checkout two, edit it, build a different edit in checkout three, then build eight cold checkouts concurrently. |
+| `agents` | Build in checkout two and edit it twice. Build a different edit in checkout three. Then build eight cold checkouts concurrently. |
 | `feedback` | Check a compiler error, check its correction, run Clippy, then run Clippy after an edit. |
 | `workspace` | Run all workspace tests. Repeat with the same inputs. |
 | `deps` | Resolve after adding a direct dependency on the locked version of `unicode-ident`. Resolve again after removal. |
@@ -104,6 +104,7 @@ Choose one host and add `--local`. The following groups extend the same plan. Th
 
    ```sh
    cargo xtask lab run ripgrep session,agents,warm-build macos-arm64 --local --against all --plan
+   cargo xtask lab run tokio tree-2,tree-edit,tree-edit-again macos-arm64 --local --plan
    ```
 
 2. Compare Cargo and Subrosa with Cargo plus sccache and Cargo plus Kache.
@@ -130,6 +131,8 @@ Choose one host and add `--local`. The following groups extend the same plan. Th
    The lab only reads this directory. This measurement excludes cloud network latency.
 
 Each elapsed time covers the command. The edits and Git switches finish before the command starts.
+`tree-edit` and `tree-edit-again` change the same source in checkout two. Each change has a new value and an independent clean check.
+`tree-next` starts checkout three.
 The session total sums the seven build commands after the first build. It excludes verification and preparation.
 The error check records the first matching error line on standard error and the full command time.
 The test inventory includes each package, harness, case and outcome.

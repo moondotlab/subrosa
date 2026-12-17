@@ -66,7 +66,7 @@ def verdict(a, b, lower="faster", higher="slower"):
 
 
 def target(phase, a, b):
-    if phase in ("leaf", "deep", "tree-edit"):
+    if phase in ("leaf", "deep", "tree-edit", "tree-edit-again"):
         return "parity missed" if b > a else "parity met"
     return "slower tie" if a < b and verdict(a, b) == "tie" else ""
 

@@ -25,7 +25,10 @@ const SESSION: &[&str] = &[
 ];
 const LOCAL: &[(&str, &[&str])] = &[
     ("session", SESSION),
-    ("agents", &["tree-2", "tree-edit", "tree-next", "tree-8"]),
+    (
+        "agents",
+        &["tree-2", "tree-edit", "tree-edit-again", "tree-next", "tree-8"],
+    ),
     ("feedback", &["fail-check", "fix-check", "clippy", "edit-clippy"]),
     ("workspace", &["workspace-test", "warm-workspace-test"]),
     ("deps", &["add-dep", "remove-dep"]),
@@ -38,7 +41,8 @@ fn prerequisites(phase: &str) -> &'static [&'static str] {
     match phase {
         "tree-2" | "warm-build" => &["build"],
         "tree-edit" => &["build", "tree-2"],
-        "tree-next" => &["build", "tree-2", "tree-edit"],
+        "tree-edit-again" => &["build", "tree-2", "tree-edit"],
+        "tree-next" => &["build", "tree-2", "tree-edit", "tree-edit-again"],
         "warm-check" | "edit-check" => &["check"],
         "warm-test" | "edit-test" => &["test"],
         "warm-doc" => &["doc"],
@@ -434,7 +438,8 @@ mod tests {
         );
         Ok(())
     }
-    /// Comparing caches must retain each first build once. A second Subrosa build would have a warm store.
+    /// Each tool must make both edits in checkout two before the next checkout starts.
+    /// A repeated first build would also give Subrosa a warm store.
     #[test]
     fn local_tools_share_one_build_and_the_same_edits() -> Result<(), String> {
         let text = plan("ripgrep", "session,agents", "macos-arm64", Some("kache,sccache,kache"))?;
@@ -456,6 +461,7 @@ mod tests {
                 "switch-back",
                 "tree-2",
                 "tree-edit",
+                "tree-edit-again",
                 "tree-next",
                 "tree-8"
             ]

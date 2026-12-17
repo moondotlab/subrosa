@@ -1013,12 +1013,10 @@ class Project:
                 deep = token
             else:
                 leaf = token
-        elif phase in ("edit-again", "undo", "redo"):
-            next_leaf = (
-                token
-                if phase == "edit-again"
-                else history["leaf" if phase == "undo" else "edit-again"][0]
-            )
+        elif phase in ("edit-again", "tree-edit-again", "undo", "redo"):
+            next_leaf = token
+            if phase in ("undo", "redo"):
+                next_leaf = history["leaf" if phase == "undo" else "edit-again"][0]
             replace(tree / p["leaf"], leaf, next_leaf)
             row["edit"] = p["leaf"]
             leaf = next_leaf
@@ -1101,7 +1099,7 @@ class Project:
             )
         if phase.startswith("native-"):
             env["PCRE2_SYS_STATIC"] = "1"
-        start = {"tree-2": 1, "tree-edit": 1, "tree-next": 2}.get(phase, 0)
+        start = {"tree-2": 1, "tree-edit": 1, "tree-edit-again": 1, "tree-next": 2}.get(phase, 0)
         trees = [private / str(i + start) for i in range(count)]
         tool = self.tool(home, sr)
         if arm in self.host.tools:
