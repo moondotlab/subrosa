@@ -24,6 +24,11 @@ Use `sr why rebuild <crate>` in a trial or an imported project to see what chang
 If a package build adds a warning, the next workspace build can reuse the library and show the warning.
 The rebuild reasons for its callers still identify the changed input.
 
+A binary and a library in one package can share a dependency that supplies a build identifier.
+If only the binary uses that dependency, Subrosa can reuse the library when the identifier changes.
+Subrosa checks the unused dependency report from rustc, the library source, the other inputs and the saved output.
+A second path to the changed dependency or a native search path from a build script requires a new compile.
+
 ### Generated Rust sources
 
 Run `sr why rebuild build-script-build` to find out why a build script ran.

@@ -1940,9 +1940,20 @@ impl Exec<'_> {
             if library.kind != CrateKind::Lib || library.harness || !library.crate_types.0.is_empty() {
                 return None;
             }
-            for input in &library.inputs {
-                let Input::Link { unit, .. } = *input else { return None };
-                indirect.insert(unit);
+            for &input in &library.inputs {
+                match input {
+                    Input::Link { unit, .. } => {
+                        indirect.insert(unit);
+                    }
+                    Input::Run(_) => {
+                        // Only search paths from another package's script reach a plain library.
+                        let run = self.lowering.run_of[producer as usize]?;
+                        if !self.found(run)?.search.is_empty() {
+                            return None;
+                        }
+                    }
+                    Input::File { .. } | Input::Exe(_) => return None,
+                }
             }
         }
         let names = self.names.read();

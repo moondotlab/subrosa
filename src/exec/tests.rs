@@ -1017,6 +1017,66 @@ fn an_unused_direct_dependency_spares_only_an_independent_library() {
     );
 }
 
+/// A changing identifier from a dependency's build script must reach the program.
+/// Recompiling an independent library wastes a compiler call. A native search path still requires a fresh check.
+#[test]
+fn an_unused_dependency_can_get_its_identifier_from_a_build_script() {
+    let scratch = Scratch::new();
+    let root = scratch.write(
+        "identifier",
+        &[
+            (
+                "subrosa.toml",
+                "[workspace]\nmembers = [\"stamp\", \"other\", \"app\"]\n",
+            ),
+            ("stamp/subrosa.toml", "[package]\nname = \"stamp\"\n"),
+            ("stamp/id", "first"),
+            (
+                "stamp/build.rs",
+                r#"fn main() {
+    let id = std::fs::read_to_string("id").unwrap();
+    println!("cargo::rustc-env=BUILD_ID={}", id);
+    if id.starts_with("native") {
+        println!("cargo::rustc-link-search=native={}", std::env::var("OUT_DIR").unwrap());
+    }
+}
+"#,
+            ),
+            ("stamp/src/lib.rs", "pub const ID: &str = env!(\"BUILD_ID\");\n"),
+            (
+                "other/subrosa.toml",
+                "[package]\nname = \"other\"\n[deps]\nstamp = true\n",
+            ),
+            ("other/src/lib.rs", "pub fn name() -> &'static str { \"other\" }\n"),
+            (
+                "app/subrosa.toml",
+                "[package]\nname = \"app\"\n[deps]\nstamp = true\nother = true\n",
+            ),
+            (
+                "app/src/main.rs",
+                "fn main() { println!(\"{} {}\", other::name(), stamp::ID); }\n",
+            ),
+        ],
+    );
+    let (original, _) = scratch.build(&root);
+    let edit = |id: &str, expected: &[&str]| {
+        fs::write(root.join("stamp/id"), id).unwrap();
+        let (build, _) = scratch.run(&root, Mode::Build);
+        let mut ran = starts(&build);
+        ran.sort_unstable();
+        assert_eq!(ran, expected, "{:?}", reasons(&build));
+        assert_eq!(
+            printed(&scratch.store(), &build.outcome.unwrap()),
+            format!("other {id}\n").as_bytes()
+        );
+    };
+    edit("later", &["app", "build-script-build", "stamp"]);
+    for id in ["native1", "native2"] {
+        edit(id, &["app", "build-script-build", "other", "stamp"]);
+    }
+    assert_eq!(printed(&scratch.store(), &original), b"other first\n");
+}
+
 /// An edit to a binary needs no publication lock for its unchanged libraries.
 /// Catches dependencies that wait behind another build even when their results already validate.
 /// The fixture changes only `app`.
@@ -7739,7 +7799,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (487, "e47cbd96c2fec76dec9060a913e3d3f05cea797f1394c044201e528c4022d8d3");
+    const PINNED: (u32, &str) = (488, "58959e8e38c9e9fec669845b6d339f135dd2e6b137e50886cff9a33e4bf1ff5d");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
