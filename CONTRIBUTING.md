@@ -83,54 +83,61 @@ cargo xtask fix -p xtask --target x86_64-unknown-linux-gnu --target x86_64-pc-wi
 
 Review the automatic fixes before the local gate. A fix for one target can break another.
 
-Rehearse the release from the pushed commit under review. Set `BRANCH` to its branch and `CAND` to its full Git commit.
+### Prepare a release
+
+1. Keep the reviewed commit at the tip of GitHub `main` through draft creation. Use a separate branch for new work.
+2. Open [Release](https://github.com/rebasedinc/subrosa/actions/workflows/release.yml) after all five CI jobs pass.
+3. Select `main`, enter the full commit and keep `dry_run` selected.
+4. Check the sources and licenses in each build summary. Resolve unknown inputs before you approve the signer.
+5. Approve receipt verification. Check the final summary for the reviewed commit and the two digests.
+
+For the same rehearsal from the command line, set `CAND` to the full commit.
 
 ```sh
-gh workflow run release.yml --repo rebasedinc/subrosa --ref "$BRANCH" -f sha="$CAND" -f dry_run=true
+gh workflow run release.yml --repo rebasedinc/subrosa --ref main -f sha="$CAND" -f dry_run=true
 ```
 
-The rehearsal requires passing native CI and Linux self-hosting on the same commit.
-It builds six archives, verifies their checksums, and runs each executable on its native host.
-Download the verified archives and installers from its `release-bundle` artifact.
-Rehearse on `main` before a production release. Configure both environments below before this rehearsal.
-The public archives cannot supply the original objects. A later link can change the executable.
+Release builds six archives, verifies their checksums and runs each executable on its native host.
+On `main`, the same run signs the six executables and ten embedded tracers. A separate job verifies the receipts.
+Download the archives and installers from `release-bundle` and the receipt bundle from `verified-links-<attempt>`.
+The rehearsal creates no tag or draft. Other branches can rehearse packaging without access to the signing key.
 
-### Sign the final links
+### Configure signing once
 
 1. Restrict the [`release-signing` environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) to `main` and require reviewer approval.
    Set its `SUBROSA_LINK_SIGNING_KEY` secret to a separate Ed25519 seed of 64 lowercase hexadecimal digits.
    Derive the public verifier with `sr audit --link-verifier ci` on the trusted key host.
    Set `SUBROSA_LINK_VERIFIER` to that value in both `release-signing` and `release`.
-   Keep the private key out of rehearsal, build and verification jobs.
+   Only the protected signing step receives the signing key.
 2. Restrict the `release-inputs` environment to `main`.
    Set the same independent `SUBROSA_LINK_TRANSPORT_KEY` secret in `release-inputs` and `release-signing`.
-   Use 32 random bytes in 64 lowercase hexadecimal digits. Only the signer receives the signing key.
+   Use 32 random bytes in 64 lowercase hexadecimal digits.
    Each rehearsal on `main` collects the original [link inputs](docs/guides/supply-chain/releases.md#check-the-final-link).
    Each builder encrypts its inputs before upload. GitHub keeps the encrypted files for seven days.
-3. Review the link sources and licenses in each rehearsal job summary.
-   If an object lacks an origin, set `SUBROSA_LINK_ORIGINS` in `release-signing` before signing.
+3. Require approval for the `release` environment on `main` and the release tags.
+   Give consumers the public verifier and the SHA-256 digest of the pinned toolchain's `lib/rustlib/multirust-channel-manifest.toml` through a trusted channel.
+
+### Review a new source
+
+1. If an object lacks an origin, set `SUBROSA_LINK_ORIGINS` in `release-signing` before signing.
    This optional JSON object maps each listed object SHA-256 digest to
    `[kind, source, package, version, archive_sha256, license]`. Each value in the array is a string.
-   If all listed members share an origin and license, use the exact library digest as the key.
+2. If all listed members share an origin and license, use the exact library digest as the key.
    An individual object record takes precedence. Use the original source archive digest and license.
    An unknown object stops signing. The project license policy still applies.
-4. Run `gh workflow run release-sign.yml --repo rebasedinc/subrosa --ref main -f sha="$CAND"`.
-   Check the commit and rehearsal run before approval. Signing reads the existing rehearsal and creates no tag or draft.
-   The workflow compares the retained binaries with all six archives. It signs those executables and ten embedded tracers.
-   Only the public evidence enters `release-links-<full commit>`. Set `SUBROSA_LINK_RUN` in `release` to the successful signing run ID.
-   Give consumers the verifier and the SHA-256 digest of the pinned toolchain's `lib/rustlib/multirust-channel-manifest.toml` through a trusted channel.
-5. Run `gh workflow run release-receipts.yml --repo rebasedinc/subrosa --ref main` to check the receipts alone.
-   Inspect `subrosa-release-links.tar.gz` in the `verified-links-<attempt>` artifact. This workflow creates no tag or draft.
+3. If signing stopped for a missing origin, rerun the failed jobs while the encrypted inputs remain available.
 
 ### Publish the release
 
-For publication, dispatch `release.yml` with `dry_run=false` and the same commit.
-The workflow checks the receipts before tagging and again before staging the draft.
-It checks the receipt bundle digest before upload. It attests the six archives and the receipt bundle.
-Sign all seven `.sha256` files with the release key and upload their signatures to the draft.
-Run `cargo xtask dist publish <tag>` from the clean tagged checkout.
-It verifies the installers, digests, signatures, and provenance before publication.
-It then dispatches the website update for both languages.
+1. Run Release on `main` with the same commit and clear `dry_run`.
+   Release selects the successful rehearsal and reuses its archives and signed receipts.
+2. Approve the protected jobs for that commit. Release checks the receipts before tagging and again before staging the draft.
+   The tag run verifies the receipt bundle digest and attests all seven archives.
+3. Review the draft. Sign the seven `.sha256` files with the release SSH key. Upload their signatures to the draft.
+4. Run `cargo xtask dist publish <tag>` from the clean tagged checkout.
+   It verifies the installers, digests, signatures and provenance before publication.
+   It then dispatches the website update for both languages.
+
 Publication of the GitHub release starts the container image workflow.
 It verifies the provenance of both static Linux archives and publishes their executables under the release version on GHCR.
 The workflow signs a provenance attestation for the image index and prints its digest.
