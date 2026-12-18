@@ -445,6 +445,17 @@ pub fn lld_map(map: &str, windows: bool) -> Result<BTreeMap<Sha256, &str>, Broke
     Ok(inputs)
 }
 
+pub(crate) fn paths<'a>(map: &'a [u8], target: &str) -> Result<BTreeMap<Sha256, &'a str>, Broken> {
+    if target.ends_with("-apple-darwin") {
+        apple_map(map, target)
+    } else {
+        lld_map(
+            std::str::from_utf8(map).map_err(|_| Broken("expected a UTF-8 LLD map"))?,
+            target.ends_with("-windows-msvc"),
+        )
+    }
+}
+
 pub(crate) struct Bound<'a> {
     pub(crate) objects: Vec<(&'a str, Input<'a>)>,
     pub(crate) calls: Option<Calls<'a>>,
@@ -468,14 +479,7 @@ impl Link<'_> {
                 "the binary or detached release evidence differs from the receipt",
             ));
         }
-        let paths = if self.target.ends_with("-apple-darwin") {
-            apple_map(map, self.target)?
-        } else {
-            lld_map(
-                std::str::from_utf8(map).map_err(|_| Broken("expected a UTF-8 LLD map"))?,
-                self.target.ends_with("-windows-msvc"),
-            )?
-        };
+        let paths = paths(map, self.target)?;
         let inputs = inventory(items)?;
         let mismatch = Broken("the inventory must identify each link map input exactly once");
         if paths.len() != inputs.len() {

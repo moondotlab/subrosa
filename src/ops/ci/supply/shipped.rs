@@ -15,7 +15,7 @@ use crate::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read as _},
-    path::Path,
+    path::{Path, PathBuf},
     time::Instant,
 };
 
@@ -283,10 +283,13 @@ fn object_hash(file: &mut std::fs::File, range: std::ops::Range<u64>) -> io::Res
 }
 
 // Apple names an archive once per member. Open and scan each archive just once.
-fn verify_objects(objects: &[(&str, link::Input<'_>)]) -> Result<(), Diagnostic> {
+fn visit_objects<'a>(
+    objects: impl Iterator<Item = (&'a str, Sha256)>,
+    mut resolve: impl FnMut(&str) -> Result<PathBuf, Diagnostic>,
+    mut visit: impl FnMut(Sha256, Sha256, &str, &str) -> Result<(), Diagnostic>,
+) -> Result<(), Diagnostic> {
     let mut files = BTreeMap::<_, BTreeMap<_, _>>::new();
-    for &(spelling, ref input) in objects {
-        let expected = input.object;
+    for (spelling, expected) in objects {
         let (file, member) = spelling
             .strip_suffix(')')
             .and_then(|s| s.rsplit_once('('))
@@ -297,16 +300,13 @@ fn verify_objects(objects: &[(&str, link::Input<'_>)]) -> Result<(), Diagnostic>
     }
     for (path, mut expected) in files {
         let problem = |e: io::Error| incomplete(format!("cannot verify `{path}`: {e}"));
-        // The linker follows aliases such as an SDK's libSystem.tbd. Verify the opened target by digest.
-        let resolved = crate::sys::fs::real(Path::new(path)).map_err(problem)?;
+        let resolved = resolve(path)?;
         let (mut file, meta) = crate::sys::fs::open_regular(&resolved)
             .map_err(problem)?
             .filter(|(_, m)| m.len() <= 256 << 20)
             .ok_or_else(|| incomplete(format!("expected a regular input up to 256 MiB at `{path}`")))?;
-        if let Some(hash) = expected.remove(&None)
-            && hash != object_hash(&mut file, 0..meta.len()).map_err(problem)?
-        {
-            return Err(incomplete(format!("changed object `{path}`")));
+        if let Some(hash) = expected.remove(&None) {
+            visit(hash, object_hash(&mut file, 0..meta.len()).map_err(problem)?, "object", path)?;
         }
         if expected.is_empty() {
             continue;
@@ -318,10 +318,9 @@ fn verify_objects(objects: &[(&str, link::Input<'_>)]) -> Result<(), Diagnostic>
             if !seen.insert(name) {
                 return Err(incomplete(format!("duplicate archive member in `{path}`")));
             }
-            if let Some(hash) = expected.remove(&Some(name))
-                && hash != object_hash(&mut file, member.body.start as u64..member.body.end as u64).map_err(problem)?
-            {
-                return Err(incomplete(format!("changed archive member in `{path}`")));
+            if let Some(hash) = expected.remove(&Some(name)) {
+                let range = member.body.start as u64..member.body.end as u64;
+                visit(hash, object_hash(&mut file, range).map_err(problem)?, "archive member in", path)?;
             }
         }
         if !expected.is_empty() {
@@ -343,12 +342,22 @@ pub(crate) async fn sign(
     let path = path.to_owned();
     let binary = binary.to_owned();
     runtime
-        .blocking(link::LIMIT, move || publish(&trust, &binary, &path))
+        .blocking(link::LIMIT, move || {
+            publish(&trust, &binary, &path, |name| {
+                // The linker follows aliases such as an SDK's libSystem.tbd. Verify the opened target by digest.
+                crate::sys::fs::real(Path::new(name)).map_err(|e| incomplete(format!("cannot verify `{name}`: {e}")))
+            })
+        })
         .await
         .map_err(|e| vec![e])
 }
 
-fn publish(trust: &Trust, binary: &Path, path: &Path) -> Result<usize, Diagnostic> {
+fn publish(
+    trust: &Trust,
+    binary: &Path,
+    path: &Path,
+    resolve: impl Fn(&str) -> Result<PathBuf, Diagnostic>,
+) -> Result<usize, Diagnostic> {
     let export = path
         .with_added_extension("calls")
         .try_exists()
@@ -368,7 +377,16 @@ fn publish(trust: &Trust, binary: &Path, path: &Path) -> Result<usize, Diagnosti
     );
     let link = Link::parse(&body).map_err(|e| incomplete(e.0))?;
     let bound = evidence.bind(&link)?;
-    verify_objects(&bound.objects)?;
+    visit_objects(
+        bound.objects.iter().map(|(name, input)| (*name, input.object)),
+        resolve,
+        |expected, actual, kind, name| {
+            if expected != actual {
+                return Err(incomplete(format!("changed {kind} `{name}`")));
+            }
+            Ok(())
+        },
+    )?;
     let secret = store::team::seed(SEED).map_err(|e| incomplete(e.to_string()))?;
     let note = format!("{body}\n{}", trust.key.line(&secret.sign(body.as_bytes()).to_bytes()));
     trust.open(&note, &trust.target)?;
