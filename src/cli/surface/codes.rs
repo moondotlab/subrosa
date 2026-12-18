@@ -2019,7 +2019,8 @@ pub(in crate::cli) const TOOLCHAIN_CODES: &[Code] = &[
         code: "SR8302",
         summary: "the editor has no compiler fact for the request",
         explanation: "Save the file and wait for its check. Facts need a nightly toolchain with rustc-dev and a check with \
-                      no error. A document with unsaved changes gets facts after its save.",
+                      no error. An unsaved edit inside one function body keeps the facts outside that body. Other \
+                      unsaved changes get facts after their save.",
     },
     Code {
         code: "SR8101",

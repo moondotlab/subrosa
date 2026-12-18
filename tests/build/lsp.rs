@@ -939,12 +939,13 @@ fn a_saved_syntax_error_appears_one_time() {
 /// Contract: after a save, the editor answers definition, references, hover and workspace symbols from the compiler
 /// facts of the saved check. `sr query code` gives the same answer with no compile, and a document with unsaved bytes
 /// gets a declined answer with its reason (task 14a, V4). A place has the line and the column of the negotiated
-/// encoding, also in a file with CRLF line ends and characters of two and four bytes (V4.1).
+/// encoding, also in a file with CRLF line ends and characters of two and four bytes (V4.1). An unsaved edit inside one
+/// function body keeps each answer outside that body, at its place in the edited bytes (D1).
 /// Catches a place in a wrong file or range, a column in the wrong encoding, a line or column that counts the bytes of rustc's
 /// normalized text and not those on disk, a reference in another member or in a `use` item that the answer loses, a
 /// `Self` that names no type, a hover with no signature, parent or documentation above a plain comment, a symbol that the lib and the
 /// test compile give two times, an agent answer that differs from the editor answer, an answer that starts a compile, and an answer for bytes
-/// that are not saved.
+/// that are not saved, a place that an edit of a body does not move, and an answer for an edit outside a body.
 /// Oracle: the line and column of each name, counted by hand in the two sources, and the definition that each name
 /// resolves to under the rules of the language.
 #[test]
@@ -1092,7 +1093,25 @@ fn a_saved_check_answers_navigation_and_hover() {
             "query starts {compiler}"
         );
     }
-    // Unsaved bytes have no facts until rsc maps their positions.
+    // An edit inside the body of `double` adds one line. Each place after that body moves one line down.
+    let edited = util.replacen("self.x * 2", "let y = self.x;\r\n        y * 2", 1);
+    let edited = (edited.replace('"', "\\\"")).replace('\n', "\\n").replace('\r', "\\r");
+    server.notify(
+        "textDocument/didChange",
+        &format!(r#"{{"textDocument":{{"uri":"{lib}","version":2}},"contentChanges":[{{"text":"{edited}"}}]}}"#),
+    );
+    let points = server.call("textDocument/references", &named(&lib, 0, 12, false));
+    let expected = [
+        (4, (5, 10)),
+        (10, (26, 30)),
+        (11, (8, 12)),
+        (17, (22, 27)),
+        (18, (4, 9)),
+    ]
+    .map(|(line, range)| place(&lib, line, range))
+    .join(",");
+    assert_eq!(points.get("result"), &Json::parse(&format!("[{expected}]")));
+    // An edit outside a function body declines.
     server.notify(
         "textDocument/didChange",
         &format!(r#"{{"textDocument":{{"uri":"{main}","version":2}},"contentChanges":[{{"text":"\n"}}]}}"#),
@@ -1108,7 +1127,7 @@ fn a_saved_check_answers_navigation_and_hover() {
         }
     };
     // The reply has an error code below zero, which the JSON value of the tests does not hold.
-    let reason = r#""message":"SR8302: the document differs from its saved file""#;
+    let reason = r#""message":"SR8302: the document differs from its saved file outside one function body""#;
     assert!(
         declined.contains(r#""code":-32803"#) && declined.contains(reason),
         "{declined}"

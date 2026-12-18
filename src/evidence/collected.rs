@@ -77,6 +77,27 @@ pub struct File {
 }
 
 impl File {
+    /// The lines of `text`, as the collector gives them for a file with no name. `None` for more than `u32` bytes.
+    #[cfg(feature = "toolchain")]
+    pub(crate) fn of(text: &str) -> Option<Self> {
+        let mut lines = vec![if text.starts_with('\u{feff}') { 3 } else { 0 }];
+        let (mut narrow, mut saved) = (Vec::new(), 0);
+        for (at, char) in text.char_indices() {
+            let (at, bytes) = (u32::try_from(at).ok()?, u32::try_from(char.len_utf8()).ok()?);
+            if char == '\n' {
+                lines.push(at + 1);
+            } else if bytes > 1 {
+                saved += bytes - if bytes == 4 { 2 } else { 1 };
+                narrow.push((at + bytes, saved));
+            }
+        }
+        Some(Self {
+            name: String::new(),
+            lines,
+            narrow,
+        })
+    }
+
     /// The line of byte `at`, and its column in bytes and in UTF-16 units, each from 0.
     #[must_use]
     pub fn point(&self, at: u32) -> (usize, usize, usize) {

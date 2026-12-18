@@ -172,7 +172,7 @@ pub async fn project(runtime: &rt::Context, request: &Request<'_>) -> Answer<Pro
     Session::stored(runtime, request, "build", async |session, root, store| {
         let start = session.start_dir().to_path_buf();
         session.lend_resolves(request.locked);
-        let (plan, dir) = self::request(runtime, &mut session.engine, root, &start, &[]).await?;
+        let (plan, dir, _) = self::request(runtime, &mut session.engine, root, &start, &[]).await?;
         let buildfile = root.dir.join(dir).join(crate::MANIFEST);
         let key = ((**root).clone(), plan, (store.clone(), buildfile.clone()));
         let (project, report) = (session.traced_query::<Editor>(runtime, (root, &store), &key)).await;
@@ -210,14 +210,14 @@ fn keep(file: &Path, given: &str) {
 /// package that holds each directory of `others` below the root,
 /// then each member that a dependency entry of a root package names, in each table, until no member joins. The
 /// packages sort by name, and each takes each kind. Also gives the directory of the package of `start`, relative to the
-/// root. SR4003 when no package holds `start`.
+/// root, and the edition of each package. SR4003 when no package holds `start`.
 async fn request(
     runtime: &rt::Context,
     engine: &mut Engine,
     root: &Root,
     start: &Path,
     others: &[PathBuf],
-) -> Result<(plan::Request, PathBuf), Vec<Diagnostic>> {
+) -> Result<(plan::Request, PathBuf, Editions), Vec<Diagnostic>> {
     let (project, _) = project::load_in(runtime, engine, root).await?;
     let dir = start.strip_prefix(&root.dir).unwrap_or_else(|_| Path::new(""));
     let Some(index) = project.member_of(dir)? else {
@@ -234,6 +234,9 @@ async fn request(
         packages.push(package.decode()?);
     }
     let dir = packages[index].dir.clone();
+    let editions = (packages.iter())
+        .map(|package| (root.dir.join(&package.dir), package.edition))
+        .collect();
     let mut roots = vec![packages[index].name];
     for other in others {
         if let Ok(dir) = other.strip_prefix(&*root.dir)
@@ -265,5 +268,8 @@ async fn request(
         kinds: KINDS.to_vec(),
         ..plan::Request::default()
     };
-    Ok((request, dir))
+    Ok((request, dir, editions))
 }
+
+/// The directory and the edition of each package of a project.
+type Editions = Vec<(PathBuf, project::Edition)>;

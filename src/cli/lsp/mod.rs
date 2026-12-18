@@ -131,20 +131,21 @@ impl Coded {
         }
     }
 
-    /// The answer of `facts` for the document `file` with the text `text`.
+    /// The answer of `facts` for the document `file` with the text `text`, among the documents `open` with their texts.
     async fn answer(
         self,
         runtime: &rt::Context,
         facts: &Facts,
+        open: &[(&Path, &str)],
         (file, text): (&Path, &str),
         encoding: Encoding,
     ) -> Result<facts::Answer, Diagnostic> {
         match self {
-            Self::Symbols(query) => Ok(facts.symbols(&query)),
+            Self::Symbols(query) => Ok(facts.symbols(runtime, open, &query).await),
             Self::At(asked, (line, column)) => {
                 let at = Lines::new(text, encoding).offset(line, column);
                 let at = at.ok_or_else(|| Diagnostic::error("SR0004", "the position is outside the file"))?;
-                facts.answer(runtime, (file, text.as_bytes(), at), asked).await
+                facts.answer(runtime, open, (file, at), asked).await
             }
         }
     }
@@ -694,8 +695,11 @@ impl<'s> Client<'s> {
         let others = dirs(&self.open);
         let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
         let facts = self.facts.insert(read.map_err(|errors| failed(&errors))?);
+        let open: Vec<_> = (self.open.values())
+            .map(|buffer| (buffer.path.as_path(), buffer.text.as_str()))
+            .collect();
         let document = (buffer.path.as_path(), buffer.text.as_str());
-        let answer = coded.answer(self.runtime, facts, document, self.encoding).await;
+        let answer = coded.answer(self.runtime, facts, &open, document, self.encoding).await;
         let answer = answer.map_err(|error| failed(std::slice::from_ref(&error)))?;
         render::coded(&answer, self.encoding)
     }
@@ -903,7 +907,7 @@ pub(super) async fn code(
             String::from_utf8(bytes).map_err(|_| vec![Diagnostic::error("SR8301", "Rust source must be UTF-8")])?;
         let facts = Facts::read(None, runtime, &request, (&path, &[])).await?;
         let answer = coded
-            .answer(runtime, &facts, (&path, &text), encoding)
+            .answer(runtime, &facts, &[(&path, &text)], (&path, &text), encoding)
             .await
             .map_err(|error| vec![error])?;
         render::coded(&answer, encoding).map_err(|error| vec![Diagnostic::error("SR8301", error.1)])
