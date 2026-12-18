@@ -46,7 +46,14 @@ pub(super) fn prepare(dir: &Path, revision: &str, target: &str) -> Result<PathBu
     let manifest = source.join(subrosa::MANIFEST);
     let mut text = read(&manifest)?;
     let linker = if cfg!(target_os = "macos") {
-        write(driver.join("driver"), probe("xcrun", &["--find", "clang"])?)?;
+        write(
+            driver.join("driver"),
+            probe("xcrun", &["--sdk", "macosx", "--find", "clang"])?,
+        )?;
+        write(
+            driver.join("sdk"),
+            probe("xcrun", &["--sdk", "macosx", "--show-sdk-path"])?,
+        )?;
         install("clang")?
     } else {
         let host = release::HOST.ok_or("missing release host")?;
@@ -116,7 +123,10 @@ fn invoke(dir: &Path, exe: &Path, args: &[OsString]) -> Result<(), String> {
         .ok_or("missing release target")?;
     let direct = exe.file_stem().is_some_and(|name| name == "rust-lld");
     let mut command = if cfg!(target_os = "macos") {
-        Command::new(read(dir.join("driver"))?)
+        // A nested rustc can invoke the driver without SDKROOT. Direct Clang bypasses Apple's SDK launcher.
+        let mut clang = Command::new(read(dir.join("driver"))?);
+        clang.env("SDKROOT", read(dir.join("sdk"))?);
+        clang
     } else {
         let bin = PathBuf::from(read(dir.join("bin"))?);
         if direct {
