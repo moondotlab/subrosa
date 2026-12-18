@@ -21,7 +21,7 @@ use crate::{
     ops::query::{Request, machine_of},
     project::{self, config},
     store::Store,
-    sys::rt,
+    sys::{fs::EntryKind, rt},
     toolchain::Mode,
 };
 
@@ -50,6 +50,8 @@ pub(crate) struct Located {
     pub(crate) file: PathBuf,
     /// The bytes.
     pub(crate) range: Range<usize>,
+    /// The line, and the column in bytes and in UTF-16 units, of the start and of the end.
+    pub(crate) points: [(usize, usize, usize); 2],
 }
 
 /// A local definition that a symbol search finds.
@@ -86,7 +88,8 @@ pub(crate) struct Facts {
     /// The directory of the file and the directories of the open documents, which select the plan.
     plan: (PathBuf, Vec<PathBuf>),
     known: Vec<Known>,
-    /// Each file of the facts by its absolute path, with each result that holds it and the index of the file there.
+    /// Each file of the facts that this host has, by its absolute path, with each result that holds it and the index of
+    /// the file there. A place in another file, such as a file of a store package, is no answer.
     files: BTreeMap<PathBuf, Vec<(usize, u32)>>,
     /// A saved check ended, so a unit can have a new result in the store.
     checked: bool,
@@ -146,8 +149,20 @@ impl Facts {
         facts.files.clear();
         for (unit, known) in facts.known.iter().enumerate() {
             let Some(collected) = known.collected() else { continue };
-            for (index, name) in (0..).zip(&collected.files) {
-                (facts.files.entry(facts.root.join(name)).or_default()).push((unit, index));
+            for (index, file) in (0..).zip(&collected.files) {
+                (facts.files.entry(facts.root.join(&file.name)).or_default()).push((unit, index));
+            }
+        }
+        let mut paths = facts.files.keys().cloned().collect::<Vec<_>>().into_iter();
+        loop {
+            let stats = runtime.metadata_many(&mut paths).await;
+            if stats.is_empty() {
+                break;
+            }
+            for (path, stat) in stats {
+                if !stat.is_ok_and(|stat| stat.kind == EntryKind::File) {
+                    facts.files.remove(&path);
+                }
             }
         }
         let bytes = facts.collected().map(Collected::bytes).sum();
@@ -203,9 +218,11 @@ impl Facts {
     }
 
     fn located(&self, collected: &Collected, place: Place) -> Located {
+        let file = &collected.files[place.file as usize];
         Located {
-            file: self.root.join(&collected.files[place.file as usize]),
+            file: self.root.join(&file.name),
             range: place.start as usize..place.end as usize,
+            points: [file.point(place.start), file.point(place.end)],
         }
     }
 
@@ -249,7 +266,7 @@ impl Facts {
                 Asked::Definition | Asked::References(_) => Answer::Places(Vec::new()),
             });
         };
-        Ok(match (asked, target) {
+        let mut answer = match (asked, target) {
             (Asked::Hover, _) => Answer::Hover(Some((
                 self.located(collected, place),
                 self.hover(runtime, collected, target).await,
@@ -263,7 +280,11 @@ impl Facts {
                 Answer::Places(place.into_iter().collect())
             }
             (Asked::References(declaration), _) => Answer::Places(self.references(&found, declaration)),
-        })
+        };
+        if let Answer::Places(places) = &mut answer {
+            places.retain(|place| self.files.contains_key(&place.file));
+        }
+        Ok(answer)
     }
 
     /// The index of each definition in each result that is `definition` of `collected`: each one with the same place of
@@ -275,7 +296,7 @@ impl Facts {
             (Some(place), Some(at)) => {
                 candidate.name == definition.name
                     && place.range == (at.start as usize..at.end as usize)
-                    && self.root.join(&other.files[at.file as usize]) == place.file
+                    && self.root.join(&other.files[at.file as usize].name) == place.file
             }
             (None, None) => candidate.id == definition.id,
             _ => false,
@@ -405,7 +426,10 @@ impl Facts {
                 if let (true, true, Some(place), Some(rank)) =
                     (definition.local, listed, definition.name_place, rank(&definition.name))
                 {
-                    found.push((rank, definition, self.located(collected, place)));
+                    let place = self.located(collected, place);
+                    if self.files.contains_key(&place.file) {
+                        found.push((rank, definition, place));
+                    }
                 }
             }
         }

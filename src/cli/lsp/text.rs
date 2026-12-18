@@ -101,19 +101,23 @@ impl<'a> Lines<'a> {
     }
 
     pub(super) fn range(&self, out: &mut Writer, bytes: Range<usize>) {
+        range(out, [self.position(bytes.start), self.position(bytes.end)]);
+    }
+}
+
+/// A protocol range from the line and the column of its start and of its end.
+pub(super) fn range(out: &mut Writer, points: [(usize, usize); 2]) {
+    out.object_start();
+    for (key, (line, column)) in ["start", "end"].into_iter().zip(points) {
+        out.key(key);
         out.object_start();
-        for (key, at) in [("start", bytes.start), ("end", bytes.end)] {
-            let (line, column) = self.position(at);
-            out.key(key);
-            out.object_start();
-            out.key("line");
-            out.u64(line as u64);
-            out.key("character");
-            out.u64(column as u64);
-            out.object_end();
-        }
+        out.key("line");
+        out.u64(line as u64);
+        out.key("character");
+        out.u64(column as u64);
         out.object_end();
     }
+    out.object_end();
 }
 
 pub(super) fn positions(value: &str) -> Option<Vec<(usize, usize)>> {

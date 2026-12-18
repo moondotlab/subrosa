@@ -150,32 +150,6 @@ impl Coded {
     }
 }
 
-/// The protocol result of `answer`, which names places in the document `file` with the text `text` and in saved files.
-/// The editor and `sr query code` give this one result.
-async fn rendered(
-    runtime: &rt::Context,
-    answer: &facts::Answer,
-    (file, text): (&Path, &str),
-    encoding: Encoding,
-) -> Result<String, Fault> {
-    let named: BTreeSet<&Path> = match answer {
-        facts::Answer::Places(places) => places.iter().map(|place| place.file.as_path()).collect(),
-        facts::Answer::Hover(hover) => hover.iter().map(|(place, _)| place.file.as_path()).collect(),
-        facts::Answer::Symbols(symbols) => symbols.iter().map(|symbol| symbol.place.file.as_path()).collect(),
-    };
-    let mut texts = BTreeMap::new();
-    for named in named {
-        let read = if named == file {
-            Some(text.to_owned())
-        } else {
-            let (_, read) = runtime.read(named.to_owned()).await;
-            read.ok().and_then(|(_, bytes)| String::from_utf8(bytes?.to_vec()).ok())
-        };
-        texts.extend(read.map(|read| (named.to_owned(), read)));
-    }
-    render::coded(answer, &texts, encoding)
-}
-
 /// The directory of each open document, once: the packages of a saved check.
 fn dirs(open: &BTreeMap<String, Buffer<'_>>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = (open.values())
@@ -723,7 +697,7 @@ impl<'s> Client<'s> {
         let document = (buffer.path.as_path(), buffer.text.as_str());
         let answer = coded.answer(self.runtime, facts, document, self.encoding).await;
         let answer = answer.map_err(|error| failed(std::slice::from_ref(&error)))?;
-        rendered(self.runtime, &answer, document, self.encoding).await
+        render::coded(&answer, self.encoding)
     }
 
     async fn answer(&mut self, call: &Call, deadline: Instant) -> Result<String, Fault> {
@@ -932,8 +906,7 @@ pub(super) async fn code(
             .answer(runtime, &facts, (&path, &text), encoding)
             .await
             .map_err(|error| vec![error])?;
-        let result = rendered(runtime, &answer, (&path, &text), encoding).await;
-        result.map_err(|error| vec![Diagnostic::error("SR8301", error.1)])
+        render::coded(&answer, encoding).map_err(|error| vec![Diagnostic::error("SR8301", error.1)])
     };
     let result = rt::until(rt::sleep(rt::coordinator::LIMIT), work)
         .await

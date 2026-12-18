@@ -3,7 +3,7 @@
 use super::{
     Method,
     message::{self, Fault},
-    text::{Encoding, Lines},
+    text::{self, Encoding, Lines},
 };
 use crate::{
     diagnostic::{Diagnostic, Severity},
@@ -18,11 +18,7 @@ use crate::{
     project,
 };
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode};
-use std::{
-    collections::BTreeMap,
-    ops::Range,
-    path::{Path, PathBuf},
-};
+use std::{ops::Range, path::Path};
 
 pub(super) fn fits(out: &Writer) -> Result<(), Fault> {
     if out.text().len() > super::MESSAGE_BYTES {
@@ -381,20 +377,16 @@ pub(super) fn result(
     Ok(out.finish())
 }
 
-/// The protocol result of an answer of the compiler facts: locations, a hover, or symbol information. `texts` holds the
-/// text of each file that a place names. A place in a file with no text goes.
-pub(super) fn coded(answer: &Answer, texts: &BTreeMap<PathBuf, String>, encoding: Encoding) -> Result<String, Fault> {
-    let lines: BTreeMap<&Path, Lines<'_>> = (texts.iter())
-        .map(|(file, text)| (file.as_path(), Lines::new(text, encoding)))
-        .collect();
-    let found = |place: &Located| Some((message::uri(&place.file)?, lines.get(place.file.as_path())?));
+/// The protocol result of an answer of the compiler facts: locations, a hover, or symbol information. The editor and
+/// `sr query code` give this one result. A place whose path is no URI goes.
+pub(super) fn coded(answer: &Answer, encoding: Encoding) -> Result<String, Fault> {
     let mut out = Writer::new();
     match answer {
         Answer::Places(places) => {
             out.array_start();
             for place in places {
-                if let Some(found) = found(place) {
-                    location(&mut out, found, place);
+                if let Some(uri) = message::uri(&place.file) {
+                    location(&mut out, uri, place, encoding);
                     fits(&out)?;
                 }
             }
@@ -410,23 +402,23 @@ pub(super) fn coded(answer: &Answer, texts: &BTreeMap<PathBuf, String>, encoding
             out.key("value");
             out.string(text);
             out.object_end();
-            if let Some((_, lines)) = found(place) {
-                out.key("range");
-                lines.range(&mut out, place.range.clone());
-            }
+            out.key("range");
+            range(&mut out, place, encoding);
             out.object_end();
         }
         Answer::Symbols(symbols) => {
             out.array_start();
             for symbol in symbols {
-                let Some(found) = found(&symbol.place) else { continue };
+                let Some(uri) = message::uri(&symbol.place.file) else {
+                    continue;
+                };
                 out.object_start();
                 out.key("name");
                 out.string(&symbol.name);
                 out.key("kind");
                 out.u64(kind(symbol.kind));
                 out.key("location");
-                location(&mut out, found, &symbol.place);
+                location(&mut out, uri, &symbol.place, encoding);
                 if !symbol.container.is_empty() {
                     out.key("containerName");
                     out.string(&symbol.container);
@@ -441,14 +433,25 @@ pub(super) fn coded(answer: &Answer, texts: &BTreeMap<PathBuf, String>, encoding
     Ok(out.finish())
 }
 
-/// An LSP location: the URI of a file, and the range of `place` in its lines.
-fn location(out: &mut Writer, (uri, lines): (String, &Lines<'_>), place: &Located) {
+/// An LSP location: the URI of a file, and the range of `place` in it.
+fn location(out: &mut Writer, uri: String, place: &Located, encoding: Encoding) {
     out.object_start();
     out.key("uri");
     out.string(&uri);
     out.key("range");
-    lines.range(out, place.range.clone());
+    range(out, place, encoding);
     out.object_end();
+}
+
+/// The LSP range of `place`, with its columns in `encoding`.
+fn range(out: &mut Writer, place: &Located, encoding: Encoding) {
+    let utf8 = encoding == Encoding::Utf8;
+    text::range(
+        out,
+        place
+            .points
+            .map(|(line, bytes, units)| (line, if utf8 { bytes } else { units })),
+    );
 }
 
 /// The LSP symbol kind of a kind name of the collector, with the numbers that [`symbol`] gives the items of a document.

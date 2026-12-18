@@ -64,6 +64,33 @@ fn ordered(mut places: impl Iterator<Item = Place>) -> bool {
     })
 }
 
+/// A source file of the facts and its lines.
+#[derive(Debug)]
+pub struct File {
+    /// The name that the JSON diagnostics of the compile give.
+    pub name: String,
+    /// The first byte of each line.
+    lines: Vec<u32>,
+    /// The end of each character that has fewer UTF-16 units than bytes, and the units that it and each character
+    /// before it save.
+    narrow: Vec<(u32, u32)>,
+}
+
+impl File {
+    /// The line of byte `at`, and its column in bytes and in UTF-16 units, each from 0.
+    #[must_use]
+    pub fn point(&self, at: u32) -> (usize, usize, usize) {
+        let line = self.lines.partition_point(|&start| start <= at).saturating_sub(1);
+        let start = self.lines.get(line).map_or(0, |&start| start.min(at));
+        let saved = |at: u32| {
+            let count = self.narrow.partition_point(|&(end, _)| end <= at);
+            count.checked_sub(1).map_or(0, |last| self.narrow[last].1)
+        };
+        let column = (at - start) as usize;
+        (line, column, column.saturating_sub((saved(at) - saved(start)) as usize))
+    }
+}
+
 /// A range of bytes of a file on disk, which names the file by its index in [`Collected::files`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -128,8 +155,8 @@ pub struct Binding {
 /// The facts of one compile.
 #[derive(Debug)]
 pub struct Collected {
-    /// Each source file, by the name that the JSON diagnostics of the compile give.
-    pub files: Vec<String>,
+    /// Each source file.
+    pub files: Vec<File>,
     /// The definitions.
     pub definitions: Vec<Definition>,
     /// The references.
@@ -155,10 +182,36 @@ impl Collected {
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut d = Decoder::new(bytes);
-        if d.take(8)? != b"sr-facts" || d.u32()? != 1 {
+        if d.take(8)? != b"sr-facts" || d.u32()? != 2 {
             return None;
         }
-        let files = d.seq(|d| d.str().map(str::to_owned))?;
+        // Each start of a line or a character, from its difference to the start before it.
+        let starts = |d: &mut Decoder<'_>, wide: bool| {
+            let mut last = 0_u32;
+            d.seq(|d| {
+                last = last.checked_add(d.u32()?)?;
+                Some((last, if wide { d.take(1)?[0] } else { 0 }))
+            })
+        };
+        let files = d.seq(|d| {
+            let name = d.str()?.to_owned();
+            let lines: Vec<u32> = starts(d, false)?.into_iter().map(|(start, _)| start).collect();
+            let mut saved = 0;
+            let mut narrow = Vec::new();
+            for (start, bytes) in starts(d, true)? {
+                let units = match bytes {
+                    2 | 3 => 1,
+                    4 => 2,
+                    _ => return None,
+                };
+                if narrow.last().is_some_and(|&(end, _)| start < end) {
+                    return None;
+                }
+                saved += u32::from(bytes) - units;
+                narrow.push((start.checked_add(u32::from(bytes))?, saved));
+            }
+            (lines.is_sorted_by(|a, b| a < b)).then_some(File { name, lines, narrow })
+        })?;
         let count = u32::try_from(files.len()).ok()?;
         let place = |d: &mut Decoder<'_>| {
             let (file, start, length) = (d.u32()?, d.u32()?, d.u32()?);
@@ -221,8 +274,12 @@ impl Collected {
     pub(crate) fn bytes(&self) -> usize {
         let names = (self.definitions.iter()).flat_map(|definition| [&definition.name, &definition.path]);
         let types = self.bindings.iter().map(|binding| &binding.ty);
-        let text: usize = self.files.iter().chain(names).chain(types).map(String::capacity).sum();
-        text + self.files.capacity() * size_of::<String>()
+        let lines = (self.files.iter())
+            .map(|file| file.lines.capacity() * size_of::<u32>() + file.narrow.capacity() * size_of::<(u32, u32)>());
+        let files = self.files.iter().map(|file| &file.name);
+        let text: usize = files.chain(names).chain(types).map(String::capacity).sum();
+        text + lines.sum::<usize>()
+            + self.files.capacity() * size_of::<File>()
             + self.definitions.capacity() * size_of::<Definition>()
             + self.references.capacity() * size_of::<Reference>()
             + self.bindings.capacity() * size_of::<Binding>()
@@ -327,7 +384,7 @@ impl Collected {
         let Some(place) = place else { return w.null() };
         w.object_start();
         w.key("file");
-        w.string(&self.files[place.file as usize]);
+        w.string(&self.files[place.file as usize].name);
         w.key("start");
         w.u64(u64::from(place.start));
         w.key("end");

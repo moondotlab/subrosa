@@ -938,8 +938,10 @@ fn a_saved_syntax_error_appears_one_time() {
 
 /// Contract: after a save, the editor answers definition, references, hover and workspace symbols from the compiler
 /// facts of the saved check. `sr query code` gives the same answer with no compile, and a document with unsaved bytes
-/// gets a declined answer with its reason (task 14a, V4).
-/// Catches a place in a wrong file or range, a reference in another member or in a `use` item that the answer loses, a
+/// gets a declined answer with its reason (task 14a, V4). A place has the line and the column of the negotiated
+/// encoding, also in a file with CRLF line ends and characters of two and four bytes (V4.1).
+/// Catches a place in a wrong file or range, a column in the wrong encoding, a line or column that counts the bytes of rustc's
+/// normalized text and not those on disk, a reference in another member or in a `use` item that the answer loses, a
 /// `Self` that names no type, a hover with no signature, parent or documentation above a plain comment, a symbol that the lib and the
 /// test compile give two times, an agent answer that differs from the editor answer, an answer that starts a compile, and an answer for bytes
 /// that are not saved.
@@ -950,8 +952,11 @@ fn a_saved_check_answers_navigation_and_hover() {
     let root = Scratch::new("lsp-facts");
     let util = "pub struct Point {\n    pub x: u8,\n}\n\nimpl Point {\n    pub fn double(&self) -> u8 {\n        self.x * 2\n    }\n\n\
                 \x20   pub fn next(&self) -> Self {\n        Self { x: self.x + 1 }\n    }\n}\n\n\
-                /// Makes a point.\n// A plain comment.\npub fn make(x: u8) -> Point {\n    Point { x: x + 1 }\n}\n";
-    let app = "use util::make;\n\nfn main() {\n    let point = make(1);\n    println!(\"{}\", point.double());\n}\n";
+                /// Makes a point.\n// A plain comment.\npub fn make(x: u8) -> Point {\n    Point { x: x + 1 }\n}\n\
+                /* é😀 */ pub fn wide() {}\n"
+        .replace('\n', "\r\n");
+    let util = util.as_str();
+    let app = "use util::make;\n\nfn main() {\n    let point = make(1);\n    println!(\"{}\", point.double());\n    util::wide();\n}\n";
     root.write("util/src/lib.rs", util);
     root.write("app/src/main.rs", app);
     let (lib, main) = (uri(&root, "util/src/lib.rs"), uri(&root, "app/src/main.rs"));
@@ -971,7 +976,7 @@ fn a_saved_check_answers_navigation_and_hover() {
     let mut server = Server::new(&root);
     server.initialize("utf-16");
     for (uri, text) in [(&lib, util), (&main, app)] {
-        let text = text.replace('"', "\\\"").replace('\n', "\\n");
+        let text = (text.replace('"', "\\\"")).replace('\n', "\\n").replace('\r', "\\r");
         server.notify(
             "textDocument/didOpen",
             &format!(r#"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"{text}"}}}}"#),
@@ -988,6 +993,12 @@ fn a_saved_check_answers_navigation_and_hover() {
     );
     server.checked();
     let made = server.call("textDocument/definition", &at(&main, 3, 17));
+    // `/* é😀 */ pub fn ` has 20 bytes and 17 UTF-16 units.
+    let wide = server.call("textDocument/definition", &at(&main, 5, 11));
+    assert_eq!(
+        wide.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 19, (17, 21))))
+    );
     assert_eq!(
         made.get("result"),
         &Json::parse(&format!("[{}]", place(&lib, 16, (7, 11))))
@@ -1065,6 +1076,14 @@ fn a_saved_check_answers_navigation_and_hover() {
     assert_eq!(
         (agent.get("result"), agent.get("coverage").text()),
         (made.get("result"), "partial")
+    );
+    let args = [&args[..4], &["--position", "5,11", "--encoding", "utf-8", args[6]]].concat();
+    let output = root.sr(&args);
+    assert_eq!(output.status.code(), Some(0));
+    let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
+    assert_eq!(
+        agent.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 19, (20, 24))))
     );
     let trace = fs::read_to_string(&trace).unwrap();
     for compiler in ["rustc", "rustc.exe", "clippy-driver", "clippy-driver.exe"] {

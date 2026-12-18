@@ -9,10 +9,15 @@
 //! | --- | --- |
 //! | magic, `sr-facts` | 8 bytes |
 //! | version | varint |
-//! | source files, by the name that the JSON diagnostics give | count, then strings |
+//! | source files | count, then each file |
 //! | definitions | count, then each definition |
 //! | references | count, then each reference |
 //! | bindings | count, then each binding |
+//!
+//! A file has the name that the JSON diagnostics give, then its lines and its characters of more than one byte. Its lines
+//! are a count, then the start of each line minus the start of the line before it. Its characters are a count, then the
+//! start of each character minus the start of the character before it, and the bytes of the character. A start counts
+//! the bytes of the file on disk. A line ends at `\n`, and the first line starts after a byte order mark.
 //!
 //! A definition has its `DefPathHash` (16 bytes, little-endian), whether the crate defines it, its kind, name and path,
 //! then the place of its name and the place of its head. A place is `0`, or `1` and a file, a start and a length. The
@@ -36,7 +41,7 @@ extern crate rustc_structures;
 use std::{
     any::Any,
     collections::{HashMap, HashSet},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig, traits::CodegenBackend};
@@ -60,7 +65,7 @@ use rustc_session::{
     CodegenBackendInit, EarlySession, Session,
     config::{OutputFilenames, PrintRequest},
 };
-use rustc_span::{Ident, Span};
+use rustc_span::{Ident, RelativeBytePos, SourceFile, Span};
 use rustc_structures::CrateType;
 
 /// The most definitions, references and bindings of one crate. A larger crate writes no facts.
@@ -112,7 +117,7 @@ fn analysis(tcx: TyCtxt<'_>, (): ()) {
 struct Facts<'tcx> {
     tcx: TyCtxt<'tcx>,
     typeck: Option<&'tcx TypeckResults<'tcx>>,
-    files: Vec<String>,
+    files: Vec<Arc<SourceFile>>,
     /// The index of each file, by its start in the source map.
     file: HashMap<u32, u32>,
     defs: Vec<DefId>,
@@ -196,7 +201,7 @@ impl<'tcx> Facts<'tcx> {
         let end = file.original_relative_byte_pos(span.hi()).0;
         let next = self.files.len() as u32;
         let index = *self.file.entry(file.start_pos.0).or_insert_with(|| {
-            self.files.push(map.filename_for_diagnostics(&file.name).to_string());
+            self.files.push(file.clone());
             next
         });
         Some((index, start, end - start))
@@ -249,7 +254,7 @@ impl<'tcx> Facts<'tcx> {
         let tcx = self.tcx;
         let mut w = Writer(Vec::new());
         w.0.extend_from_slice(b"sr-facts");
-        w.u64(1);
+        w.u64(2);
         // The head and name places add files, so encode the definitions first.
         let mut defs = Writer(Vec::new());
         defs.u64(self.defs.len() as u64);
@@ -272,7 +277,19 @@ impl<'tcx> Facts<'tcx> {
         }
         w.u64(self.files.len() as u64);
         for file in &self.files {
-            w.str(file);
+            w.str(&tcx.sess.source_map().filename_for_diagnostics(&file.name).to_string());
+            let disk = |at: RelativeBytePos| file.original_relative_byte_pos(file.absolute_position(at)).0;
+            let lines = file.lines().iter().map(|&line| (disk(line), None));
+            let chars = (file.multibyte_chars.iter()).map(|wide| (disk(wide.pos), Some(wide.bytes)));
+            for starts in [lines.collect::<Vec<_>>(), chars.collect()] {
+                w.u64(starts.len() as u64);
+                let mut last = 0;
+                for (start, bytes) in starts {
+                    w.u64(u64::from(start.saturating_sub(last)));
+                    w.0.extend(bytes);
+                    last = start;
+                }
+            }
         }
         w.0.extend_from_slice(&defs.0);
         // A reader finds the name at a place with a binary search, so the references and bindings go in place order.
