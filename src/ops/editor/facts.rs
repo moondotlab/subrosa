@@ -102,7 +102,7 @@ impl Facts {
     /// The facts for `file`, with the directories `others` of the open documents of an editor, from the results of the
     /// plan of their saved check ([`super::saved`]). The engine of `held` verifies its inputs again, and each result
     /// that it decoded serves again. It reads the store again only after a saved check, or for a file that no result
-    /// holds. No read starts a compile, a download or a write of a lock.
+    /// holds while a unit has no result. No read starts a compile, a download or a write of a lock.
     ///
     /// # Errors
     ///
@@ -118,9 +118,12 @@ impl Facts {
         let plan = (start.to_owned(), others.to_vec());
         let mut facts = match held {
             Some(mut facts) if facts.engine.work().computed.len() < COMPUTED => {
+                // Only a check can give a result to a unit that has none. A unit with a result gives no new file
+                // while its inputs hold.
+                let held =
+                    facts.files.contains_key(file) || facts.known.iter().all(|known| known.record.producer.is_some());
                 match facts.engine.drifted(runtime).await? {
-                    None if facts.plan == plan && !facts.checked && facts.files.contains_key(file) => return Ok(facts),
-                    // A check can give a result to a unit that has none.
+                    None if facts.plan == plan && !facts.checked && held => return Ok(facts),
                     None => {
                         facts.engine.next_revision();
                         facts

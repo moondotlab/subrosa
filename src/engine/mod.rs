@@ -532,6 +532,9 @@ pub struct Engine {
     shared: Option<PathBuf>,
     /// What [`Engine::ownership`] found, until a root, the store, a directory of outputs, or the revision changes.
     owned: OnceCell<Ownership>,
+    /// The inputs of the last check of [`Engine::drifted`] that found no change, and those at a path that the run does
+    /// not own. Both hold while the ownership of their revision holds and the run writes nothing.
+    drift: Option<(Vec<NodeId>, Vec<NodeId>)>,
 }
 
 type Ownership = (Vec<PathBuf>, Vec<(PathBuf, PathBuf)>);
@@ -982,6 +985,7 @@ impl Engine {
             shared: None,
             candidate: None,
             owned: OnceCell::new(),
+            drift: None,
         }
     }
 
@@ -1142,15 +1146,21 @@ impl Engine {
     ///
     /// The failure of an input that does not read now.
     pub async fn drifted(&mut self, runtime: &rt::Context) -> Result<Option<PathBuf>, Failure> {
-        let read: Vec<NodeId> = (self.records.iter_enumerated())
+        let inputs: Vec<NodeId> = (self.records.iter_enumerated())
             .filter(|(_, record)| {
                 record.verified_at == self.revision
                     && (record.stamped() || (self.kinds[usize::from(record.kind)].verify_value && record.valued()))
-                    && self.path_of(record).is_none_or(|path| !self.own(&path))
             })
             .map(|(id, _)| id)
             .collect();
-        let started = self.started;
+        // Each path needs its ownership once. A repeated check of the same inputs takes the last answer.
+        let read: Vec<NodeId> = match self.drift.take() {
+            Some((last, read)) if last == inputs && self.owned.get().is_some() => read,
+            _ => (inputs.iter().copied())
+                .filter(|&id| self.path_of(&self.records[id]).is_none_or(|path| !self.own(&path)))
+                .collect(),
+        };
+        let (started, owned) = (self.started, self.owned.take());
         self.next_revision();
         self.stat_ahead(runtime, &read).await;
         for &id in &read {
@@ -1163,9 +1173,11 @@ impl Engine {
         // Each input holds its value, so the reads keep their revision, and no later query of the run verifies again.
         self.revision -= 1;
         self.started = started;
-        for id in read {
+        self.owned = owned.map_or_else(OnceCell::new, OnceCell::from);
+        for &id in &read {
             self.records[id].verified_at = self.revision;
         }
+        self.drift = Some((inputs, read));
         self.held = self.work.computed.len();
         Ok(None)
     }
@@ -1212,6 +1224,7 @@ impl Engine {
     /// SR0013 when the graph class cannot admit the path.
     pub(crate) fn wrote(&mut self, path: &Path) -> Result<(), Failure> {
         self.untake(path);
+        self.drift = None;
         if !self.files.is_empty() {
             let (normal, other) = spellings(path, &self.ownership().1);
             for at in [Some(normal), other].into_iter().flatten() {
