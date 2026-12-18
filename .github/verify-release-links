@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from release_links import size, visit_images
+from release_links import MAP_LIMIT, size, visit_images
 
 
 def verify(args):
@@ -30,7 +30,7 @@ def verify(args):
 
     def check(file, name, target):
         note = component(name + ".note", 64 << 10)
-        component(note.name + ".map", 32 << 20)
+        component(note.name + ".map", MAP_LIMIT)
         component(note.name + ".inventory", 32 << 20)
         # Only a signed call export belongs in a public bundle.
         if not note.read_bytes().partition(b"\n")[0].endswith(b" -"):

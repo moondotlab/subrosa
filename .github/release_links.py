@@ -5,6 +5,8 @@ import mmap
 import re
 import stat
 
+MAP_LIMIT = 128 << 20
+
 
 def inventory_row(key, digest, kind, origin, package, version, archive, license_name):
     def encode(value):

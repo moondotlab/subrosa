@@ -184,8 +184,9 @@ fn invoke(dir: &Path, exe: &Path, args: &[OsString]) -> Result<(), String> {
         "link the release image",
         command.arg(format!("{flag}{}", map.display())),
     )?;
-    if fs::metadata(&map).map_err(named(&map))?.len() > 32 << 20 {
-        return Err("link map exceeds 32 MiB".into());
+    let len = fs::metadata(&map).map_err(named(&map))?.len();
+    if len > subrosa::format::log::link::MAP_LIMIT as u64 {
+        return Err(format!("the {len}-byte link map exceeds the release limit"));
     }
     let bytes = fs::read(&map).map_err(named(&map))?;
     let inputs = release::retain_link(&bytes, target, &objects, reproduction.as_deref())

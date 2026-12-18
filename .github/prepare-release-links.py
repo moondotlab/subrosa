@@ -10,7 +10,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from release_links import inventory_row, size, visit_images
+from release_links import MAP_LIMIT, inventory_row, size, visit_images
 
 
 def unpack(target, remaining):
@@ -99,7 +99,7 @@ def match(target, release, origins):
         for suffix in (".map", ".inventory", ".calls"):
             evidence = name + ".note" + suffix
             if suffix != ".calls" or (private / evidence).exists():
-                stage(evidence, 32 << 20)
+                stage(evidence, MAP_LIMIT if suffix == ".map" else 32 << 20)
         print(target, file.name, name, triple)
 
     visit_images(binary, target, stage, plan)

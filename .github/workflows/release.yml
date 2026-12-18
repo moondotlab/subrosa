@@ -68,7 +68,8 @@ jobs:
     needs: candidate
     environment: ${{ github.ref == 'refs/heads/main' && 'release-inputs' || 'archive-rehearsal' }}
     strategy:
-      fail-fast: true
+      # Keep the evidence from each platform even if another archive fails.
+      fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu

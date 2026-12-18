@@ -104,7 +104,7 @@ fn image(binary: &Path, target: &str) -> Result<(Sha256, Option<&'static str>), 
 impl Evidence {
     fn read(artifact: Sha256, file: &Path, calls: bool) -> Result<Self, Diagnostic> {
         let path = file.with_added_extension("map");
-        let map = store::read_document(&path, link::LIMIT, || {
+        let map = store::read_document(&path, link::MAP_LIMIT, || {
             io::Error::other("expected a bounded release map")
         })
         .map_err(|e| incomplete(format!("cannot read {}: {e}", path.display())))?;
@@ -164,7 +164,7 @@ pub(crate) async fn audit(
             let file = file.clone();
             let calls = link.calls.is_some();
             let evidence = runtime
-                .blocking(link::LIMIT, move || Evidence::read(artifact, &file, calls))
+                .blocking(link::MAP_LIMIT, move || Evidence::read(artifact, &file, calls))
                 .await
                 .map_err(|e| vec![e])?;
             pieces.push((link, evidence));
@@ -354,7 +354,7 @@ pub(crate) async fn sign(
     let path = path.to_owned();
     let binary = binary.to_owned();
     runtime
-        .blocking(link::LIMIT, move || {
+        .blocking(link::MAP_LIMIT, move || {
             publish(&trust, &binary, &path, |name| {
                 // The linker follows aliases such as an SDK's libSystem.tbd. Verify the opened target by digest.
                 crate::sys::fs::real(Path::new(name)).map_err(|e| incomplete(format!("cannot verify `{name}`: {e}")))

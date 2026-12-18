@@ -464,7 +464,7 @@ fn apple_map_checks_object_numbers_even_for_raw_literals() {
     apple_map(&map, target).unwrap_err();
 }
 
-/// An LLD map must retain each linked object or archive member, even when the map repeats symbols.
+/// A Windows link can exceed 32 MiB of symbols. Keep every input even when the map repeats symbol rows.
 #[test]
 fn lld_maps_keep_the_inputs_for_the_selected_image() {
     use super::link::{architectures, lld_map};
@@ -489,10 +489,17 @@ fn lld_maps_keep_the_inputs_for_the_selected_image() {
             architectures(&mut std::io::Cursor::new(image), image.len() as u64).unwrap(),
             (target, None)
         );
-        let map = map.strip_prefix('L').unwrap();
-        let mut inputs = lld_map(map, windows).unwrap().into_values().collect::<Vec<_>>();
+        let mut map = map.strip_prefix('L').unwrap().to_owned();
+        if windows {
+            let symbol = format!("00001020 00000000     0                 {}\n", "s".repeat(4096));
+            map.reserve_exact(symbol.len() * 8192);
+            for _ in 0..8192 {
+                map.push_str(&symbol);
+            }
+        }
+        let mut inputs = lld_map(&map, windows).unwrap().into_values().collect::<Vec<_>>();
         inputs.sort_unstable();
         assert_eq!(inputs, [input, "main.o"]);
-        lld_map(map, !windows).unwrap_err();
+        lld_map(&map, !windows).unwrap_err();
     }
 }
