@@ -35,6 +35,8 @@ jobs:
           test "$GITHUB_SHA" = "$SHA"
           rehearsal=$(.github/verified-run release.yml main 'Verify the six archives and installers')
           echo "rehearsal=$rehearsal" >> "$GITHUB_OUTPUT"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$rehearsal"
+          echo "Review [the archive rehearsal]($url) for $SHA before signing." >> "$GITHUB_STEP_SUMMARY"
 
       - uses: ./.github/actions/rust
         with:
@@ -46,7 +48,6 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: '0'
         run: |
           set -euo pipefail
-          cargo build --locked --bin sr
           pin=$(cargo xtask sha256 "$(rustc --print sysroot)/lib/rustlib/multirust-channel-manifest.toml" | cut -d' ' -f1)
           echo "pin=${pin#sha256:}" >> "$GITHUB_OUTPUT"
           echo "artifact=signer-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
@@ -55,9 +56,7 @@ jobs:
           name: ${{ steps.build.outputs.artifact }}
           retention-days: 1
           if-no-files-found: error
-          path: |
-            target/debug/sr
-            target/debug/xtask
+          path: target/debug/xtask
 
   sign:
     needs: tools
@@ -77,23 +76,25 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
           gh run download "$GITHUB_RUN_ID" --name "$TOOLS" --dir "$RUNNER_TEMP/tools"
           gh run download "$REHEARSAL" --name release-bundle --dir "$RUNNER_TEMP/publish"
-          chmod 700 "$RUNNER_TEMP/tools/"{sr,xtask}
+          gh run download "$REHEARSAL" --pattern 'link-inputs-*' --dir "$RUNNER_TEMP/private"
+          chmod 700 "$RUNNER_TEMP/tools/xtask"
+      - name: Authenticate the private inputs from the selected rehearsal
+        env:
+          REHEARSAL: ${{ needs.tools.outputs.rehearsal }}
+          SUBROSA_LINK_TRANSPORT_KEY: ${{ secrets.SUBROSA_LINK_TRANSPORT_KEY }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          for target in {x86_64,aarch64}-unknown-linux-{gnu,musl} x86_64-pc-windows-msvc aarch64-apple-darwin; do
+            tools/xtask dist open "$target" "$REHEARSAL" "private/link-inputs-${target/%-musl/-gnu}"
+          done
       - name: Match the private link inputs to the six archived executables
         env:
-          INPUTS_URL: ${{ secrets.SUBROSA_LINK_INPUTS_URL }}
-          DIGEST: ${{ vars.SUBROSA_LINK_INPUTS_SHA256 }}
+          SUBROSA_LINK_ORIGINS: ${{ vars.SUBROSA_LINK_ORIGINS }}
         run: |
           set -euo pipefail
           tag=$(.github/release-tag)
           cd "$RUNNER_TEMP"
-          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Set SUBROSA_LINK_INPUTS_SHA256."; exit 1; }
-          curl --disable --fail --silent --globoff --proto '=https' --max-time 300 --max-filesize 4294967296 \
-            --url "${INPUTS_URL:?Missing private link inputs}" --output inputs.tar.gz
-          unset INPUTS_URL
-          if [[ $(tools/xtask sha256 inputs.tar.gz) != "sha256:$DIGEST  inputs.tar.gz" ]]; then
-            echo "::error::The private link inputs differ from the approved digest."
-            exit 1
-          fi
           python3 -B "$GITHUB_WORKSPACE/.github/prepare-release-links.py" "${tag#subrosa-v} $GITHUB_SHA" > plan
           test "$(wc -l < plan)" -eq 16
       - name: Sign only the matched executables and tracers
@@ -107,8 +108,7 @@ jobs:
           while read -r directory binary note target; do
             cd "$RUNNER_TEMP/inputs/$directory"
             receipt="$RUNNER_TEMP/links/$directory/$note.note"
-            "$RUNNER_TEMP/tools/sr" audit --offline --binary "$binary" --format json \
-              --sign-link "$receipt" --set "link-trust=$VERIFIER $target $PIN" </dev/null
+            "$RUNNER_TEMP/tools/xtask" dist sign "$binary" "$receipt" "$VERIFIER $target $PIN" "objects/$note" </dev/null
             test -s "$receipt"
           done < "$RUNNER_TEMP/plan"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

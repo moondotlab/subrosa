@@ -206,7 +206,7 @@ pub(crate) fn reported_step(name: &str, command: &mut Command) -> Result<(), Str
 }
 
 /// Runs a child with the terminal of the parent. Gives its name when it fails.
-fn child(name: &str, command: &mut Command) -> Result<(), String> {
+pub(crate) fn child(name: &str, command: &mut Command) -> Result<(), String> {
     let status = command
         .status()
         .map_err(|error| format!("{name}: could not start {:?}: {error}", command.get_program()))?;

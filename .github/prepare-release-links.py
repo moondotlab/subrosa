@@ -1,5 +1,6 @@
 """Match the retained link outputs to the rehearsal. Keep the private objects out of the upload."""
 
+import json
 import os
 import re
 import shutil
@@ -9,21 +10,21 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from release_links import size, visit_images
+from release_links import inventory_row, size, visit_images
 
 
-def unpack():
+def unpack(target, remaining):
     # Accept data files only. Never restore links, permissions or duplicate paths.
-    Path("inputs").mkdir()
-    remaining = 8 << 30
-    with tarfile.open("inputs.tar.gz", "r|gz") as archive:
+    owner = target.replace("-linux-musl", "-linux-gnu")
+    bundle = Path("private") / ("link-inputs-" + owner) / (target + ".tar.gz")
+    with tarfile.open(bundle, "r|gz") as archive:
         for index, member in enumerate(archive):
             if index >= 1 << 20:
                 raise ValueError("too many files in the link inputs")
             if member.isdir():
                 continue
             path = Path(member.name)
-            if not member.isfile() or path.is_absolute() or ".." in path.parts:
+            if not member.isfile() or path.parts[:1] != (target,) or ".." in path.parts:
                 raise ValueError("expected regular files below the link input directory")
             if not 0 <= member.size <= remaining:
                 raise ValueError("the link inputs exceed 8 GiB")
@@ -32,9 +33,25 @@ def unpack():
             dest.parent.mkdir(parents=True, exist_ok=True)
             with archive.extractfile(member) as source, dest.open("xb") as copy:
                 shutil.copyfileobj(source, copy)
+    return remaining
 
 
-def match(target, release):
+def inventory(source, origins):
+    rows = []
+    for row in source.read_text(encoding="ascii").splitlines():
+        key, kind, digest, _, _, _, library, _ = row.split(" ")
+        if kind == "unknown":
+            info = origins.get(digest)
+            if info is None and library != "-":
+                info = origins.get(library)
+            if info is None:
+                raise ValueError(f"missing reviewed source for {digest} in SUBROSA_LINK_ORIGINS")
+            row = inventory_row(key, digest, *info)
+        rows.append(row)
+    return ("\n".join(rows) + "\n").encode("ascii")
+
+
+def match(target, release, origins):
     private = Path("inputs") / target
     public = Path("links") / target
     public.mkdir()
@@ -65,12 +82,17 @@ def match(target, release):
     def stage(name, limit):
         source = private / name
         size(source, limit)
-        # The published map must keep its original bytes. Reject absolute and parent paths.
+        # Preserve the original map, including runner and SDK paths. Reject personal home directories.
         if name.endswith(".map") and re.search(
-            rb"(?:^|\s)(?:[A-Za-z]:)?[/\\]|(?:^|[\s/\\])\.\.[/\\]", source.read_bytes()
+            rb"[/\\](?:users|home)[/\\](?!(?:runner|runneradmin|ubuntu|administrator|public)[/\\])",
+            source.read_bytes(),
+            re.IGNORECASE,
         ):
-            raise ValueError(f"expected relative paths within the link directory in {name}")
-        shutil.copyfile(source, public / name)
+            raise ValueError(f"unexpected user directory in {name}")
+        if name.endswith(".inventory"):
+            (public / name).write_bytes(inventory(source, origins))
+        else:
+            shutil.copyfile(source, public / name)
         return source
 
     def plan(file, name, triple):
@@ -84,9 +106,11 @@ def match(target, release):
 
 
 if __name__ == "__main__":
-    if any(key.endswith("_SIGNING_KEY") for key in os.environ):
-        sys.exit("keep signing keys out of link preparation")
-    unpack()
+    if any(key.endswith(("_SIGNING_KEY", "_TRANSPORT_KEY")) for key in os.environ):
+        sys.exit("keep keys out of link preparation")
+    origins = json.loads(os.environ.get("SUBROSA_LINK_ORIGINS") or "{}")
+    remaining = 8 << 30
+    Path("inputs").mkdir()
     Path("links").mkdir()
     for target in (
         "aarch64-apple-darwin",
@@ -96,4 +120,5 @@ if __name__ == "__main__":
         "x86_64-unknown-linux-musl",
         "x86_64-pc-windows-msvc",
     ):
-        match(target, (sys.argv[1] + "\n").encode())
+        remaining = unpack(target, remaining)
+        match(target, (sys.argv[1] + "\n").encode(), origins)

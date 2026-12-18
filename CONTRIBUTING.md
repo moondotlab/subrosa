@@ -92,7 +92,7 @@ gh workflow run release.yml --repo rebasedinc/subrosa --ref "$BRANCH" -f sha="$C
 The rehearsal requires passing native CI and Linux self-hosting on the same commit.
 It builds six archives, verifies their checksums, and runs each executable on its native host.
 Download the verified archives and installers from its `release-bundle` artifact.
-Rehearse on `main` before a production release. Retain the final linker inputs privately at build time.
+Rehearse on `main` before a production release. Configure both environments below before this rehearsal.
 The public archives cannot supply the original objects. A later link can change the executable.
 
 ### Sign the final links
@@ -102,19 +102,20 @@ The public archives cannot supply the original objects. A later link can change 
    Derive the public verifier with `sr audit --link-verifier ci` on the trusted key host.
    Set `SUBROSA_LINK_VERIFIER` to that value in both `release-signing` and `release`.
    Keep the private key out of rehearsal, build and verification jobs.
-2. Prepare a private gzip tar archive with one directory per target triple.
-   Include the original `sr` (`sr.exe` on Windows) and `tracer` in each directory.
-   Each Linux directory needs the GNU tracer as `tracer` and the musl tracer as `tracer-musl`.
-   For each image, include [the map and inventory](docs/guides/supply-chain/releases.md#check-the-final-link) under its receipt name.
-   Use the prefixes `sr.note`, `tracer.note` and, on Linux, `tracer-musl.note`. Append `.map` and `.inventory` to each prefix.
-   Include a `.calls` file only for a matching compiler export.
-   Keep each original object and archive at its relative path from the target directory. Use regular files without links.
-   Review all maps and inventories for private paths and check each source and license before approval.
-3. In `release-signing`, set the secret `SUBROSA_LINK_INPUTS_URL` to a short-lived direct HTTPS download URL.
-   Set `SUBROSA_LINK_INPUTS_SHA256` to the 64 lowercase hexadecimal digits from `cargo xtask sha256 inputs.tar.gz`. Omit `sha256:`.
-   Use the trusted local copy for this digest. The archive limits are 4 GiB compressed and 8 GiB expanded.
+2. Restrict the `release-inputs` environment to `main`.
+   Set the same independent `SUBROSA_LINK_TRANSPORT_KEY` secret in `release-inputs` and `release-signing`.
+   Use 32 random bytes in 64 lowercase hexadecimal digits. Only the signer receives the signing key.
+   Each rehearsal on `main` collects the original [link inputs](docs/guides/supply-chain/releases.md#check-the-final-link).
+   Each builder encrypts its inputs before upload. GitHub keeps the encrypted files for seven days.
+3. Review the link sources and licenses in each rehearsal job summary.
+   If an object lacks an origin, set `SUBROSA_LINK_ORIGINS` in `release-signing` before signing.
+   This optional JSON object maps each listed object SHA-256 digest to
+   `[kind, source, package, version, archive_sha256, license]`. Each value in the array is a string.
+   If all listed members share an origin and license, use the exact library digest as the key.
+   An individual object record takes precedence. Use the original source archive digest and license.
+   An unknown object stops signing. The project license policy still applies.
 4. Run `gh workflow run release-sign.yml --repo rebasedinc/subrosa --ref main -f sha="$CAND"`.
-   Check the commit and input digest before approval. Signing reads the existing rehearsal and creates no tag or draft.
+   Check the commit and rehearsal run before approval. Signing reads the existing rehearsal and creates no tag or draft.
    The workflow compares the retained binaries with all six archives. It signs those executables and ten embedded tracers.
    Only the public evidence enters `release-links-<full commit>`. Set `SUBROSA_LINK_RUN` in `release` to the successful signing run ID.
    Give consumers the verifier and the SHA-256 digest of the pinned toolchain's `lib/rustlib/multirust-channel-manifest.toml` through a trusted channel.

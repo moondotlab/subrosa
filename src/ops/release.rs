@@ -4,6 +4,7 @@
 
 mod receipt;
 
+pub use super::ci::supply::shipped::retained::{retain_link, sign_retained, transfer_links};
 pub use receipt::verified;
 
 use std::{

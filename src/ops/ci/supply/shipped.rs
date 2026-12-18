@@ -1,5 +1,7 @@
 //! Verify the final artifact in a release job. Ordinary builds never read a link map.
 
+pub(crate) mod retained;
+
 use super::{Answer, Check, Findings, Report, Request, Session, Usage, report};
 use crate::{
     diagnostic::Diagnostic,
@@ -306,7 +308,12 @@ fn visit_objects<'a>(
             .filter(|(_, m)| m.len() <= 256 << 20)
             .ok_or_else(|| incomplete(format!("expected a regular input up to 256 MiB at `{path}`")))?;
         if let Some(hash) = expected.remove(&None) {
-            visit(hash, object_hash(&mut file, 0..meta.len()).map_err(problem)?, "object", path)?;
+            visit(
+                hash,
+                object_hash(&mut file, 0..meta.len()).map_err(problem)?,
+                "object",
+                path,
+            )?;
         }
         if expected.is_empty() {
             continue;
@@ -320,7 +327,12 @@ fn visit_objects<'a>(
             }
             if let Some(hash) = expected.remove(&Some(name)) {
                 let range = member.body.start as u64..member.body.end as u64;
-                visit(hash, object_hash(&mut file, range).map_err(problem)?, "archive member in", path)?;
+                visit(
+                    hash,
+                    object_hash(&mut file, range).map_err(problem)?,
+                    "archive member in",
+                    path,
+                )?;
             }
         }
         if !expected.is_empty() {

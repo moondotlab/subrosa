@@ -141,8 +141,9 @@ fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> R
         ]);
     } else {
         let lld = lld(&rustc)?;
+        println!("cargo::rerun-if-env-changed=SR_TRACER_LLD");
         let mut linker = OsString::from("linker=");
-        linker.push(&lld);
+        linker.push(env::var_os("SR_TRACER_LLD").as_deref().unwrap_or(lld.as_os_str()));
         compile.args(["-C", "strip=symbols", "-C"]).arg(linker);
         if target.ends_with("-windows-msvc") {
             // Each import is a `raw-dylib`, so the link takes no library of MSVC. It writes no PDB, which names the

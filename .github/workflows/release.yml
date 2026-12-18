@@ -66,6 +66,7 @@ jobs:
     name: build ${{ matrix.target }}
     if: inputs.dry_run
     needs: candidate
+    environment: ${{ github.ref == 'refs/heads/main' && 'release-inputs' || 'archive-rehearsal' }}
     strategy:
       fail-fast: true
       matrix:
@@ -96,12 +97,44 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          cargo xtask dist build
+          flags=()
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then flags+=(--links); fi
+          cargo xtask dist build "$TARGET" "${flags[@]}"
           if [[ "$TARGET" == *-linux-gnu ]]; then
             musl=${TARGET%-gnu}-musl
             rustup target add "$musl"
-            cargo xtask dist build "$musl"
+            cargo xtask dist build "$musl" "${flags[@]}"
           fi
+
+      - name: Record the inputs from the original links
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          targets=("$TARGET")
+          if [[ "$TARGET" == *-linux-gnu ]]; then targets+=("${TARGET%-gnu}-musl"); fi
+          python3 -B .github/collect-release-links.py "${targets[@]}"
+
+      - name: Encrypt the private link inputs for this rehearsal
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          SUBROSA_LINK_TRANSPORT_KEY: ${{ secrets.SUBROSA_LINK_TRANSPORT_KEY }}
+        run: |
+          for archive in target/dist/private/*.tar.gz; do
+            target=${archive##*/}
+            target/debug/xtask dist seal "${target%.tar.gz}" "$GITHUB_RUN_ID" target/dist/private
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: link-inputs-${{ matrix.target }}
+          path: target/dist/private/*.tar.gz.enc
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Verify the archive revision and checksum
         shell: bash

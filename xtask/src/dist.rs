@@ -12,30 +12,50 @@ use subrosa::{
 
 use crate::run::{Sr, named, probe, read, root, step, write};
 
-const USAGE: &str =
-    "usage: cargo xtask dist build [target] | cargo xtask dist check <old-dir> <dir> | cargo xtask dist publish <tag>";
+pub(super) mod links;
 
-/// Runs `build` or `check`.
+const USAGE: &str = "see cargo xtask --help for dist commands";
+
+/// Run a release task.
 pub(crate) fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
     let host = release::HOST.ok_or("this host has no release")?;
     let out = root().join("target/dist/release");
     match args {
-        [verb] if verb == "build" => build(host, &out),
-        [verb, target] if verb == "build" => {
-            let target = target.to_str().ok_or(USAGE)?;
+        [verb, rest @ ..] if verb == "build" => {
+            let (target, capture) = match rest {
+                [] => (host, false),
+                [flag] if flag == "--links" => (host, true),
+                [target] => (target.to_str().ok_or(USAGE)?, false),
+                [target, flag] if flag == "--links" => (target.to_str().ok_or(USAGE)?, true),
+                _ => return Err(USAGE.into()),
+            };
             let musl = target.strip_suffix("-linux-musl");
             if target != host && (musl.is_none() || musl != host.strip_suffix("-linux-gnu")) {
                 return Err(format!("the release runner for {host} cannot build {target}"));
             }
-            build(target, &out)
+            build(target, &out, capture)
         }
+        [verb, target, run, dir] if verb == "seal" || verb == "open" => links::transfer(
+            verb == "seal",
+            target.to_str().ok_or(USAGE)?,
+            run.to_str().ok_or(USAGE)?,
+            Path::new(dir),
+        ),
+        [verb, binary, path, trust, objects] if verb == "sign" => release::sign_retained(
+            Path::new(binary),
+            Path::new(path),
+            trust.to_str().ok_or(USAGE)?,
+            Path::new(objects),
+        )
+        .map(drop)
+        .map_err(|e| format!("{}: {}", e.code, e.message)),
         [verb, old, next] if verb == "check" => check(host, Path::new(old), Path::new(next)),
         [verb, tag] if verb == "publish" => publish(tag.to_str().ok_or("a release tag must be Unicode")?),
         _ => Err(USAGE.to_owned()),
     }
 }
 
-fn build(target: &str, out: &Path) -> Result<(), String> {
+fn build(target: &str, out: &Path, capture: bool) -> Result<(), String> {
     let git = |args: &[&str]| crate::run::output(Command::new("git").args(args).current_dir(root()));
     let revision = git(&["rev-parse", "HEAD"])?;
     if !git(&["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
@@ -56,15 +76,24 @@ fn build(target: &str, out: &Path) -> Result<(), String> {
         "bin",
     ];
     let mut command = sr.command(&words);
+    let source = if capture {
+        links::prepare(&dir, &revision, target)?
+    } else {
+        root().to_owned()
+    };
+    command.current_dir(&source);
     if target.ends_with("-linux-gnu") {
         let bin = crate::run::output(Command::new("bash").arg(root().join(".github/gnu-release")).arg(target))?;
+        if capture {
+            write(dir.join(target).join("link-driver/driver"), format!("{bin}/cc"))?;
+        }
         let path = std::env::var_os("PATH").unwrap_or_default();
         let dirs = std::iter::once(std::path::PathBuf::from(bin)).chain(std::env::split_paths(&path));
         command.env("PATH", std::env::join_paths(dirs).map_err(|error| error.to_string())?);
     }
     step(&format!("dist: subrosa builds sr for {target}"), &mut command)?;
     let executable = release::program(target);
-    let built = root().join("target").join(target).join("dist").join(&executable);
+    let built = source.join("target").join(target).join("dist").join(&executable);
     if target.ends_with("-linux-musl") {
         let elf = crate::run::output(Command::new("readelf").args(["-lW", "-dW"]).arg(&built))?;
         if elf.contains("INTERP") || elf.contains("(NEEDED)") {
@@ -97,6 +126,23 @@ fn build(target: &str, out: &Path) -> Result<(), String> {
         return Err(format!("`{version}` does not state the revision {revision}"));
     }
     let program = fs::read(&built).map_err(named(&built))?;
+    if capture {
+        let retained = dir.join("inputs").join(target).join(&executable);
+        // On Apple targets rustc strips the program after the linker returns. Repeat that step on the link copy.
+        if target.ends_with("-apple-darwin") {
+            let strip = Path::new(&probe("rustc", &["--print", "sysroot"])?)
+                .join("lib/rustlib")
+                .join(target)
+                .join("bin/rust-objcopy");
+            step(
+                "strip the retained Apple executable",
+                Command::new(strip).arg("--strip-all").arg(&retained),
+            )?;
+        }
+        if fs::read(&retained).map_err(named(&retained))? != program {
+            return Err(format!("the release executable changed after the {target} link"));
+        }
+    }
     let license = read(root().join("LICENSE"))?.into_bytes();
     let top = format!("{}-{target}", subrosa::NAME);
     let stated = release::stated(subrosa::VERSION, &revision);

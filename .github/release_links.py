@@ -1,7 +1,24 @@
 """Visit the release executable and its distinct embedded tracers in receipt order."""
 
+import base64
 import mmap
+import re
 import stat
+
+
+def inventory_row(key, digest, kind, origin, package, version, archive, license_name):
+    def encode(value):
+        return base64.b64encode(value.encode()).decode("ascii")
+
+    if (
+        kind not in ("rust", "system", "native")
+        or not re.fullmatch(r"[a-zA-Z0-9_-]+", package)
+        or not re.fullmatch(r"[0-9a-f]{64}", archive)
+    ):
+        raise ValueError(f"invalid source metadata for {digest}")
+    return " ".join(
+        [key, kind, digest, encode(origin), package, encode(version), archive, encode(license_name)]
+    )
 
 
 def size(path, limit):
