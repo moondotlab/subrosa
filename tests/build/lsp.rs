@@ -134,9 +134,9 @@ impl Server {
 
     fn initialize(&mut self, encoding: &str) {
         let capabilities = if encoding == "utf-8" {
-            r#"{"general":{"positionEncodings":["utf-8","utf-16"]},"window":{"workDoneProgress":true}}"#
+            r#"{"general":{"positionEncodings":["utf-8","utf-16"]},"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true}}"#
         } else {
-            r#"{"window":{"workDoneProgress":true}}"#
+            r#"{"textDocument":{"diagnostic":{}},"window":{"workDoneProgress":true}}"#
         };
         let response = self.call(
             "initialize",
@@ -657,9 +657,10 @@ fn machine_lease_a_save_shows_an_error_before_the_check_ends() {
     server.close();
 }
 
-/// A save of a project file shows each manifest error at its exact range, and the repair clears it.
-/// Catches a manifest error that only a log line names, a save of a manifest that starts no check, a clean result
-/// for the document while the project does not load, and an error that stays after its repair.
+/// A save of a project file, or a change of a file that the client watches, shows each manifest error at its exact
+/// range, and the repair clears it. Catches a manifest error that only a log line names, a save or a watched change of
+/// a manifest that starts no check, a clean result for the document while the project does not load, and an error
+/// that stays after its repair.
 /// Oracle: `absent` is at bytes 46..52 of the member manifest, on line 4. The root manifest lacks `]` at byte 10.
 /// SR1006 and SR1001 are the codes of `sr check` for both files.
 #[test]
@@ -705,9 +706,19 @@ fn a_save_shows_each_manifest_error_at_its_range() {
         ),
     ] {
         let manifest = super::lsp::uri(&root, file);
-        let saved_file = format!(r#"{{"textDocument":{{"uri":"{manifest}"}}}}"#);
+        // The client saves the member manifest, and its watcher sees the change of the root manifest.
+        let (method, saved_file) = match file {
+            "subrosa.toml" => (
+                "workspace/didChangeWatchedFiles",
+                format!(r#"{{"changes":[{{"uri":"{manifest}","type":2}}]}}"#),
+            ),
+            _ => (
+                "textDocument/didSave",
+                format!(r#"{{"textDocument":{{"uri":"{manifest}"}}}}"#),
+            ),
+        };
         root.write(file, &broken);
-        server.notify("textDocument/didSave", &saved_file);
+        server.notify(method, &saved_file);
         let result = server.pushed(PUBLISH);
         assert_eq!(result.get("uri").text(), manifest);
         assert_eq!(result.get("version"), &Json::Null);
@@ -721,12 +732,93 @@ fn a_save_shows_each_manifest_error_at_its_range() {
         assert_eq!(error.get("data").get("start"), &Json::Number(bytes.0));
         assert_eq!(error.get("data").get("end"), &Json::Number(bytes.1));
         root.write(file, saved);
-        server.notify("textDocument/didSave", &saved_file);
+        server.notify(method, &saved_file);
         clean(&mut server);
         let repaired = server.pushed(PUBLISH);
         assert_eq!(repaired.get("uri").text(), manifest);
         assert_eq!(repaired.get("diagnostics"), &Json::Array(vec![]));
     }
+    server.close();
+}
+
+/// Contract: a client that does not pull diagnostics gets one list for each open document. The list holds the compiler
+/// diagnostics of the saved check, then the syntax diagnostics of the version. A client that watches files gets the
+/// request for the project files after `initialized` (task 14a, V7).
+/// Catches a client that gets no syntax diagnostics, a compiler list that drops them, a list that keeps the compiler
+/// diagnostics of an older version, a closed document that keeps its list, and a request with no project file.
+/// Oracle: `#[allow(dead_code)]` is at bytes 0..19 and `false` at bytes 41..46 of line 0, counted by hand. The rule of
+/// `subrosa.rules` finds the attribute, and rustc gives E0308 for `false`. LSP 3.17 defines the request.
+#[test]
+fn a_client_that_does_not_pull_gets_one_list_for_each_document() {
+    let root = Scratch(super::scratch::Scratch::new("lsp-push").unwrap());
+    root.root(&["nested"], "");
+    root.write("nested/subrosa.toml", "[package]\nname='member'\nedition='2024'\n");
+    root.write(
+        "subrosa.rules",
+        "v1 workspace::handwritten_allow attribute allow => Explain the exception.\n",
+    );
+    let file = "nested/src/lib.rs";
+    root.write(file, "#[allow(dead_code)] fn f() { let _: u8 = false; }\n");
+    let uri = uri(&root, file);
+    let doc = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
+    let mut server = Server::new(&root);
+    let watch =
+        r#"{"workspace":{"didChangeWatchedFiles":{"dynamicRegistration":true}},"window":{"workDoneProgress":true}}"#;
+    let reply = server.call(
+        "initialize",
+        &format!(r#"{{"processId":null,"rootUri":null,"capabilities":{watch}}}"#),
+    );
+    assert_eq!(
+        reply.get("result").get("capabilities").get("positionEncoding").text(),
+        "utf-16"
+    );
+    server.notify("initialized", "{}");
+    assert_eq!(
+        server.receive(),
+        r#"{"jsonrpc":"2.0","id":"sr/watch","method":"client/registerCapability","params":{"registrations":[{"id":"sr/watch","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/{subrosa.toml,subrosa.lock,subrosa.rules,Cargo.toml,Cargo.lock}"}]}}]}}"#
+    );
+    // Each list: its version, then the code, the first character and the end of each diagnostic.
+    let list = |server: &mut Server, version: Json, items: &[(&str, u64, u64)]| {
+        let pushed = server.pushed(PUBLISH);
+        assert_eq!(pushed.get("uri").text(), uri);
+        assert_eq!(pushed.get("version"), &version, "{pushed:?}");
+        let got: Vec<_> = (pushed.get("diagnostics").items().iter())
+            .map(|item| {
+                let range = item.get("range");
+                let at = |end: &str| match range.get(end).get("character") {
+                    Json::Number(n) => *n,
+                    other => panic!("{other:?}"),
+                };
+                (item.get("code").text().to_owned(), at("start"), at("end"))
+            })
+            .collect();
+        let want: Vec<_> = (items.iter())
+            .map(|&(code, start, end)| (code.to_owned(), start, end))
+            .collect();
+        assert_eq!(got, want, "{pushed:?}");
+    };
+    let lint = ("workspace::handwritten_allow", 0, 19);
+    server.notify(
+        "textDocument/didOpen",
+        &format!(
+            r##"{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"#[allow(dead_code)] fn f() {{ let _: u8 = false; }}\n"}}}}"##
+        ),
+    );
+    list(&mut server, Json::Number(1), &[lint]);
+    server.notify("textDocument/didSave", &doc);
+    list(&mut server, Json::Number(1), &[("E0308", 41, 46), lint]);
+    server.checked();
+    root.write(file, "#[allow(dead_code)] fn f() { let _: u8 = 42_u8; }\n");
+    server.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"range":{{"start":{{"line":0,"character":41}},"end":{{"line":0,"character":46}}}},"text":"42_u8"}}]}}"#
+        ),
+    );
+    list(&mut server, Json::Null, &[]);
+    list(&mut server, Json::Number(2), &[lint]);
+    server.notify("textDocument/didClose", &doc);
+    list(&mut server, Json::Null, &[]);
     server.close();
 }
 

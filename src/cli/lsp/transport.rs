@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{
     Call, Client, EXIT_FAILED, Encoding, Environment, Failed, Fault, Format, LIMIT, MESSAGE_BYTES, Parsed, Saved,
-    Session, inputs, message, render, rt,
+    Session, inputs, message, rt,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -171,6 +171,14 @@ fn initialize(encoding: Encoding) -> String {
     out.finish()
 }
 
+/// The request for each change of a project file. The client sends the save of an open document as `didSave`.
+fn watch() -> String {
+    message::request("sr/watch", "client/registerCapability", |out| {
+        out.key("registrations");
+        out.raw(r#"[{"id":"sr/watch","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/{subrosa.toml,subrosa.lock,subrosa.rules,Cargo.toml,Cargo.lock}"}]}}]"#);
+    })
+}
+
 pub(super) fn log(reason: impl std::fmt::Display) -> String {
     message::notification("window/logMessage", |out| {
         out.key("type");
@@ -218,6 +226,8 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
     let mut check: Option<Saved<'_>> = None;
     // The progress of the saved checks: its number, and whether the client shows it now.
     let (mut work, mut shown) = (0_u32, false);
+    // Whether the client watches the project files when the server asks.
+    let mut watches = false;
     loop {
         // One progress covers each check that waits. Its end tells the client that the last result is complete.
         if client.progress && shown != check.is_some() {
@@ -268,10 +278,14 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                         _ => Err(io::Error::other("exit before shutdown")),
                     };
                 }
-                "textDocument/didSave" if matches!(phase, Phase::Ready) => {
+                "initialized" if watches => {
+                    watches = false;
+                    send(&writer, watch()).await?;
+                }
+                "textDocument/didSave" | "workspace/didChangeWatchedFiles" if matches!(phase, Phase::Ready) => {
                     // A pending check of the same document already reads this version.
                     // Each other save changes the files of the pending check, so the check starts again.
-                    if let Some(saved) = call.uri()
+                    if let Some(saved) = call.saved()
                         && let Some(uri) = client.reader(&saved)
                         && (uri != saved || check.as_ref().is_none_or(|pending| pending.uri != uri))
                     {
@@ -288,14 +302,35 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                     let uri = call.uri();
                     client.saved.retain(|saved| Some(saved.as_str()) != uri.as_deref());
                     check.take_if(|saved| Some(saved.uri.as_str()) == uri.as_deref());
-                    if let Err(error) = client.synchronize(&call) {
+                    let synchronized = client.synchronize(&call);
+                    if let Err(error) = &synchronized {
                         send(&writer, log(format_args!("SR8301: {}", error.1))).await?;
                     }
                     for uri in client.retire(&call) {
-                        send(&writer, render::published(&uri, None, "[]")).await?;
+                        send(&writer, client.published(&uri, None, "[]")).await?;
                     }
                     if check.is_none() {
                         check = client.check();
+                    }
+                    // A client that does not pull gets the syntax diagnostics of each version. A newer change of the
+                    // document stops the pull of an older one.
+                    if let Some(uri) = call.uri().filter(|_| !client.pulls && synchronized.is_ok())
+                        && call.method != "textDocument/didClose"
+                    {
+                        let pull = Call::diagnostic(&uri);
+                        let answer = match &mut check {
+                            Some(saved) => saved.beside(inbox.answer(client, &pull)).await?,
+                            None => inbox.answer(client, &pull).await?,
+                        };
+                        match answer {
+                            Ok(result) => {
+                                if let Some(text) = client.pushed(&uri, &result) {
+                                    send(&writer, text).await?;
+                                }
+                            }
+                            Err(Fault(code, _)) if [Fault::STALE.0, Fault::CANCELED.0].contains(&code) => {}
+                            Err(Fault(_, reason)) => send(&writer, log(reason)).await?,
+                        }
                     }
                 }
                 _ => {}
@@ -306,7 +341,10 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
             (Phase::Start, "initialize") => match call.encoding() {
                 Some(encoding) => {
                     client.encoding = encoding;
-                    client.progress = call.progress();
+                    client.progress = call.capability(&["window", "workDoneProgress"]) == Some("true");
+                    client.pulls = call.capability(&["textDocument", "diagnostic"]).is_some();
+                    watches =
+                        call.capability(&["workspace", "didChangeWatchedFiles", "dynamicRegistration"]) == Some("true");
                     phase = Phase::Ready;
                     Ok(initialize(encoding))
                 }

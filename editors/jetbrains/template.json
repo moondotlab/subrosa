@@ -1,0 +1,16 @@
+{
+  "name": "Subrosa Rust",
+  "programArgs": {
+    "default": "sr editor lsp",
+    "windows": "sr.exe editor lsp"
+  },
+  "fileTypeMappings": [
+    {
+      "fileType": {
+        "name": "Rust",
+        "patterns": ["*.rs"]
+      },
+      "languageId": "rust"
+    }
+  ]
+}

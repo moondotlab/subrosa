@@ -1,0 +1,28 @@
+{
+  "name": "subrosa-rust",
+  "displayName": "Subrosa Rust",
+  "description": "Private client of the native Rust editor of sr.",
+  "publisher": "subrosa",
+  "version": "0.0.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:rust"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Subrosa",
+      "properties": {
+        "subrosa.rust.provider": {
+          "type": "string",
+          "default": "sr",
+          "description": "The provider of Rust support. With another value, Subrosa starts no server."
+        }
+      }
+    }
+  }
+}

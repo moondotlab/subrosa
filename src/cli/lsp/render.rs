@@ -265,6 +265,15 @@ pub(super) fn published(uri: &str, version: Option<i32>, items: &str) -> String 
     })
 }
 
+/// One array of the diagnostics in the arrays `first` and `second`, which this module wrote.
+pub(super) fn joined(first: &str, second: &str) -> String {
+    match (first.strip_suffix(']'), second.strip_prefix('[')) {
+        (Some(head), Some(tail)) if head != "[" && tail != "]" => format!("{head},{tail}"),
+        _ if first == "[]" => second.to_owned(),
+        _ => first.to_owned(),
+    }
+}
+
 pub(super) fn result(
     method: &Method,
     lines: &Lines<'_>,

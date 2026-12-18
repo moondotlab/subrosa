@@ -119,10 +119,43 @@ impl Call {
         string(object(self.document()?, ["uri"])?[0]?)
     }
 
-    /// Whether the client shows the progress of work that the server starts.
-    pub(super) fn progress(&self) -> bool {
-        let window = || object(object(&self.params, ["capabilities"])?[0]?, ["window"])?[0];
-        window().and_then(|window| object(window, ["workDoneProgress"])?[0]) == Some("true")
+    /// The URI of a saved file: the document of a save, or the first file of a change that the client watched.
+    pub(super) fn saved(&self) -> Option<Cow<'_, str>> {
+        if self.method != "workspace/didChangeWatchedFiles" {
+            return self.uri();
+        }
+        let mut reader = Reader::new(object(&self.params, ["changes"])?[0]?.as_bytes()).ok()?;
+        for start in [Event::ArrayStart, Event::ObjectStart] {
+            (reader.next_event().ok()?? == start).then_some(())?;
+        }
+        string(fields(&mut reader, ["uri"])?[0]?)
+    }
+
+    /// The raw value of the client capability at `path` in the parameters of `initialize`.
+    pub(super) fn capability(&self, path: &[&str]) -> Option<&str> {
+        let mut value = object(&self.params, ["capabilities"])?[0]?;
+        for name in path {
+            value = object(value, [*name])?[0]?;
+        }
+        Some(value).filter(|value| *value != "null")
+    }
+
+    /// The pull of the syntax diagnostics of the document `uri` that the server makes for a client that does not pull.
+    pub(super) fn diagnostic(uri: &str) -> Self {
+        let mut params = Writer::new();
+        params.object_start();
+        params.key("textDocument");
+        params.object_start();
+        params.key("uri");
+        params.string(uri);
+        params.object_end();
+        params.object_end();
+        Self {
+            deadline: std::time::Instant::now() + super::LIMIT,
+            method: "textDocument/diagnostic".to_owned(),
+            params: params.finish(),
+            id: None,
+        }
     }
 
     pub(super) fn encoding(&self) -> Option<Encoding> {

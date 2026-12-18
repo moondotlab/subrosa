@@ -3,6 +3,8 @@
 //! The result of that check replaces the compiler diagnostics that the client shows for its project.
 //! Before that result, a file shows its errors when rustc reports them. A client with work progress sees when the
 //! saved checks start and when the last result is complete.
+//! A client that does not pull diagnostics gets one list for each open document: its compiler diagnostics, then the
+//! syntax diagnostics of its version. A change of a watched project file starts the saved check, as a save does.
 
 mod message;
 mod render;
@@ -192,6 +194,8 @@ struct Buffer<'s> {
     prior: Option<(String, ResultId)>,
     /// The client has the syntax diagnostics of this version, and rsc rejects its bytes.
     rejected: bool,
+    /// The syntax diagnostics of this version that the server pushes to a client that does not pull.
+    pushed: Option<String>,
     charge: rt::Reservation,
 }
 
@@ -226,12 +230,12 @@ struct Saved<'s> {
 }
 
 /// The compiler diagnostics that the client shows for one file: its URI and project, the digest of the file bytes,
-/// the digest of the diagnostics, and the checked edits of an open document.
+/// the array of the diagnostics, and the checked edits of an open document.
 struct Shown {
     uri: String,
     root: PathBuf,
     bytes: B3,
-    items: B3,
+    items: String,
     fixes: Vec<Fix>,
 }
 
@@ -303,6 +307,8 @@ struct Client<'s> {
     encoding: Encoding,
     /// Whether the client shows the progress of the saved checks.
     progress: bool,
+    /// Whether the client pulls the syntax diagnostics. The server pushes them to another client.
+    pulls: bool,
     workspace: Option<Workspace>,
     open: BTreeMap<String, Buffer<'s>>,
     /// The open documents that wait for the result of a save, in the order of their saves.
@@ -320,6 +326,7 @@ impl<'s> Client<'s> {
             request,
             encoding,
             progress: false,
+            pulls: true,
             workspace: None,
             open: BTreeMap::new(),
             saved: VecDeque::new(),
@@ -345,8 +352,29 @@ impl<'s> Client<'s> {
             document,
             prior: None,
             rejected: false,
+            pushed: None,
             charge: bytes,
         })
+    }
+
+    /// The list of `uri` with the compiler diagnostics `items`. A client that does not pull gets the syntax diagnostics
+    /// of an open document in the same list.
+    fn published(&self, uri: &str, version: Option<i32>, items: &str) -> String {
+        match self.open.get(uri).and_then(|doc| doc.pushed.as_deref()) {
+            Some(syntax) => render::published(uri, version, &render::joined(items, syntax)),
+            None => render::published(uri, version, items),
+        }
+    }
+
+    /// Keeps the syntax diagnostics of the pull `result` for the open document `uri`. Gives its list with the compiler
+    /// diagnostics that the client shows for it.
+    fn pushed(&mut self, uri: &str, result: &str) -> Option<String> {
+        let items = object(result, ["items"])?[0]?;
+        let doc = self.open.get_mut(uri)?;
+        doc.pushed = Some(items.to_owned());
+        let (path, version) = (doc.path.clone(), doc.version);
+        let shown = self.shown.get(&path).filter(|shown| shown.uri == uri);
+        Some(self.published(uri, Some(version), shown.map_or("[]", |shown| &shown.items)))
     }
 
     /// Starts `sr check` for the packages of the open documents, from the first saved document.
@@ -482,16 +510,15 @@ impl<'s> Client<'s> {
         let Some((uri, version, bytes, items)) = list() else {
             return false;
         };
-        let digest = B3::of(items.as_bytes());
-        if self.shown.get(file).is_none_or(|shown| shown.items != digest) {
-            out.push(render::published(&uri, version, &items));
+        if self.shown.get(file).is_none_or(|shown| shown.items != items) {
+            out.push(self.published(&uri, version, &items));
         }
         // Only a version can refuse an edit of older bytes.
         let fixes = match (version, spans.first()) {
             (Some(_), Some((span, _))) if complete => fixes(&span.file, spans),
             _ => Vec::new(),
         };
-        let (root, file, items) = (root.to_owned(), file.to_owned(), digest);
+        let (root, file) = (root.to_owned(), file.to_owned());
         self.shown.insert(
             file,
             Shown {
@@ -540,19 +567,21 @@ impl<'s> Client<'s> {
                 reason = Some(Cow::Borrowed("SR5038: the saved file differs from the open document"));
             } else if build.outcome.is_ok() && !named.contains_key(&doc.path) {
                 self.shown.remove(&doc.path);
-                out.push(render::published(uri, Some(doc.version), "[]"));
+                out.push(self.published(uri, Some(doc.version), "[]"));
             }
         }
         // A result with no known project goes at the next check, because no later check can name its project.
         let unknown = |root: &PathBuf| root.as_os_str().is_empty();
+        let mut cleared = Vec::new();
         self.shown.retain(|file, shown| {
             let kept =
                 listed.contains(file.as_path()) || !(unknown(&root) || unknown(&shown.root) || shown.root == root);
             if !kept {
-                out.push(render::published(&shown.uri, None, "[]"));
+                cleared.push(std::mem::take(&mut shown.uri));
             }
             kept
         });
+        out.extend(cleared.iter().map(|uri| self.published(uri, None, "[]")));
         let passed = build.as_ref().is_ok_and(|build| build.outcome.is_ok());
         if reason.is_none() && !passed {
             let named = |error: &Diagnostic| failed(std::slice::from_ref(error)).1;
@@ -615,6 +644,13 @@ impl<'s> Client<'s> {
             cleared.extend(self.shown.remove(&path).map(|shown| shown.uri));
         }
         if call.method == "textDocument/didClose" {
+            // A client that does not pull keeps the syntax diagnostics of a closed document until a list clears them.
+            if !self.pulls
+                && let Some(uri) = call.uri()
+                && !cleared.iter().any(|shown| *shown == uri)
+            {
+                cleared.push(uri.into_owned());
+            }
             self.shown.retain(|_, shown| {
                 let kept = (self.open.values()).any(|doc| doc.path.starts_with(&shown.root));
                 if !kept {
@@ -665,6 +701,7 @@ impl<'s> Client<'s> {
             buffer.version = version;
             buffer.prior = None;
             buffer.rejected = false;
+            buffer.pushed = None;
             buffer
         };
         self.open.insert(uri.into_owned(), next);

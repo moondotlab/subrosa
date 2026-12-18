@@ -1,0 +1,9 @@
+// Private Zed client of `sr editor lsp`. Merge this object into `~/.config/zed/settings.json`.
+// Zed then starts `sr` from its path in place of rust-analyzer, and downloads no rust-analyzer.
+{
+  "lsp": {
+    "rust-analyzer": {
+      "binary": { "path": "sr", "arguments": ["editor", "lsp"] }
+    }
+  }
+}
