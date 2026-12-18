@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     diagnostic::Diagnostic,
-    engine::{Engine, Failure, inputs::FileDigest},
+    engine::{Engine, Failure, Query, inputs::FileDigest},
     evidence::{
         Known,
         collected::{Collected, Definition, Place, Target},
@@ -93,6 +93,8 @@ pub(crate) struct Facts {
     files: BTreeMap<PathBuf, Vec<(usize, u32)>>,
     /// A saved check ended, so a unit can have a new result in the store.
     checked: bool,
+    /// The key of the results of `known`, while no later revision can change them.
+    key: Option<<Retained as Query>::Key>,
     /// The charge of the decoded facts to the buffers of the runtime.
     charge: rt::Reservation,
 }
@@ -104,8 +106,9 @@ fn declined(reason: &str) -> Diagnostic {
 impl Facts {
     /// The facts for `file`, with the directories `others` of the open documents of an editor, from the results of the
     /// plan of their saved check ([`super::saved`]). The engine of `held` verifies its inputs again, and each result
-    /// that it decoded serves again. It reads the store again only after a saved check, or for a file that no result
-    /// holds while a unit has no result. No read starts a compile, a download or a write of a lock.
+    /// that it decoded serves again. It reads the store again only after a saved check, for the plan of other packages,
+    /// or for a file that no result holds while a unit has no result. No read starts a compile, a download or a write
+    /// of a lock.
     ///
     /// # Errors
     ///
@@ -127,11 +130,13 @@ impl Facts {
                     facts.files.contains_key(file) || facts.known.iter().all(|known| known.record.producer.is_some());
                 match facts.engine.drifted(runtime).await? {
                     None if facts.plan == plan && !facts.checked && held => return Ok(facts),
+                    // Only a check gives a unit a new result, so the revision of the reads plans other documents.
+                    None if !facts.checked && held => facts,
                     None => {
                         facts.engine.next_revision();
-                        facts
+                        Self { key: None, ..facts }
                     }
-                    Some(path) if Some(&path) != facts.config.as_ref() => facts,
+                    Some(path) if Some(&path) != facts.config.as_ref() => Self { key: None, ..facts },
                     Some(_) => Self::open(runtime, request, facts.known).await?,
                 }
             }
@@ -140,6 +145,10 @@ impl Facts {
         let root = project::find(runtime, &mut facts.engine, start).await?;
         let (planned, _) = super::request(runtime, &mut facts.engine, &root, start, others).await?;
         let key = ((*root).clone(), planned, (Mode::Check, facts.store.clone()));
+        if facts.key.as_ref() == Some(&key) {
+            facts.plan = plan;
+            return Ok(facts);
+        }
         let records = (*facts.engine.get::<Retained>(runtime, &key).await?).clone();
         let (store, held) = (Store::new(facts.store.clone()), std::mem::take(&mut facts.known));
         facts.known = runtime
@@ -168,7 +177,7 @@ impl Facts {
         let bytes = facts.collected().map(Collected::bytes).sum();
         (facts.charge.resize(bytes))
             .map_err(|_| vec![declined("the compiler facts exceed the memory of the editor")])?;
-        (facts.plan, facts.checked) = (plan, false);
+        (facts.plan, facts.checked, facts.key) = (plan, false, Some(key));
         Ok(facts)
     }
 
@@ -203,6 +212,7 @@ impl Facts {
             known,
             files: BTreeMap::new(),
             checked: false,
+            key: None,
             charge,
         })
     }
