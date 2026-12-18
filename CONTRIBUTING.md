@@ -136,7 +136,7 @@ The rehearsal creates no tag or draft. Other branches can rehearse packaging wit
 3. Review the draft. Sign the seven `.sha256` files with the release SSH key. Upload their signatures to the draft.
 4. Run `cargo xtask dist publish <tag>` from the clean tagged checkout.
    It verifies the installers, digests, signatures and provenance before publication.
-   It then dispatches the website update for both languages.
+   It makes the verified draft public and marks it as the latest release.
 
 Publication of the GitHub release starts the container image workflow.
 It verifies the provenance of both static Linux archives and publishes their executables under the release version on GHCR.

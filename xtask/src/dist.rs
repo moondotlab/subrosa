@@ -338,24 +338,7 @@ fn publish(tag: &str) -> Result<(), String> {
     if fs::read_dir(&*dir).map_err(named(&*dir))?.count() != expected_assets {
         return Err("the release draft contains unexpected assets".into());
     }
-    step("publish the release", gh("edit").args(["--draft=false", "--latest"]))?;
-    step(
-        "update the release website",
-        Command::new("gh").args([
-            "workflow",
-            "run",
-            "publish.yml",
-            "--repo",
-            "rebasedinc/subrosa-web",
-            "--ref",
-            "main",
-            "-f",
-            &format!("tag={tag}"),
-        ]),
-    )
-    .map_err(|error| {
-        format!("{tag} is public. Run gh workflow run publish.yml --repo rebasedinc/subrosa-web --ref main -f tag={tag}. {error}")
-    })
+    step("publish the release", gh("edit").args(["--draft=false", "--latest"]))
 }
 
 /// The command `program` with only the variables that a new user of this host has: the home `home`, and a `PATH` of the
