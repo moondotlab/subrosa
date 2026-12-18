@@ -50,6 +50,31 @@ pub(crate) struct Member {
 /// The name table of an archive, the `//` member: the offset and the bytes of its data.
 type Table = Option<(usize, Vec<u8>)>;
 
+/// Give repeated short names distinct entries in the link map. Use a private copy of the archive.
+/// Only the name fields change. Symbol indexes use member offsets, and the object bytes stay in place.
+///
+/// # Errors
+///
+/// Reject a malformed archive, a repeated long name or a collision with a generated name.
+pub fn distinguish_members(bytes: &mut [u8]) -> io::Result<()> {
+    let (members, _) = members(&mut io::Cursor::new(&*bytes))?;
+    let mut names = std::collections::BTreeSet::new();
+    for member in members {
+        if names.insert(member.name) {
+            continue;
+        }
+        let at = member.at;
+        let name = format!("sr{at:x}.o");
+        if at + 60 != member.body.start || name.len() >= 16 || !names.insert(name.as_bytes().to_vec()) {
+            return Err(invalid());
+        }
+        let mut field = &mut bytes[at..at + 16];
+        field.fill(b' ');
+        write!(field, "{name}/")?;
+    }
+    Ok(())
+}
+
 /// The offset and the new bytes of each change that gives the archive `file` stable names. The long names change in
 /// one write of the name table, and the references of the link metadata in one write of its member.
 fn patches<F: Read + Seek>(file: &mut F) -> io::Result<Vec<(usize, Vec<u8>)>> {
@@ -125,6 +150,7 @@ pub(crate) fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, 
     }
     let (mut members, mut long, mut table) = (Vec::new(), Vec::new(), None);
     let mut at = 8;
+    let mut indexes = 0;
     while at < len {
         let header = take(&mut reader, 60)?;
         if header[58..] != *b"`\n" {
@@ -138,7 +164,11 @@ pub(crate) fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, 
             .ok_or_else(invalid)?;
         let mut body = start..end;
         let name = match header[..16].trim_ascii_end() {
-            b"/" | b"/SYM64/" => None,
+            b"/" => {
+                indexes += 1;
+                None
+            }
+            b"/SYM64/" => None,
             b"//" if table.is_none() => {
                 table = Some((start, take(&mut reader, length)?));
                 body.start = end;
@@ -163,8 +193,12 @@ pub(crate) fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, 
         };
         let head = take(&mut reader, if name.is_some() { body.len().min(8) } else { 0 })?;
         reader.seek_relative(i64::try_from(body.len() - head.len()).map_err(io::Error::other)?)?;
-        if length & 1 == 1 && take(&mut reader, 1)? != b"\n" {
-            return Err(invalid());
+        if length & 1 == 1 {
+            // COFF has two linker indexes. Some Windows SDK libraries use a NUL pad.
+            let pad = take(&mut reader, 1)?[0];
+            if pad != b'\n' && !(indexes == 2 && pad == 0) {
+                return Err(invalid());
+            }
         }
         if let Some((name, at)) = name {
             members.push(Member { name, at, body, head });

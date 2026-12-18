@@ -57,10 +57,18 @@ pub(super) fn prepare(dir: &Path, revision: &str, target: &str) -> Result<PathBu
         install("clang")?
     } else {
         let host = release::HOST.ok_or("missing release host")?;
-        let bin = Path::new(&probe("rustc", &["--print", "sysroot"])?)
-            .join("lib/rustlib")
-            .join(host)
-            .join("bin");
+        let rustlib = Path::new(&probe("rustc", &["--print", "sysroot"])?).join("lib/rustlib");
+        if target.ends_with("-linux-musl") {
+            // musl has two free.lo objects. LLD names both by member name alone.
+            let path = rustlib.join(target).join("lib/self-contained/libc.a");
+            if fs::metadata(&path).map_err(named(&path))?.len() > 256 << 20 {
+                return Err("the musl archive exceeds 256 MiB".into());
+            }
+            let mut bytes = fs::read(&path).map_err(named(&path))?;
+            release::distinguish_members(&mut bytes).map_err(named(&path))?;
+            write(driver.join("libc.a"), bytes)?;
+        }
+        let bin = rustlib.join(host).join("bin");
         write(driver.join("bin"), bin.to_str().ok_or("expected a Unicode sysroot")?)?;
         let lld = install(&format!("rust-lld{}", env::consts::EXE_SUFFIX))?;
         text = text.replacen("[env]\n", &format!("[env]\nSR_TRACER_LLD = {lld}\n"), 1);
@@ -135,7 +143,9 @@ fn invoke(dir: &Path, exe: &Path, args: &[OsString]) -> Result<(), String> {
             let mut cc = if target.ends_with("-linux-gnu") {
                 Command::new(read(dir.join("driver"))?)
             } else {
-                Command::new("/usr/bin/cc")
+                let mut musl = Command::new("/usr/bin/cc");
+                musl.arg("-L").arg(dir);
+                musl
             };
             cc.arg(format!("-B{}", bin.join("gcc-ld").display()))
                 .arg("-fuse-ld=lld");

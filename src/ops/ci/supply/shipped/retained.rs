@@ -86,7 +86,8 @@ fn coff_objects(
     let mut sources = BTreeMap::new();
     for (path, bytes) in libraries {
         let library = std::str::from_utf8(&path).map_err(|_| incomplete("invalid COFF library path"))?;
-        let (members, _) = crate::format::archive::members(&mut io::Cursor::new(&bytes)).map_err(problem)?;
+        let (members, _) = crate::format::archive::members(&mut io::Cursor::new(&bytes))
+            .map_err(|e| incomplete(format!("cannot read the COFF library `{library}`: {e}")))?;
         for member in members {
             let Ok(name) = std::str::from_utf8(&member.name) else {
                 continue;
