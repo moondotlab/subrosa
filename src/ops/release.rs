@@ -4,9 +4,7 @@
 
 mod receipt;
 
-pub use super::ci::supply::shipped::retained::{retain_link, sign_retained, transfer_links};
-pub use crate::format::archive::distinguish_members;
-pub use receipt::verified;
+pub use receipt::{NAMESPACE, verified};
 
 use std::{
     fs,

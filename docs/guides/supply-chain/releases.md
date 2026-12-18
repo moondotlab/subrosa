@@ -17,26 +17,9 @@ The `packages` field counts only crates.io entries. The audit skips workspace ru
 
 ## Verify a Subrosa release
 
-Use `subrosa-release-links.tar.gz` when the release includes it. The verification checks the executable and its embedded tracers without running them.
-Use an independently trusted `sr` that supports `audit --link-receipt`.
-Obtain the public verifier and toolchain digest through a trusted channel outside the bundle.
-
-1. [Check the signature and provenance](../install.md#check-an-archive-by-hand) of the platform archive and receipt bundle. Use the same tag for both.
-2. Extract both archives into an empty directory. Match your platform checksum against the line in `receipts/sha256.sum`.
-3. Use the verified source checkout for that tag. Run `sr audit --refresh` there to check the project policy.
-4. Set `target` to the exact release triple. Set `binary` to the extracted executable. Set `receipts` to the extracted `receipts` directory.
-5. Set `verifier` to the trusted public verifier and `pin` to the toolchain manifest SHA-256 in lowercase hexadecimal.
-6. Run this command from the checkout with Python 3. On Windows, use Git Bash and select `sr.exe`.
-
-```sh
-python3 .github/verify-release-links --sr "$(command -v sr)" --binary "$binary" \
-  --directory "$receipts/$target" --target "$target" --verifier "$verifier" --toolchain "$pin"
-```
-
-Require exit status zero. Check each `supply-chain` record for the artifact digest and input count.
-Expect three records for a Linux archive and two for macOS or Windows.
-The verifier checks that the executable contains the exact signed tracer bytes.
-Keep the workspace audit because link-time optimization can combine several packages in one object.
+[Check the archive signature and GitHub provenance](../install.md#check-an-archive-by-hand) before extraction.
+Match the archive to the tag and the full commit. Each platform archive contains the executable, `LICENSE` and `RELEASE`.
+The signature covers those files. To check individual linker inputs for your own builds, follow the next procedure.
 
 ## Check the final link
 

@@ -46,15 +46,10 @@ Commands
                       Update every lockfile. --workspace keeps compatible locked dependencies after manifest edits.
   update PACKAGE --precise VERSION
                       Move one native package and its required dependencies. Keep standalone Cargo locks.
-  dist build [TARGET] [--links]
-                      Build the release archive. With --links, retain the original link inputs
-  dist seal|open TARGET RUN DIRECTORY
-                      Transfer private link inputs for one rehearsal
-  dist sign BINARY RECEIPT TRUST OBJECTS
-                      Sign one retained release link
+  dist build [TARGET] Build the release archive for the host or its static Linux target
   dist check OLD_DIR NEW_DIR
                       Install, update, check, roll back, and remove two signed builds
-  dist publish TAG    Publish the draft release of TAG when each receipt authenticates its archive
+  dist publish TAG    Verify, sign and publish the six archives of TAG
   self-host [--store <dir>]
                       subrosa formats, checks, builds, and tests this repository, then Cargo does, each step timed
   fuzz <target>...    Fuzz with libFuzzer and ASan (--all, --seconds N | --runs N|push --seed S)
@@ -110,13 +105,10 @@ fn main() -> ExitCode {
     if let Some(dir) = env::var_os(oracle::RECORD) {
         return oracle::record_run(Path::new(&dir), &args);
     }
-    if let Ok(exe) = env::current_exe() {
-        if exe.file_stem().is_some_and(|stem| stem == "rustc") {
-            return oracle::shim(&exe, &args);
-        }
-        if let Some(dir) = exe.parent().filter(|dir| dir.ends_with("link-driver")) {
-            return dist::links::link(dir, &exe, &args);
-        }
+    if let Ok(exe) = env::current_exe()
+        && exe.file_stem().is_some_and(|stem| stem == "rustc")
+    {
+        return oracle::shim(&exe, &args);
     }
     match execute(args) {
         Ok(()) => ExitCode::SUCCESS,

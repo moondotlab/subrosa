@@ -274,8 +274,7 @@ https://www.gnu.org/licenses/gcc-exception-3.1.html
 The GNU/Linux executables also include startup objects and support routines
 from the GNU C Library 2.17, Copyright Free Software Foundation, Inc.
 These components use the GNU Lesser General Public License, version 2.1 or
-later. Some source files grant additional linking permissions. The signed
-release inventories identify the terms of each input.
+later. Some source files grant additional linking permissions.
 https://sourceware.org/glibc/
 https://spdx.org/licenses/GCC-exception-2.0.html
 https://spdx.org/licenses/GCC-exception-2.0-note.html

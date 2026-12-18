@@ -83,65 +83,33 @@ cargo xtask fix -p xtask --target x86_64-unknown-linux-gnu --target x86_64-pc-wi
 
 Review the automatic fixes before the local gate. A fix for one target can break another.
 
-### Prepare a release
+### Release Subrosa
 
-1. Keep the reviewed commit at the tip of GitHub `main` through draft creation. Use a separate branch for new work.
-2. Open [Release](https://github.com/rebasedinc/subrosa/actions/workflows/release.yml) after all five CI jobs pass.
-3. Select `main`, enter the full commit and keep `dry_run` selected.
-4. Check the sources and licenses in each build summary. Resolve unknown inputs before you approve the signer.
-5. Approve receipt verification. Check the final summary for the reviewed commit and the two digests.
+Use a clean checkout of the reviewed commit on `main`. Set the same version in both manifests.
+Keep the release key in the SSH agent on the signing Mac. Set Git's `user.signingkey` to its public key file.
 
-For the same rehearsal from the command line, set `CAND` to the full commit.
+1. Push the version tag. The [Release workflow](https://github.com/rebasedinc/subrosa/actions/workflows/release.yml) builds the six archives in parallel.
 
-```sh
-gh workflow run release.yml --repo rebasedinc/subrosa --ref main -f sha="$CAND" -f dry_run=true
-```
+   ```sh
+   tag=$(.github/release-tag)
+   git push origin "HEAD:refs/tags/$tag"
+   ```
 
-Release builds six archives, verifies their checksums and runs each executable on its native host.
-On `main`, the same run signs the six executables and ten embedded tracers. A separate job verifies the receipts.
-Download the archives and installers from `release-bundle` and the receipt bundle from `verified-links-<attempt>`.
-The rehearsal creates no tag or draft. Other branches can rehearse packaging without access to the signing key.
+2. Approve the draft job for that commit in the `release` environment.
+   GitHub checks the archives, attests their checksums and creates a draft with both installers.
+   If a runner fails, rerun only its job. Keep the tag on the original commit.
+3. Review the draft notes. After CI passes, publish from the same checkout on the signing Mac.
 
-### Configure signing once
+   ```sh
+   cargo xtask dist publish "$tag"
+   ```
 
-1. Restrict the [`release-signing` environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) to `main` and require reviewer approval.
-   Set its `SUBROSA_LINK_SIGNING_KEY` secret to a separate Ed25519 seed of 64 lowercase hexadecimal digits.
-   Derive the public verifier with `sr audit --link-verifier ci` on the trusted key host.
-   Set `SUBROSA_LINK_VERIFIER` to that value in both `release-signing` and `release`.
-   Only the protected signing step receives the signing key.
-2. Restrict the `release-inputs` environment to `main`.
-   Set the same independent `SUBROSA_LINK_TRANSPORT_KEY` secret in `release-inputs` and `release-signing`.
-   Use 32 random bytes in 64 lowercase hexadecimal digits.
-   Each rehearsal on `main` collects the original [link inputs](docs/guides/supply-chain/releases.md#check-the-final-link).
-   Each builder encrypts its inputs before upload. GitHub keeps the encrypted files for seven days.
-3. Require approval for the `release` environment on `main` and the release tags.
-   Give consumers the public verifier and the SHA-256 digest of the pinned toolchain's `lib/rustlib/multirust-channel-manifest.toml` through a trusted channel.
+The command checks CI, the tag, installers, checksums and GitHub provenance.
+It signs missing checksums locally, verifies all six signatures and publishes the complete draft as the latest release.
+The private key stays on the Mac.
 
-### Review a new source
-
-1. If an object lacks an origin, set `SUBROSA_LINK_ORIGINS` in `release-signing` before signing.
-   This optional JSON object maps each listed object SHA-256 digest to
-   `[kind, source, package, version, archive_sha256, license]`. Each value in the array is a string.
-2. If all listed members share an origin and license, use the exact library digest as the key.
-   An individual object record takes precedence. Use the original source archive digest and license.
-   An unknown object stops signing. The project license policy still applies.
-3. If signing stopped for a missing origin, rerun the failed jobs while the encrypted inputs remain available.
-
-### Publish the release
-
-1. Run Release on `main` with the same commit and clear `dry_run`.
-   Release selects the successful rehearsal and reuses its archives and signed receipts.
-2. Approve the protected jobs for that commit. Release checks the receipts before tagging and again before staging the draft.
-   The tag run verifies the receipt bundle digest and attests all seven archives.
-3. Review the draft. Sign the seven `.sha256` files with the release SSH key. Upload their signatures to the draft.
-4. Run `cargo xtask dist publish <tag>` from the clean tagged checkout.
-   It verifies the installers, digests, signatures and provenance before publication.
-   It makes the verified draft public and marks it as the latest release.
-
-Publication of the GitHub release starts the container image workflow.
-It verifies the provenance of both static Linux archives and publishes their executables under the release version on GHCR.
-The workflow signs a provenance attestation for the image index and prints its digest.
-The rehearsal builds a local OCI image from both verified static Linux archives.
+Approve the container job for the same tag. It verifies the two static Linux archives and publishes the versioned image to GHCR.
+The workflow attests the image index and prints its digest.
 
 ### Local checks
 
@@ -212,7 +180,7 @@ Pushes compare with the last main commit that passed CI. Pull requests compare w
 CI skips the native lanes and self-host when all changes affect only benchmark records in `benchmarks/`,
 the recorded terminal demo, or its replay guide. Changes to benchmark code in `benches/` or `xtask/` run all checks.
 CI also runs all checks when it has no comparison commit.
-Manual CI runs every lane and self-hosting. Release rehearsals require their passing results.
+Manual CI runs every lane and self-hosting. Publication requires their passing results on the tagged commit.
 The Linux self-host job uploads two snapshots of its log. Each checkpoint waits up to ten minutes or until the command exits.
 The job also uploads the final log.
 

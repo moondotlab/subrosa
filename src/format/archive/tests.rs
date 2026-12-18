@@ -32,24 +32,6 @@ fn coff_libraries_can_pad_a_member_with_zero() {
     assert_eq!(stabilize(&mut data), Err(INVALID.to_owned()));
 }
 
-/// musl links two free.lo objects. Each must have its own map row without changing the index or either object.
-#[test]
-fn repeated_short_names_keep_both_objects_at_their_offsets() {
-    let mut bytes = concat!(
-        "!<arch>\n",
-        "/               0           0     0     0       4         `\n\0\0\0\0",
-        "free.lo/        0           0     0     100644  2         `\nab",
-        "free.lo/        0           0     0     100644  2         `\ncd",
-    )
-    .as_bytes()
-    .to_vec();
-    let mut expected = bytes.clone();
-    // The second header starts at 8 + 64 + 62 = 134 (0x86).
-    expected[134..150].copy_from_slice(b"sr86.o/         ");
-    super::distinguish_members(&mut bytes).unwrap();
-    assert_eq!(bytes, expected);
-}
-
 /// Contract: archive names and link-metadata references change with Rust object debug names.
 /// Native members, regular metadata, indexes, code, and offsets stay byte-exact.
 /// Catches an unchanged reference, a changed native member, and an unchecked archive bound.

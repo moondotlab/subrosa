@@ -12,50 +12,30 @@ use subrosa::{
 
 use crate::run::{Sr, named, probe, read, root, step, write};
 
-pub(super) mod links;
+const USAGE: &str =
+    "usage: cargo xtask dist build [target] | cargo xtask dist check <old-dir> <dir> | cargo xtask dist publish <tag>";
 
-const USAGE: &str = "see cargo xtask --help for dist commands";
-
-/// Run a release task.
+/// Build, check or publish a release.
 pub(crate) fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
     let host = release::HOST.ok_or("this host has no release")?;
     let out = root().join("target/dist/release");
     match args {
-        [verb, rest @ ..] if verb == "build" => {
-            let (target, capture) = match rest {
-                [] => (host, false),
-                [flag] if flag == "--links" => (host, true),
-                [target] => (target.to_str().ok_or(USAGE)?, false),
-                [target, flag] if flag == "--links" => (target.to_str().ok_or(USAGE)?, true),
-                _ => return Err(USAGE.into()),
-            };
+        [verb] if verb == "build" => build(host, &out),
+        [verb, target] if verb == "build" => {
+            let target = target.to_str().ok_or(USAGE)?;
             let musl = target.strip_suffix("-linux-musl");
             if target != host && (musl.is_none() || musl != host.strip_suffix("-linux-gnu")) {
                 return Err(format!("the release runner for {host} cannot build {target}"));
             }
-            build(target, &out, capture)
+            build(target, &out)
         }
-        [verb, target, run, dir] if verb == "seal" || verb == "open" => links::transfer(
-            verb == "seal",
-            target.to_str().ok_or(USAGE)?,
-            run.to_str().ok_or(USAGE)?,
-            Path::new(dir),
-        ),
-        [verb, binary, path, trust, objects] if verb == "sign" => release::sign_retained(
-            Path::new(binary),
-            Path::new(path),
-            trust.to_str().ok_or(USAGE)?,
-            Path::new(objects),
-        )
-        .map(drop)
-        .map_err(|e| format!("{}: {}", e.code, e.message)),
         [verb, old, next] if verb == "check" => check(host, Path::new(old), Path::new(next)),
         [verb, tag] if verb == "publish" => publish(tag.to_str().ok_or("a release tag must be Unicode")?),
         _ => Err(USAGE.to_owned()),
     }
 }
 
-fn build(target: &str, out: &Path, capture: bool) -> Result<(), String> {
+fn build(target: &str, out: &Path) -> Result<(), String> {
     let git = |args: &[&str]| crate::run::output(Command::new("git").args(args).current_dir(root()));
     let revision = git(&["rev-parse", "HEAD"])?;
     if !git(&["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
@@ -76,24 +56,15 @@ fn build(target: &str, out: &Path, capture: bool) -> Result<(), String> {
         "bin",
     ];
     let mut command = sr.command(&words);
-    let source = if capture {
-        links::prepare(&dir, &revision, target)?
-    } else {
-        root().to_owned()
-    };
-    command.current_dir(&source);
     if target.ends_with("-linux-gnu") {
         let bin = crate::run::output(Command::new("bash").arg(root().join(".github/gnu-release")).arg(target))?;
-        if capture {
-            write(dir.join(target).join("link-driver/driver"), format!("{bin}/cc"))?;
-        }
         let path = std::env::var_os("PATH").unwrap_or_default();
         let dirs = std::iter::once(std::path::PathBuf::from(bin)).chain(std::env::split_paths(&path));
         command.env("PATH", std::env::join_paths(dirs).map_err(|error| error.to_string())?);
     }
     step(&format!("dist: subrosa builds sr for {target}"), &mut command)?;
     let executable = release::program(target);
-    let built = source.join("target").join(target).join("dist").join(&executable);
+    let built = root().join("target").join(target).join("dist").join(&executable);
     if target.ends_with("-linux-musl") {
         let elf = crate::run::output(Command::new("readelf").args(["-lW", "-dW"]).arg(&built))?;
         if elf.contains("INTERP") || elf.contains("(NEEDED)") {
@@ -126,23 +97,6 @@ fn build(target: &str, out: &Path, capture: bool) -> Result<(), String> {
         return Err(format!("`{version}` does not state the revision {revision}"));
     }
     let program = fs::read(&built).map_err(named(&built))?;
-    if capture {
-        let retained = dir.join("inputs").join(target).join(&executable);
-        // On Apple targets rustc strips the program after the linker returns. Repeat that step on the link copy.
-        if target.ends_with("-apple-darwin") {
-            let strip = Path::new(&probe("rustc", &["--print", "sysroot"])?)
-                .join("lib/rustlib")
-                .join(target)
-                .join("bin/rust-objcopy");
-            step(
-                "strip the retained Apple executable",
-                Command::new(strip).arg("--strip-all").arg(&retained),
-            )?;
-        }
-        if fs::read(&retained).map_err(named(&retained))? != program {
-            return Err(format!("the release executable changed after the {target} link"));
-        }
-    }
     let license = read(root().join("LICENSE"))?.into_bytes();
     let top = format!("{}-{target}", subrosa::NAME);
     let stated = release::stated(subrosa::VERSION, &revision);
@@ -260,8 +214,7 @@ fn check(host: &str, old: &Path, next: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Publishes the draft release of `tag` as the latest release, when the receipt of each archive authenticates that
-/// archive with the release key. So the latest release never lacks a receipt, which each install requires.
+/// Verify each archive before asking the local SSH agent to sign its checksum. Publish only a complete draft.
 fn publish(tag: &str) -> Result<(), String> {
     if tag != format!("subrosa-v{}", subrosa::VERSION) {
         return Err(format!("the product version does not match {tag}"));
@@ -279,6 +232,12 @@ fn publish(tag: &str) -> Result<(), String> {
     if revision != remote || !probe("git", &["status", "--porcelain"])?.is_empty() {
         return Err("publication requires a clean checkout of the tagged commit".into());
     }
+    step(
+        "check the tagged commit's CI results",
+        Command::new("python3")
+            .arg(root().join(".github/verified-run"))
+            .arg(&revision),
+    )?;
     let dir = crate::scratch::Scratch::new("dist-publish").map_err(|error| error.to_string())?;
     let gh = |verb: &str| {
         let mut command = Command::new("gh");
@@ -303,13 +262,11 @@ fn publish(tag: &str) -> Result<(), String> {
         }
     }
     let mut checksums = Vec::new();
-    let archives = release::TARGETS.map(release::archive);
-    for name in archives.into_iter().chain(["subrosa-release-links.tar.gz".to_owned()]) {
+    for target in release::TARGETS {
+        let name = release::archive(target);
         let checksum = release::checksum(&name, &Sha256::of(&file(&name)?));
-        if file(&format!("{name}.sha256"))? != checksum.as_bytes()
-            || !release::verified(&file(&format!("{name}.sha256.sig"))?, &checksum)
-        {
-            return Err(format!("the receipt of `{name}` does not authenticate it"));
+        if file(&format!("{name}.sha256"))? != checksum.as_bytes() {
+            return Err(format!("the checksum of `{name}` differs from its archive"));
         }
         step(
             "verify the archive provenance",
@@ -329,14 +286,47 @@ fn publish(tag: &str) -> Result<(), String> {
         )?;
         checksums.push((name, checksum));
     }
-    let expected_assets = 3 + 3 * checksums.len();
     checksums.sort_unstable();
-    let aggregate: String = checksums.into_iter().map(|(_, checksum)| checksum).collect();
+    let aggregate: String = checksums.iter().map(|(_, checksum)| checksum.as_str()).collect();
     if file("sha256.sum")? != aggregate.as_bytes() {
         return Err("sha256.sum differs from the signed archive checksums".into());
     }
-    if fs::read_dir(&*dir).map_err(named(&*dir))?.count() != expected_assets {
+    let mut unsigned = Vec::new();
+    for (name, _) in &checksums {
+        let path = dir.join(format!("{name}.sha256"));
+        if !path.with_added_extension("sig").try_exists().map_err(named(&path))? {
+            unsigned.push(path);
+        }
+    }
+    if !unsigned.is_empty() {
+        let key = probe("git", &["config", "--path", "user.signingkey"])?;
+        step(
+            "sign the verified checksums",
+            Command::new("ssh-keygen")
+                .args([
+                    "-Y",
+                    "sign",
+                    "-f",
+                    &key,
+                    "-n",
+                    release::NAMESPACE,
+                    "-O",
+                    "hashalg=sha256",
+                ])
+                .args(&unsigned),
+        )?;
+    }
+    for (name, checksum) in checksums {
+        if !release::verified(&file(&format!("{name}.sha256.sig"))?, &checksum) {
+            return Err(format!("the receipt of `{name}` does not authenticate it"));
+        }
+    }
+    if fs::read_dir(&*dir).map_err(named(&*dir))?.count() != 3 + 3 * release::TARGETS.len() {
         return Err("the release draft contains unexpected assets".into());
+    }
+    if !unsigned.is_empty() {
+        let signatures = unsigned.iter().map(|path| path.with_added_extension("sig"));
+        step("upload the verified signatures", gh("upload").args(signatures))?;
     }
     step("publish the release", gh("edit").args(["--draft=false", "--latest"]))
 }

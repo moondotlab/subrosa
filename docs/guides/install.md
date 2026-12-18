@@ -187,7 +187,6 @@ gh attestation verify "$archive" --repo rebasedinc/subrosa \
 
 Stop if either verification command fails. Check that the archive, tag and source revision belong to the same release.
 The attestation ties the archive to the release workflow and revision. It does not list every dependency that the linker included.
-If the release includes a [receipt bundle](supply-chain/releases.md#verify-a-subrosa-release), check the signed inputs for your platform.
 For a separate check of embedded Rust dependencies, see [Check a binary](supply-chain/releases.md#check-a-binary).
 A binary audit reports SR6021 when an executable lacks that inventory. An archive attestation cannot supply the missing inventory.
 

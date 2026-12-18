@@ -1,77 +1,15 @@
 name: Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      sha:
-        description: Full commit of the reviewed subrosa version
-        type: string
-        required: true
-      dry_run:
-        description: Prepare and verify the archives. Clear only to tag an approved rehearsal.
-        type: boolean
-        default: true
+  push:
+    tags: ['subrosa-v*']
 
 permissions: {}
 
-concurrency:
-  group: subrosa-release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  candidate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      tag: ${{ steps.check.outputs.tag }}
-      rehearsal: ${{ steps.check.outputs.rehearsal }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - id: check
-        name: Verify the reviewed commit and its native CI results
-        env:
-          SHA: ${{ inputs.sha }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          PRIVATE: ${{ github.event.repository.private }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REPOSITORY" = rebasedinc/subrosa
-          test "$GITHUB_SHA" = "$SHA"
-          tag=$(.github/release-tag)
-          git check-ref-format "refs/tags/$tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if [[ "$DRY_RUN" == true ]]; then
-            test "$GITHUB_REF_TYPE" = branch
-            branch=$GITHUB_REF_NAME
-            rehearsal=$GITHUB_RUN_ID
-          else
-            [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == "refs/tags/$tag" ]]
-            if [[ "$PRIVATE" == true ]]; then
-              echo "::error::Public provenance requires a public repository for the production release."
-              exit 1
-            fi
-            branch=main
-            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SHA"
-          fi
-          .github/verified-run ci.yml "$branch" plan linux-x64-gnu linux-arm64-gnu windows-x64-msvc self-host
-          if [[ "$DRY_RUN" == false ]]; then
-            rehearsal=$(.github/verified-run release.yml main 'Verify the six archives and installers' \
-              'Sign release links' 'Verify release receipts')
-          fi
-          echo "rehearsal=$rehearsal" >> "$GITHUB_OUTPUT"
-          echo "Reviewed $tag at $SHA. Archive run $rehearsal." >> "$GITHUB_STEP_SUMMARY"
-
   build:
     name: build ${{ matrix.target }}
-    if: inputs.dry_run
-    needs: candidate
-    environment: ${{ github.ref == 'refs/heads/main' && 'release-inputs' || 'archive-rehearsal' }}
+    if: github.repository == 'rebasedinc/subrosa' && !github.event.deleted
     strategy:
       # Keep the evidence from each platform even if another archive fails.
       fail-fast: false
@@ -84,8 +22,8 @@ jobs:
           - target: x86_64-pc-windows-msvc
             runner: subrosa-windows-x64-msvc
           - target: aarch64-apple-darwin
-            runner: macos-15
-    runs-on: ${{ matrix.runner == 'macos-15' && matrix.runner || format('runs-on={0}/runner={1}/env=rebased-ci', github.run_id, matrix.runner) }}
+            runner: macos-latest
+    runs-on: ${{ matrix.runner == 'macos-latest' && matrix.runner || format('runs-on={0}/runner={1}/env=rebased-ci', github.run_id, matrix.runner) }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -93,6 +31,12 @@ jobs:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check the tag against both manifests
+        shell: bash
+        run: |
+          tag=$(.github/release-tag)
+          test "$GITHUB_REF_NAME" = "${tag%$'\r'}"
 
       - uses: ./.github/actions/rust
         with:
@@ -103,44 +47,12 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          flags=()
-          if [[ "$GITHUB_REF" == refs/heads/main ]]; then flags+=(--links); fi
-          cargo xtask dist build "$TARGET" "${flags[@]}"
+          cargo xtask dist build "$TARGET"
           if [[ "$TARGET" == *-linux-gnu ]]; then
             musl=${TARGET%-gnu}-musl
             rustup target add "$musl"
-            cargo xtask dist build "$musl" "${flags[@]}"
+            cargo xtask dist build "$musl"
           fi
-
-      - name: Record the inputs from the original links
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          targets=("$TARGET")
-          if [[ "$TARGET" == *-linux-gnu ]]; then targets+=("${TARGET%-gnu}-musl"); fi
-          python3 -B .github/collect-release-links.py "${targets[@]}"
-
-      - name: Encrypt the private link inputs for this rehearsal
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          SUBROSA_LINK_TRANSPORT_KEY: ${{ secrets.SUBROSA_LINK_TRANSPORT_KEY }}
-        run: |
-          for archive in target/dist/private/*.tar.gz; do
-            target=${archive##*/}
-            target/debug/xtask dist seal "${target%.tar.gz}" "$GITHUB_RUN_ID" target/dist/private
-          done
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.ref == 'refs/heads/main'
-        with:
-          name: link-inputs-${{ matrix.target }}
-          path: target/dist/private/*.tar.gz.enc
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
 
       - name: Verify the archive revision and checksum
         shell: bash
@@ -189,14 +101,17 @@ jobs:
           path: target/dist/release/subrosa-*.*
           if-no-files-found: error
 
-  bundle:
-    name: Verify the six archives and installers
+  draft:
+    name: Stage draft
     needs: build
+    environment: release
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       actions: read
-      contents: read
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
@@ -228,273 +143,12 @@ jobs:
           (cd publish && cat -- *.sha256 > sha256.sum && sha256sum --check --strict sha256.sum && cat sha256.sum)
           cp installer/install.sh installer/install.ps1 publish/
 
-      - name: Build the release image without publishing
-        run: |
-          docker buildx create --driver docker-container --use
-          .github/release-image publish "type=oci,dest=$RUNNER_TEMP/subrosa-image.tar"
-
-      - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
-        with:
-          name: release-bundle
-          path: publish/*
-          if-no-files-found: error
-
-  tools:
-    name: Build the signer
-    needs: candidate
-    if: inputs.dry_run && github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    outputs:
-      pin: ${{ steps.build.outputs.pin }}
-      artifact: ${{ steps.build.outputs.artifact }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust
-        with:
-          host-triple: x86_64-unknown-linux-gnu
-          cache: 'false'
-      - id: build
-        name: Build the signer without signing credentials
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: |
-          set -euo pipefail
-          pin=$(cargo xtask sha256 "$(rustc --print sysroot)/lib/rustlib/multirust-channel-manifest.toml" | cut -d' ' -f1)
-          echo "pin=${pin#sha256:}" >> "$GITHUB_OUTPUT"
-          echo "artifact=signer-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.build.outputs.artifact }}
-          retention-days: 7
-          if-no-files-found: error
-          path: target/debug/xtask
-
-  sign:
-    name: Sign release links
-    needs: [bundle, tools]
-    if: inputs.dry_run && github.ref == 'refs/heads/main'
-    permissions:
-      actions: read
-      contents: read
-    environment: release-signing
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Download the signer and archives from this run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TOOLS: ${{ needs.tools.outputs.artifact }}
-        run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          gh run download "$GITHUB_RUN_ID" --name "$TOOLS" --dir "$RUNNER_TEMP/tools"
-          gh run download "$GITHUB_RUN_ID" --name release-bundle --dir "$RUNNER_TEMP/publish"
-          gh run download "$GITHUB_RUN_ID" --pattern 'link-inputs-*' --dir "$RUNNER_TEMP/private"
-          chmod 700 "$RUNNER_TEMP/tools/xtask"
-      - name: Authenticate the private inputs from this run
-        env:
-          SUBROSA_LINK_TRANSPORT_KEY: ${{ secrets.SUBROSA_LINK_TRANSPORT_KEY }}
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP"
-          for target in {x86_64,aarch64}-unknown-linux-{gnu,musl} x86_64-pc-windows-msvc aarch64-apple-darwin; do
-            tools/xtask dist open "$target" "$GITHUB_RUN_ID" "private/link-inputs-${target/%-musl/-gnu}"
-          done
-      - name: Match the private link inputs to the six archived executables
-        env:
-          SUBROSA_LINK_ORIGINS: ${{ vars.SUBROSA_LINK_ORIGINS }}
-        run: |
-          set -euo pipefail
-          tag=$(.github/release-tag)
-          cd "$RUNNER_TEMP"
-          python3 -B "$GITHUB_WORKSPACE/.github/prepare-release-links.py" "${tag#subrosa-v} $GITHUB_SHA" > plan
-          test "$(wc -l < plan)" -eq 16
-      - name: Sign only the matched executables and tracers
-        env:
-          SUBROSA_LINK_SIGNING_KEY: ${{ secrets.SUBROSA_LINK_SIGNING_KEY }}
-          VERIFIER: ${{ vars.SUBROSA_LINK_VERIFIER }}
-          PIN: ${{ needs.tools.outputs.pin }}
-        run: |
-          set -euo pipefail
-          : "${SUBROSA_LINK_SIGNING_KEY:?Missing link key}" "${VERIFIER:?Missing link verifier}"
-          while read -r directory binary note target; do
-            cd "$RUNNER_TEMP/inputs/$directory"
-            receipt="$RUNNER_TEMP/links/$directory/$note.note"
-            "$RUNNER_TEMP/tools/xtask" dist sign "$binary" "$receipt" "$VERIFIER $target $PIN" "objects/$note" </dev/null
-            test -s "$receipt"
-          done < "$RUNNER_TEMP/plan"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-links-${{ github.sha }}
-          path: ${{ runner.temp }}/links/
-          if-no-files-found: error
-
-  links:
-    name: Verify release receipts
-    needs: [candidate, sign]
-    # A rehearsal checks its own signed inputs. Production checks the inputs from the successful rehearsal.
-    if: >-
-      ${{ !cancelled() && needs.candidate.result == 'success' &&
-          ((inputs.dry_run && github.ref == 'refs/heads/main' && needs.sign.result == 'success') ||
-           (!inputs.dry_run && needs.sign.result == 'skipped')) }}
-    permissions:
-      actions: read
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: release
-    outputs:
-      manifest: ${{ steps.verify.outputs.manifest }}
-      receipts: ${{ steps.verify.outputs.receipts }}
-      artifact: ${{ steps.verify.outputs.artifact }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust
-        with:
-          host-triple: x86_64-unknown-linux-gnu
-      - name: Download the rehearsal and the separately signed receipts
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REHEARSAL: ${{ needs.candidate.outputs.rehearsal }}
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          gh run download "$REHEARSAL" --name release-bundle --dir publish
-          gh run download "$REHEARSAL" --name "release-links-$GITHUB_SHA" --dir links
-      - id: verify
-        name: Verify the root policy, each executable and its embedded tracers
-        env:
-          VERIFIER: ${{ vars.SUBROSA_LINK_VERIFIER }}
-        run: |
-          set -euo pipefail
-          : "${VERIFIER:?Set SUBROSA_LINK_VERIFIER in the release environment}"
-          cargo build --locked --bin sr
-          target/debug/sr audit --refresh --format json
-          pin=$(cargo xtask sha256 "$(rustc --print sysroot)/lib/rustlib/multirust-channel-manifest.toml" | cut -d' ' -f1)
-          image="$RUNNER_TEMP/sr"
-          mkdir receipts
-          : > "$RUNNER_TEMP/checked"
-          for target in {x86_64,aarch64}-unknown-linux-{gnu,musl} x86_64-pc-windows-msvc aarch64-apple-darwin; do
-            top=subrosa-$target
-            if [[ "$target" == *-windows-* ]]; then
-              archive=$top.zip
-              (ulimit -f 4194304 && unzip -p "publish/$archive" "$top/sr.exe") > "$image"
-            else
-              archive=$top.tar.gz
-              (ulimit -f 4194304 && tar -xOzf "publish/$archive" "$top/sr") > "$image"
-            fi
-            (cd publish && ../target/debug/xtask sha256 "$archive") | sed 's/^sha256://' >> "$RUNNER_TEMP/checked"
-            .github/verify-release-links --sr target/debug/sr --binary "$image" --directory "links/$target" \
-              --stage "receipts/$target" --target "$target" --verifier "$VERIFIER" --toolchain "${pin#sha256:}"
-          done
-          cmp <(sort "$RUNNER_TEMP/checked") <(sort publish/sha256.sum)
-          cp publish/sha256.sum receipts/
-          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf subrosa-release-links.tar.gz receipts
-          receipts=$(target/debug/xtask sha256 subrosa-release-links.tar.gz | cut -d' ' -f1)
-          echo "receipts=${receipts#sha256:}" >> "$GITHUB_OUTPUT"
-          echo "artifact=verified-links-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          manifest=$(target/debug/xtask sha256 publish/sha256.sum | cut -d' ' -f1)
-          echo "manifest=${manifest#sha256:}" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ steps.verify.outputs.artifact }}
-          path: subrosa-release-links.tar.gz
-          if-no-files-found: error
-
-      - name: Report the checked release
-        env:
-          REHEARSAL: ${{ needs.candidate.outputs.rehearsal }}
-          MANIFEST: ${{ steps.verify.outputs.manifest }}
-          RECEIPTS: ${{ steps.verify.outputs.receipts }}
-        run: |
-          {
-            echo "Verified six executables and ten embedded tracers for $GITHUB_SHA."
-            echo "Archive run $REHEARSAL. Checksum list SHA-256 \`$MANIFEST\`. Receipt bundle SHA-256 \`$RECEIPTS\`."
-            if [[ "$REHEARSAL" == "$GITHUB_RUN_ID" ]]; then
-              echo "Ready to cut. Run Release on main with this commit and clear dry_run to create the tag and draft."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  tag:
-    if: >-
-      ${{ !cancelled() && needs.candidate.result == 'success' && needs.links.result == 'success' &&
-          !inputs.dry_run && github.ref == 'refs/heads/main' }}
-    needs: [candidate, links]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    environment: release
-    permissions:
-      contents: write
-      actions: write
-    steps:
-      - name: Tag the checked main commit
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.candidate.outputs.tag }}
-        run: |
-          repo="repos/$GITHUB_REPOSITORY"
-          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          refs=$(gh api "$repo/git/matching-refs/tags/$TAG" --paginate \
-            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | [.object.type, .object.sha] | join(\" \")")
-          if [[ -z "$refs" ]]; then
-            gh api --method POST "$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
-          else
-            test "$refs" = "commit $GITHUB_SHA"
-          fi
-
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f sha="$GITHUB_SHA" -f dry_run=false
-
-  publish:
-    name: Stage draft
-    if: >-
-      ${{ !cancelled() && needs.candidate.result == 'success' && needs.links.result == 'success' &&
-          !inputs.dry_run && github.ref_type == 'tag' }}
-    needs: [candidate, links]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: release
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-      attestations: write
-    steps:
-      - name: Download the verified bundle
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MANIFEST: ${{ needs.links.outputs.manifest }}
-          RECEIPTS: ${{ needs.links.outputs.receipts }}
-          ARTIFACT: ${{ needs.links.outputs.artifact }}
-          REHEARSAL: ${{ needs.candidate.outputs.rehearsal }}
-        run: |
-          gh run download "$REHEARSAL" --repo "$GITHUB_REPOSITORY" --name release-bundle --dir publish
-          echo "$MANIFEST  publish/sha256.sum" | sha256sum --check --strict
-          (cd publish && sha256sum --check --strict sha256.sum)
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir verified
-          name=subrosa-release-links.tar.gz
-          echo "$RECEIPTS  verified/$name" | sha256sum --check --strict
-          mv "verified/$name" publish/
-          echo "$RECEIPTS  $name" > "publish/$name.sha256"
-          (cd publish && LC_ALL=C sort -k2 -o sha256.sum -- sha256.sum "$name.sha256" && sha256sum --strict --check sha256.sum)
-
       - id: provenance
         uses: "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8" # v4.2.2
         with:
           subject-checksums: publish/sha256.sum
 
-      - name: Verify provenance for the six archives and the receipt bundle
+      - name: Verify provenance for the six archives
         shell: bash
         working-directory: publish
         env:
