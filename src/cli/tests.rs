@@ -384,8 +384,8 @@ fn surface_dump_is_the_whole_table() {
     snapshot("surface", &output.stdout);
 }
 
-/// `sr debug reference` must reproduce the published guides, including the exact help for each visible command.
-/// The guides and help snapshot catch stale pages, hidden commands and missing codes, keys or variables.
+/// `sr debug reference` must preserve the reviewed output for commands, codes, keys and variables.
+/// The digests of the five reviewed files at 283cd8e catch omissions and changes to the Markdown.
 #[test]
 fn the_reference_pages_hold_each_command_code_key_and_variable() {
     let help = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/cli/snapshots/help.txt");
@@ -397,12 +397,35 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
         "{}",
         commands.stdout
     );
-    let reference = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/guides/reference");
-    for page in ["commands", "codes", "manifest-keys", "configuration", "environment"] {
+    for (page, expected) in [
+        (
+            "commands",
+            "b3:437e3407506d32aeef95e4530244eb4908dcec34353a4f489d8eb03749aec91c",
+        ),
+        (
+            "codes",
+            "b3:8bd1ff221d38c72a8d0b2df8ee05593cebefd977eb5652394820acd4565208ca",
+        ),
+        (
+            "manifest-keys",
+            "b3:f5ad05cb5d62e772dac760c5c84a4d94b9b1a3a857d4472cc616a186298459f8",
+        ),
+        (
+            "configuration",
+            "b3:f4d14d7c1e5dd6f4aa80b4c7aa5ed6599eda2647b0350c9edd4f2a7688c80a17",
+        ),
+        (
+            "environment",
+            "b3:feab7616c42fb7e58963e48f65d2b581370de0872c12ad625b6330e196369275",
+        ),
+    ] {
         let output = sr(&["debug", "reference", page]);
         assert_eq!(output.code, OK, "{page}");
-        let pinned = fs::read_to_string(reference.join(format!("{page}.md"))).unwrap();
-        assert_eq!(output.stdout, pinned, "{page}");
+        assert_eq!(
+            crate::digest::B3::of(output.stdout.as_bytes()).to_string(),
+            expected,
+            "{page}"
+        );
     }
 }
 
@@ -410,7 +433,7 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
 /// command has a page of its own, each page has its title in the frontmatter, and a link to another reference page has
 /// the path of the site. Catches a page that keeps its own heading, which the site shows twice, a title whose colon
 /// breaks the frontmatter, a command that has no page, and a link to `configuration.md`, which is dead on the site.
-/// The expected text comes from the codes page of the guides (`SR0001: unknown command`), and from the site paths.
+/// The expected text comes from the diagnostic contract (`SR0001: unknown command`) and the site paths.
 #[test]
 fn the_site_pages_have_frontmatter_and_site_links() {
     let dir = crate::scratch::Scratch::new("site-pages").unwrap();

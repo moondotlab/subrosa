@@ -1,6 +1,6 @@
 # Keep the caller when the build identifier changes
 
-After a [source change](../../../docs/guides/concepts/reuse.md#find-a-build-identifier-that-delays-linking), stock rustc kept the large caller across two hd-lang edits.
+After a source change, stock rustc kept the large caller across two hd-lang edits.
 It replaced one 1,000-byte object per edit.
 Both Cargo and Subrosa can build this source. Subrosa never applies this change to a project.
 

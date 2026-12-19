@@ -944,7 +944,7 @@ fn equal_drafts_share_a_syntax_error_before_macro_expansion() {
 /// library and its test harness. The test holds the first slot, so the second draft has another copy. It passes,
 /// starts both compiles of `util` again, and starts no compile of `derive`. Catches a second copy that takes a result
 /// with the path of the first copy, and one that gets SR5038 for a file of the first copy. Oracle: the fixture, by
-/// hand. Only macOS starts build-time code in a draft (`docs/guides/editors.md`).
+/// hand. Only macOS starts build-time code in a draft.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_draft_compile_that_observed_its_private_copy_stays_with_that_copy() {

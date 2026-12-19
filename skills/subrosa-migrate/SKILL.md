@@ -21,7 +21,7 @@ A package trial supplies evidence only for that package. Report every unfinished
 ## Establish the baseline
 
 1. Record the checkout path, upstream commit, and output of `sr --format json --version`.
-   If `sr` is missing, show the [installation guide](https://github.com/rebasedinc/subrosa/blob/main/docs/guides/install.md).
+   If `sr` is missing, show the [installation instructions](https://github.com/rebasedinc/subrosa#install).
    The inventory can proceed without a build.
 2. Read the project's instructions and check `git status --short --branch`.
    Verify the installer's registration in the root `AGENTS.md` or `CLAUDE.md`.

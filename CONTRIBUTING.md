@@ -177,8 +177,8 @@ each lane target, of the local macOS lane, and of the run-only tier. macOS AArch
 on the local development machine, never in CI. Only a passing run on the hosted image qualifies its hosted lane.
 
 Pushes compare with the last main commit that passed CI. Pull requests compare with their base commit.
-CI skips the native lanes and self-host when all changes affect only benchmark records in `benchmarks/`,
-the recorded terminal demo, or its replay guide. Changes to benchmark code in `benches/` or `xtask/` run all checks.
+CI skips the native lanes and self-host when all changes affect only benchmark records in `benchmarks/`
+or the recorded terminal demo. Changes to benchmark code in `benches/` or `xtask/` run all checks.
 CI also runs all checks when it has no comparison commit.
 Manual CI runs every lane and self-hosting. Publication requires their passing results on the tagged commit.
 The Linux self-host job uploads two snapshots of its log. Each checkpoint waits up to ten minutes or until the command exits.
@@ -349,40 +349,12 @@ The mutation job uses `cargo xtask tools mutation`. It installs only Nextest and
 
 `sr` compiles no C or C++: `deny.toml` bans the crates that build or link it.
 
-## Guides
+## Public documentation
 
-`docs/guides/` holds the public guides for Rust developers and their agents, in plain Markdown. `README.md` is their
-human entry point. `llms.txt` directs coding agents to structured output and the same references.
+For a public change, check both the human workflow and the agent contract.
+Keep the human path short. Put optional details where readers can find them.
+Give agents the full inputs, defaults, effects, outputs and failure conditions in compact form.
 
-1. Write in ASD-STE100 Issue 9: one idea in each sentence, the active voice, and the imperative for instructions.
-2. Give each page one job. Its title names the job.
-3. Under the title, write one sentence that tells what the page does for the reader.
-4. Write each procedure as numbered steps. Give each step one command.
-5. Show the exact command and its exact output in a `console` block.
-6. Keep a guide to its task. Link the reference for each detail, and do not copy the detail.
-7. Put each limit on the page where it applies, with its code. `reference/support.md` lists each limit.
-8. End each guide with `## Next`, with at most three links.
-9. Do not edit a generated page. Change its source, then write the page again with its command.
-10. Use the same reference for both audiences. Lead the human guide with an outcome and the agent guide with the command contract.
-
-Use the [Subrosa documentation skill](skills/subrosa-docs/SKILL.md) when a change affects a public workflow.
-Codex and Claude Code can share the versioned skill through local directory links.
-
-To install the skill in a fresh checkout on macOS or Linux, run these commands from the repository root.
-
-```sh
-mkdir -p .agents/skills .claude/skills
-ln -s ../../skills/subrosa-docs .agents/skills/subrosa-docs
-ln -s ../../skills/subrosa-docs .claude/skills/subrosa-docs
-```
-
-On Windows, create directory junctions from PowerShell at the repository root.
-
-```powershell
-New-Item -ItemType Directory -Force .agents/skills, .claude/skills | Out-Null
-$skill = (Resolve-Path skills/subrosa-docs).Path
-New-Item -ItemType Junction -Path .agents/skills/subrosa-docs -Target $skill
-New-Item -ItemType Junction -Path .claude/skills/subrosa-docs -Target $skill
-```
-
-Git tracks the skill under `skills/`. The public file check rejects tracked files under `.agents/` and `.claude/`.
+The CLI generates the command, diagnostic, manifest, configuration and environment references.
+For an intentional change, compare `sr debug reference <page>` before and after the change.
+Review each difference before updating the corresponding digest in `src/cli/tests.rs`.

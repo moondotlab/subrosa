@@ -8,9 +8,8 @@ target/
 AGENTS.md
 CLAUDE.md
 .ignore
-# The private specs and tasks. The public guides stay tracked.
-/docs/*
-!/docs/guides/
+# Private designs, specifications and tasks.
+/working/
 .claude/
 .zed/
 README_newideas.md

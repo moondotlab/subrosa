@@ -1,5 +1,5 @@
 //! `sr report`: the facts of this `sr` and its host for a problem report, and the link that files it
-//! (`docs/specs/reporting.md`). It reads no project, store, argument, or environment value, so the report holds no
+//! (`working/specs/reporting.md`). It reads no project, store, argument, or environment value, so the report holds no
 //! private name. Nothing leaves the machine until the developer opens the link.
 
 use std::io::Write as _;

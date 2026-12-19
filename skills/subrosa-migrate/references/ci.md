@@ -59,5 +59,3 @@ A shadow job runs alongside the required job until the team accepts its results.
    An OCI registry holds blobs. Keep the signing key with the trusted publisher. Preserve read-only access for pull requests.
 6. Record new permissions and branch protection changes for the owner. Obtain approval for any remote change.
    Switch required checks after the owner accepts the comparison. Remove old jobs only when their last consumer has moved.
-
-The CI guide includes host examples, signing, cache policy, and dependency submission. Select the tag matching the installed executable before copying a recipe. [CI guide](https://github.com/rebasedinc/subrosa/blob/main/docs/guides/ci.md)

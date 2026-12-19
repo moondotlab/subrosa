@@ -86,7 +86,7 @@ Leave it unset to run the imported rules without approvals. A pending exception 
 2. Supply a reviewed `deny.toml` only when both disposable copies need that exact change. Disclose it in the results.
 3. Copy the imported `exceptions` assignment into `original.toml`. Write the same assignment with reviewed reasons and dates in `reviewed.toml`.
 4. Put any approved `[[policy.allow.publish-age]]` entries for fresh resolution in `fresh.toml`. The locked workflows keep the original age rule.
-5. For a required [signed source](../docs/guides/supply-chain/advisories.md#verify-a-signed-advisory-set), put the public `advisory-trust` value in `trust`.
+5. For a required signed source, put the public `advisory-trust` value in `trust`.
    Supply the signed note and verified archives in that directory. Never send a signing key.
 
 The driver records the review digests and checks the full imported policy before measurement.
@@ -137,7 +137,7 @@ Choose one host and add `--local`. The following groups extend the same plan. Th
    ```
 
 5. For `team`, set `SUBROSA_BENCH_TEAM` to `dir:/absolute/path`, one space and the public verifier.
-   Use a [signed team store](../docs/guides/ci.md#share-a-protected-branchs-builds) with matching libraries.
+   Use a signed team store with matching libraries.
    The lab only reads this directory. This measurement excludes cloud network latency.
 
 Each elapsed time covers the command. The edits and Git switches finish before the command starts.

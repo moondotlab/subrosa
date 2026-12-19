@@ -9,11 +9,11 @@ Subrosa took over 10% less time than Cargo in all 48 verified repeats without ed
 With empty output directories, Subrosa finished faster in 2 comparisons, tied in 48 and took longer in 10.
 [Mac timings](#macos-arm64) · [Measurements and limits](benchmarks/studies/2026-12-17/README.md)
 
-[Install](#install) · [Try it](#try-it-on-your-cargo-project) · [Benchmarks](#benchmarks) · [Guides](docs/guides/README.md) · [subrosa.sh](https://subrosa.sh)
+[Install](#install) · [Try it](#try-it-on-your-cargo-project) · [Benchmarks](#benchmarks) · [subrosa.sh](https://subrosa.sh)
 
 [![Five Zed worktrees build, check, and test. Subrosa verifies 63 uv test passes and three ripgrep CI shards.](assets/subrosa-demo.gif)](assets/subrosa-demo.mp4)
 
-[Watch the 53-second demo](assets/subrosa-demo.mp4) · [Run the same commands](docs/guides/replay-the-demo.md)
+[Watch the 53-second demo](assets/subrosa-demo.mp4)
 
 ## Highlights
 
@@ -21,10 +21,10 @@ With empty output directories, Subrosa finished faster in 2 comparisons, tied in
 - **Reuse across worktrees.** A second worktree reuses each output whose inputs match. The store uses clones or hard links when the file system supports them.
 - **One budget for concurrent work.** Builds from terminals, editors, and agents reserve CPU and memory from one budget. When two commands need the same eligible action, one run can supply both.
 - **The stock Rust compiler.** Subrosa runs the stock `rustc`. Before it reuses an output, it checks the compiler, backend, settings, and observed inputs.
-- **Reused test passes.** `sr test` runs tests and doctests. An eligible passing test can reuse its result while its observed inputs match. [Limits](docs/guides/concepts/reuse.md)
+- **Reused test passes.** `sr test` runs tests and doctests. An eligible passing test can reuse its result while its observed inputs match.
 - **CI coverage.** `sr ci --locked` checks and tests each workspace member. A native project can split its checks across jobs. `sr ci verify` finds each missing assignment.
 - **Signed team builds.** A protected CI job signs eligible release libraries. Other machines verify the signature and the files before they reuse them.
-- **A cooldown for new dependencies.** By default, Subrosa does not select a registry release that is younger than seven days. [Exceptions](docs/guides/supply-chain/policy.md#set-a-cooldown)
+- **A cooldown for new dependencies.** By default, Subrosa does not select a registry release that is younger than seven days.
 - **The same tools for each developer.** Declare Rust tools in `subrosa.toml`. With `subrosa.lock` committed, developers and CI run the same tool versions.
 - **JSON output for coding agents.** `sr --format json test` writes each result as a JSON record. `sr why rebuild <crate>` explains why a crate compiled again.
 - **A way back to Cargo.** `sr export` writes Cargo manifests again. In the Bun study, the exported `Cargo.lock` matched the original byte for byte.
@@ -44,7 +44,7 @@ irm https://github.com/rebasedinc/subrosa/releases/latest/download/install.ps1 |
 ```
 
 The installer verifies the release signature and puts `sr` in `~/.local/bin`. It needs neither Cargo nor a GitHub account.
-Releases cover Apple Silicon Macs, Linux x64 and Arm64, and Windows x64. [Host prerequisites](docs/guides/install.md) · [Build from source](docs/guides/install.md#build-subrosa-from-source)
+Releases cover Apple Silicon Macs, Linux x64 and Arm64, and Windows x64.
 
 ## Try it on your Cargo project
 
@@ -64,7 +64,7 @@ git worktree add ../second
 cd ../second && sr build
 ```
 
-Build scripts and tests can still write files outside `target/.subrosa/`. [First build and test](docs/guides/first-steps.md) · [Reuse and its limits](docs/guides/concepts/reuse.md) · [Command mapping](docs/guides/reference/cargo-commands.md)
+Build scripts and tests can still write files outside `target/.subrosa/`.
 
 ### Add an optional CI job
 
@@ -77,7 +77,7 @@ With `Cargo.lock` committed, `sr ci --locked` checks and tests each workspace me
     run: ci --locked
 ```
 
-Put the step after `actions/checkout`. For a required job, `sr ci --locked --verify-reuse` runs each reused test pass again. [CI guide](docs/guides/ci.md#try-ci-on-a-cargo-workspace) · [Subrosa Action](https://github.com/marketplace/actions/subrosa-action)
+Put the step after `actions/checkout`. For a required job, `sr ci --locked --verify-reuse` runs each reused test pass again. [Subrosa Action](https://github.com/marketplace/actions/subrosa-action)
 
 ### Move a workspace to Subrosa
 
@@ -87,10 +87,10 @@ Put the step after `actions/checkout`. For a required job, `sr ci --locked --ver
 3. Ask the agent to `migrate this entire repository from Cargo to Subrosa`.
 
 The agent records the Cargo results first. It then verifies the native build and tests. Last, it checks the exported project with Cargo.
-[Watch the agent migrate ast-grep](assets/ast-grep-migration.mp4) · [Migration guide](docs/guides/migrate.md)
+[Watch the agent migrate ast-grep](assets/ast-grep-migration.mp4)
 
 Without an agent, run `sr import --check` to preview the import. Then run `sr import` in a clean worktree.
-To return to Cargo, run `sr export` and review its warnings. [Export limits](docs/guides/export.md)
+To return to Cargo, run `sr export` and review its warnings.
 
 ## Benchmarks
 
@@ -161,7 +161,7 @@ The three fresh locks produced different dependency graphs.
 In a December study, a development build resolved 99.99% of the crates.io roots that Cargo resolved. The study used one release of each of 391,462 crates.
 The graphs matched exactly for 80.08% of the roots that both tools resolved.
 On Linux x64, a development build matched Cargo's build result for 854 of 867 judged crates from the top 1,000 (98.50%).
-[Resolution study](benchmarks/resolution/README.md) · [Build study](benchmarks/compatibility/README.md) · [Support and limits](docs/guides/reference/support.md)
+[Resolution study](benchmarks/resolution/README.md) · [Build study](benchmarks/compatibility/README.md)
 
 Subrosa is in beta. To report a problem, run `sr report` and open the link that it prints. After a failure, give its code, such as `sr report SR5076`.
 
