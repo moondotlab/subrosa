@@ -147,7 +147,8 @@ fn checked_result(store: &Store, workspace: &str, done: &super::Done) -> Option<
         return None;
     }
     let key = store::key(&done.invocation, &done.observed);
-    let (action, (owner, result)) = match store.read_with_owner(&key).ok()? {
+    // A result that serves this workspace alone has no record under the plain key, whose read then fails.
+    let (action, (owner, result)) = match store.read_with_owner(&key).ok().flatten() {
         Some(result) => (key, result),
         None => {
             let local = store::local(&key, workspace);
