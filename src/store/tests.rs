@@ -682,7 +682,8 @@ fn a_restored_slot_detaches_a_published_work_product() {
     assert_eq!(fs::read(take().state.join("metadata.rmeta")).unwrap(), b"next metadata");
 }
 
-/// A new worktree can copy a completed compiler snapshot while another worktree reads it.
+/// A new worktree can copy a sealed compiler snapshot while its producer builds the next unit.
+/// Waiting for the whole command would force another full compile. The copy must leave the producer's files intact.
 /// A compile that drops its slot without publishing supplies no seed, even when its operation ends normally.
 /// A publishing compile whose operation aborts supplies no seed either.
 /// Oracle: the completed slot contains `finished`. The more recent slots contain `tentative` and `aborted`.
@@ -725,6 +726,15 @@ fn a_seed_comes_from_a_completed_compile() {
     fs::write(earlier.state.join("cache"), b"finished").unwrap();
     finished.complete_slot(&earlier, None).unwrap();
     drop(earlier);
+    let peer = store.begin(&crate::sys::fs::operation_id()).unwrap();
+    let copy = slot(&peer, "peer/unit", true);
+    assert_eq!(fs::read(copy.state.join("cache")).unwrap(), b"finished");
+    fs::write(copy.state.join("cache"), b"changed").unwrap();
+    assert_eq!(
+        fs::read(root.join("incr-v1/earlier/unit-check/cache")).unwrap(),
+        b"finished"
+    );
+    drop((copy, peer));
     finish(finished);
 
     let pending_id = crate::sys::fs::operation_id();

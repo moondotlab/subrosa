@@ -117,8 +117,10 @@ pub(super) struct Known<'a> {
 }
 
 impl Store {
-    /// Whether a completed operation can supply a private copy of an incremental slot.
-    fn seed_ready(&self, id: &str) -> bool {
+    /// A live operation can supply a sealed slot for a private copy under the shared slot lock.
+    /// Only a completed operation can supply another operation with a slot by rename.
+    /// A free operation lock without an end mark means that the writer stopped before completion.
+    fn seed_ready(&self, id: &str, copy: bool) -> bool {
         let mark = self.root.join("tmp").join(id);
         match fs::symlink_metadata(&mark) {
             Err(error) => error.kind() == io::ErrorKind::NotFound,
@@ -127,7 +129,8 @@ impl Store {
                     && this_boot(id)
                     && (mark.join(crate::sys::fs::ENDED).is_file()
                         || fs::symlink_metadata(mark.join("operation.lock"))
-                            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
+                            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                        || (copy && crate::sys::fs::held(&mark.join("operation"))))
             }
         }
     }
@@ -199,7 +202,8 @@ impl Operation {
             let state = self.file("incr");
             let links = || fs::hard_link(&held, self.dir.join("links")).is_ok();
             let split = (splits && *self.links.get_or_init(links)).then(|| store.root.join(SPLITS).join(&base));
-            let eligible = |id: &str| (this_boot(id) || !cfg!(windows)) && (id == self.id || store.seed_ready(id));
+            let eligible =
+                |id: &str, copy| (this_boot(id) || !cfg!(windows)) && (id == self.id || store.seed_ready(id, copy));
             let saved = Snapshot::read(bytes);
             let mut paid = None;
             let mut settled = Vec::new();
@@ -209,7 +213,7 @@ impl Operation {
             if let Ok(_guard) = store.snapshot_guard()
                 && let Ok(old) = store.sealed_charge(&dir, saved)
                 && saved
-                    .filter(|s| eligible(s.operation))
+                    .filter(|s| eligible(s.operation, false))
                     .is_none_or(|s| store.snapshot_room(disk, old.bytes()).is_ok_and(|room| s.bytes <= room))
             {
                 if !bytes.is_empty() {
@@ -220,7 +224,7 @@ impl Operation {
                     ..Charge::default()
                 };
                 paid = Some(fresh);
-                let restored = if let Some(saved) = saved.filter(|s| eligible(s.operation))
+                let restored = if let Some(saved) = saved.filter(|s| eligible(s.operation, false))
                     // A snapshot without the original names cannot restore a reused object's debug file.
                     && (!splits || dir.join(DEBUG_NAMES).is_dir() == split.is_some())
                     && fs::rename(&dir, &state).is_ok()
@@ -260,7 +264,7 @@ impl Operation {
                     false
                 };
                 if seeded && !restored && (!splits || split.is_some()) {
-                    match seed(&dir, &state, eligible, (&store, disk), splits, tokens) {
+                    match seed(&dir, &state, |id| eligible(id, true), (&store, disk), splits, tokens) {
                         Ok(Some((charge, files))) => {
                             copied = true;
                             settled = files;
