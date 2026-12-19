@@ -20,6 +20,7 @@ use crate::{
         Cx, Failure, Mark, Query,
         inputs::{Digest, DirEntries, EnvOs, NativeBatch, NativeMetadata, PathKind, Queried, Rights, Tree},
     },
+    evidence::collected::Collected,
     format::{
         admission::Work,
         depinfo,
@@ -1722,6 +1723,24 @@ impl Exec<'_> {
         !run && !self.ui(index) && !self.lowering.runs_clippy(unit)
     }
 
+    /// Whether a failed compile of action `index` records its source errors: a versioned editor draft, or a check of a
+    /// member of the saved workspace that loads the fact collector. That record keeps the facts of the failed check for
+    /// the editor and for agents (task 14a, V4.2). The observed variables and each reuse stay as for any other check.
+    pub(super) fn records_errors(&self, index: usize) -> bool {
+        self.draft_compile(index) || self.keeps_facts(index)
+    }
+
+    /// Whether a failed check of action `index` keeps the facts that the collector wrote. A check whose errors are only
+    /// denied Clippy lints publishes its result instead, as before (`Emitted::lint_failure` in the scheduler).
+    fn keeps_facts(&self, index: usize) -> bool {
+        let (unit, run) = self.lowering.unit(index);
+        self.candidate.is_none()
+            && self.collector.is_some()
+            && !run
+            && !self.ui(index)
+            && self.lowering.collects(self.units, &self.names.read(), unit)
+    }
+
     /// Whether action `index` can run build-time code: a run of a build script, or a compile that needs a trace. It gets
     /// the facts and `$CARGO`. The tracer of an outer run changes neither.
     fn asks(&self, index: usize) -> bool {
@@ -2071,8 +2090,9 @@ impl Exec<'_> {
             return Ok(None);
         };
         if recorded.dir.is_empty() {
-            if access == Access::Read
-                || !self.draft_compile(index)
+            // The editor and agents read the facts that a failed check kept. No compile takes such a result.
+            let facts = access == Access::Read && !recorded.artifacts.is_empty();
+            if ((access == Access::Read || !self.draft_compile(index)) && !facts)
                 || recorded.purity != Purity::Tracked
                 || recorded.publication_key(&invocation, &self.workspace) != Some(key)
                 || !source_errors(&recorded.diagnostics, &recorded.observed)
@@ -2081,6 +2101,11 @@ impl Exec<'_> {
             }
             if !self.kept(cx, &key, &recorded, false).await? {
                 return Ok(None);
+            }
+            if facts {
+                let tree = recorded.tree;
+                let done = self.done(index, (invocation, observed), recorded);
+                return Ok(Some(Reused { done, key, tree }));
             }
             self.rendered(cx, index, &recorded.diagnostics, Some(&recorded.observed));
             self.rejected.insert(index, absent(recorded.observed));
@@ -2153,34 +2178,50 @@ impl Exec<'_> {
         let Some(missing) = self.rejected.get(&index) else {
             return Ok(());
         };
-        for name in missing {
-            if !observed.env.iter().any(|(known, _)| known == name) {
-                observed.env.push((name.clone(), None));
+        // A draft keys each absent variable ([`Exec::env_now`]). Another check keys none, so a read finds its record.
+        if self.draft_compile(index) {
+            for name in missing {
+                if !observed.env.iter().any(|(known, _)| known == name) {
+                    observed.env.push((name.clone(), None));
+                }
             }
         }
         observed.env.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let store = self.store.clone();
+        // The output goes after the record, so the facts of a check go into a blob that the record names.
+        let out = self.keeps_facts(index).then(|| self.artifact(index, &miss.dir));
         let write = move || -> std::io::Result<_> {
             let _claim = miss.claim;
             let operation = &miss.operation;
             let key = store::key(&miss.invocation, &observed.digest());
             let sets = (miss.sets, observed.path_set());
             let index = operation.observe(&store, &miss.invocation, sets, &miss.lines)?;
+            let mut written: Vec<_> = index.into_iter().collect();
+            let mut artifacts = Vec::new();
+            if let Some(file) = out.as_deref().and_then(Collected::find) {
+                let (digest, path) = operation.blob(&store, &mut std::fs::File::open(&file).at(&file)?)?;
+                artifacts.push((
+                    file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    digest,
+                ));
+                written.push(path);
+            }
             let record = Recorded {
                 diagnostics,
+                artifacts,
                 consumed: miss.consumed,
                 runs: miss.runs,
                 ..Recorded::without_output(operation, observed, Purity::Tracked, duration)
             };
             let (_, path) = operation.record(&store, (&key, &miss.invocation), record)?;
-            Ok((index, path))
+            written.push(path);
+            Ok(written)
         };
-        let (index, path) = runtime
+        let written = runtime
             .blocking(0, write)
             .await
             .map_err(|error| vec![store_error(&error)])?;
-        self.written.extend(index);
-        self.written.push(path);
+        self.written.extend(written);
         Ok(())
     }
 
@@ -3228,6 +3269,9 @@ impl Exec<'_> {
             purity
         };
         let purity = match (purity, failed, trace.is_some()) {
+            // Its dep-info proves the reads of a failed check that keeps facts, as for a check that passes. No build
+            // replays its diagnostics, and its record needs dep-info that names each error ([`Exec::record_errors`]).
+            (Purity::Tracked, true, false) if self.keeps_facts(index) => Purity::Tracked,
             (Purity::Tracked, true, false) => Purity::Impure("it failed with no trace".to_owned()),
             (Purity::ToolBound, true, _) => Purity::Impure("it failed, and a process of it wrote no record".to_owned()),
             (Purity::Local(reason), true, _) => Purity::Impure(reason),
@@ -3294,8 +3338,10 @@ impl Exec<'_> {
             .skipped(index)
             .or_else(|| miss.relative_out.as_ref().map(|path| self.root.join(path)));
         let (unit, run) = self.lowering.unit(index);
-        let clippy = (!run && self.project.trial.is_some() && self.lowering.runs_clippy(unit))
-            .then(|| self.root.join(self.names.read().text(self.units.units[unit].dir)));
+        let clippy = (!run && self.lowering.runs_clippy(unit)).then(|| {
+            let member = self.root.join(self.names.read().text(self.units.units[unit].dir));
+            (member, self.project.trial.is_some())
+        });
         let component = self.known_backend(&self.names.read(), index);
         let trace = (cx.runtime())
             .blocking(0, move || {
@@ -3304,7 +3350,7 @@ impl Exec<'_> {
                     true => trace::Scope::Action,
                     false => trace::Scope::Compile {
                         backend: component.as_deref(),
-                        clippy: clippy.as_deref(),
+                        clippy: clippy.as_ref().map(|(member, trial)| (member.as_path(), *trial)),
                         #[cfg(windows)]
                         draft: draft.as_deref(),
                     },

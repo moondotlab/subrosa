@@ -2,8 +2,9 @@
 //! compile gives the diagnostics, the Clippy lints and the facts. It gives each method of the backend to the LLVM
 //! backend, so the outputs of the compile stay those of the driver.
 //!
-//! After the analysis of a crate with no error, it writes `<out-dir>/<crate><extra>.facts` in the state encoding of
-//! Subrosa (`format::state`): each integer and length is an unsigned LEB128 varint.
+//! After the analysis of a crate, it writes `<out-dir>/<crate><extra>.facts` in the state encoding of Subrosa
+//! (`format::state`): each integer and length is an unsigned LEB128 varint. A crate with an error gets the facts that
+//! type checking gives: a name that it could not resolve or type has no reference.
 //!
 //! | Field | Encoding |
 //! | --- | --- |
@@ -23,8 +24,8 @@
 //! then the place of its name and the place of its head. A place is `0`, or `1` and a file, a start and a length. The
 //! start and length count the bytes of the file on disk. A reference has the place of its name, its target, its owner
 //! and whether it calls the target. A target below the count of definitions names a definition. Another target names
-//! the binding at the target minus that count. A binding has the place of its name and its type. The references and the
-//! bindings come in the order of their places.
+//! the binding at the target minus that count. A binding has the place of its name and its type, which is empty when
+//! the type holds an error. The references and the bindings come in the order of their places.
 //!
 //! Subrosa builds this file with `rustc --crate-type dylib -L <sysroot>/lib` once for each toolchain.
 #![feature(rustc_private)]
@@ -56,7 +57,7 @@ use rustc_middle::{
     dep_graph::IncrCompSession,
     hir::nested_filter,
     ty::{
-        self, TyCtxt, TypeckResults,
+        self, TyCtxt, TypeVisitableExt, TypeckResults,
         print::{with_forced_trimmed_paths, with_no_trimmed_paths, with_resolve_crate_name},
     },
     util::Providers,
@@ -74,14 +75,12 @@ const LIMIT: usize = 1 << 22;
 /// The required analysis of the compiler, which the collector runs first.
 static ANALYSIS: OnceLock<for<'tcx> fn(TyCtxt<'tcx>, ())> = OnceLock::new();
 
-/// Runs the required analysis. Then writes the facts of a crate with no error. The query runs in each compile, also
-/// an incremental one.
+/// Runs the required analysis. Then writes the facts of the crate, also when it has an error: the compiler stops after
+/// this query. The query runs in each compile, also an incremental one. Each query of the visitor gives no answer, and
+/// does not stop the compiler, for a node that type checking did not type.
 fn analysis(tcx: TyCtxt<'_>, (): ()) {
     if let Some(original) = ANALYSIS.get() {
         original(tcx, ());
-    }
-    if tcx.dcx().has_errors().is_some() {
-        return;
     }
     let mut facts = Facts {
         tcx,
@@ -378,7 +377,8 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
             let next = self.bindings.len() as u32;
             let index = *self.placed.entry(place).or_insert(next);
             if index == next {
-                self.bindings.push((place, with_forced_trimmed_paths!(ty.to_string())));
+                let ty = (!ty.references_error()).then(|| with_forced_trimmed_paths!(ty.to_string()));
+                self.bindings.push((place, ty.unwrap_or_default()));
             }
             self.binding.insert(id, index);
         }
@@ -411,7 +411,8 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
             hir::ExprKind::Field(base, ident) => {
                 if let Some(typeck) = self.typeck
                     && let Some(index) = typeck.opt_field_index(expr.hir_id)
-                    && let ty::Adt(adt, _) = typeck.expr_ty_adjusted(base).kind()
+                    && let Some(ty) = typeck.expr_ty_adjusted_opt(base)
+                    && let ty::Adt(adt, _) = ty.kind()
                     && (adt.is_struct() || adt.is_union())
                     && let Some(field) = adt.non_enum_variant().fields.get(index)
                 {
@@ -424,7 +425,8 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
                 // compiler for a resolution other than a variant.
                 let res = self.typeck.map(|typeck| typeck.qpath_res(qpath, expr.hir_id));
                 if let Some(typeck) = self.typeck
-                    && let ty::Adt(adt, _) = typeck.expr_ty(expr).kind()
+                    && let Some(ty) = typeck.expr_ty_opt(expr)
+                    && let ty::Adt(adt, _) = ty.kind()
                     && let Some(variant) = match res {
                         _ if adt.is_struct() || adt.is_union() => Some(adt.non_enum_variant()),
                         Some(res @ Res::Def(DefKind::Variant, _)) => Some(adt.variant_of_res(res)),

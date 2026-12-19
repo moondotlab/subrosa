@@ -181,7 +181,7 @@ pub async fn evidence(
             session.lend_resolves(true);
             async {
                 let plan = session.scoped(runtime, root, plan.clone()).await?;
-                let key = ((**root).clone(), plan, (mode, store.clone()));
+                let key = ((**root).clone(), plan, (mode, store.clone(), false));
                 let records = session.engine.get::<crate::exec::Retained>(runtime, &key).await?;
                 let records = (*records).clone();
                 Ok(runtime

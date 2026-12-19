@@ -17,7 +17,7 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{Engine, Failure, Query, inputs::FileDigest},
     evidence::{
-        Known,
+        Coverage, Known,
         collected::{Collected, Definition, File, Place, Target},
     },
     exec::Retained,
@@ -108,6 +108,16 @@ fn declined(reason: &str) -> Diagnostic {
     Diagnostic::error("SR8302", reason)
 }
 
+/// `failure` of a read in the project at `root`. With no lock there, no check ran, and the plan can need a toolchain
+/// that only a check installs, because a read installs nothing.
+async fn unchecked(runtime: &rt::Context, root: &Path, failure: Failure) -> Failure {
+    let lock = root.join(crate::LOCK);
+    match runtime.blocking(0, move || lock.exists()).await {
+        true => failure,
+        false => vec![declined("no current check result holds this file").help("save the file, or run `sr check`")],
+    }
+}
+
 impl Facts {
     /// The facts for `file`, with the directories `others` of the open documents of an editor, from the results of the
     /// plan of their saved check ([`super::saved`]). The engine of `held` verifies its inputs again, and each result
@@ -148,14 +158,20 @@ impl Facts {
             held => Self::open(runtime, request, held.map(|facts| facts.known).unwrap_or_default()).await?,
         };
         let root = project::find(runtime, &mut facts.engine, start).await?;
-        let (planned, _, editions) = super::request(runtime, &mut facts.engine, &root, start, others).await?;
+        let (planned, _, editions) = match super::request(runtime, &mut facts.engine, &root, start, others).await {
+            Ok(planned) => planned,
+            Err(failure) => return Err(unchecked(runtime, &root.dir, failure).await),
+        };
         facts.editions = editions;
-        let key = ((*root).clone(), planned, (Mode::Check, facts.store.clone()));
+        let key = ((*root).clone(), planned, (Mode::Check, facts.store.clone(), true));
         if facts.key.as_ref() == Some(&key) {
             facts.plan = plan;
             return Ok(facts);
         }
-        let records = (*facts.engine.get::<Retained>(runtime, &key).await?).clone();
+        let records = match facts.engine.get::<Retained>(runtime, &key).await {
+            Ok(records) => (*records).clone(),
+            Err(failure) => return Err(unchecked(runtime, &root.dir, failure).await),
+        };
         let (store, held) = (Store::new(facts.store.clone()), std::mem::take(&mut facts.known));
         facts.known = runtime
             .blocking(0, move || Retained::facts(&store, records, &held))
@@ -229,6 +245,11 @@ impl Facts {
         self.checked = true;
     }
 
+    /// Whether a result is of a check that failed, so the items of the project are partial.
+    pub(crate) fn partial(&self) -> bool {
+        (self.known.iter()).any(|known| known.coverage(crate::evidence::Kind::Items) == Coverage::Partial)
+    }
+
     /// Each decoded result.
     fn collected(&self) -> impl Iterator<Item = &Collected> {
         self.known.iter().filter_map(|known| Some(&**known.collected()?))
@@ -297,11 +318,16 @@ impl Facts {
             })
             .collect();
         if holders.is_empty() {
-            return Err(if self.known.iter().any(|known| known.record.producer.is_none()) {
+            // A failed check gives no result to a unit that needs it.
+            let blocked = |known: &Known| known.record.missing.as_deref() == Some("dependency");
+            return Err(if self.partial() && self.known.iter().any(blocked) {
+                declined("a crate that this file needs has errors, so no check covers this file")
+                    .help("fix those errors, then save")
+            } else if self.known.iter().any(|known| known.record.producer.is_none()) {
                 declined("no current check result holds this file").help("save the file, or run `sr check`")
             } else {
                 declined("the check of this file gave no compiler facts")
-                    .help("facts need a nightly toolchain with `rustc-dev` and a check with no error")
+                    .help("facts need a nightly toolchain with `rustc-dev`")
             });
         }
         let Some(&(collected, place, target)) = found.first() else {
@@ -521,7 +547,13 @@ impl Facts {
                 let name = text(&place)
                     .await
                     .and_then(|text| Some(text.get(place.range)?.to_owned()));
-                return format!("```rust\nlet {}: {}\n```", name.unwrap_or_default(), binding.ty);
+                // A check with an error gives no type for a binding whose type holds the error.
+                let ty = if binding.ty.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", binding.ty)
+                };
+                return format!("```rust\nlet {}{ty}\n```", name.unwrap_or_default());
             }
             Target::Definition(index) => &collected.definitions[index as usize],
         };

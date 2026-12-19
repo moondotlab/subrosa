@@ -910,7 +910,8 @@ pub(super) async fn code(
             .answer(runtime, &facts, &[(&path, &text)], (&path, &text), encoding)
             .await
             .map_err(|error| vec![error])?;
-        render::coded(&answer, encoding).map_err(|error| vec![Diagnostic::error("SR8301", error.1)])
+        let rendered = render::coded(&answer, encoding).map_err(|error| vec![Diagnostic::error("SR8301", error.1)])?;
+        Ok((rendered, facts.partial()))
     };
     let result = rt::until(rt::sleep(rt::coordinator::LIMIT), work)
         .await
@@ -924,9 +925,15 @@ pub(super) async fn code(
     out.display(path.display());
     out.key("operation");
     out.string(operation);
-    // A name at a position needs a reference, and the references of the facts are partial.
+    // A name at a position needs a reference, and the references of the facts are partial. The items of a failed check
+    // are partial too.
+    let (result, partial) = result;
     out.key("coverage");
-    out.string(if operation == "symbols" { "complete" } else { "partial" });
+    out.string(if operation == "symbols" && !partial {
+        "complete"
+    } else {
+        "partial"
+    });
     out.key("positionEncoding");
     out.string(encoding.name());
     out.key("result");

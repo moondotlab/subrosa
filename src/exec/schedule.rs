@@ -2141,7 +2141,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             {
                 return false;
             }
-            if self.exec.draft_compile(index) {
+            if self.exec.records_errors(index) && !emitted.lint_failure() {
                 return result.cleaned
                     && !result.leaked
                     && emitted.said.0.is_empty()
@@ -2156,7 +2156,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         };
         let failure = match ended {
             Ok(result) if self.exec.gives(index, result.status) || rejected(&result) => {
-                if result.status == Status::Exited(1) && self.exec.draft_compile(index) {
+                if result.status == Status::Exited(1) && self.exec.records_errors(index) && !emitted.lint_failure() {
                     self.exec.rejected.insert(index, missing);
                 }
                 let heard = (emitted, timing);
@@ -2994,8 +2994,9 @@ impl<'p> Exec<'p> {
                 Err(failure) => Stepped::Failed(index, failure),
             },
             Step::Observe(index, mut miss, (emitted, timing), (result, token)) => {
+                let rejected =
+                    result.status == Status::Exited(1) && self.records_errors(index) && !emitted.lint_failure();
                 let (rendered, artifacts) = (emitted.rendered, emitted.artifacts);
-                let rejected = result.status == Status::Exited(1) && self.draft_compile(index);
                 let observed = match self.lowering.unit(index).1 {
                     true => match self.ran(cx, index, &mut miss, result).await {
                         Ok(Ok((observed, said))) => {

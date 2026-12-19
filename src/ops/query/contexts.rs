@@ -430,6 +430,8 @@ impl Contexts {
                 })
                 .await
         } else {
+            let (root, plan, (mode, store)) = key;
+            let key = (root, plan, (mode, store, false));
             let retained = (*engine.get::<crate::exec::Retained>(runtime, &key).await?).clone();
             runtime
                 .blocking(0, move || crate::exec::Retained::facts(&held, retained, &[]))

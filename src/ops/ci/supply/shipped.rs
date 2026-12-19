@@ -450,7 +450,7 @@ async fn compiler<'a>(
     let key = (
         root.clone(),
         plan,
-        (Mode::Build, session.store("read compiler evidence")?),
+        (Mode::Build, session.store("read compiler evidence")?, false),
     );
     let records = session.engine.get::<crate::exec::Retained>(runtime, &key).await?;
     session.resolved();

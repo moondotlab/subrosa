@@ -16,16 +16,21 @@ use crate::{
     toolchain::{Basis, Lowering, Mode, Toolchain},
 };
 
-/// Current producer bindings for the units of a request. This query schedules no action.
+/// Current producer bindings for the units of a request. This query schedules no action. With `failed` in its key, a
+/// check that failed with source errors and kept its facts is the producer of its unit: the editor reads those facts
+/// (task 14a, V4.2). Without it, a failed check leaves its unit with no producer, so evidence names the failure.
 #[derive(Debug)]
 pub(crate) struct Retained;
 
 impl Query for Retained {
     const NAME: &'static str = "Evidence";
-    type Key = (Root, Request, (Mode, PathBuf));
+    type Key = (Root, Request, (Mode, PathBuf, bool));
     type Value = Vec<Record>;
 
-    async fn compute(cx: &mut Cx<'_>, (root, request, (mode, store)): &Self::Key) -> Result<Self::Value, Failure> {
+    async fn compute(
+        cx: &mut Cx<'_>,
+        (root, request, (mode, store, failed)): &Self::Key,
+    ) -> Result<Self::Value, Failure> {
         let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
         let lowering = cx.get::<Lowered>(&(root.clone(), request.clone(), *mode)).await?;
         let toolchain = request.toolchain(cx, root).await?;
@@ -72,6 +77,9 @@ impl Query for Retained {
             let Ok(reused) = exec.lookup(cx, (index, exec.invocation(index)), Access::Read).await? else {
                 continue;
             };
+            if reused.done.rejected && !failed {
+                continue;
+            }
             if !run {
                 bind(
                     &mut records[unit],
@@ -80,7 +88,10 @@ impl Query for Retained {
                     (reused.key, reused.done.observed, reused.tree),
                 );
             }
-            exec.done[index] = Some(reused.done);
+            // A failed check keeps its facts, and no consumer has a result of it.
+            if !reused.done.rejected {
+                exec.done[index] = Some(reused.done);
+            }
         }
         Ok(records)
     }
@@ -203,7 +214,8 @@ impl Retained {
     }
 
     /// The facts of each record, from the result of its producer. A result that is gone or holds another output tree
-    /// makes its producer missing work. A result of `held` with the same output tree gives its decoded facts again.
+    /// makes its producer missing work. A result of `held` with the same output tree gives its decoded facts again. A
+    /// failed check has no output tree, and its record names the blob of its facts, whose items are then partial.
     pub(crate) fn facts(store: &Store, records: Vec<Record>, held: &[Known]) -> Vec<Known> {
         records
             .into_iter()
@@ -220,25 +232,40 @@ impl Retained {
                     record.missing = Some("result".to_owned());
                 }
                 let output = |known: &Known| known.record.producer.as_ref().map(|producer| producer.output);
+                // Each failed check has the same empty output tree, so it reads its own facts.
+                let failed = result.as_ref().is_some_and(|result| result.dir.is_empty());
                 let decoded = (held.iter())
                     .find(|known| {
-                        output(known).is_some() && output(known) == record.producer.as_ref().map(|p| p.output)
+                        !failed
+                            && output(known).is_some()
+                            && output(known) == record.producer.as_ref().map(|p| p.output)
                     })
                     .and_then(Known::collected)
                     .cloned();
                 let facts = result.map_or_else(Vec::new, |result| {
-                    let mut facts = rustc::facts(&result.diagnostics);
-                    let collected = decoded.or_else(|| Collected::read(&store.path(&result.dir)).map(Arc::new));
+                    // A failed compile proves no lint coverage.
+                    let mut facts = if failed {
+                        Vec::new()
+                    } else {
+                        rustc::facts(&result.diagnostics)
+                    };
+                    let collected = decoded.or_else(|| {
+                        let file = match result.artifacts.first() {
+                            Some((_, blob)) if failed => store.blob_path(blob),
+                            _ if failed => return None,
+                            _ => Collected::find(&store.path(&result.dir))?,
+                        };
+                        Collected::file(&file).map(Arc::new)
+                    });
                     if let Some(collected) = collected {
-                        facts.extend(
-                            [(Kind::Items, Coverage::Complete), (Kind::References, Coverage::Partial)].map(
-                                |(kind, coverage)| Fact {
-                                    kind,
-                                    coverage,
-                                    data: Data::Collected(Arc::clone(&collected)),
-                                },
-                            ),
-                        );
+                        let items = if failed { Coverage::Partial } else { Coverage::Complete };
+                        facts.extend([(Kind::Items, items), (Kind::References, Coverage::Partial)].map(
+                            |(kind, coverage)| Fact {
+                                kind,
+                                coverage,
+                                data: Data::Collected(Arc::clone(&collected)),
+                            },
+                        ));
                     }
                     facts
                 });

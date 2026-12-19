@@ -1228,3 +1228,74 @@ fn checks_that_start_together_keep_the_compiler_facts() {
     );
     assert_eq!(agent.get("result"), &Json::parse(&place));
 }
+
+/// Contract: a check that fails with a source error keeps the facts that type checking gives. Agents and the editor
+/// then answer the other names of that crate, and the items of a symbol search are partial (task 14a, V4.2). A crate
+/// that needs the failed crate has no check, and its decline names that cause. Before the first check, a request
+/// declines and asks for a save.
+/// Catches a failed check that keeps no facts, a collector that stops the compiler or writes nothing after an error, a
+/// failed result that claims complete items, and a decline that asks for a save of a saved file.
+/// Oracle: the place and signature of each name, counted by hand in the source.
+#[test]
+fn a_failed_check_keeps_the_facts_of_its_other_names() {
+    failed_check_keeps_facts(Scratch::new("lsp-failed"));
+}
+
+/// Contract: as `a_failed_check_keeps_the_facts_of_its_other_names`, when the lints of the project name Clippy, so
+/// `clippy-driver` checks each member. Catches a failed check of Clippy that keeps no facts. A failure whose errors are
+/// only denied Clippy lints stays a published result (`fmt::sr_check_runs_clippy_where_the_lints_name_it`).
+#[test]
+fn a_failed_check_of_clippy_keeps_the_facts_of_its_other_names() {
+    let root = Scratch::new("lsp-failed-clippy");
+    let manifest = fs::read_to_string(root.0.join("subrosa.toml")).unwrap();
+    root.write("subrosa.toml", &format!("{manifest}\n[lints.clippy]\n"));
+    failed_check_keeps_facts(root);
+}
+
+fn failed_check_keeps_facts(root: Scratch) {
+    let util = "pub struct Point {\n    pub x: u8,\n}\n\npub fn make(x: u8) -> Point {\n    Point { x }\n}\n\n\
+                pub fn broken() -> u8 {\n    \"text\"\n}\n";
+    root.write("util/src/lib.rs", util);
+    root.write("app/src/main.rs", "fn main() {\n    util::make(1);\n}\n");
+    let (lib, main) = (root.0.join("util/src/lib.rs"), root.0.join("app/src/main.rs"));
+    let query = |path: &std::path::Path, args: &[&str]| {
+        let output = root.sr(&[&["query", "code"][..], args, &[path.to_str().unwrap()]].concat());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        (output.status.code(), String::from_utf8(output.stdout).unwrap(), stderr)
+    };
+    let definition = ["--operation", "definition", "--position"];
+    let (code, _, errors) = query(&lib, &[&definition[..], &["5,4"]].concat());
+    assert_ne!(code, Some(0));
+    assert!(
+        errors.contains("SR8302") && errors.contains("no current check result holds this file"),
+        "{errors}"
+    );
+    assert_ne!(root.sr(&["check"]).status.code(), Some(0));
+    let (code, out, _) = query(&lib, &[&definition[..], &["5,4"]].concat());
+    assert_eq!(code, Some(0));
+    let agent = Json::parse(out.trim_end());
+    let place = format!(
+        r#"[{{"uri":"{}","range":{{"start":{{"line":0,"character":11}},"end":{{"line":0,"character":16}}}}}}]"#,
+        uri(&root, "util/src/lib.rs")
+    );
+    assert_eq!(agent.get("result"), &Json::parse(&place));
+    let (code, out, _) = query(&lib, &["--operation", "hover", "--position", "4,7"]);
+    assert_eq!(code, Some(0));
+    let hover = Json::parse(out.trim_end());
+    assert_eq!(
+        hover.get("result").get("contents").get("value").text(),
+        "```rust\nutil\n```\n\n```rust\npub fn make(x: u8) -> Point\n```"
+    );
+    let (code, out, _) = query(&lib, &["--operation", "symbols", "--query", "mak"]);
+    assert_eq!(code, Some(0));
+    let symbols = Json::parse(out.trim_end());
+    assert_eq!(symbols.get("coverage").text(), "partial");
+    let [symbol] = symbols.get("result").items() else {
+        panic!("{symbols:?}")
+    };
+    assert_eq!(symbol.get("name").text(), "make");
+    let (code, _, errors) = query(&main, &[&definition[..], &["1,10"]].concat());
+    assert_ne!(code, Some(0));
+    let reason = "a crate that this file needs has errors, so no check covers this file";
+    assert!(errors.contains("SR8302") && errors.contains(reason), "{errors}");
+}

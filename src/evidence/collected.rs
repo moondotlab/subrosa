@@ -2,7 +2,7 @@
 //! states the format of the file. The store checks its output tree before a reader gets it, and the decoder checks each
 //! count, index and place.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::{
     digest::{B3, Domain, Encoder},
@@ -187,13 +187,17 @@ pub struct Collected {
 }
 
 impl Collected {
-    /// The facts in the output directory `dir`, when the collector wrote them. `None` for no file, a file that is
-    /// too large or unreadable, or bytes that the collector does not write.
-    pub(crate) fn read(dir: &Path) -> Option<Self> {
-        let path = (std::fs::read_dir(dir).ok()?.flatten())
+    /// The facts file that the collector wrote in the output directory `dir`.
+    pub(crate) fn find(dir: &Path) -> Option<PathBuf> {
+        (std::fs::read_dir(dir).ok()?.flatten())
             .map(|entry| entry.path())
-            .find(|path| path.extension().is_some_and(|extension| extension == EXTENSION))?;
-        if std::fs::metadata(&path).ok()?.len() > LIMIT {
+            .find(|path| path.extension().is_some_and(|extension| extension == EXTENSION))
+    }
+
+    /// The facts in the file `path`. `None` for a file that is too large or unreadable, or bytes that the collector
+    /// does not write.
+    pub(crate) fn file(path: &Path) -> Option<Self> {
+        if std::fs::metadata(path).ok()?.len() > LIMIT {
             return None;
         }
         Self::decode(&std::fs::read(path).ok()?)

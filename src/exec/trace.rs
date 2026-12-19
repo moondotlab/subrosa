@@ -734,8 +734,9 @@ pub(super) enum Scope<'a> {
     /// macro holds, so a second worktree shares the result.
     Compile {
         backend: Option<&'a Path>,
-        /// The member directory of a Cargo trial that runs Clippy against the original manifests.
-        clippy: Option<&'a Path>,
+        /// The member directory of a compile that runs Clippy, and whether it is a Cargo trial, which runs Clippy
+        /// against the original manifests.
+        clippy: Option<(&'a Path, bool)>,
         #[cfg(windows)]
         draft: Option<&'a crate::sys::process::DraftSource>,
     },
@@ -1671,23 +1672,34 @@ impl Seen {
             }
             // Clippy declares both Cargo manifests even when it disables the lint that opens them.
             // Check the declared bytes and their stability like any other compiler input.
-            if let Scope::Compile {
-                clippy: Some(member), ..
-            } = scope
-                && path.file_name() == Some(OsStr::new("Cargo.toml"))
-                && path.parent().is_some_and(|dir| dir == place.0 || dir == member)
+            let manifest = |member: &Path| {
+                path.file_name() == Some(OsStr::new("Cargo.toml"))
+                    && path.parent().is_some_and(|dir| dir == place.0 || dir == member)
+            };
+            let clippy = match scope {
+                Scope::Compile { clippy, .. } => clippy,
+                _ => None,
+            };
+            if let Some((member, true)) = clippy
+                && manifest(member)
             {
                 self.paths.push(((*path).clone(), Look::Content));
                 return false;
             }
-            // rustc writes the requested workspace path into dep-info when it reads a generated Cargo file.
+            // rustc writes the requested workspace path into dep-info when it reads a generated Cargo file. A check of
+            // Clippy that fails stops before the lints that open the declared manifests, so their served bytes count.
             let generated = path.strip_prefix(place.0).ok().and_then(|relative| {
                 let name = fs::slashed(relative);
                 let physical = served.as_ref()?.join(crate::view::cargo::flat(&name)?);
-                (read.contains(&physical) && crate::view::cargo::logical(&physical).as_deref() == Some(&name))
-                    .then_some(())
+                let declared = read.contains(&physical) || clippy.is_some_and(|(member, _)| manifest(member));
+                (declared && crate::view::cargo::logical(&physical).as_deref() == Some(&name)).then_some(physical)
             });
-            generated.is_none()
+            match generated {
+                Some(physical) if !read.contains(&physical) => self.paths.push((physical, Look::Content)),
+                Some(_) => {}
+                None => return true,
+            }
+            false
         }) {
             self.missed(format!(
                 "its trace misses `{}`, which rustc read",
