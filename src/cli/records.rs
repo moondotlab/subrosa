@@ -17,7 +17,10 @@ use crate::{
         json::{Event, Reader, Str, Writer},
         rustc::Span,
     },
-    ops::edit::{Candidate, Round},
+    ops::{
+        edit::{Candidate, Round},
+        query::reuse,
+    },
     sys::fs::slashed,
 };
 
@@ -969,18 +972,15 @@ pub(super) fn format(root: &Format) -> String {
 /// for another case. A reused pass names its origin, the time in seconds since the Unix epoch at which its run began,
 /// and the microseconds of that run. `reused` is `null` for another case. `seed` is the seed of
 /// the entropy of a case that ran traced, or of the run of a reused pass, in 16 hex digits, else `null`.
-pub(super) fn case(
-    w: &mut Writer,
-    tested: &Tested,
-    CaseReport {
+pub(super) fn case(w: &mut Writer, tested: &Tested, case: CaseReport<'_>, verifying: bool) {
+    let CaseReport {
         name,
         outcome,
         alone,
         origin,
         seed,
         ..
-    }: CaseReport<'_>,
-) {
+    } = case;
     w.key("type");
     w.string("case");
     unit(w, tested);
@@ -1028,6 +1028,14 @@ pub(super) fn case(
     match seed {
         Some(seed) => w.hex64(seed),
         None => w.null(),
+    }
+    w.key("reuse");
+    if outcome == Case::Filtered {
+        w.null();
+    } else {
+        w.object_start();
+        reuse::decision(w, &case, verifying);
+        w.object_end();
     }
 }
 
@@ -1121,7 +1129,8 @@ pub(super) fn coverage(profile: &str, merged: &Merged) -> String {
 
 /// `sr test`: the number of cases that passed, failed, were ignored, were filtered, and did not start, of `runs` run
 /// units, then the number of reused passes that `--verify-reuse` ran fresh, and of those that differed.
-pub(super) fn tests(counts: [usize; 6], runs: usize, (verified, differed): (usize, usize)) -> String {
+pub(super) fn tests(runs: usize, reuse: &reuse::Summary) -> String {
+    let counts = reuse.cases;
     record(|w| {
         w.key("type");
         w.string("tests");
@@ -1144,10 +1153,7 @@ pub(super) fn tests(counts: [usize; 6], runs: usize, (verified, differed): (usiz
             w.key("omitted");
             w.u64(counts[Case::Omitted as usize] as u64);
         }
-        for (key, count) in [("verified", verified), ("differed", differed)] {
-            w.key(key);
-            w.u64(count as u64);
-        }
+        reuse.write(w);
     })
 }
 

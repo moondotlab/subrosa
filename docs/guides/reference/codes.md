@@ -120,7 +120,7 @@ The package is inside a workspace that does not list it. Add its directory to `m
 
 ## SR1010: Cargo project without subrosa.toml
 
-The nearest manifest is a `Cargo.toml`, and the command needs native manifests. The command stops before a fetch, a lock, or a write. Run `sr import` to write native manifests beside the Cargo files. Before import, `sr check`, `sr build`, `sr test`, `sr run`, `sr doc`, and `sr query --view skeleton` run as a trial. `sr why rebuild` and `sr query timings` read the latest build. Unsharded `sr ci` checks and tests every workspace member. `sr clean` removes the output directory of the trial.
+The nearest manifest is a `Cargo.toml`, and the command needs native manifests. The command stops before a fetch, a lock, or a write. Run `sr import` to write native manifests beside the Cargo files. Before import, `sr check`, `sr build`, `sr test`, `sr run`, `sr doc`, and `sr query --view skeleton` run as a trial. `sr why rebuild` and `sr query timings` read the latest build. `sr why reuse` reads the last test selection. Unsharded `sr ci` checks and tests every workspace member. `sr clean` removes the output directory of the trial.
 
 ## SR1011: invalid workspace members
 
@@ -733,6 +733,14 @@ Subrosa reports why a unit stays local or a team exchange fails. A producer need
 ## SR5081: stored tool executable failed verification
 
 The executable differs from the digest recorded when its build completed. Subrosa stops before launch or installation. Restore the store from a trusted copy or rebuild the tool in a fresh store.
+
+## SR5082: test reuse report unavailable
+
+Subrosa could not save or read the last test selection. Check the store, available space and write access. A report can hold up to 64 MiB. Run `sr test` again with the same store. A missing report grants no reuse.
+
+## SR5083: test selector has no unique match
+
+`sr why reuse` needs one matching case when you supply a selector. List recorded cases with `sr why reuse`. Combine `package:`, `crate:`, `kind:` and `test:` terms to identify one case.
 
 ## SR6001: a registry serves no publish time
 

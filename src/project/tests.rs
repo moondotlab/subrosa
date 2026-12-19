@@ -1995,9 +1995,12 @@ fn declared_crates_take_over_discovered_files() {
 #[test]
 fn a_selector_takes_the_tests_that_its_terms_take() {
     let krate = ("app", "main", "test");
-    let rows: [(&str, Option<&str>, bool); 16] = [
+    let rows: [(&str, Option<&str>, bool); 19] = [
         ("test:parse", Some("parse"), true),
         ("test:parse", Some("parse_one"), false),
+        ("test:parse test:read* !test:read_old", Some("parse"), true),
+        ("test:parse test:read* !test:read_old", Some("read_new"), true),
+        ("test:parse test:read* !test:read_old", Some("read_old"), false),
         ("test:*one", Some("parse_one"), true),
         ("test:a*b", Some("ab"), true),
         ("test:ab*b", Some("ab"), false),

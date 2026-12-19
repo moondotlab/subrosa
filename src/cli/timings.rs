@@ -101,6 +101,55 @@ pub(super) async fn rebuild(
     Ok(())
 }
 
+/// Show the recorded decision without sampling the inputs of the test again.
+pub(super) async fn reuse(
+    runtime: &rt::Context,
+    parsed: &Parsed,
+    format: Format,
+    environment: Environment,
+    (stdout, stderr): (&mut impl Write, &mut String),
+) -> Result<(), Failed> {
+    let selector = super::plan::selector(parsed)?;
+    let inputs = inputs(parsed)?;
+    let operation = Operation::start("Querying", format, environment, &inputs.counts);
+    let answer = query::reuse::last(runtime, &inputs.request(), selector).await;
+    let (bytes, elapsed) = operation.answer(answer, (stdout, stderr))?;
+    if format == Format::Json {
+        super::emit(stdout, &bytes);
+    } else {
+        for line in crate::format::json::lines(&bytes) {
+            if crate::format::json::record_type(line.bytes).as_deref() == Some("reuse-summary") {
+                break;
+            }
+            let case = query::reuse::Explanation::read(line.bytes)
+                .ok_or_else(|| fail(query::reuse::missing(), EXIT_FAILED))?;
+            let mut text = format!(
+                "Last recorded selection  {}  {}\n{}::{}/{}  {}  ({})",
+                case.operation, case.profile, case.package, case.kind, case.krate, case.name, case.scope
+            );
+            if let Some(recorded) = case.recorded.filter(|&reason| reason != case.previous) {
+                write!(text, "\n  Recorded   {}", recorded.label()).unwrap_or_default();
+            }
+            write!(text, "\n  Previous   {}", case.previous.label()).unwrap_or_default();
+            if let Some(input) = case.input {
+                write!(text, "  {input}").unwrap_or_default();
+            }
+            if case.execution == case.previous && matches!(case.outcome.as_ref(), "passed" | "failed") {
+                text.push_str("\n  Execution  Ran the test");
+            } else {
+                write!(text, "\n  Execution  {}", case.execution.label()).unwrap_or_default();
+            }
+            writeln!(text, "\n  Result     {} · {}", case.outcome, case.result.label()).unwrap_or_default();
+            if case.verification != "not-requested" {
+                writeln!(text, "  Verification  {}", case.verification).unwrap_or_default();
+            }
+            super::emit(stdout, super::render::sanitize(&text).as_bytes());
+        }
+    }
+    summary(stderr, format, "why reuse", elapsed, &inputs.counts);
+    Ok(())
+}
+
 /// The event log of the last build, with the time that the read took and its counts.
 async fn last_build(
     runtime: &rt::Context,

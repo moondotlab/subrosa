@@ -10,7 +10,7 @@ _sr() {
             -*) ;;
             *)
                 case "$path $word" in
-                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr tool"|"sr tool run"|"sr tool install"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr audit"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr skill"|"sr skill install"|"sr completions"|"sr clean"|"sr toolchain"|"sr toolchain list"|"sr toolchain keep"|"sr toolchain remove"|"sr toolchain install"|"sr toolchain pin"|"sr toolchain update"|"sr toolchain run"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify"|"sr cargo"|"sr cargo metadata"|"sr cargo locate-project"|"sr cargo version"|"sr cargo build"|"sr cargo rustc") path="$path $word" ;;
+                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr tool"|"sr tool run"|"sr tool install"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr audit"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why reuse"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr skill"|"sr skill install"|"sr completions"|"sr clean"|"sr toolchain"|"sr toolchain list"|"sr toolchain keep"|"sr toolchain remove"|"sr toolchain install"|"sr toolchain pin"|"sr toolchain update"|"sr toolchain run"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify"|"sr cargo"|"sr cargo metadata"|"sr cargo locate-project"|"sr cargo version"|"sr cargo build"|"sr cargo rustc") path="$path $word" ;;
                 esac ;;
         esac
     done
@@ -115,10 +115,11 @@ _sr() {
         "sr query toolchain") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr query inventory") words="github cyclonedx spdx --locked --lock --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr query timings") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr why") words="feature lock package rebuild --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr why") words="feature lock package reuse rebuild --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr why feature") words="--package -p --workspace --kind --target --profile --release -r --features -F --all-features --no-default-features --isolated --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr why lock") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr why package") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr why reuse") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr why rebuild") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr editor") words="project check --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr editor project") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;

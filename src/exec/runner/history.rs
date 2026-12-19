@@ -3,7 +3,7 @@
 use super::{Case, Harness, Tested, units, unmarked};
 use crate::{
     digest::B3,
-    exec::reuse::Origin,
+    exec::reuse::Reason,
     model::{
         Interner,
         hash::{FastMap, FastSet},
@@ -68,10 +68,24 @@ pub(super) struct Step {
 }
 
 impl Step {
-    /// Whether it is the pass `origin` with no flaky mark, and with `--seed` the seed `seed`.
-    pub(super) fn is(&self, origin: &Origin, seed: Option<u64>) -> bool {
-        !self.failed && !self.flaky && self.key == origin.key && seed.is_none_or(|seed| self.seed == Some(seed))
+    /// A shared process needs one clean step and matching case records.
+    pub(super) fn candidate(self, seed: Option<u64>) -> Result<B3, Reason> {
+        candidate(Some(self.key), self.failed, self.flaky, self.seed, seed)
     }
+}
+
+fn candidate(key: Option<B3>, failed: bool, flaky: bool, saved: Option<u64>, seed: Option<u64>) -> Result<B3, Reason> {
+    if flaky {
+        return Err(Reason::Flaky);
+    }
+    if failed {
+        return Err(Reason::Failure);
+    }
+    let key = key.ok_or(Reason::NoResult)?;
+    if seed.is_some() && seed != saved {
+        return Err(Reason::Seed);
+    }
+    Ok(key)
 }
 
 /// The record of one case in a [`History`].
@@ -100,19 +114,29 @@ pub(super) struct Recorded {
 }
 
 impl Recorded {
-    /// Whether it is the line of the pass `origin` with no flaky mark: it holds the key of the pass, and with `--seed`
-    /// the seed `seed`.
-    pub(super) fn is(&self, origin: &Origin, seed: Option<u64>) -> bool {
-        !self.flaky && self.key == Some(origin.key) && seed.is_none_or(|seed| self.seed == Some(seed))
+    /// A pass of one process cannot stand for a case that now runs alone, or the reverse.
+    pub(super) fn candidate(&self, seed: Option<u64>, alone: bool) -> Result<B3, Reason> {
+        if alone != self.ran_alone() {
+            return Err(Reason::Shared);
+        }
+        if alone && self.outcome == Case::Ignored {
+            return Err(Reason::Ignored);
+        }
+        candidate(self.key, self.outcome == Case::Failed, self.flaky, self.seed, seed)
     }
-}
 
-/// Whether the pass `origin` took less time than `timeout`, the timeout of now: a pass that took longer would fail now.
-pub(super) fn within(origin: &Origin, timeout: Option<(u32, Option<usize>)>) -> bool {
-    timeout.is_none_or(|(seconds, _)| origin.micros < u64::from(seconds) * 1_000_000)
-}
+    pub(super) fn ran_alone(&self) -> bool {
+        self.own.is_some()
+    }
 
-impl Recorded {
+    pub(super) fn cost(&self) -> (Option<u64>, Option<u64>) {
+        (self.micros, self.peak)
+    }
+
+    pub(super) fn flaky(&self) -> bool {
+        self.flaky
+    }
+
     /// Only a completed pass with coverage can stand for a case.
     pub(super) fn covered_key(&self) -> Option<B3> {
         self.key
@@ -140,6 +164,7 @@ impl History {
             .reports()
             .enumerate()
             .map(|(at, report)| (report.name, report.outcome, (at, report)));
+        let skipped_trace = |result: Case, execution: Reason| result == Case::Passed && execution == Reason::Untraced;
         let cases = Self::cases(reports, earlier, |(at, report), recorded, before| {
             if let Some(before) = before.filter(|_| report.origin.is_some()) {
                 return Recorded {
@@ -154,6 +179,12 @@ impl History {
                     alone.and_then(|alone| Some(alone.entropy?.seed)),
                 ),
                 false => (tested.tree.0, tested.tree.1.map(|entropy| entropy.seed)),
+            };
+            // Keep only the checked exclusion. The process supplied no new evidence.
+            let key = if skipped_trace(report.outcome, report.decision.execution) {
+                before.and_then(|line| line.key)
+            } else {
+                key
             };
             let twice = before.is_some_and(|before| {
                 key.is_some() && before.key == key && (before.flaky || before.outcome != recorded.outcome)
@@ -189,6 +220,9 @@ impl History {
             grant: last.map_or(tested.grant, |last| last.grant),
             step: match last {
                 Some(last) => last.step,
+                None if !each && !tested.failed() && tested.decision.execution == Reason::Untraced => {
+                    earlier.and_then(|earlier| earlier.step)
+                }
                 None => tested.tree.0.filter(|_| !each).map(step),
             },
             cases,
@@ -378,16 +412,6 @@ impl History {
     pub(super) fn weight(&self) -> u64 {
         let own = self.cases.iter().filter(|case| case.own == Some(true));
         own.filter_map(|case| case.micros).max().unwrap_or(self.micros)
-    }
-
-    /// The microseconds and the peak of each case of `cases` in the note, by its place, each `None` with no record.
-    pub(super) fn records(&self, cases: &[(String, Case)]) -> Vec<(Option<u64>, Option<u64>)> {
-        let known: FastMap<&str, (Option<u64>, Option<u64>)> = (self.cases.iter())
-            .map(|case| (case.name.as_str(), (case.micros, case.peak)))
-            .collect();
-        (cases.iter())
-            .map(|(name, _)| known.get(name.as_str()).copied().unwrap_or_default())
-            .collect()
     }
 }
 

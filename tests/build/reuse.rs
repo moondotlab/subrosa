@@ -185,6 +185,7 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     let (shown, stdout) = run(&[], None);
     assert_eq!(shown, but(&[]), "{stdout}");
     assert!(!stdout.contains(r#""code":"SR5025""#), "{stdout}");
+    assert_eq!(explain(&scratch, "test:fails").get("previous").text(), "failed");
     // A file that one case read runs that case alone.
     scratch.write("util/input.txt", "ok two\n");
     assert_eq!(reused(&[], None), but(&["reads_input"]));
@@ -196,6 +197,20 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
         false => but(&[reader]),
     };
     assert_eq!(reused(&[], Some("set")), changed("reads_variable"));
+    let changed_env = explain(&scratch, "test:reads_variable");
+    assert_eq!(
+        changed_env.get("previous").text(),
+        if cfg!(target_os = "linux") {
+            "environment-changed"
+        } else {
+            "variable-changed"
+        }
+    );
+    if cfg!(target_os = "linux") {
+        assert_eq!(changed_env.get("input"), &Json::Null);
+    } else {
+        assert_eq!(changed_env.get("input").text(), "REUSE_VALUE");
+    }
     assert_eq!(reused(&[], Some("set")), but(&[]));
     manifest("two", "slow = 1\n");
     assert_eq!(reused(&[], Some("set")), changed("reads_declared"));
@@ -226,9 +241,16 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     // Its next pass has two outcomes for one key, so it runs while that key stays. A new key starts with no mark.
     assert_eq!(reused(&[], Some("set")), but(&["reads_input"]));
     assert_eq!(reused(&[], Some("set")), but(&["reads_input"]));
+    assert_eq!(explain(&scratch, "reads_input").get("previous").text(), "flaky");
     scratch.write("util/input.txt", "ok three\n");
     assert_eq!(reused(&[], Some("set")), but(&["reads_input"]));
     assert_eq!(reused(&[], Some("set")), but(&[]));
+    // Lowering the timeout invalidates the old pass even when the launch and its inputs match.
+    manifest("two", "timeout = 1\n");
+    let (repeated, timed) = run(&[], Some("set"));
+    assert_eq!(repeated, but(&["sleeps"]), "{timed}");
+    assert_eq!(explain(&scratch, "sleeps").get("previous").text(), "timeout");
+    manifest("two", "slow = 1\n");
     // A local toolchain whose `rustc` runs the pinned one has another identity. Its shell makes each compile impure on
     // macOS, so each run links the binary again, and the test checks no later reuse of it.
     #[cfg(unix)]
@@ -625,6 +647,23 @@ fn a_run_of_one_process_stands_for_its_run() {
     );
     let (code, ran, _, slow) = run(&[]);
     assert_eq!((code, ran, slow), (Some(0), cases("passed reused", " reused"), false));
+    // A name selector needs both rustdoc lists once. A new doctest must invalidate the list of its library.
+    let selected = || run(&["test:custom"]);
+    let (code, listed, _, _) = selected();
+    assert_eq!((code, rustdoc()), (Some(0), 2));
+    let (code, repeated, _, _) = selected();
+    assert_eq!((code, repeated, rustdoc()), (Some(0), listed, 0));
+    scratch.write(
+        "bare/src/lib.rs",
+        "/// ```ignore\n/// two()\n/// ```\npub fn two() {}\n",
+    );
+    let (code, new, _, _) = selected();
+    assert_eq!((code, rustdoc()), (Some(0), 1));
+    assert!(new.iter().any(|line| line.contains("two (line 1) filtered")), "{new:?}");
+    scratch.write(
+        "bare/src/lib.rs",
+        "//! A library with no doctest.\n\npub fn two() -> u32 {\n    2\n}\n",
+    );
     // A failure names the seed of its traced run, and `--failed` gives the harness that seed again.
     scratch.write("util/input.txt", "fail\n");
     let (code, ran, failed, _) = run(&[]);
@@ -831,6 +870,7 @@ fn a_case_whose_socket_reaches_past_its_tree_is_never_reused() {
     let never: Vec<_> = cases.iter().map(|name| ((*name).to_owned(), false)).collect();
     let env = [("OUTSIDE_PORT", port.as_str()), ("OUTSIDE_PATH", path)];
     assert_eq!(reuses(&scratch, &env), [never.clone(), never]);
+    assert_eq!(explain(&scratch, "connects").get("result").text(), "external-socket");
 }
 
 /// The verification of reuse, on each host where a test can reach a server through calls of the kernel that no hook of
@@ -1450,6 +1490,9 @@ fn tree() {
     let stdout = String::from_utf8(changed.stdout).unwrap();
     assert_eq!(changed.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains("\"name\":\"tree\",\"outcome\":\"failed\""), "{stdout}");
+    let why = explain(&scratch, "tree");
+    assert_eq!(why.get("previous").text(), "file-changed");
+    assert_eq!(why.get("input").text(), "util/value");
 }
 
 /// A failed test cannot depend on another case when it runs alone.
@@ -1475,32 +1518,213 @@ fn single() {
     assert!(!text.contains("SR5072"), "{text}");
 }
 
-/// The case of [`a_binary_whose_traced_run_wins_nothing_runs_with_no_trace_while_its_digest_stays`]: it reads the realtime
-/// clock and passes.
-const UNREUSABLE_CASE: &str = r#"const VERSION: &str = "one";
+/// The decision of one case in the last recorded selection.
+fn explain(scratch: &Scratch, name: &str) -> Json {
+    let output = scratch.sr(&["--format", "json", "why", "reuse", name]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    Json::parse(&text)
+}
 
-#[test]
-fn reads_clock() {
-    assert!(!VERSION.is_empty() && std::time::SystemTime::now() > std::time::UNIX_EPOCH);
+const CONDITIONAL: &str = r#"#[test]
+fn conditional() {
+    if std::fs::read("mode").unwrap() == b"clock" {
+        let _ = std::time::SystemTime::now();
+    }
 }
 "#;
 
-/// A binary whose traced cases gave no reusable pass and no failure skips the trace until its digest changes.
-/// Catches a binary that traces the same unreusable cases on every run. A traced case reports its seed.
+/// A clock exclusion saves a trace only while its inputs match. An empty inventory marker once hid every later pass.
 #[test]
-fn a_binary_whose_traced_run_wins_nothing_runs_with_no_trace_while_its_digest_stays() {
-    let scratch = reuse_cases("test-reuse-untraced", UNREUSABLE_CASE);
-    let traced = || -> bool {
-        let output = scratch.sr(&["--format", "json", "test", "-p", "util"]);
+fn a_changed_fixture_restores_reuse_and_verification_without_a_new_binary() {
+    let scratch = reuse_cases("test-reuse-untraced", CONDITIONAL);
+    let run = |args: &[&str]| {
+        let output = scratch.sr(&[&["--format", "json", "test"][..], args].concat());
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(0), "{stdout}");
-        let cases: Vec<Json> = records(&stdout, "case").into_iter().map(Json::parse).collect();
-        assert_eq!(cases.len(), 1, "{stdout}");
-        *cases[0].get("seed") != Json::Null
+        let case = Json::parse(records(&stdout, "case")[0]);
+        let tests = Json::parse(records(&stdout, "tests")[0]);
+        assert_eq!(case.get("outcome").text(), "passed", "{stdout}");
+        (
+            *case.get("seed") != Json::Null,
+            *case.get("reused") != Json::Null,
+            *tests.get("verified") == Json::Number(1),
+        )
     };
-    assert_eq!([traced(), traced()], [true, false]);
-    scratch.write("util/cases.rs", &UNREUSABLE_CASE.replace("\"one\"", "\"two\""));
-    assert_eq!([traced(), traced()], [true, false]);
+    let traced = (true, false, false);
+    let reused = (true, true, false);
+    let verified = (true, false, true);
+    scratch.write("util/mode", "clock");
+    assert_eq!(run(&[]), traced);
+    assert_eq!(run(&[]), (false, false, false));
+    let excluded = explain(&scratch, "conditional");
+    assert_eq!(excluded.get("previous").text(), "realtime-clock");
+    assert_eq!(excluded.get("execution").text(), "untraced");
+    assert_eq!(run(&["--verify-reuse"]), traced);
+    let summary = scratch.sr(&["--format", "json", "why", "reuse"]);
+    let text = String::from_utf8(summary.stdout).unwrap();
+    let counts = Json::parse(records(&text, "reuse-summary")[0]);
+    assert_eq!(counts.get("candidates"), &Json::Number(0));
+    assert_eq!(counts.get("excluded"), &Json::Number(1));
+    assert_eq!(counts.get("executed_by_reason").get("realtime-clock"), &Json::Number(1));
+    scratch.write("util/mode", "clean");
+    assert_eq!(run(&[]), traced);
+    assert_eq!(run(&[]), reused);
+    assert_eq!(run(&["--verify-reuse"]), verified);
+    scratch.write("util/mode", "clock");
+    assert_eq!(run(&[]), traced);
+    scratch.write("util/mode", "clean");
+    assert_eq!(run(&["--seed", "42"]), traced);
+    assert_eq!(run(&["--seed", "42"]), reused);
+    assert_eq!(run(&["--seed", "43"]), traced);
+    assert_eq!(explain(&scratch, "conditional").get("previous").text(), "seed");
+    assert_eq!(run(&["--verify-reuse"]), verified);
+    assert_eq!(run(&[]), reused);
+    // History stores the 32-byte result key 44 bytes before the case name.
+    let path = scratch.0.join("store");
+    let files = fs::read_dir(path.join("history-v4")).unwrap();
+    let (history, note) = files
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .find(|(_, bytes)| bytes[..bytes.len() - 32].ends_with(b"conditional"))
+        .unwrap();
+    let at = note.len() - 32 - "conditional".len() - 44;
+    let key = subrosa::digest::B3::from_bytes(note[at..at + 32].try_into().unwrap());
+    let result = path.join("results-v13").join(key.hex().digits(32));
+    fs::remove_file(&result).unwrap();
+    assert_eq!(run(&[]), traced);
+    assert_eq!(
+        explain(&scratch, "conditional").get("previous").text(),
+        "missing-result"
+    );
+    fs::write(result, b"broken").unwrap();
+    assert_eq!(run(&[]), traced);
+    assert_eq!(
+        explain(&scratch, "conditional").get("previous").text(),
+        "invalid-result"
+    );
+    assert_eq!(run(&[]), reused);
+    fs::write(history, b"broken").unwrap();
+    assert_eq!(run(&[]), traced);
+    assert_eq!(
+        explain(&scratch, "conditional").get("previous").text(),
+        "invalid-history"
+    );
+    assert_eq!(run(&[]), reused);
+}
+
+/// The last selection explains the input it saw. Another edit or a filter must not erase a sibling pass.
+#[test]
+fn a_conditional_clock_preserves_the_other_passes_and_explains_its_recovery() {
+    let scratch = reuse_cases(
+        "test-reuse-mixed",
+        &format!(
+            "{CONDITIONAL}\n#[test] fn stable() {{}}\n\
+        #[test] fn listing() {{ assert!(std::fs::read_dir(\"items\").unwrap().count() > 0); }}"
+        ),
+    );
+    scratch.write("util/mode", "clean");
+    scratch.write("util/items/a", "");
+    let expected = |conditional, listing, stable| {
+        vec![
+            ("conditional".to_owned(), conditional),
+            ("listing".to_owned(), listing),
+            ("stable".to_owned(), stable),
+        ]
+    };
+    let all = expected(true, true, true);
+    let changed = || expected(false, true, true);
+    assert_eq!(reuses(&scratch, &[]), [expected(false, false, false), all.clone()]);
+    scratch.write("util/mode", "clock");
+    assert_eq!(reuses(&scratch, &[]), [changed(), changed()]);
+    scratch.write("util/mode", "clean");
+    let output = scratch.sr(&["test", "test:conditional"]);
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("File contents changed"), "{text}");
+    scratch.write("util/mode", "clock");
+    let why = explain(&scratch, "conditional");
+    assert_eq!(why.get("recorded").text(), "realtime-clock");
+    assert_eq!(why.get("previous").text(), "file-changed");
+    assert_eq!(why.get("result").text(), "eligible");
+    assert_eq!(why.get("input").text(), "util/mode");
+    let human = scratch.sr(&["why", "reuse", "package:util", "crate:cases", "test:conditional"]);
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        text.contains("File contents changed  util/mode") && text.contains("Eligible for reuse"),
+        "{text}"
+    );
+    let restored = scratch.sr(&["test"]);
+    assert_eq!(restored.status.code(), Some(0));
+    assert_eq!(explain(&scratch, "conditional").get("result").text(), "realtime-clock");
+    scratch.write("util/mode", "clean");
+    assert_eq!(reuses(&scratch, &[]), [changed(), all.clone()]);
+    scratch.write("util/unrelated", "ok");
+    assert_eq!(reuses(&scratch, &[]), [all.clone(), all]);
+    scratch.write("util/items/b", "");
+    let changed = scratch.sr(&["--format", "json", "test"]);
+    assert_eq!(changed.status.code(), Some(0));
+    let stdout = String::from_utf8(changed.stdout).unwrap();
+    let listing = records(&stdout, "case")
+        .into_iter()
+        .map(Json::parse)
+        .find(|case| case.get("name").text() == "listing")
+        .unwrap();
+    assert_eq!(listing.get("reuse").get("recorded").text(), "pass");
+    assert_eq!(listing.get("reuse").get("previous").text(), "directory-changed");
+    let why = explain(&scratch, "listing");
+    for field in ["recorded", "previous", "execution", "result", "verification", "input"] {
+        assert_eq!(why.get(field), listing.get("reuse").get(field));
+    }
+    assert_eq!(explain(&scratch, "stable").get("execution").text(), "reused");
+    let ambiguous = scratch.sr(&["--format", "json", "why", "reuse", "package:util"]);
+    assert!(String::from_utf8(ambiguous.stdout).unwrap().contains("SR5083"));
+    let capture = scratch.sr(&["test", "--no-capture", "--seed", "7", "test:stable"]);
+    assert_eq!(capture.status.code(), Some(0));
+    let captured = explain(&scratch, "stable");
+    assert_eq!(captured.get("execution").text(), "no-capture");
+    assert_eq!(captured.get("result").text(), "no-capture");
+    scratch.root(&["util"], "[test]\nreuse = false\n");
+    let disabled = scratch.sr(&["test", "test:listing"]);
+    assert_eq!(disabled.status.code(), Some(0));
+    assert_eq!(explain(&scratch, "listing").get("execution").text(), "disabled");
+}
+
+/// A listener alone is local. The system child requires a complete trace. Neither can exclude an independent pass.
+#[cfg(unix)]
+#[test]
+fn a_clock_a_listener_and_a_child_have_independent_decisions() {
+    let scratch = reuse_cases(
+        "test-reuse-effects",
+        r#"
+#[test] fn pure() { assert_eq!(1 + 1, 2); }
+#[test] fn reads_clock() { let _ = std::time::SystemTime::now(); }
+#[test] fn spawns_process() { assert!(std::process::Command::new("/usr/bin/true").status().unwrap().success()); }
+#[test] fn binds_socket() { let _ = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); }
+"#,
+    );
+    let expected = |warm| {
+        vec![
+            ("binds_socket".to_owned(), warm),
+            ("pure".to_owned(), warm),
+            ("reads_clock".to_owned(), false),
+            ("spawns_process".to_owned(), warm && cfg!(target_os = "linux")),
+        ]
+    };
+    assert_eq!(reuses(&scratch, &[]), [expected(false), expected(true)]);
+    let child = explain(&scratch, "spawns_process");
+    let why = if cfg!(target_os = "linux") {
+        "eligible"
+    } else {
+        "unobserved-child"
+    };
+    assert_eq!(child.get("result").text(), why);
+    assert_eq!(
+        explain(&scratch, "reads_clock").get("previous").text(),
+        "realtime-clock"
+    );
+    fs::remove_dir_all(scratch.0.join("store/history-v4")).unwrap();
+    assert_eq!(reuses(&scratch, &[]), [expected(false), expected(true)]);
 }
 
 /// The cases of [`a_static_test_binary_reuses_each_clean_pass_that_reads_no_realtime_clock`]. A static image maps no

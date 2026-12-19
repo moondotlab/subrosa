@@ -1,13 +1,9 @@
-//! The reuse of the pass of a test case: a case of a libtest binary runs under the tracer, and
-//! a later run takes its pass while each input that its trace observed keeps its value. The first key of a case is
-//! what is known before it runs. The invocation record of that key holds the path sets of its clean passes, and the
-//! full key of each set with its values now finds the result record of a pass. The digest of an observed path takes no
-//! query of the engine: the inputs of a case are no inputs of the command, so a test that changes a file
-//! that another test read fails no command.
+//! A test checks the result named by history. Its invocation binds the launch, and its observations
+//! bind the runtime inputs. A clock or entropy exclusion can save a trace but cannot supply a pass.
+//! Tests can change each other's fixtures, so their runtime samples never enter the build query graph.
 
 use std::{
     borrow::Cow,
-    collections::hash_map::Entry,
     ffi::{OsStr, OsString},
     io,
     path::{Path, PathBuf},
@@ -23,7 +19,7 @@ use crate::{
     },
     format::native,
     model::hash::FastMap,
-    store::{self, Look, Observed, Operation, PathSet, Purity, Recorded, Store},
+    store::{self, Look, Observed, Operation, Purity, Recorded, Store},
     sys::{
         fs::{EntryKind, Metadata, Tuple},
         process::{ProcessSpec, same_variable},
@@ -50,11 +46,14 @@ pub(super) fn context(toolchain: &B3, spec: &ProcessSpec) -> B3 {
 const ENVIRONMENT: &str = "";
 
 /// Keys the launch context, the binary with its harness and runner, and each argument that the test can read.
-pub(super) fn first(context: &B3, inventory: &str, args: &[OsString]) -> B3 {
+pub(super) fn first(context: &B3, inventory: &str, args: &[OsString], selected: &[OsString]) -> B3 {
     let mut e = Encoder::new(Domain::Case);
     e.digest(context);
     e.str(inventory);
-    e.seq(args, |e, arg| e.bytes(&native::bytes(arg)));
+    e.count(args.len() + selected.len());
+    for arg in args.iter().chain(selected) {
+        e.bytes(&native::bytes(arg));
+    }
     e.finish()
 }
 
@@ -71,19 +70,129 @@ pub(super) struct Traced {
     pub(super) root: PathBuf,
     pub(super) top: Option<PathBuf>,
     pub(super) workspace: Arc<str>,
+    /// A seed can require tracing even when the command forbids reuse.
+    pub(super) forced: Option<Reason>,
 }
 
-/// What the store holds for the first key of a case.
+/// Stable identifiers for recorded decisions. The display text can change independently.
+macro_rules! reasons {
+    ($($name:ident => $id:literal, $label:literal;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub(crate) enum Reason { $($name,)* }
+
+        impl Reason {
+            pub(crate) fn id(self) -> &'static str {
+                match self { $(Self::$name => $id,)* }
+            }
+
+            pub(crate) fn label(self) -> &'static str {
+                match self { $(Self::$name => $label,)* }
+            }
+
+            pub(crate) fn read(id: &str) -> Option<Self> {
+                match id { $($id => Some(Self::$name),)* _ => None }
+            }
+        }
+    };
+}
+
+reasons! {
+    Pass => "pass", "Saved a passing result";
+    Eligible => "eligible", "Eligible for reuse";
+    Reused => "reused", "Reused the saved pass";
+    Verify => "verification", "Ran to verify the saved pass";
+    Unchecked => "not-checked", "Did not check the previous result";
+    History => "missing-history", "No prior result in history";
+    BadHistory => "invalid-history", "History did not validate";
+    Missing => "missing-result", "Saved result unavailable";
+    Invalid => "invalid-result", "Invalid result record";
+    NoResult => "no-result", "No saved result";
+    Context => "context-changed", "Executable or execution context changed";
+    File => "file-changed", "File contents changed";
+    Directory => "directory-changed", "Directory listing changed";
+    Metadata => "metadata-changed", "File metadata or presence changed";
+    Program => "program-changed", "Program search or library changed";
+    Variable => "variable-changed", "Environment variable changed";
+    Environment => "environment-changed", "Whole environment changed";
+    Clock => "realtime-clock", "Read the realtime clock";
+    Entropy => "host-entropy", "Requested host entropy";
+    Child => "unobserved-child", "Child process produced no complete trace";
+    Network => "external-socket", "Socket could reach outside the process tree";
+    Write => "external-write", "Wrote outside the private directory";
+    Leak => "process-leak", "Process survived the test";
+    Incomplete => "incomplete-trace", "Incomplete trace";
+    Drift => "input-drift", "Input changed during execution";
+    Recent => "recent-change", "Input or parent directory changed during execution";
+    Observation => "observation-error", "Could not observe an input";
+    Storage => "storage-error", "Could not read or save the record";
+    Failure => "failed", "Test failed";
+    Flaky => "flaky", "Outcomes disagreed for the same inputs";
+    Timeout => "timeout", "Saved duration exceeds the current timeout";
+    Seed => "seed", "Requested seed differs";
+    Shared => "shared-process", "Cases lack a common process result";
+    Disabled => "disabled", "Project disabled reuse";
+    Capture => "no-capture", "Requested fresh test output";
+    Coverage => "coverage", "Collecting coverage";
+    Draft => "draft", "Checking an unsaved edit";
+    Affected => "affected", "Affected selection requires fresh execution";
+    Mode => "execution-mode", "This execution mode requires a fresh process";
+    Untraced => "untraced", "Ran without a new trace";
+    Ignored => "ignored", "Harness ignored the test";
+    Stopped => "unstarted", "Test did not start";
+    Omitted => "omitted", "Compile-fail inputs unchanged";
+}
+
+/// What qualified before execution, why a process ran, and what the new outcome permits.
 #[derive(Clone, Debug)]
+pub(crate) struct Decision {
+    pub(crate) recorded: Option<Reason>,
+    pub(crate) previous: Reason,
+    pub(crate) execution: Reason,
+    pub(crate) result: Reason,
+    pub(crate) input: Option<Box<str>>,
+}
+
+impl Decision {
+    pub(super) fn forced(reason: Reason) -> Self {
+        Self {
+            recorded: None,
+            previous: Reason::Unchecked,
+            execution: reason,
+            result: reason,
+            input: None,
+        }
+    }
+
+    fn miss(reason: Reason, recorded: Option<Reason>, input: Option<Box<str>>) -> Self {
+        Self {
+            recorded,
+            previous: reason,
+            execution: reason,
+            result: Reason::Untraced,
+            input,
+        }
+    }
+}
+
+impl From<Reason> for Decision {
+    fn from(reason: Reason) -> Self {
+        Self::miss(reason, None, None)
+    }
+}
+
+/// Only the exact result named by history can supply a pass or save a trace.
+pub(super) struct Check {
+    pub(super) first: B3,
+    pub(super) history: Result<B3, Reason>,
+    pub(super) timeout: Option<u32>,
+}
+
+/// The work remaining after checking history and the observed inputs.
 pub(super) enum Verdict {
-    /// The record of a pass whose inputs have their values now, with the inputs that its trace observed. The case is
-    /// reused when its history agrees.
-    Passed(Origin, Observed),
-    /// No record of a pass with the inputs of now: the case runs traced.
-    Traced,
-    /// The last traced run of the key could not be reused, so the case runs with no trace while the key stays: the
-    /// tracer costs each binary once.
-    Untraced,
+    Reuse(Origin),
+    Verify(Origin, Observed),
+    Trace,
+    Run,
 }
 
 /// Where a reused pass comes from: a run on this machine.
@@ -97,26 +206,86 @@ pub struct Origin {
     pub micros: u64,
 }
 
-/// Why the traced run whose trace is `trace` cannot be reused, or `None` when it can: its
-/// trace is tracked, no image read the realtime clock or requested system entropy, and no process stayed after its end
-/// (`leaked`). A tool-bound run is not reused: a program with no record, such as `/bin/sh` on macOS, reads what no key
-/// holds, and a test case keys no tree of its package in its place.
-pub(super) fn reason(trace: &trace::Trace, leaked: bool) -> Option<String> {
+/// Only complete traces can save the next observation. A leak takes precedence over a clock read.
+pub(super) fn reason(trace: &trace::Trace, leaked: bool) -> Option<Reason> {
+    if leaked {
+        return Some(Reason::Leak);
+    }
     match &trace.purity {
-        Purity::Local(reason) | Purity::Impure(reason) => Some(reason.clone()),
-        Purity::ToolBound => Some("a program that it started wrote no record".to_owned()),
-        Purity::Tracked if trace.clock => Some("it read the realtime clock".to_owned()),
-        Purity::Tracked if trace.entropy => Some("it requested system entropy".to_owned()),
-        Purity::Tracked if leaked => Some("a process of it ran after its end".to_owned()),
+        Purity::Impure(_) if trace.drifted(&[]).is_some() => Some(Reason::Drift),
+        Purity::Impure(_) if trace.missing_child => Some(Reason::Child),
+        Purity::Impure(_) => Some(Reason::Incomplete),
+        Purity::Local(_) if trace.external_socket => Some(Reason::Network),
+        Purity::Local(_) => Some(Reason::Write),
+        Purity::ToolBound => Some(Reason::Child),
+        Purity::Tracked if trace.clock => Some(Reason::Clock),
+        Purity::Tracked if trace.entropy => Some(Reason::Entropy),
         Purity::Tracked => None,
     }
 }
+
+/// Exclusions use separate invocations. A pass can never collide with an exclusion for identical inputs.
+fn invocation(first: B3, reason: Reason) -> B3 {
+    if matches!(reason, Reason::Eligible | Reason::Pass) {
+        return first;
+    }
+    let mut e = Encoder::new(Domain::Case);
+    e.digest(&first);
+    e.str(reason.id());
+    e.finish()
+}
+
+/// Check the published key before reading any path named by a stored result.
+fn saved(
+    store: &Store,
+    workspace: &str,
+    key: B3,
+    first: B3,
+    timeout: Option<u32>,
+) -> Result<(Origin, Observed, Reason), Decision> {
+    let record = store.result_record(&key).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => Reason::Missing,
+        io::ErrorKind::InvalidData => Reason::Invalid,
+        _ => Reason::Storage,
+    })?;
+    let (owner, record) = record.ok_or(Reason::Invalid)?;
+    let reason = match &record.purity {
+        Purity::Local(id) if id == Reason::Clock.id() => Reason::Clock,
+        Purity::Local(id) if id == Reason::Entropy.id() => Reason::Entropy,
+        Purity::Local(id) if id == Purity::WORKSPACE => Reason::Pass,
+        _ => return Err(Reason::Invalid.into()),
+    };
+    if !record.dir.is_empty() || record.publication_key(&owner, workspace) != Some(key) {
+        return Err(Reason::Invalid.into());
+    }
+    if owner != invocation(first, reason) {
+        return Err(Decision::miss(Reason::Context, Some(reason), None));
+    }
+    if reason == Reason::Pass && timeout.is_some_and(|seconds| record.duration >= u64::from(seconds) * 1_000_000) {
+        return Err(Decision::miss(Reason::Timeout, Some(reason), None));
+    }
+    let time = store::began(&record.operation)
+        .and_then(|ns| u64::try_from(ns / 1_000_000_000).ok())
+        .ok_or(Reason::Invalid)?;
+    Ok((
+        Origin {
+            key,
+            time,
+            micros: record.duration,
+        },
+        record.observed,
+        reason,
+    ))
+}
+
+/// A failed read supplies no sample. An absent input supplies a sample with no digest.
+type Samples = FastMap<Look, FastMap<OsString, Option<Option<B3>>>>;
 
 /// The inputs of the cases of one run unit: the root that names each path, and the environment of its case processes,
 /// which gives each value of a variable and the `PATH` of a search.
 pub(super) struct Inputs<'i> {
     pub(super) root: &'i Path,
-    pub(super) workspace: &'i str,
+    pub(super) workspace: &'i Arc<str>,
     pub(super) env: &'i [(OsString, OsString)],
 }
 
@@ -152,32 +321,35 @@ impl Inputs<'_> {
         values
     }
 
-    /// Reads the state now of each path of `paths` that `known` does not hold, once. The file workers read the paths
-    /// at once ([`each_read`]): the cases of a run unit share most of their paths, and each path costs a call of the
-    /// host. The content of a file takes the digest that the command holds, or the note of a large file in `store`
-    /// ([`rt::Context::digest`]). So the cases that each start one program that the same command linked read it once.
-    /// `None` is a path that does not read.
+    /// Sample each distinct observation once before this batch starts any test process.
     async fn observe<'p>(
         &self,
         (runtime, store): (&rt::Context, &Store),
-        paths: impl Iterator<Item = &'p (OsString, Look)>,
-        known: &mut FastMap<(OsString, Look), Option<Option<B3>>>,
-    ) {
+        paths: impl Iterator<Item = (&'p OsString, Look)>,
+    ) -> Samples {
+        let mut known = Samples::default();
         let mut wanted = Vec::new();
-        for path in paths {
-            if let Entry::Vacant(entry) = known.entry(path.clone()) {
-                entry.insert(None);
-                wanted.push(path.clone());
+        for (name, look) in paths {
+            let names = known.entry(look).or_default();
+            if !names.contains_key(name) {
+                names.insert(name.clone(), None);
+                wanted.push((name.clone(), look));
             }
+        }
+        if wanted.is_empty() {
+            return known;
         }
         let reader = Reader {
             root: self.root.to_path_buf(),
             dirs: self.value("PATH").unwrap_or_default().into_owned(),
         };
-        let read = move |(name, look): (OsString, Look)| reader.state(&name, look).ok();
-        let read = each_read((runtime, "observed inputs"), wanted.clone(), read).await;
+        let read = move |(name, look): (OsString, Look)| {
+            let state = reader.state(&name, look).ok();
+            (name, look, state)
+        };
+        let read = each_read((runtime, "observed inputs"), wanted, read).await;
         let notes = store.root().join(crate::sys::fs::DIGEST_NOTES);
-        for (path, state) in wanted.into_iter().zip(read) {
+        for (name, look, state) in read {
             let digest = match state {
                 Some(State::Digest(digest)) => Some(digest),
                 Some(State::File(file, tuple)) => {
@@ -186,130 +358,144 @@ impl Inputs<'_> {
                 }
                 None => None,
             };
-            known.insert(path, digest);
+            known.entry(look).or_default().insert(name, digest);
         }
+        known
     }
 
-    /// Hashes one set in record order from the state of each path in `known` ([`Inputs::observe`]). `None` when a
-    /// path did not read.
-    fn now(&self, set: &PathSet, known: &FastMap<(OsString, Look), Option<Option<B3>>>) -> Option<B3> {
-        let mut e = Encoder::new(Domain::ObservedInputs);
-        e.count(set.paths.len());
-        for path in &set.paths {
-            Observed::encode_path(&mut e, &path.0, path.1, (*known.get(path)?)?.as_ref());
-        }
-        e.seq(&set.env, |e, name| {
-            Observed::encode_variable(e, name, self.value(name).as_deref())
-        });
-        Some(e.finish())
-    }
-
-    /// A pass is local to the workspace, which the environment of a case can name even when the case opens no file.
-    fn pass_key(&self, first: &B3, observed: &B3) -> B3 {
-        store::local(&store::key(first, observed), self.workspace)
-    }
-
-    /// The verdict of each first key of `firsts`. The invocation record of a key gives its path sets, newest first. The
-    /// full key of a set with the digests and the values of now finds the result record of a pass. A record whose text
-    /// holds a reason gives [`Verdict::Untraced`]. A digest that does not read proves no input, so its case runs, and
-    /// its run reports the cause. A key whose newest set has no pass tries each older set in turn.
-    pub(super) async fn check(&self, runtime: &rt::Context, store: &Store, firsts: &[B3]) -> Vec<Verdict> {
-        let held = store.clone();
-        let records = each_read((runtime, "records"), firsts.to_vec(), move |first| {
-            held.invocation(&first)
-        })
-        .await;
-        let mut verdicts = Vec::with_capacity(firsts.len());
-        // The place of each key that has a path set, with the key, its newest set, and the older sets.
-        let mut sets = Vec::new();
-        for (&first, record) in firsts.iter().zip(records) {
-            let mut held = match record {
-                Some((text, _)) if !text.is_empty() => {
-                    verdicts.push(Verdict::Untraced);
-                    continue;
-                }
-                Some((_, sets)) => sets.into_iter(),
-                None => Vec::new().into_iter(),
-            };
-            if let Some(set) = held.next() {
-                sets.push((verdicts.len(), first, set, held));
-            }
-            verdicts.push(Verdict::Traced);
-        }
-        let mut known = FastMap::default();
-        let paths = sets.iter().flat_map(|(_, _, set, _)| &set.paths);
-        self.observe((runtime, store), paths, &mut known).await;
-        // Each key whose newest set has its digests, with the full key of that set.
-        let newest: Vec<_> = (sets.into_iter())
-            .filter_map(|(at, first, set, older)| {
-                Some((at, first, self.pass_key(&first, &self.now(&set, &known)?), older))
-            })
-            .collect();
-        let (held, keys) = (store.clone(), newest.iter().map(|(_, _, key, _)| *key).collect());
-        let results = each_read((runtime, "records"), keys, move |key| held.result(&key)).await;
-        for ((at, first, key, older), recorded) in newest.into_iter().zip(results) {
-            verdicts[at] = match passed(key, recorded) {
-                Some((origin, observed)) => Verdict::Passed(origin, observed),
-                None => self.older(runtime, store, (first, older), &mut known).await,
-            };
-        }
-        verdicts
-    }
-
-    /// The verdict of the first key `first` with the older path `sets` of its invocation record: the first set whose
-    /// full key has the result record of a pass, else [`Verdict::Traced`].
-    async fn older(
+    /// History already identifies the only result that can stand. Read it once, including its launch key.
+    /// A different launch needs no filesystem checks. No result can authorize reuse through an exclusion.
+    pub(super) async fn check(
         &self,
         runtime: &rt::Context,
         store: &Store,
-        (first, sets): (B3, impl Iterator<Item = PathSet>),
-        known: &mut FastMap<(OsString, Look), Option<Option<B3>>>,
-    ) -> Verdict {
-        for set in sets {
-            self.observe((runtime, store), set.paths.iter(), known).await;
-            let Some(now) = self.now(&set, known) else {
-                return Verdict::Traced;
-            };
-            let held = store.clone();
-            let key = self.pass_key(&first, &now);
-            if let Some((origin, observed)) = passed(key, runtime.blocking(0, move || held.result(&key)).await) {
-                return Verdict::Passed(origin, observed);
-            }
-        }
-        Verdict::Traced
+        checks: Vec<Check>,
+        (verify, affected, seeded): (bool, bool, bool),
+    ) -> Vec<(Decision, Verdict)> {
+        let keys = checks
+            .iter()
+            .filter_map(|check| Some((check.history.ok()?, check.first, check.timeout)))
+            .collect();
+        let held = store.clone();
+        let workspace = Arc::clone(self.workspace);
+        // Validate records on their file workers. Keep only the observations that the launch can use.
+        let read = move |(key, first, timeout)| saved(&held, &workspace, key, first, timeout);
+        let mut records = each_read((runtime, "records"), keys, read).await.into_iter();
+        let saved: Vec<_> = checks
+            .into_iter()
+            .map(|check| {
+                check.history?;
+                records.next().expect("one read per history key")
+            })
+            .collect();
+        let paths = saved.iter().flatten().flat_map(|(_, observed, _)| &observed.paths);
+        let known = self
+            .observe((runtime, store), paths.map(|(name, look, _)| (name, *look)))
+            .await;
+        let mut variables = FastMap::default();
+        saved
+            .into_iter()
+            .map(|record| {
+                let (origin, observed, reason) = match record {
+                    Ok(record) => record,
+                    Err(miss) => return (miss, Verdict::Trace),
+                };
+                for (name, look, old) in &observed.paths {
+                    let value = known.get(look).and_then(|names| names.get(name)).copied().flatten();
+                    let why = match value {
+                        Some(now) if now == *old => continue,
+                        None => Reason::Observation,
+                        Some(_) => match look {
+                            Look::Entries | Look::Tree | Look::Metadata(crate::format::trace::Call::Listing) => {
+                                Reason::Directory
+                            }
+                            Look::Content => Reason::File,
+                            Look::Loader | Look::Search => Reason::Program,
+                            _ => Reason::Metadata,
+                        },
+                    };
+                    return (
+                        Decision::miss(why, Some(reason), Some(name.to_string_lossy().into())),
+                        Verdict::Trace,
+                    );
+                }
+                for (name, old) in &observed.env {
+                    if !variables.contains_key(name) {
+                        variables.insert(name.clone(), self.value(name));
+                    }
+                    if variables[name].as_deref() != old.as_deref() {
+                        let (why, input) = match name.as_str() {
+                            ENVIRONMENT => (Reason::Environment, None),
+                            name => (Reason::Variable, Some(name.into())),
+                        };
+                        return (Decision::miss(why, Some(reason), input), Verdict::Trace);
+                    }
+                }
+                if reason != Reason::Pass {
+                    let mut decision = Decision::miss(reason, Some(reason), None);
+                    if seeded || verify || affected {
+                        return (decision, Verdict::Trace);
+                    }
+                    decision.execution = Reason::Untraced;
+                    return (decision, Verdict::Run);
+                }
+                let (execution, action) = if verify {
+                    (Reason::Verify, Verdict::Verify(origin, observed))
+                } else if affected {
+                    (Reason::Affected, Verdict::Trace)
+                } else {
+                    (Reason::Reused, Verdict::Reuse(origin))
+                };
+                let result = if execution == Reason::Reused {
+                    Reason::Eligible
+                } else {
+                    Reason::Untraced
+                };
+                (
+                    Decision {
+                        recorded: Some(reason),
+                        previous: Reason::Eligible,
+                        execution,
+                        result,
+                        input: None,
+                    },
+                    action,
+                )
+            })
+            .collect()
     }
 
-    /// The full key of the clean traced run of the case `first`, with the observed inputs, from its `trace` and its
-    /// start `started` in ns since the Unix epoch. `Err` names why the trace keys no pass: an input changed at or after
-    /// that start, or a digest does not read. A missing input that is no lookup takes the time of the nearest directory
-    /// that exists, as in [`crate::engine::Cx::changed`]. With `passed`, a pass on its first attempt, it writes the
-    /// result record of the key and adds its path set to the invocation record of `first`. Each other run removes the
-    /// result record of the key, so no later run takes a pass of it.
+    /// Validate the trace against a new sample before saving a pass or an exclusion.
+    /// A failure still needs its full key to detect different outcomes for the same inputs.
     pub(super) async fn record(
         &self,
         (runtime, store, operation): (&rt::Context, &Store, &Arc<Operation>),
-        (first, mut trace): (B3, trace::Trace),
-        (started, micros, passed): (i64, u64, bool),
-    ) -> Result<(B3, Observed), String> {
-        let unread = || "subrosa could not read an input that it observed".to_owned();
-        let changed = || "an input changed during its run".to_owned();
+        (first, mut trace, verifying): (B3, trace::Trace, Option<B3>),
+        (started, micros, passed, reason): (i64, u64, bool, Reason),
+    ) -> Result<(B3, Observed), Reason> {
         let mut observed = Observed {
             paths: Vec::with_capacity(trace.paths.len()),
             env: self.values(&trace),
         };
         let paths = std::mem::take(&mut trace.paths);
-        let mut known = FastMap::default();
         let read = paths.iter().filter(|(_, look)| !matches!(look, Look::Metadata(_)));
-        self.observe((runtime, store), read, &mut known).await;
+        let known = self
+            .observe((runtime, store), read.map(|(name, look)| (name, *look)))
+            .await;
         for path in paths {
             let digest = match path.1 {
-                Look::Metadata(_) => Some(trace.metadata(&path.0, path.1).ok_or_else(unread)?),
-                _ => known.get(&path).copied().flatten().ok_or_else(unread)?,
+                Look::Metadata(_) => Some(trace.metadata(&path.0, path.1).ok_or(Reason::Observation)?),
+                _ => known
+                    .get(&path.1)
+                    .and_then(|names| names.get(&path.0))
+                    .copied()
+                    .flatten()
+                    .ok_or(Reason::Observation)?,
             };
             observed.paths.push((path.0, path.1, digest));
         }
         if trace.drifted(&observed.paths).is_some() {
-            return Err(changed());
+            return Err(Reason::Drift);
         }
         // A path that changed at or after the start may hold another state than the case read. An entry that came and
         // went changed its directory. The time of a directory moves with each other entry, so a lookup keeps its own
@@ -336,43 +522,33 @@ impl Inputs<'_> {
             .await
             .contains(&true)
         {
-            return Err(changed());
+            return Err(Reason::Recent);
         }
-        let key = self.pass_key(&first, &observed.digest());
+        let first = invocation(first, reason);
+        let key = store::local(&store::key(&first, &observed.digest()), self.workspace);
+        // The lookup already validated and held this record. A matching fresh trace needs no second publication.
+        if passed && verifying == Some(key) {
+            return Ok((key, observed));
+        }
         let (store, operation) = (store.clone(), Arc::clone(operation));
         if !passed {
             runtime.blocking(0, move || store.forget(&key)).await;
             return Ok((key, observed));
         }
-        let write = move || -> io::Result<Observed> {
-            let set = observed.path_set();
-            let record = || Recorded::without_output(&operation, observed, Purity::Tracked.in_workspace(), micros);
-            let observed = match self::passed(key, store.result(&key)) {
-                Some((_, saved)) => saved,
-                None => operation.record(&store, (&key, &first), record())?.0.observed,
+        let write = move || {
+            let purity = if reason == Reason::Eligible {
+                Purity::Tracked.in_workspace()
+            } else {
+                Purity::Local(reason.id().to_owned())
             };
-            let sets = store.sets(&first);
-            operation.observe(&store, &first, (sets, set), &[])?;
-            Ok(observed)
+            let record = Recorded::without_output(&operation, observed, purity, micros);
+            operation
+                .record(&store, (&key, &first), record)
+                .map(|(saved, _)| saved.observed)
         };
-        // A record that cannot be written costs one run of the case, and no reuse.
-        let observed =
-            (runtime.blocking(0, write).await).map_err(|error| format!("its record was not written: {error}"))?;
+        let observed = runtime.blocking(0, write).await.map_err(|_| Reason::Storage)?;
         Ok((key, observed))
     }
-}
-
-/// The pass of the full key `key`, with the inputs that its trace observed, when `recorded`, its result record, is that
-/// of a pass: it has no output directory.
-fn passed(key: B3, recorded: Option<Recorded>) -> Option<(Origin, Observed)> {
-    let recorded = recorded.filter(|recorded| recorded.dir.is_empty())?;
-    let time = (store::began(&recorded.operation)).and_then(|ns| u64::try_from(ns / 1_000_000_000).ok());
-    let origin = Origin {
-        key,
-        time: time.unwrap_or_default(),
-        micros: recorded.duration,
-    };
-    Some((origin, recorded.observed))
 }
 
 /// Each input that both traces `was` and `now` observed, with another value in each: each path in the order of `was`,
@@ -491,14 +667,6 @@ async fn each_read<I: Send + 'static, T: Send + 'static>(
     values
 }
 
-/// Writes the invocation record of the first key `first` of a case whose last traced run could not be reused, for
-/// `reason`: its text is the reason, so each later run of the key runs with no trace ([`Verdict::Untraced`]).
-pub(super) fn untraced(store: &Store, operation: &Operation, first: &B3, reason: &str) -> io::Result<()> {
-    operation
-        .observe(store, first, (Vec::new(), PathSet::default()), &[reason.to_owned()])
-        .map(drop)
-}
-
 /// The digest of the entries of the directory `dir`: each name with the kind of its entry after following symlinks,
 /// sorted by name, as the query of the entries of a directory gives them (`action::observed_digest`).
 fn entries(dir: &Path) -> io::Result<B3> {
@@ -553,6 +721,7 @@ impl Exec<'_> {
             root: self.root.clone(),
             top: self.checkout(cx).await,
             workspace: self.test_workspace(),
+            forced: None,
         })
     }
 }

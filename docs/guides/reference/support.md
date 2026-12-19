@@ -174,6 +174,8 @@ path of the store. For each dependency that you step into, map its name to that 
 | `sr test --no-run` leaves the test binaries in the store. Cargo prints the path of each one in `target/<profile>/deps/`. | | |
 | The `runner` of a `[target]` entry must name its program by its path. A runner by its name waits for a later release. | | [Manifest keys](manifest-keys.md#targetplatform) |
 | `--target` takes only the name of a built-in target. Subrosa reads no target specification file. | SR0004 | |
+| A missing or invalid report leaves no historical explanation. The report limit is 64 MiB per workspace. | SR5082 | [Explain a test run](../concepts/reuse.md#explain-a-test-run) |
+| A selector for `sr why reuse` must identify one case in the last recorded selection. | SR5083 | [Explain a test run](../concepts/reuse.md#explain-a-test-run) |
 | A test is not reused when it uses a socket that the trace cannot keep inside its run: an unconnected datagram socket, a Unix datagram socket, a send to an address, or a connect that the tracer does not see. A socket call through the libc `syscall()` is a gap. | | |
 | A system call instruction in the code of a test, such as one in inline assembly, passes each hook of the tracer, so the trace records no gap. A test that reaches an input in this way can be reused after that input changes. `sr test --verify-reuse` runs each reused pass again and names each difference. | SR5076 | [CI](../ci.md#verify-reuse-on-a-schedule) |
 | A test whose pass depends only on the times that a nested `sr` prints can be reused while its inputs do not change. | | |

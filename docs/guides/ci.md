@@ -488,15 +488,15 @@ input that the trace does not see, such as a socket that a system call instructi
 a failure. [Support and limits](reference/support.md) names such inputs.
 
 `sr test --verify-reuse` runs each test whose recorded pass would stand for its run in a fresh process. The fresh run
-takes the seed of the pass and no result from the store. Each fresh run that passes keeps the record of its pass.
+takes the seed of the pass and no result from the store. A matching pass needs complete evidence for the same inputs.
 
-This output comes from the tests of the crate `semver`:
-
-```console
-$ sr test --verify-reuse
-Verified 38 reused passes · 0 differed
-test         passed    357ms  72 units reused · 38 tests passed
-```
+Read the selected, eligible and fresh counts separately.
+An eligible case can remain unstarted after an earlier failure.
+A fresh pass with different or incomplete evidence remains unconfirmed.
+Subrosa counts only comparisons with an outcome in `verified`.
+If no pass qualifies, check the reasons under the execution count.
+Run `sr why reuse <test>` for the last decision about a specific test.
+[Read the verification counts in JSON](agent-workflows.md#read-build-and-test-results).
 
 When a fresh run fails, the test runs once more. Each difference fails the command with
 [SR5076](reference/codes.md#sr5076-a-reused-pass-that-a-fresh-run-did-not-repeat), and the record of the pass grants no

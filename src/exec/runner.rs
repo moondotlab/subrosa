@@ -14,7 +14,7 @@ pub(super) use dispatch::Dispatch;
 use draft::Draft;
 use fuzz::{Fuzzing, Replay, fuzzed, replayed};
 pub use history::History;
-use history::{Recorded, recorded, within};
+use history::{Recorded, recorded};
 pub(crate) use history::{histories, last_runs};
 pub(in crate::exec) use list::inventory;
 pub use list::{Panic, panicked};
@@ -35,7 +35,7 @@ use super::{
     Built, Ended, Feed, Run,
     action::{Exec, Stop},
     executor, report,
-    reuse::Origin,
+    reuse::{Decision, Origin, Reason},
     schedule, store_error, weights,
 };
 use crate::{
@@ -394,6 +394,9 @@ pub struct Tested {
     pub shared_process: bool,
     /// The passing pair that reproduced the failure when its second case ran alone again (SR5072).
     pub comparison: Option<(usize, usize)>,
+    /// One decision for a shared process, or one per case in inventory order.
+    decision: Decision,
+    decisions: Vec<Decision>,
     /// Each reused pass in inventory order, with its case index, origin, and seed. It started no process.
     pub reused: Vec<(usize, Origin, Option<u64>)>,
     /// Each pass that `--verify-reuse` ran fresh in place of its reuse, in inventory order.
@@ -511,7 +514,21 @@ pub(crate) struct CaseReport<'a> {
     pub(crate) alone: Option<&'a Alone>,
     pub(crate) origin: Option<&'a Origin>,
     pub(crate) verified: Option<&'a Verified>,
+    pub(crate) decision: &'a Decision,
     pub(crate) seed: Option<u64>,
+}
+
+impl CaseReport<'_> {
+    pub(crate) fn result(&self) -> Reason {
+        match self.outcome {
+            Case::Failed => Reason::Failure,
+            Case::Ignored => Reason::Ignored,
+            Case::Unstarted => Reason::Stopped,
+            Case::Omitted => Reason::Omitted,
+            Case::Filtered => Reason::Unchecked,
+            Case::Passed => self.decision.result,
+        }
+    }
 }
 
 impl Tested {
@@ -564,6 +581,7 @@ impl Tested {
                 outcome: *outcome,
                 alone,
                 origin: pass.map(|(_, origin, _)| origin),
+                decision: self.decisions.get(at).unwrap_or(&self.decision),
                 verified: verified.next_if(|verified| verified.case == at),
                 seed: self.case_seed(*outcome, alone, pass.and_then(|(_, _, seed)| *seed)),
             }
@@ -818,7 +836,7 @@ impl Harness {
     }
 
     /// The kind of a test that it runs for a selector, of a crate of `kind`.
-    fn kind(self, kind: CrateKind) -> &'static str {
+    pub(crate) fn kind(self, kind: CrateKind) -> &'static str {
         match self {
             Self::Doctest => DOCTEST,
             Self::Libtest | Self::Custom | Self::Ui | Self::Fuzz => kind.as_str(),
@@ -1752,20 +1770,40 @@ async fn kept(runtime: &rt::Context, dir: &Path, tested: &mut Tested) {
 async fn remember(
     runtime: &rt::Context,
     (store, key): (&Store, Option<String>),
-    tested: &Tested,
+    tested: &mut Tested,
     earlier: Option<&History>,
 ) {
-    let stopped = matches!(tested.status, Ok(Status::Cancelled | Status::CaptureFailed));
-    let payload = History::of(tested, earlier).bytes();
-    // A note that would not read back, such as one with two cases of one name, is not written: the next run has no
-    // history, as with a note that is gone.
-    if let Some(key) = key.filter(|_| !stopped && History::read(&payload).is_some()) {
-        let store = store.clone();
-        runtime
-            .blocking(0, move || {
-                store.write_note(crate::store::Notes::History, &key, &payload)
-            })
-            .await;
+    let Some(key) = key else { return };
+    if matches!(tested.status, Ok(Status::Cancelled | Status::CaptureFailed)) {
+        return;
+    }
+    let history = History::of(tested, earlier);
+    let mut cases = history.cases.iter().peekable();
+    for (at, (name, outcome)) in tested.cases.iter().enumerate() {
+        let Some(line) = cases.next_if(|line| line.name == *name) else {
+            continue;
+        };
+        if *outcome == Case::Passed && line.flaky() {
+            tested.decisions.get_mut(at).unwrap_or(&mut tested.decision).result = Reason::Flaky;
+        }
+    }
+    let payload = history.bytes();
+    let store = store.clone();
+    let saved = runtime
+        .blocking(payload.len(), move || {
+            let valid = History::read(&payload).is_some();
+            store
+                .keep_note(crate::store::Notes::History, &key, if valid { &payload } else { &[] })
+                .is_ok()
+                && valid
+        })
+        .await;
+    if !saved {
+        for decision in tested.decisions.iter_mut().chain([&mut tested.decision]) {
+            if decision.result == Reason::Eligible {
+                decision.result = Reason::Storage;
+            }
+        }
     }
 }
 

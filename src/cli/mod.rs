@@ -682,6 +682,7 @@ async fn respond(
         ["editor", "check"] => boxed!(editor::check, parsed),
         ["why", "feature"] => boxed!(plan::why, parsed),
         ["why", "rebuild"] => boxed!(timings::rebuild, parsed),
+        ["why", "reuse"] => boxed!(timings::reuse, parsed),
         ["why", "package"] => boxed!(lock::why, parsed),
         ["why", "lock"] => boxed!(lock::draft, parsed),
         ["lock"] => boxed!(lock::run, parsed, false),
@@ -758,7 +759,7 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
         | ["self" | "skill" | "store" | "debug", ..]
         | ["toolchain", "list" | "install" | "run" | "keep" | "remove"]
         | ["query", "config" | "timings"]
-        | ["why", "rebuild"]
+        | ["why", "rebuild" | "reuse"]
         | ["ci", "verify"]
         | ["editor", _] => Ok(()),
         #[cfg(feature = "toolchain")]

@@ -22,7 +22,7 @@ pub use link::linker_entry as mac_link;
 pub use link::linker_entry;
 mod materialize;
 mod retained;
-mod reuse;
+pub(crate) mod reuse;
 mod run;
 mod runner;
 mod schedule;

@@ -1833,6 +1833,23 @@ pub(super) const COMMANDS: &[Command] = &[
                 subcommands: &[],
             },
             Command {
+                name: "reuse",
+                summary: "Explain test reuse in the last recorded selection",
+                detail: "Use a test name or the selectors of `sr test` to identify one case. With no selector, show every decision. The report uses the inputs at execution time.",
+                group: Group::Inspect,
+                hidden: false,
+                options: &[],
+                args: &[Arg {
+                    name: "selector",
+                    summary: "A test name or selectors such as package:app crate:parser test:reads",
+                    required: false,
+                    values: &[],
+                    rest: false,
+                    many: true,
+                }],
+                subcommands: &[],
+            },
+            Command {
                 name: "rebuild",
                 summary: "Show why the last build ran a crate",
                 detail: "The answer gives the cause of each action of the crate.",

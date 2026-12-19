@@ -566,6 +566,9 @@ pub(super) struct Trace {
     /// Whether an image of the run read the realtime clock, and whether one requested system entropy.
     pub(super) clock: bool,
     pub(super) entropy: bool,
+    /// Effects that prevent reuse. Keep their identities separate from diagnostic text and addresses.
+    pub(super) missing_child: bool,
+    pub(super) external_socket: bool,
     /// What the images of the run asked of where they run.
     pub(super) asked: Asked,
     /// Each path of `paths` whose kind a process examined, by what it found ([`Found`]).
@@ -1042,10 +1045,10 @@ pub(super) fn read(
                     }
                 }
                 // A socket can reach past the tree, also before a connect names its address.
-                Event::Socket(b"socket") => seen.local(format!("`{program}` opened a socket")),
+                Event::Socket(b"socket") => seen.socket(format!("`{program}` opened a socket")),
                 Event::Socket(address) => {
                     let address = String::from_utf8_lossy(address);
-                    seen.local(format!("`{program}` connected to `{address}`"));
+                    seen.socket(format!("`{program}` connected to `{address}`"));
                 }
                 Event::Opened(socket) => {
                     seen.sockets.open(&program, socket);
@@ -1092,7 +1095,7 @@ pub(super) fn read(
         }
     }
     if let Some(reason) = seen.sockets.reach() {
-        seen.local(reason);
+        seen.socket(reason);
     }
     for (program, prefix) in &handed {
         if !closed.contains(prefix) {
@@ -1254,6 +1257,8 @@ type Viewed = (B3, bool);
 #[derive(Debug, Default)]
 struct Seen {
     process: Option<u32>,
+    missing_child: bool,
+    external_socket: bool,
     /// Each event of a path, by its tag and its bytes. The processes of a run observe the same paths many times: each
     /// compile of a C build script looks for each header in each directory. A repeat costs one lookup.
     events: FastSet<Vec<u8>>,
@@ -1496,6 +1501,11 @@ impl Seen {
         self.local.get_or_insert(reason);
     }
 
+    fn socket(&mut self, reason: String) {
+        self.external_socket = true;
+        self.local(reason);
+    }
+
     /// The trace lacks an observation. A draft refuses its verdict even if an earlier observation already prevented reuse.
     fn missed(&mut self, reason: String) {
         if self.impure.is_none() {
@@ -1530,6 +1540,7 @@ impl Seen {
         let Some((parent, dir, program, args)) = start else {
             return self.missed("its first process wrote no record".to_owned());
         };
+        self.missing_child = true;
         if program.is_empty() {
             return self.missed(format!("a fork of `{parent}` ended before its record"));
         }
@@ -1898,6 +1909,8 @@ impl Seen {
             source: self.source,
             clock: self.clock,
             entropy: self.entropy,
+            missing_child: self.missing_child,
+            external_socket: self.external_socket,
             asked: self.asked,
             found,
             metadata,

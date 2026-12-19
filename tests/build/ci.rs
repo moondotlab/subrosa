@@ -540,6 +540,19 @@ fn a_bundle_runs_its_shards_in_a_clone_with_no_toolchain() {
             run(&format!("bundle-{number}"), &partition)
         })
         .collect();
+    // Each shard records its own selection even when the host has no compiler.
+    let mut names = Vec::new();
+    for store in ["bundle-1", "bundle-2"] {
+        let (code, report) = run(store, &["why", "reuse", "--format", "json"]);
+        assert_eq!(code, Some(0), "{report}");
+        names.extend(
+            records(&report, "reuse")
+                .into_iter()
+                .map(|line| Json::parse(line).get("name").text().to_owned()),
+        );
+    }
+    names.sort();
+    assert_eq!(names, ["fails", "reads_its_out_dir", "runs_the_binary_of_its_package"]);
     let codes: Vec<Option<i32>> = shards.iter().map(|(code, _)| *code).collect();
     assert_eq!((codes.iter()).filter(|code| **code == Some(1)).count(), 1, "{shards:?}");
     let ended: Vec<(String, String)> = shards.iter().flat_map(|(_, stdout)| item_ends(stdout)).collect();

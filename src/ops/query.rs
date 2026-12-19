@@ -15,6 +15,7 @@ mod accept;
 mod build;
 mod contexts;
 mod machine;
+pub(crate) mod reuse;
 mod session;
 mod storage;
 pub(in crate::ops) use crate::engine::inputs::stale;

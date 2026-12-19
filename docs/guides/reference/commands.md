@@ -1150,6 +1150,7 @@ Commands
   feature  Show why each unit has a feature
   lock     Show what a resolve would change, and why
   package  Show why the lock has a package
+  reuse    Explain test reuse in the last recorded selection
   rebuild  Show why the last build ran a crate
 
 Options
@@ -1236,6 +1237,34 @@ Usage: sr why package [options] <name>
 
 Arguments
   <name>  A package of a lock
+
+Options
+  -h, --help             Show help
+  -V, --version          Show version
+      --format <format>  human or json
+      --color <when>     auto, always, or never
+      --set <key=value>  Override a configuration key for this run
+      --offline          Use no network, and name what the store lacks
+  -j, --jobs <n>         Run at most this many actions and tool threads at once
+                         (the machine key `jobs`)
+      --trace <file>     Write a Chrome trace of the command to this file
+
+Everything is experimental in 0.x.
+```
+
+## `sr why reuse`
+
+```text
+sr why reuse — Explain test reuse in the last recorded selection
+
+Use a test name or the selectors of `sr test` to identify one case. With no
+selector, show every decision. The report uses the inputs at execution time.
+
+Usage: sr why reuse [options] [selector]...
+
+Arguments
+  <selector>  A test name or selectors such as package:app crate:parser
+              test:reads
 
 Options
   -h, --help             Show help

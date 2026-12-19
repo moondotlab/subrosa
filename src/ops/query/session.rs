@@ -656,6 +656,10 @@ impl Session {
     ) -> Result<Build, Vec<Diagnostic>> {
         tests.settings = (*self.engine.get::<project::TestTable>(runtime, root).await?).clone();
         self.hold_target(runtime, root, true).await?;
+        let dir = store.join("state").join(crate::store::workspace(&root.dir));
+        self.hold_state(runtime, &dir)
+            .await
+            .map_err(|error| vec![crate::ops::store::failed(&error)])?;
         let (units, profile) = match &tests.bundled {
             Some(runnable) => (runnable.bundle.units.clone(), runnable.bundle.profile.clone()),
             None => (Vec::new(), String::new()),
@@ -681,8 +685,11 @@ impl Session {
         Ok(Build {
             outcome,
             placed: None,
+            warnings: super::reuse::publish(runtime, dir, &report, &key.1.profile)
+                .await
+                .into_iter()
+                .collect(),
             report: report.ordered(),
-            warnings: Vec::new(),
             stale: None,
             selection: None,
             left_out: false,
@@ -761,7 +768,7 @@ impl Session {
                 .await
                 .map_err(|error| vec![crate::ops::store::failed(&error)])?;
         }
-        let log_dir = state.map(|dir| dir.join("events"));
+        let log_dir = state.as_ref().map(|dir| dir.join("events"));
         // The evictor of the command frees room in the store beside the build and its runs.
         let room = Arc::new(crate::exec::Room::default());
         self.engine.lend(crate::exec::Report {
@@ -875,6 +882,12 @@ impl Session {
             {
                 warnings.extend(project::CLIPPY.above(&root.dir).into_iter().map(|(_, warning)| warning));
             }
+        }
+        if let Some(dir) = state
+            && self.engine.candidate.is_none()
+            && let Some(warning) = super::reuse::publish(runtime, dir, &report, &plan.profile).await
+        {
+            warnings.push(warning);
         }
         let written = match log_dir.clone().filter(|_| !report.log.events.is_empty()) {
             Some(dir) => {

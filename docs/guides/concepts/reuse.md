@@ -89,16 +89,55 @@ Compare the new identifier and program output with a clean build. Check that the
 
 Subrosa records the inputs it observes during an eligible passing test. A later run can report that pass and its origin.
 A change to an observed file can require a fresh test process even when the build reuses the binary.
-Tests with unverified inputs can run on every invocation.
+A pass needs a matching launch, a complete observation and consistent history.
+Subrosa never restores a running service, socket or child process from a pass.
+A test that executes gets fresh resources.
+
+Suppose one test reads a file named `mode`. It reads the realtime clock only when the file contains `clock`.
+Subrosa runs that test every time it sees this clock exclusion.
+While the inputs match, Subrosa can skip tracing that test. It still checks the inputs before each run.
+Change `mode` to `clean`. One fresh pass with complete evidence can now qualify for reuse.
+Other cases keep their passes if their inputs still match.
+Subrosa checks the test list separately. A clock read cannot exclude a whole executable.
+For a filtered doctest run, Subrosa can also reuse the list from rustdoc.
+It checks the inputs that rustdoc observed, including source files, before it uses that list.
 
 | What you need | What to use |
 | --- | --- |
+| The reason for a recorded execution | `sr why reuse <test>` |
 | The result under the project's reuse policy | `sr test` |
 | A fresh comparison for each pass eligible for reuse | `sr test --verify-reuse` |
 | Fresh test execution by default in a native project | Set `reuse = false` under `[test]` in the root manifest. |
 
 Verification reports how many passes it reran. A different outcome produces `SR5076`.
 Some native operations fall outside the tracer's coverage. Use the support table to decide which checks need fresh execution. [Observation limits](../reference/support.md#limits)
+
+### Explain a test run
+
+1. Run `sr test`. The summary groups executed tests by reason.
+2. Run `sr why reuse <test>` with part of a test name.
+3. For more than one match, narrow the selection. For example, run `sr why reuse package:util crate:cases test:conditional`.
+4. Read the previous decision, the execution reason and the result.
+
+This excerpt shows the result after `mode` changed from `clock` to `clean`.
+The first line of the full report identifies the operation and profile.
+
+```text
+util::test/cases  conditional  (libtest)
+  Recorded   Read the realtime clock
+  Previous   File contents changed  util/mode
+  Execution  Ran the test
+  Result     passed · Eligible for reuse
+```
+
+A file change can explain the execution even when the new result qualifies for reuse.
+A missing history or result means Subrosa could not validate a previous pass. It cannot tell whether the store reclaimed it.
+An incomplete observation requires another trace.
+
+The command reads the last recorded test selection for this workspace and store. It never checks the current fixture.
+Run it without a selector to list the selection. Another test run replaces the report, including when a filter selects fewer tests.
+The history of an unselected case can still supply a pass.
+[Read the same decisions as JSON](../agent-workflows.md#read-build-and-test-results).
 
 ## Across worktrees
 

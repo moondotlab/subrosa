@@ -196,7 +196,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1010",
         summary: "Cargo project without subrosa.toml",
-        explanation: "The nearest manifest is a `Cargo.toml`, and the command needs native manifests. The command stops before a fetch, a lock, or a write. Run `sr import` to write native manifests beside the Cargo files. Before import, `sr check`, `sr build`, `sr test`, `sr run`, `sr doc`, and `sr query --view skeleton` run as a trial. `sr why rebuild` and `sr query timings` read the latest build. Unsharded `sr ci` checks and tests every workspace member. `sr clean` removes the output directory of the trial.",
+        explanation: "The nearest manifest is a `Cargo.toml`, and the command needs native manifests. The command stops before a fetch, a lock, or a write. Run `sr import` to write native manifests beside the Cargo files. Before import, `sr check`, `sr build`, `sr test`, `sr run`, `sr doc`, and `sr query --view skeleton` run as a trial. `sr why rebuild` and `sr query timings` read the latest build. `sr why reuse` reads the last test selection. Unsharded `sr ci` checks and tests every workspace member. `sr clean` removes the output directory of the trial.",
     },
     Code {
         code: "SR1011",
@@ -1593,6 +1593,16 @@ pub(super) const CODES: &[Code] = &[
         code: "SR5081",
         summary: "stored tool executable failed verification",
         explanation: "The executable differs from the digest recorded when its build completed. Subrosa stops before launch or installation. Restore the store from a trusted copy or rebuild the tool in a fresh store.",
+    },
+    Code {
+        code: "SR5082",
+        summary: "test reuse report unavailable",
+        explanation: "Subrosa could not save or read the last test selection. Check the store, available space and write access. A report can hold up to 64 MiB. Run `sr test` again with the same store. A missing report grants no reuse.",
+    },
+    Code {
+        code: "SR5083",
+        summary: "test selector has no unique match",
+        explanation: "`sr why reuse` needs one matching case when you supply a selector. List recorded cases with `sr why reuse`. Combine `package:`, `crate:`, `kind:` and `test:` terms to identify one case.",
     },
     Code {
         code: "SR6001",

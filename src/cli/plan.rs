@@ -1421,7 +1421,11 @@ fn finished(
         }
     }
     let ran_tests = runs(report);
-    let counts = cases(&ran_tests);
+    let mut reuse = query::reuse::Summary::default();
+    for case in ran_tests.iter().flat_map(|tested| tested.reports()) {
+        reuse.add(&case);
+    }
+    let counts = reuse.cases;
     let has_failed_test = ran_tests.iter().any(|tested| tested.failed());
     if let Some(github) = environment.github {
         github.build(profile, (ran, reused), report.tests.is_some().then_some(counts));
@@ -1505,17 +1509,16 @@ fn finished(
             let mut line = Writer::new();
             for tested in &ran_tests {
                 for case in tested.reports() {
-                    drop(records::line(stdout, &mut line, |w| records::case(w, tested, case)));
+                    drop(records::line(stdout, &mut line, |w| {
+                        records::case(w, tested, case, verifying)
+                    }));
                 }
                 super::emit(stdout, records::test(tested).as_bytes());
             }
             if let Some(merged) = merged {
                 super::emit(stdout, records::coverage(profile, merged).as_bytes());
             }
-            super::emit(
-                stdout,
-                records::tests(counts, ran_tests.len(), verified(&ran_tests)).as_bytes(),
-            );
+            super::emit(stdout, records::tests(ran_tests.len(), &reuse).as_bytes());
         }
         Format::Json => {}
     }
@@ -1533,8 +1536,25 @@ fn finished(
     {
         writeln!(stderr, "Coverage {}", covered_line(merged)).unwrap_or_default();
     }
+    if format == Format::Human && noun == "test" && reuse.executed > 0 {
+        writeln!(stderr, "{} executed", reuse.executed).unwrap_or_default();
+        for (reason, count) in &reuse.reasons {
+            writeln!(stderr, "  {count:>5}  {}", reason.label()).unwrap_or_default();
+        }
+    }
     if format == Format::Human && verifying {
-        let (passes, differed) = verified(&ran_tests);
+        let (passes, differed) = (reuse.verified, reuse.differed);
+        writeln!(
+            stderr,
+            "{} selected · {} eligible · {} ran for verification · {} matched · {} excluded · {} unconfirmed",
+            reuse.selected(),
+            reuse.candidates,
+            reuse.fresh,
+            passes - differed,
+            reuse.selected() - reuse.candidates,
+            reuse.candidates - passes
+        )
+        .unwrap_or_default();
         let noun = if passes == 1 { "pass" } else { "passes" };
         writeln!(stderr, "Verified {passes} reused {noun} · {differed} differed").unwrap_or_default();
     }
@@ -1602,7 +1622,7 @@ fn finished(
                     }
                     write!(detail, "{} passed", count(passed, noun)).unwrap_or_default();
                     // A reused pass names its origin.
-                    let reused: usize = ran_tests.iter().map(|tested| tested.reused.len()).sum();
+                    let reused = reuse.reused;
                     if reused > 0 {
                         write!(detail, " ({reused} reused from this machine)").unwrap_or_default();
                     }
@@ -1671,13 +1691,6 @@ fn finished(
             Err((errors, EXIT_FAILED))
         }
     }
-}
-
-/// The number of passes of `ran` that `--verify-reuse` ran fresh, and of those that differed.
-fn verified(ran: &[&Tested]) -> (usize, usize) {
-    let verified = ran.iter().flat_map(|tested| &tested.verified);
-    let differed = verified.clone().filter(|verified| verified.differed.is_some()).count();
-    (verified.count(), differed)
 }
 
 /// SR5076 for each pass of `ran` that `--verify-reuse` ran fresh and that differed. It names the case, the origin of its
@@ -1820,15 +1833,6 @@ fn selected(selection: &Selection, format: Format, (stdout, stderr): (&mut impl 
             stderr.push_str(&line);
         }
     }
-}
-
-/// The number of cases of `ran` of each `Case`, in the order of its variants.
-fn cases(ran: &[&Tested]) -> [usize; 6] {
-    let mut counts = [0; 6];
-    for (_, case) in ran.iter().flat_map(|tested| &tested.cases) {
-        counts[*case as usize] += 1;
-    }
-    counts
 }
 
 /// How the last process of a run unit ended, or the code of the error that ended it.

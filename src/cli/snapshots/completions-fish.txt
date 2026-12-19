@@ -14,7 +14,7 @@ function __sr_path
             case '-*'
             case '*'
                 switch "$path $word"
-                    case 'sr init' 'sr new' 'sr import' 'sr export' 'sr build' 'sr check' 'sr run' 'sr tool' 'sr tool run' 'sr tool install' 'sr test' 'sr bench' 'sr fuzz' 'sr doc' 'sr fmt' 'sr fix' 'sr audit' 'sr ci' 'sr ci verify' 'sr preinstantiate' 'sr self' 'sr self update' 'sr self rollback' 'sr query' 'sr query evidence' 'sr query invariants' 'sr query config' 'sr query toolchain' 'sr query inventory' 'sr query timings' 'sr why' 'sr why feature' 'sr why lock' 'sr why package' 'sr why rebuild' 'sr editor' 'sr editor project' 'sr editor check' 'sr lock' 'sr update' 'sr add' 'sr remove' 'sr fetch' 'sr vendor' 'sr package' 'sr publish' 'sr yank' 'sr help' 'sr explain' 'sr report' 'sr skill' 'sr skill install' 'sr completions' 'sr clean' 'sr toolchain' 'sr toolchain list' 'sr toolchain keep' 'sr toolchain remove' 'sr toolchain install' 'sr toolchain pin' 'sr toolchain update' 'sr toolchain run' 'sr store' 'sr store gc' 'sr store stats' 'sr store publish' 'sr store verify' 'sr cargo' 'sr cargo metadata' 'sr cargo locate-project' 'sr cargo version' 'sr cargo build' 'sr cargo rustc'
+                    case 'sr init' 'sr new' 'sr import' 'sr export' 'sr build' 'sr check' 'sr run' 'sr tool' 'sr tool run' 'sr tool install' 'sr test' 'sr bench' 'sr fuzz' 'sr doc' 'sr fmt' 'sr fix' 'sr audit' 'sr ci' 'sr ci verify' 'sr preinstantiate' 'sr self' 'sr self update' 'sr self rollback' 'sr query' 'sr query evidence' 'sr query invariants' 'sr query config' 'sr query toolchain' 'sr query inventory' 'sr query timings' 'sr why' 'sr why feature' 'sr why lock' 'sr why package' 'sr why reuse' 'sr why rebuild' 'sr editor' 'sr editor project' 'sr editor check' 'sr lock' 'sr update' 'sr add' 'sr remove' 'sr fetch' 'sr vendor' 'sr package' 'sr publish' 'sr yank' 'sr help' 'sr explain' 'sr report' 'sr skill' 'sr skill install' 'sr completions' 'sr clean' 'sr toolchain' 'sr toolchain list' 'sr toolchain keep' 'sr toolchain remove' 'sr toolchain install' 'sr toolchain pin' 'sr toolchain update' 'sr toolchain run' 'sr store' 'sr store gc' 'sr store stats' 'sr store publish' 'sr store verify' 'sr cargo' 'sr cargo metadata' 'sr cargo locate-project' 'sr cargo version' 'sr cargo build' 'sr cargo rustc'
                         set path "$path $word"
                 end
         end
@@ -589,6 +589,7 @@ complete -c sr -n 'test (__sr_path) = \'sr query timings\'' -l trace -d 'Write a
 complete -c sr -n 'test (__sr_path) = \'sr why\'' -a 'feature' -d 'Show why each unit has a feature'
 complete -c sr -n 'test (__sr_path) = \'sr why\'' -a 'lock' -d 'Show what a resolve would change, and why'
 complete -c sr -n 'test (__sr_path) = \'sr why\'' -a 'package' -d 'Show why the lock has a package'
+complete -c sr -n 'test (__sr_path) = \'sr why\'' -a 'reuse' -d 'Explain test reuse in the last recorded selection'
 complete -c sr -n 'test (__sr_path) = \'sr why\'' -a 'rebuild' -d 'Show why the last build ran a crate'
 complete -c sr -n 'test (__sr_path) = \'sr why\'' -l help -d 'Show help'
 complete -c sr -n 'test (__sr_path) = \'sr why\'' -l version -d 'Show version'
@@ -632,6 +633,14 @@ complete -c sr -n 'test (__sr_path) = \'sr why package\'' -l set -d 'Override a 
 complete -c sr -n 'test (__sr_path) = \'sr why package\'' -l offline -d 'Use no network, and name what the store lacks'
 complete -c sr -n 'test (__sr_path) = \'sr why package\'' -l jobs -d 'Run at most this many actions and tool threads at once (the machine key `jobs`)'
 complete -c sr -n 'test (__sr_path) = \'sr why package\'' -l trace -d 'Write a Chrome trace of the command to this file'
+complete -c sr -n 'test (__sr_path) = \'sr why reuse\'' -l help -d 'Show help'
+complete -c sr -n 'test (__sr_path) = \'sr why reuse\'' -l version -d 'Show version'
+complete -c sr -n 'test (__sr_path) = \'sr why reuse\'' -l format -d 'human or json'
+complete -c sr -n 'test (__sr_path) = \'sr why reuse\'' -l color -d 'auto, always, or never'
+complete -c sr -n 'test (__sr_path) = \'sr why reuse\'' -l set -d 'Override a configuration key for this run'
+complete -c sr -n 'test (__sr_path) = \'sr why reuse\'' -l offline -d 'Use no network, and name what the store lacks'
+complete -c sr -n 'test (__sr_path) = \'sr why reuse\'' -l jobs -d 'Run at most this many actions and tool threads at once (the machine key `jobs`)'
+complete -c sr -n 'test (__sr_path) = \'sr why reuse\'' -l trace -d 'Write a Chrome trace of the command to this file'
 complete -c sr -n 'test (__sr_path) = \'sr why rebuild\'' -l help -d 'Show help'
 complete -c sr -n 'test (__sr_path) = \'sr why rebuild\'' -l version -d 'Show version'
 complete -c sr -n 'test (__sr_path) = \'sr why rebuild\'' -l format -d 'human or json'

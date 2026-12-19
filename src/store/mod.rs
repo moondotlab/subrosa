@@ -200,10 +200,12 @@ pub(crate) enum Purity {
 }
 
 impl Purity {
+    pub(crate) const WORKSPACE: &str = "the process can observe its workspace path";
+
     /// A native process can read its working directory and enumerate its environment without a named file lookup.
     pub(crate) fn in_workspace(self) -> Self {
         match self {
-            Self::Tracked | Self::ToolBound => Self::Local("the process can observe its workspace path".to_owned()),
+            Self::Tracked | Self::ToolBound => Self::Local(Self::WORKSPACE.to_owned()),
             _ => self,
         }
     }
@@ -694,10 +696,10 @@ impl Store {
     }
 
     /// Reads the invocation and result together. The caller must check any output directories.
-    fn result_record(&self, key: &B3) -> io::Result<Option<(B3, Recorded)>> {
+    pub(crate) fn result_record(&self, key: &B3) -> io::Result<Option<(B3, Recorded)>> {
         let path = self.result_path(key);
         self.hold(&path);
-        let bytes = fs::read(path)?;
+        let bytes = read_document(&path, crate::format::MAX_BYTES, || io::ErrorKind::InvalidData.into())?;
         Ok(decode_result(&bytes).and_then(|(named, owner, record)| (named == *key).then_some((owner, record))))
     }
 
@@ -785,16 +787,31 @@ impl Store {
     /// The payload of the note of `key` in `notes`. A read stops after the bound of `notes`, and a payload past it is no
     /// note.
     pub(crate) fn note(&self, notes: Notes, key: &str) -> Option<Vec<u8>> {
+        self.read_note(notes, key).ok()
+    }
+
+    pub(crate) fn read_note(&self, notes: Notes, key: &str) -> io::Result<Vec<u8>> {
         let (area, bound) = notes.area();
-        crate::sys::fs::fetched(&self.root.join(area), &notes.key(key), bound)
+        crate::sys::fs::read_fetched(&self.root.join(area), &notes.key(key), bound)
     }
 
     /// Notes `payload` for `key` in `notes`, in place of its note. A payload past the bound of `notes` writes an empty
-    /// payload, so no older note stays in its place.
+    /// payload, except for an inventory, where an empty payload means zero tests.
     pub(crate) fn write_note(&self, notes: Notes, key: &str, payload: &[u8]) {
+        // The caller can recompute an ordinary note.
+        drop(self.keep_note(notes, key, payload));
+    }
+
+    pub(crate) fn keep_note(&self, notes: Notes, key: &str, payload: &[u8]) -> io::Result<()> {
         let (area, bound) = notes.area();
-        let payload = if payload.len() > bound { &[][..] } else { payload };
-        crate::sys::fs::note_fetched(&self.root.join(area), &notes.key(key), payload);
+        let fits = payload.len() <= bound;
+        // An empty inventory means the harness has no cases. Never substitute one for an oversized list.
+        if !fits && notes == Notes::List {
+            return Err(io::Error::other("test inventory exceeds 64 MiB"));
+        }
+        crate::sys::fs::keep_fetched(&self.root.join(area), &notes.key(key), if fits { payload } else { &[] })?;
+        fits.then_some(())
+            .ok_or_else(|| io::Error::other("note exceeds its size limit"))
     }
 
     /// Reads the accepted checkpoint. Only a missing file starts a new history.
@@ -1172,7 +1189,7 @@ impl Notes {
             Self::CargoLock => ("locks-v1", 64 << 20),
             Self::Fetch => (FETCH_NOTES, usize::MAX),
             Self::Log => (LOG_NOTES, usize::MAX),
-            Self::List => (LIST_NOTES, usize::MAX),
+            Self::List => (LIST_NOTES, crate::format::MAX_BYTES),
             Self::History => (HISTORY_NOTES, HISTORY_BOUND),
         }
     }
@@ -1648,6 +1665,9 @@ impl Operation {
         }
         w.str(&recorded.operation);
         let (path, bytes) = (store.result_path(key), record::seal(w.finish()));
+        if bytes.len() > crate::format::MAX_BYTES {
+            return Err(io::Error::other("result record exceeds 64 MiB"));
+        }
         // An invalid record, or one with stale stats, goes, so the second creation takes its place.
         for _ in 0..2 {
             if self.create(&path, &bytes)? {
@@ -2209,8 +2229,12 @@ pub(crate) fn read_note(path: &Path, bound: usize, invalid: fn() -> io::Error) -
 /// Read a bounded regular file. The caller owns the encoding.
 pub(crate) fn read_document(path: &Path, bound: usize, invalid: fn() -> io::Error) -> io::Result<Vec<u8>> {
     use std::io::Read as _;
-    let (file, _) = crate::sys::fs::open_regular(path)?.ok_or_else(invalid)?;
-    let mut text = Vec::new();
+    let (file, metadata) = crate::sys::fs::open_regular(path)?.ok_or_else(invalid)?;
+    let size = usize::try_from(metadata.len())
+        .ok()
+        .filter(|size| *size <= bound)
+        .ok_or_else(invalid)?;
+    let mut text = Vec::with_capacity(size);
     file.take(bound as u64 + 1).read_to_end(&mut text)?;
     if text.len() > bound {
         return Err(invalid());

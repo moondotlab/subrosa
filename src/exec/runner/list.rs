@@ -34,30 +34,27 @@ pub(super) fn runner_identity(content: B3, args: &[String]) -> B3 {
     B3::of(&bytes)
 }
 
-/// The cases of the note `payload` of a list ([`list_note`]), and whether it marks its binary to run with no trace.
-/// `None` when it is not UTF-8.
-pub(super) fn noted_cases(payload: Vec<u8>) -> Option<(Vec<(String, Case)>, bool)> {
-    let names = String::from_utf8(payload).ok()?;
-    let mut names: Vec<&str> = names.split_terminator('\n').collect();
-    let untraced = names.last() == Some(&"");
-    if untraced {
-        names.pop();
-    }
-    Some((
-        names
-            .into_iter()
-            .map(|name| (name.to_owned(), Case::Filtered))
-            .collect(),
-        untraced,
-    ))
+/// Each line holds one case name. An empty name invalidates the inventory.
+pub(super) fn noted_cases(payload: &[u8]) -> Option<Vec<(String, Case)>> {
+    std::str::from_utf8(payload)
+        .ok()?
+        .split_terminator('\n')
+        .map(|name| (!name.is_empty()).then(|| (name.to_owned(), Case::Filtered)))
+        .collect()
 }
 
-/// The note of the list `cases` of a binary: each name, then a line feed. An empty line after them marks a binary whose
-/// cases run with no check and no trace while its digest stays. No name of a case is empty.
-pub(super) fn list_note(cases: &[(String, Case)], untraced: bool) -> String {
-    (cases.iter().flat_map(|(name, _)| [name.as_str(), "\n"]))
-        .chain(untraced.then_some("\n"))
-        .collect()
+/// A binary keys its list directly. A rustdoc list starts with the 32 raw bytes of its observation key.
+/// Both lists then hold one UTF-8 name per line.
+pub(super) fn list_note(cases: &[(String, Case)], observation: Option<B3>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if let Some(key) = observation {
+        bytes.extend_from_slice(key.as_bytes());
+    }
+    for (name, _) in cases {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(b'\n');
+    }
+    bytes
 }
 
 /// The cases of the list of a libtest binary (`--list --format terse`): each line `<name>: test` or `<name>:

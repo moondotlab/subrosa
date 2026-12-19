@@ -5,7 +5,7 @@ use super::{
     Ready, Recorded, Replay, Room, RunUnit, Slots, TestAdmission, Tested, Tests, Tree, Verifying, alone_args, attempts,
     cancelled, compare, corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept, lines,
     list_note, listed_cases, noted, noted_cases, of_case, recorded, remember, replayed, runner_identity, unmarked,
-    unnamed, unstarted, within, without_threads,
+    unnamed, unstarted, without_threads,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -14,7 +14,7 @@ use crate::{
         Ended, Feed, Run,
         action::{Exec, Stop},
         cases::CaseRun,
-        reuse::{self, Origin},
+        reuse::{self, Check, Decision, Origin, Reason, Verdict},
     },
     format::json::Writer,
     model::{
@@ -70,6 +70,8 @@ impl Tested {
             alone: Vec::new(),
             shared_process: false,
             comparison: None,
+            decision: Decision::forced(Reason::Mode),
+            decisions: Vec::new(),
             reused: Vec::new(),
             verified: Vec::new(),
             tree: (None, None),
@@ -432,8 +434,6 @@ struct Listed {
     unlisted: bool,
     /// The groups of `[test]` that can take a case of the run unit.
     candidates: Vec<usize>,
-    /// Whether the list marks a binary whose cases never supplied a reusable pass.
-    marked: bool,
 }
 
 /// The cases that a run of a run unit chose, and how it runs them.
@@ -451,9 +451,11 @@ struct Chosen {
 }
 
 /// What the check of the cases of a run of case processes gave ([`Launch::checked`]).
+#[derive(Default)]
 struct Checked {
-    /// The first key of each case that runs, with whether it runs traced.
-    firsts: Vec<Option<(B3, bool)>>,
+    records: Vec<(Option<u64>, Option<u64>)>,
+    /// The launch key of each case that needs tracing.
+    firsts: Vec<Option<B3>>,
     traced: Option<reuse::Traced>,
     /// Whether the run chose each case of its binary.
     whole: bool,
@@ -532,8 +534,18 @@ impl<'r> Launch<'r> {
         // `[test]` turns reuse off, the output of each case is the product (`--no-capture`), or each process adds its
         // counters to a coverage run. A draft runs each case, because only a process shows a write that the host
         // refuses it.
-        let reusing =
-            tests.settings.reuse && !tests.no_capture && tests.coverage.is_empty() && exec.candidate.is_none();
+        let forced = if !tests.settings.reuse {
+            Some(Reason::Disabled)
+        } else if tests.no_capture || captured {
+            Some(Reason::Capture)
+        } else if !tests.coverage.is_empty() {
+            Some(Reason::Coverage)
+        } else if exec.candidate.is_some() {
+            Some(Reason::Draft)
+        } else {
+            None
+        };
+        let reusing = forced.is_none();
         let context = reuse::context(&exec.lowering.toolchain, &spec);
         // A campaign of `sr fuzz`, or its one input, runs in place of the replay. A campaign reads the
         // committed corpus when that directory holds an entry. The scratch corpus of `--seconds` is below `target/`,
@@ -548,7 +560,10 @@ impl<'r> Launch<'r> {
             corpus: held.unwrap_or_default().then(|| format!("corpus/{krate}")),
             committed,
         });
-        let tested = Tested::new((package, krate, kind, set, harness), class);
+        let mut tested = Tested::new((package, krate, kind, set, harness), class);
+        if let Some(reason) = forced {
+            tested.decision = Decision::forced(reason);
+        }
         let draft = (exec.candidate.as_ref()).map(|view| Draft::new((exec, view), &mut spec, tested.named()));
         Self {
             admission,
@@ -752,9 +767,11 @@ impl<'r> Launch<'r> {
         let identity = self.identity(started).await?;
         let listed = self.list(&mut slot, identity.as_deref(), started).await?;
         let earlier = self.earlier().await;
+        let missing = earlier.as_ref().err().copied().unwrap_or(Reason::History);
+        let earlier = earlier.ok();
         let selection = self.selection(earlier.as_ref(), listed.listed, started)?;
-        let mut chosen = (self.choose(&mut slot, (&listed, earlier.as_ref()), selection.as_deref(), started)).await?;
-        let checked = (self.checked((&listed, earlier.as_ref()), &mut chosen, started)).await?;
+        let mut chosen = (self.choose(&mut slot, &listed, selection.as_deref(), started)).await?;
+        let checked = (self.checked((&listed, earlier.as_ref(), missing), &mut chosen, started)).await?;
         // A run of one process of a libtest binary that chose some of its cases runs them by their exact names, and
         // its tree takes them in its key, so a pass of each case in one process stands for no run of fewer.
         let subset =
@@ -769,7 +786,7 @@ impl<'r> Launch<'r> {
         let run = self.run_settings(&chosen, &listed);
         let tree = (self.tree(
             identity.as_deref(),
-            (&listed, earlier.as_ref()),
+            (&listed, earlier.as_ref(), missing),
             (&mut chosen, &subset, run),
             started,
         ))
@@ -788,10 +805,7 @@ impl<'r> Launch<'r> {
         }
         let alone = chosen.alone;
         match alone {
-            true => {
-                self.alone((held, chosen, checked), (listed.note, earlier.as_ref()), started)
-                    .await
-            }
+            true => self.alone((held, chosen, checked), started).await,
             false => {
                 let (given, cases) = ((listed.listed, selection.as_deref()), (chosen.chosen, subset));
                 self.one((held, place), (run, tree), given, cases, earlier.as_ref(), started)
@@ -807,7 +821,7 @@ impl<'r> Launch<'r> {
         remember(
             self.runtime,
             (&self.store, self.history.take()),
-            &self.tested,
+            &mut self.tested,
             earlier.as_ref(),
         )
         .await;
@@ -866,17 +880,46 @@ impl<'r> Launch<'r> {
         &mut self,
         slot: &mut TestSlot,
         spec: &ProcessSpec,
+        tree: Option<&mut Tree>,
         started: Instant,
     ) -> Result<crate::sys::process::ProcessResult, Done> {
         self.admit(slot, true, started).await?;
         let token = slot.held.as_ref().expect("the harness list has one process slot");
-        executed((self.runtime, self.stop, token), spec, (false, self.draft.as_ref()))
+        let context = (self.runtime, self.stop, token);
+        match tree {
+            Some(tree) => super::start(context, (spec, self.draft.as_ref()), Some(tree)).await,
+            None => executed(context, spec, (false, self.draft.as_ref())).await,
+        }
+        .map_err(|status| {
+            self.tested.status = status;
+            self.tested.duration = rt::elapsed(started);
+            Done
+        })
+    }
+
+    /// A binary has a content identity. Rustdoc expands source, so its list also requires the inputs of that expansion.
+    async fn inventory(&self, key: String, docs: Option<B3>) -> Option<Vec<(String, Case)>> {
+        let store = self.store.clone();
+        let bytes = self
+            .runtime
+            .blocking(0, move || store.note(crate::store::Notes::List, &key))
+            .await?;
+        let Some(first) = docs else { return noted_cases(&bytes) };
+        let (key, names) = bytes.split_first_chunk::<32>()?;
+        let check = Check {
+            first,
+            history: Ok(B3::from_bytes(*key)),
+            timeout: self.settings.timeout,
+        };
+        let (_, verdict) = self
+            .inputs()
+            .check(self.runtime, &self.store, vec![check], (false, false, false))
             .await
-            .map_err(|status| {
-                self.tested.status = status;
-                self.tested.duration = rt::elapsed(started);
-                Done
-            })
+            .pop()?;
+        if !matches!(verdict, Verdict::Reuse(_)) {
+            return None;
+        }
+        noted_cases(names)
     }
 
     /// Gets cases from a saved harness list, from the fuzz corpus, or by running the harness.
@@ -893,20 +936,14 @@ impl<'r> Launch<'r> {
             && self.selector.is_none()
             && !(self.failed_only || self.selects || self.shown)
             && candidates.is_empty();
-        // The note of an earlier list of the same libtest binary stands in for its list. A note that is gone or does not
-        // validate costs one list.
-        let noted = match note.clone() {
-            Some(key) => {
-                let store = self.store.clone();
-                (self.runtime)
-                    .blocking(0, move || store.note(crate::store::Notes::List, &key))
-                    .await
-                    .and_then(noted_cases)
-            }
+        let docs = (self.doctest && !unlisted && self.reusing)
+            .then(|| reuse::first(&self.context, "rustdoc --list", &self.listing, &[]));
+        let inventory = note.clone().or_else(|| docs.map(|first| format!("rustdoc {first}")));
+        let noted = match &inventory {
+            Some(key) => self.inventory(key.clone(), docs).await,
             None => None,
         };
-        let marked = noted.as_ref().is_some_and(|(_, marked)| *marked);
-        if let Some((cases, _)) = noted {
+        if let Some(cases) = noted {
             self.tested.cases = cases;
         } else if let Some(inputs) = self.inputs.take() {
             // The inputs of the corpus of a fuzz crate are its cases, which no process lists. A corpus with no input
@@ -923,15 +960,37 @@ impl<'r> Launch<'r> {
         } else if listed && !unlisted {
             let mut list = self.spec.clone();
             list.args.extend_from_slice(&self.listing);
-            let result = self.list_process(slot, &list, started).await?;
+            let mut tree = match docs {
+                Some(first) => self
+                    .tracer(true, started)
+                    .await?
+                    .map(|traced| Tree::new((traced, first, None), self.tested.named())),
+                None => None,
+            };
+            let began = Instant::now();
+            let result = self.list_process(slot, &list, tree.as_mut(), started).await;
+            let mut observation = None;
+            if let Some(tree) = tree {
+                let complete = result
+                    .as_ref()
+                    .is_ok_and(|r| r.status == Status::Exited(0) && r.stdout.complete() && !r.leaked);
+                let ran = (complete, rt::elapsed(began), false, None);
+                let (key, _, reason, _) = tree
+                    .end((self.runtime, &self.store, &self.spec.env), ran, complete)
+                    .await;
+                if reason == Reason::Eligible {
+                    observation = key;
+                }
+            }
+            let result = result?;
             match listed_cases(&result.stdout, self.doctest) {
                 Some(cases) if result.status == Status::Exited(0) => {
-                    if let Some(key) = note.clone() {
-                        let payload = list_note(&cases, false);
+                    if let Some(key) = inventory.filter(|_| docs.is_none() || observation.is_some()) {
+                        let payload = list_note(&cases, observation);
                         let store = self.store.clone();
-                        (self.runtime)
-                            .blocking(0, move || {
-                                store.write_note(crate::store::Notes::List, &key, payload.as_bytes())
+                        self.runtime
+                            .blocking(payload.len(), move || {
+                                store.write_note(crate::store::Notes::List, &key, &payload)
                             })
                             .await;
                     }
@@ -957,23 +1016,32 @@ impl<'r> Launch<'r> {
             listed,
             unlisted,
             candidates,
-            marked,
         })
     }
 
     /// The history of the run unit. A replaced test keeps no outcome, so `--failed` does not select it, and the record
     /// drops it.
-    async fn earlier(&self) -> Option<History> {
-        let key = self.history.clone()?;
+    async fn earlier(&self) -> Result<History, Reason> {
+        let key = self.history.clone().ok_or(Reason::History)?;
         let store = self.store.clone();
-        let note = (self.runtime)
-            .blocking(0, move || store.note(crate::store::Notes::History, &key))
-            .await;
-        let mut history = note.as_deref().and_then(History::read);
-        if let Some(history) = &mut history {
-            (history.cases).retain(|case| !self.replaced.iter().any(|test| test == unmarked(&case.name)));
-        }
+        let mut history = self
+            .runtime
+            .blocking(0, move || {
+                let bytes =
+                    store
+                        .read_note(crate::store::Notes::History, &key)
+                        .map_err(|error| match error.kind() {
+                            std::io::ErrorKind::NotFound => Reason::History,
+                            std::io::ErrorKind::InvalidData => Reason::BadHistory,
+                            _ => Reason::Storage,
+                        })?;
+                History::read(&bytes).ok_or(Reason::BadHistory)
+            })
+            .await?;
         history
+            .cases
+            .retain(|case| !self.replaced.iter().any(|test| test == unmarked(&case.name)));
+        Ok(history)
     }
 
     /// The cases of `--failed`: each case of the list of the run unit, or of its one test when it lists none, failed
@@ -1020,7 +1088,7 @@ impl<'r> Launch<'r> {
     async fn choose(
         &mut self,
         slot: &mut TestSlot,
-        (listed, earlier): (&Listed, Option<&History>),
+        listed: &Listed,
         selection: Option<&[(String, Case)]>,
         started: Instant,
     ) -> Result<Chosen, Done> {
@@ -1042,7 +1110,7 @@ impl<'r> Launch<'r> {
             (None, true) => {
                 let mut list = self.spec.clone();
                 list.args.extend(self.args.iter().chain(&self.listing).cloned());
-                let result = self.list_process(slot, &list, started).await?;
+                let result = self.list_process(slot, &list, None, started).await?;
                 let Some(selected) = (result.status == Status::Exited(0))
                     .then(|| listed_cases(&result.stdout, false))
                     .flatten()
@@ -1078,7 +1146,6 @@ impl<'r> Launch<'r> {
         // each earlier outcome.
         if (alone || (self.selector.is_some() && listed.listed)) && chosen.is_empty() {
             self.tested.duration = rt::elapsed(started);
-            remember(self.runtime, (&self.store, self.history.take()), &self.tested, earlier).await;
             return Err(Done);
         }
         // rustdoc runs the doctests that the words take, by a word of each name, as `cargo test <word>` gives its word to
@@ -1117,108 +1184,153 @@ impl<'r> Launch<'r> {
         })
     }
 
-    /// Checks each chosen case of a run of case processes against the store. Each chosen case whose pass the store holds
-    /// for its inputs of now, and whose last line of history is that pass with no flaky mark, starts no process and
-    /// shows as reused. Under `--verify-reuse`, such a case runs traced in place of its reuse, with the seed of its pass
-    /// and the record of the pass to compare. Each other eligible case runs traced, unless the last
-    /// traced run of its first key could not be reused. A case runs traced with the seed that it is given: that of
-    /// `--seed`, else under `--failed` that of its failed run, so its failure repeats. With `--seed`, a pass is reused
-    /// only when its run had that seed.
+    /// Request a tracer only for a process that needs new evidence.
+    async fn tracer(&mut self, listed: bool, started: Instant) -> Result<Option<reuse::Traced>, Done> {
+        let (send, mut receive) = rt::channel();
+        self.requests.borrow_mut().push((self.test, send));
+        let mut tracer = receive.next().await.ok_or_else(|| {
+            cancelled(&mut self.tested, listed, started);
+            Done
+        })?;
+        if let Some(traced) = &mut tracer {
+            traced.forced = (!self.reusing).then_some(self.tested.decision.execution);
+        } else {
+            self.tested.decision.result = Reason::Incomplete;
+        }
+        Ok(tracer)
+    }
+
+    fn inputs(&self) -> reuse::Inputs<'_> {
+        reuse::Inputs {
+            root: &self.real,
+            workspace: &self.workspace,
+            env: &self.spec.env,
+        }
+    }
+
+    /// Match the selected cases to their history once. A complete hit starts no process and writes no history.
     async fn checked(
         &mut self,
-        (listed, earlier): (&Listed, Option<&History>),
+        (listed, earlier, missing): (&Listed, Option<&History>, Reason),
         chosen: &mut Chosen,
         started: Instant,
     ) -> Result<Checked, Done> {
-        let (mut firsts, mut traced, mut whole) = (Vec::new(), None, false);
-        let recorded: FastMap<&str, u64> = (earlier.iter().flat_map(|earlier| &earlier.cases))
-            .filter(|line| self.failed_only && line.outcome == Case::Failed)
-            .filter_map(|line| Some((line.name.as_str(), line.seed?)))
+        let mut checked = Checked::default();
+        if !chosen.alone {
+            return Ok(checked);
+        }
+        let cases = &self.tested.cases;
+        checked.whole = chosen.chosen.len() == cases.len();
+        let lines: FastMap<_, _> = earlier
+            .iter()
+            .flat_map(|history| &history.cases)
+            .map(|line| (line.name.as_str(), line))
             .collect();
-        let mut seeds: Vec<Option<u64>> = (self.tested.cases.iter())
-            .map(|(name, _)| (self.seed.or_else(|| recorded.get(name.as_str()).copied())).filter(|_| chosen.alone))
-            .collect();
-        let mut verified = Vec::new();
-        let seeded = seeds.iter().any(Option::is_some);
-        let checked = seeded || (self.reusing && !listed.marked);
-        if let (true, true, Some(inventory)) = (chosen.alone, checked, listed.note.as_deref()) {
-            whole = chosen.chosen.len() == self.tested.cases.len();
-            let keys: Vec<B3> = (chosen.chosen.iter())
-                .map(|&at| {
-                    let case: Vec<OsString> = (self.args.iter().cloned())
-                        .chain(alone_args((self.exact, &chosen.named), &self.tested.cases[at].0))
-                        .collect();
-                    reuse::first(&self.context, inventory, &case)
-                })
-                .collect();
-            let (send, mut receive) = rt::channel();
-            self.requests.borrow_mut().push((self.test, send));
-            let Some(answer) = receive.next().await else {
-                cancelled(&mut self.tested, listed.listed, started);
-                return Err(Done);
-            };
-            traced = answer;
-            let inputs = reuse::Inputs {
-                root: &self.real,
-                workspace: &self.workspace,
-                env: &self.spec.env,
-            };
-            let verdicts = inputs.check(self.runtime, &self.store, &keys).await;
-            let lines: FastMap<&str, &Recorded> = (earlier.iter())
-                .flat_map(|earlier| &earlier.cases)
-                .map(|line| (line.name.as_str(), line))
-                .collect();
-            firsts = vec![None; self.tested.cases.len()];
-            verified = vec![None; self.tested.cases.len()];
-            let mut running = Vec::with_capacity(chosen.chosen.len());
-            for ((at, first), verdict) in std::mem::take(&mut chosen.chosen).into_iter().zip(keys).zip(verdicts) {
-                let line = lines.get(self.tested.cases[at].0.as_str());
-                let timeout = chosen.cases.get(at).copied().unwrap_or(chosen.root).timeout;
-                let stands = |origin: &Origin| {
-                    self.reusing
-                        && within(origin, timeout)
-                        && line.is_some_and(|line| line.outcome == Case::Passed && line.is(origin, self.seed))
+        let line = |at: usize| lines.get(cases[at].0.as_str()).copied();
+        let costs = |cases: &[(String, Case)]| {
+            cases
+                .iter()
+                .map(|(name, _)| lines.get(name.as_str()).map(|line| line.cost()).unwrap_or_default())
+                .collect()
+        };
+        let failed = |at| {
+            line(at)
+                .filter(|line| self.failed_only && line.outcome == Case::Failed)?
+                .seed
+        };
+        checked.seeds = (0..cases.len()).map(|at| self.seed.or_else(|| failed(at))).collect();
+        let tracing = self.reusing || checked.seeds.iter().any(Option::is_some);
+        let Some(inventory) = listed.note.as_deref().filter(|_| tracing) else {
+            checked.records = costs(cases);
+            return Ok(checked);
+        };
+        let mut keys = Vec::with_capacity(chosen.chosen.len());
+        let checks = chosen
+            .chosen
+            .iter()
+            .map(|&at| {
+                let args = alone_args((self.exact, &chosen.named), &cases[at].0);
+                let first = reuse::first(&self.context, inventory, &self.args, &args);
+                keys.push(first);
+                let history = if self.reusing {
+                    line(at).ok_or(missing).and_then(|line| line.candidate(self.seed, true))
+                } else {
+                    Err(self.tested.decision.execution)
                 };
-                match verdict {
-                    reuse::Verdict::Passed(origin, observed) if self.verifying && stands(&origin) => {
-                        seeds[at] = line.and_then(|line| line.seed).or(seeds[at]);
-                        verified[at] = Some((origin, observed));
-                        firsts[at] = Some((first, true));
-                        running.push(at);
+                let timeout = chosen
+                    .cases
+                    .get(at)
+                    .copied()
+                    .unwrap_or(chosen.root)
+                    .timeout
+                    .map(|(seconds, _)| seconds);
+                Check {
+                    first,
+                    history,
+                    timeout,
+                }
+            })
+            .collect();
+        let mode = (self.verifying, self.affected, self.seed.is_some());
+        let verdicts = self.inputs().check(self.runtime, &self.store, checks, mode).await;
+        self.tested.decisions = vec![self.tested.decision.clone(); cases.len()];
+        if self.verifying {
+            checked.verified = vec![None; cases.len()];
+        }
+        let mut running = Vec::new();
+        for ((at, first), (decision, verdict)) in std::mem::take(&mut chosen.chosen).into_iter().zip(keys).zip(verdicts)
+        {
+            if self.reusing {
+                self.tested.decisions[at] = decision;
+            }
+            let seed = lines.get(self.tested.cases[at].0.as_str()).and_then(|line| line.seed);
+            match verdict {
+                Verdict::Reuse(origin) => {
+                    self.tested.cases[at].1 = Case::Passed;
+                    self.tested.reused.push((at, origin, seed));
+                    if let Some(feed) = &self.feed {
+                        feed.ended(Ended {
+                            suite: self.tested.suite(),
+                            name: self.tested.cases[at].0.clone(),
+                            outcome: "reused",
+                            micros: None,
+                        });
                     }
-                    reuse::Verdict::Passed(origin, _) if !self.affected && stands(&origin) => {
-                        self.tested.cases[at].1 = Case::Passed;
-                        self.tested.reused.push((at, origin, line.and_then(|line| line.seed)));
-                        if let Some(feed) = &self.feed {
-                            feed.ended(Ended {
-                                suite: self.tested.suite(),
-                                name: self.tested.cases[at].0.clone(),
-                                outcome: "reused",
-                                micros: None,
-                            });
-                        }
-                    }
-                    verdict => {
-                        let traced = seeds[at].is_some() || !matches!(verdict, reuse::Verdict::Untraced);
-                        firsts[at] = Some((first, traced));
-                        running.push(at);
+                    continue;
+                }
+                Verdict::Verify(origin, observed) => {
+                    checked.seeds[at] = seed.or(checked.seeds[at]);
+                    checked.verified[at] = Some((origin, observed));
+                }
+                Verdict::Run => {
+                    running.push(at);
+                    continue;
+                }
+                Verdict::Trace => {}
+            }
+            if checked.firsts.is_empty() {
+                checked.firsts = vec![None; self.tested.cases.len()];
+            }
+            checked.firsts[at] = Some(first);
+            running.push(at);
+        }
+        chosen.chosen = running;
+        if chosen.chosen.is_empty() {
+            self.tested.duration = rt::elapsed(started);
+            return Err(Done);
+        }
+        checked.records = costs(&self.tested.cases);
+        if !checked.firsts.is_empty() {
+            checked.traced = self.tracer(listed.listed, started).await?;
+            if checked.traced.is_none() {
+                for &at in &chosen.chosen {
+                    if checked.firsts[at].is_some() {
+                        self.tested.decisions[at].result = Reason::Incomplete;
                     }
                 }
             }
-            chosen.chosen = running;
-            if chosen.chosen.is_empty() {
-                self.tested.duration = rt::elapsed(started);
-                remember(self.runtime, (&self.store, self.history.take()), &self.tested, earlier).await;
-                return Err(Done);
-            }
         }
-        Ok(Checked {
-            firsts,
-            traced,
-            whole,
-            seeds,
-            verified,
-        })
+        Ok(checked)
     }
 
     /// The settings of a run of one process: the groups of its chosen cases, or of the one test that the plan names. So
@@ -1253,7 +1365,7 @@ impl<'r> Launch<'r> {
     async fn tree(
         &mut self,
         identity: Option<&str>,
-        (listed, earlier): (&Listed, Option<&History>),
+        (listed, earlier, missing): (&Listed, Option<&History>, Reason),
         (chosen, subset, run): (&mut Chosen, &[OsString], CaseSettings),
         started: Instant,
     ) -> Result<(Option<TracedTree>, Option<Verifying>), Done> {
@@ -1261,9 +1373,8 @@ impl<'r> Launch<'r> {
         if !chosen.shared || chosen.alone || !matches!(harness, Harness::Doctest | Harness::Custom | Harness::Libtest) {
             return Ok((None, None));
         }
-        let process: Vec<OsString> = self.args.iter().chain(subset).cloned().collect();
         let identity = identity.unwrap_or(harness.as_str());
-        let first = reuse::first(&self.context, identity, &process);
+        let first = reuse::first(&self.context, identity, &self.args, subset);
         let lines: FastMap<&str, &Recorded> = (earlier.iter())
             .flat_map(|earlier| &earlier.cases)
             .map(|line| (unmarked(&line.name), line))
@@ -1284,27 +1395,41 @@ impl<'r> Launch<'r> {
         if given.is_none() && !self.reusing {
             return Ok((None, None));
         }
-        let (send, mut receive) = rt::channel();
-        self.requests.borrow_mut().push((self.test, send));
-        let Some(answer) = receive.next().await else {
-            cancelled(&mut self.tested, listed.listed, started);
-            return Err(Done);
+        let step = earlier.and_then(|history| history.step);
+        let history = if self.reusing {
+            step.ok_or_else(|| match earlier {
+                None => missing,
+                Some(_) if lines.values().any(|line| line.ran_alone()) => Reason::Shared,
+                Some(_) => Reason::NoResult,
+            })
+            .and_then(|step| step.candidate(self.seed))
+            .and_then(|key| {
+                for name in &names {
+                    let line = lines.get(unmarked(name)).ok_or(Reason::History)?;
+                    if line.candidate(self.seed, false)? != key {
+                        return Err(Reason::Shared);
+                    }
+                }
+                Ok(key)
+            })
+        } else {
+            Err(self.tested.decision.execution)
         };
-        let inputs = reuse::Inputs {
-            root: &self.real,
-            workspace: &self.workspace,
-            env: &self.spec.env,
+        let check = Check {
+            first,
+            history,
+            timeout: run.timeout.map(|(seconds, _)| seconds),
         };
-        let verdict = inputs.check(self.runtime, &self.store, &[first]).await.pop();
-        let (seed, step) = (self.seed, earlier.and_then(|earlier| earlier.step));
-        let stands = |origin: &Origin| match names.is_empty() {
-            true => step.is_some_and(|step| step.is(origin, seed)),
-            false => {
-                let holds =
-                    |line: &&Recorded| matches!(line.outcome, Case::Passed | Case::Ignored) && line.is(origin, seed);
-                (names.iter()).all(|name| lines.get(unmarked(name)).is_some_and(holds))
-            }
-        };
+        let mode = (self.verifying, self.affected, given.is_some());
+        let (decision, verdict) = self
+            .inputs()
+            .check(self.runtime, &self.store, vec![check], mode)
+            .await
+            .pop()
+            .expect("one decision for one process");
+        if self.reusing {
+            self.tested.decision = decision;
+        }
         // A trace that requested system entropy keys no pass ([`reuse::reason`]).
         let entropy = |seed: Option<u64>| {
             seed.map(|seed| Entropy {
@@ -1313,9 +1438,9 @@ impl<'r> Launch<'r> {
                 host: false,
             })
         };
-        let stood = |origin: &Origin| self.reusing && within(origin, run.timeout) && stands(origin);
         match verdict {
-            Some(reuse::Verdict::Passed(origin, observed)) if self.verifying && stood(&origin) => {
+            Verdict::Verify(origin, observed) => {
+                let answer = self.tracer(listed.listed, started).await?;
                 let passes: Vec<String> = (names.iter())
                     .filter(|name| {
                         lines
@@ -1336,7 +1461,7 @@ impl<'r> Launch<'r> {
                 };
                 Ok((answer.map(|traced| (traced, first, given.or(seed))), Some(verifying)))
             }
-            Some(reuse::Verdict::Passed(origin, _)) if !self.affected && stood(&origin) => {
+            Verdict::Reuse(origin) => {
                 if self.tested.cases.is_empty() {
                     self.tested.cases = names.into_iter().map(|name| (name, Case::Filtered)).collect();
                     chosen.chosen = (0..self.tested.cases.len()).collect();
@@ -1364,13 +1489,13 @@ impl<'r> Launch<'r> {
                     }
                 }
                 self.tested.duration = rt::elapsed(started);
-                remember(self.runtime, (&self.store, self.history.take()), &self.tested, earlier).await;
                 Err(Done)
             }
-            verdict => {
-                let traced = given.is_some() || !matches!(verdict, Some(reuse::Verdict::Untraced));
-                Ok((answer.filter(|_| traced).map(|traced| (traced, first, given)), None))
+            Verdict::Trace => {
+                let answer = self.tracer(listed.listed, started).await?;
+                Ok((answer.map(|traced| (traced, first, given)), None))
             }
+            Verdict::Run => Ok((None, None)),
         }
     }
 
@@ -1467,12 +1592,7 @@ impl<'r> Launch<'r> {
     }
 
     /// Runs each chosen case in a process of its own, on `held`.
-    async fn alone(
-        &mut self,
-        (held, chosen, checked): (Grant, Chosen, Checked),
-        (note, earlier): (Option<String>, Option<&History>),
-        started: Instant,
-    ) {
+    async fn alone(&mut self, (held, chosen, checked): (Grant, Chosen, Checked), started: Instant) {
         let lone = Lone {
             admission: self.admission,
             spec: &self.spec,
@@ -1481,9 +1601,7 @@ impl<'r> Launch<'r> {
             settings: &self.settings,
             root: chosen.root,
             cases: chosen.cases,
-            records: (earlier.iter())
-                .flat_map(|earlier| earlier.records(&self.tested.cases))
-                .collect(),
+            records: checked.records,
             shown: self.shown,
             halt: self.halt.clone(),
             feed: self.feed.clone(),
@@ -1508,25 +1626,8 @@ impl<'r> Launch<'r> {
         .await;
         let tested = &mut self.tested;
         tested.duration = rt::elapsed(started);
-        // A run that checked each case of its binary and ran each one that it did not reuse, but reused none, recorded no
-        // pass, and traced no failure, wins nothing: the note of its list marks the binary. A traced failure wins its
-        // seed, which repeats it.
         let complete =
             tested.alone.len() == running && !matches!(tested.status, Ok(Status::Cancelled | Status::CaptureFailed));
-        let won = !tested.reused.is_empty()
-            || (tested.alone.iter()).any(|alone| match tested.cases[alone.case].1 {
-                Case::Passed => alone.key.is_some(),
-                Case::Failed => alone.entropy.is_some(),
-                _ => false,
-            });
-        if let (true, true, false, Some(key)) = (checked.whole, complete, won, note) {
-            let (store, payload) = (self.store.clone(), list_note(&tested.cases, true));
-            (self.runtime)
-                .blocking(0, move || {
-                    store.write_note(crate::store::Notes::List, &key, payload.as_bytes())
-                })
-                .await;
-        }
         if self.probe_shared && checked.whole && complete && matches!(tested.status, Ok(Status::Exited(101))) {
             tested.comparison = compare(self.runtime, self.stop, &lone, tested).await;
             tested.duration = rt::elapsed(started);
@@ -1565,14 +1666,7 @@ impl<'r> Launch<'r> {
         let peak = earlier.and_then(|earlier| earlier.peak);
         let memory = self.admission.room(&self.room, peak, (held.tokens.len(), self.jobs));
         // A traced tree runs with a private temporary directory, which the trace leaves out.
-        let mut tree = tree.map(|(traced, first, given)| Tree {
-            traced,
-            first,
-            temporary: None,
-            given,
-            unit: self.tested.named(),
-            last: None,
-        });
+        let mut tree = tree.map(|tree| Tree::new(tree, self.tested.named()));
         let process_context = (self.runtime, self.stop, &held.tokens[0], memory);
         let (ran, slowest) = match self.harness {
             Harness::Fuzz => {
@@ -1618,9 +1712,21 @@ impl<'r> Launch<'r> {
                 && verifying.as_ref().is_none_or(|verifying| verifying.ended.is_none())
                 && (self.tested.cases.iter()).all(|(_, case)| !matches!(case, Case::Failed | Case::Unstarted));
             let micros = crate::sys::rt::micros(slowest);
-            let ran = (passed, micros, self.tested.leaked);
-            let (key, entropy, observed) =
+            let ran = (
+                passed,
+                micros,
+                self.tested.leaked,
+                verifying.as_ref().map(|check| check.origin.key),
+            );
+            let (key, entropy, reason, observed) =
                 (tree.end((self.runtime, &self.store, &self.spec.env), ran, finished.is_some())).await;
+            self.tested.decision.result = if !self.tested.flaky.is_empty() {
+                Reason::Flaky
+            } else if !passed && reason == Reason::Eligible {
+                Reason::Shared
+            } else {
+                reason
+            };
             (self.tested.tree, fresh) = ((key, entropy), Some(observed));
         }
         let compared = verifying.take().filter(|_| finished.is_some());
@@ -1637,7 +1743,7 @@ impl<'r> Launch<'r> {
             }
         }
         if let Some(verifying) = compared {
-            let fresh = fresh.unwrap_or_else(|| Err("its fresh run took no trace".to_owned()));
+            let fresh = fresh.unwrap_or(Err(Reason::Untraced));
             verifying.end(self.runtime, fresh, &mut self.tested).await;
         }
         Ok(())

@@ -5368,6 +5368,7 @@ fn each_project_command_of_a_cargo_checkout_stops_before_any_effect() {
         ("why lock", Class::Refused(&["why", "lock"])),
         ("why package", Class::Refused(&["why", "package", "cfg-if"])),
         ("why rebuild", Class::Trial),
+        ("why reuse", Class::Trial),
         ("editor", Class::Free(&["editor"])),
         ("editor project", Class::Refused(&["editor", "project"])),
         ("editor check", Class::Refused(&["editor", "check"])),

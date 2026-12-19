@@ -75,17 +75,70 @@ Ask the agent to assess the repository or migrate the entire project. [Migration
 4. Check the process exit code. A build failure can stop the command before any test runs.
 5. After an edit, run the same command again. The `build` record gives the counts of compiled and reused actions.
 
-`sr --format json test --verify-reuse` reruns each reused pass. In the `tests` record, `verified` counts those reruns.
-`differed` counts the reruns that failed to pass. Each `SR5076` diagnostic identifies the test and gives the paths to both outputs.
+A reused case identifies its origin in `reused.origin`. An executed case has `reused: null`.
+Read the `reuse` object for each selected case. Filtered cases have `reuse: null`.
 
-These two records came from an unchanged run of `semver` 1.0.28. The stream also contained events, diagnostics, and individual case records.
+| Field | What it tells you |
+| --- | --- |
+| `recorded` | The saved evidence, either `pass`, `realtime-clock` or `host-entropy`. The field is `null` without a validated record. |
+| `previous` | Whether the previous result qualified, or the first check that prevented reuse. |
+| `execution` | Why Subrosa executed the case, or `reused` for a saved pass. |
+| `result` | Whether the result qualifies for a future check. Only `eligible` can supply a pass. |
+| `input` | The observed path or variable name for a change, when available. Subrosa omits variable values. |
+| `verification` | `not-requested`, `excluded`, `not-run`, `unconfirmed`, `matched` or `differed`. |
 
-```jsonl
-{"type":"build","profile":"test","compiled":0,"reused":71,"failed":[]}
-{"type":"tests","runs":6,"passed":38,"failed":0,"ignored":0,"filtered":0,"unstarted":0,"verified":0,"differed":0}
+This `reuse` object comes from a run after the test fixture changed.
+
+```json
+{
+  "previous": "file-changed",
+  "execution": "file-changed",
+  "result": "eligible",
+  "verification": "not-requested",
+  "recorded": "realtime-clock",
+  "input": "util/mode"
+}
 ```
 
-A reused case identifies its origin in `reused.origin`. A zero `verified` count means this run did not verify any reused passes.
+The stored trace recorded a clock read. The change to `util/mode` required a process. The new pass can qualify on the next check.
+A case with `realtime-clock` in `previous` and `untraced` in `execution` ran without a new trace.
+Subrosa checked the inputs of the earlier clock read. It cannot prove a new clock read.
+
+Run `sr --format json why reuse` for the last recorded selection. Each `reuse` record includes the operation, profile, case identity and decision fields.
+The final `reuse-summary` record gives the totals. A selector returns just one `reuse` record.
+Use `package:`, `crate:`, `kind:` and `test:` terms to resolve an ambiguous name.
+Save the original stream if you need decisions from more than one run.
+The report has a 64 MiB limit. `SR5082` identifies a missing report or a write failure.
+Use the identifiers in the stream. Human descriptions can change.
+
+| Reason identifiers | What to check |
+| --- | --- |
+| `missing-history`, `invalid-history`, `no-result`, `missing-result`, `invalid-result` | Look for a previous run in this workspace, profile and store. Missing evidence requires execution. |
+| `context-changed`, `seed`, `timeout`, `shared-process` | Compare the binary, runner, arguments, seed, timeout and process settings. |
+| `file-changed`, `directory-changed`, `metadata-changed`, `program-changed` | Inspect `input`. A program or library can contribute a file input. |
+| `variable-changed`, `environment-changed` | The second identifier covers the environment as a whole. It cannot identify one variable. |
+| `realtime-clock`, `host-entropy`, `external-socket`, `external-write` | Check the test's sources of time and randomness, connections and output paths. |
+| `unobserved-child`, `process-leak`, `incomplete-trace` | Check child processes and the [observation limits](reference/support.md#limits). |
+| `input-drift`, `recent-change` | Check concurrent edits. A recent change can affect a parent directory. |
+| `observation-error`, `storage-error` | Check whether the input and the store are accessible. |
+| `failed`, `flaky` | Check the failure output and the recorded seed. |
+| `disabled`, `no-capture`, `coverage`, `draft`, `affected`, `execution-mode`, `verification` | Check the requested execution policy before you change the test. |
+
+The `tests` record reports `selected`, `reused`, `executed` and `executed_by_reason`.
+Run `sr --format json test --verify-reuse` to compare eligible passes with fresh executions.
+
+| Count | Meaning during verification |
+| --- | --- |
+| `candidates` | Passes that qualified before execution. |
+| `fresh` | Candidates that ran. |
+| `verified` | Completed comparisons, equal to `matched` plus `differed`. |
+| `unconfirmed` | Candidates with no completed comparison, including candidates that did not start. |
+| `excluded` | Selected cases with no eligible pass. |
+
+For zero candidates, inspect `executed_by_reason` and the ignored, omitted and unstarted counts.
+Each `SR5076` diagnostic identifies a difference and gives the paths to both outputs.
+[How Subrosa checks a pass](concepts/reuse.md#when-a-test-can-reuse-a-pass)
+
 In a trial or a native workspace, run `sr why rebuild <crate>` to see which input caused an action to run.
 Run `sr explain <code>` for a diagnostic such as `SR5018`.
 
