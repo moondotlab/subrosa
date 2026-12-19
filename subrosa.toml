@@ -12,6 +12,10 @@ publish = []
 root = "fuzz"
 members = ["fuzz"]
 
+# The repository gate checks the same files with cargo fmt.
+[format]
+engine = "rustfmt"
+
 [policy.supply-chain]
 scope = "full-lock"
 licenses = [
