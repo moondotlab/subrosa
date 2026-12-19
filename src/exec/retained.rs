@@ -5,14 +5,15 @@ use std::{path::PathBuf, sync::Arc};
 use super::{action::Access, scope};
 use crate::{
     diagnostic::Diagnostic,
-    digest::{Domain, Encoder},
+    digest::{B3, Domain, Encoder},
     engine::{Cx, Failure, Query},
     evidence::{Coverage, Data, Fact, Kind, Known, Producer, Record, collected::Collected},
     format::rustc,
-    plan::{Lowered, Plan, Request},
+    model::Interner,
+    plan::{Lowered, Plan, Request, Units},
     project::Root,
     store::Store,
-    toolchain::{Basis, Mode},
+    toolchain::{Basis, Lowering, Mode, Toolchain},
 };
 
 /// Current producer bindings for the units of a request. This query schedules no action.
@@ -35,22 +36,7 @@ impl Query for Retained {
             toolchain.host.clone(),
         );
         let mut exec = scope(cx, (root, request, store), (&units, &lowering), paths).await?;
-        let mut records: Vec<Record> = {
-            let names = exec.names.read();
-            units
-                .units
-                .iter()
-                .map(|unit| Record {
-                    unit: unit.id,
-                    package: names.text(unit.package).to_owned(),
-                    krate: names.text(unit.krate).to_owned(),
-                    target: names.text(unit.triple).to_owned(),
-                    producer: None,
-                    missing: Some("producer".to_owned()),
-                    needs: Vec::new(),
-                })
-                .collect()
-        };
+        let mut records = records(&units, &exec.names.read());
         // Each producer comes before its consumers, and each build-script run after its compile.
         let inputs: Vec<_> = (0..lowering.len()).map(|index| lowering.needs(&units, index)).collect();
         let order = crate::plan::dependency_order(&inputs, |need| need.action as usize).map_err(|cycle| {
@@ -87,41 +73,71 @@ impl Query for Retained {
                 continue;
             };
             if !run {
-                if matches!(&toolchain.identity.basis, Basis::Local { manifest: None, .. }) {
-                    records[unit].missing = Some("toolchain".to_owned());
-                } else {
-                    let mut components = Encoder::new(Domain::Toolchain);
-                    components.digest(&lowering.toolchain);
-                    if let Some((_, facts)) =
-                        (lowering.facts.iter()).find(|(triple, _)| *triple == units.units[unit].triple)
-                        && let Some(library) = &facts.library
-                    {
-                        components.bytes(library.archives.gzip.hash.as_bytes());
-                    }
-                    let collector = lowering.clippy.as_ref().filter(|_| lowering.runs_clippy(unit));
-                    let names = exec.names.read();
-                    records[unit].producer = Some(Producer {
-                        toolchain: components.finish(),
-                        compiler: "rustc".to_owned(),
-                        compiler_identity: lowering.toolchain,
-                        backend: lowering
-                            .backend(&units, &names, unit)
-                            .unwrap_or("toolchain-default")
-                            .to_owned(),
-                        backend_identity: lowering
-                            .backend_library(&units, &names, unit)
-                            .map_or(lowering.toolchain, |backend| backend.identity),
-                        collector: collector.map(|clippy| clippy.driver),
-                        action: reused.key,
-                        inputs: reused.done.observed,
-                        output: reused.tree,
-                    });
-                    records[unit].missing = None;
-                }
+                bind(
+                    &mut records[unit],
+                    (&units, &exec.names.read(), unit),
+                    (&toolchain, &lowering),
+                    (reused.key, reused.done.observed, reused.tree),
+                );
             }
             exec.done[index] = Some(reused.done);
         }
         Ok(records)
+    }
+}
+
+/// Each unit starts without evidence until its compiler result validates.
+fn records(units: &Units, names: &Interner) -> Vec<Record> {
+    units
+        .units
+        .iter()
+        .map(|unit| Record {
+            unit: unit.id,
+            package: names.text(unit.package).to_owned(),
+            krate: names.text(unit.krate).to_owned(),
+            target: names.text(unit.triple).to_owned(),
+            producer: None,
+            missing: Some("producer".to_owned()),
+            needs: Vec::new(),
+        })
+        .collect()
+}
+
+/// Bind the compiler, backend and collector to the exact inputs and output of this unit.
+fn bind(
+    record: &mut Record,
+    (units, names, unit): (&Units, &Interner, usize),
+    (toolchain, lowering): (&Toolchain, &Lowering),
+    (action, inputs, output): (B3, B3, B3),
+) {
+    if matches!(&toolchain.identity.basis, Basis::Local { manifest: None, .. }) {
+        record.missing = Some("toolchain".to_owned());
+    } else {
+        let mut components = Encoder::new(Domain::Toolchain);
+        components.digest(&lowering.toolchain);
+        if let Some((_, facts)) = (lowering.facts.iter()).find(|(triple, _)| *triple == units.units[unit].triple)
+            && let Some(library) = &facts.library
+        {
+            components.bytes(library.archives.gzip.hash.as_bytes());
+        }
+        let collector = lowering.clippy.as_ref().filter(|_| lowering.runs_clippy(unit));
+        record.producer = Some(Producer {
+            toolchain: components.finish(),
+            compiler: "rustc".to_owned(),
+            compiler_identity: lowering.toolchain,
+            backend: lowering
+                .backend(units, names, unit)
+                .unwrap_or("toolchain-default")
+                .to_owned(),
+            backend_identity: lowering
+                .backend_library(units, names, unit)
+                .map_or(lowering.toolchain, |backend| backend.identity),
+            collector: collector.map(|clippy| clippy.driver),
+            action,
+            inputs,
+            output,
+        });
+        record.missing = None;
     }
 }
 
