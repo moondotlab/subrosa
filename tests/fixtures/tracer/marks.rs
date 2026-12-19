@@ -181,8 +181,29 @@ fn served() {
     }
 }
 
+// The program can examine envp before any ordinary initializer or Rust runtime code.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+static EMPTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[used]
+#[unsafe(link_section = ".preinit_array")]
+static BEFORE: extern "C" fn(i32, *const *const u8, *const *const u8) = {
+    extern "C" fn inspect(_: i32, _: *const *const u8, env: *const *const u8) {
+        // SAFETY: glibc supplies the initial null-terminated vector.
+        EMPTY.store(unsafe { (*env).is_null() }, std::sync::atomic::Ordering::Relaxed);
+    }
+    inspect
+};
+
 /// Prints the bytes of the first request of the host.
 #[test]
 fn child() {
+    #[cfg(unix)]
+    assert_eq!(std::env::vars_os().next(), None);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    assert!(EMPTY.load(std::sync::atomic::Ordering::Relaxed));
+    #[cfg(target_os = "linux")]
+    assert!(std::fs::read("/proc/self/environ").unwrap().iter().all(|&byte| byte == 0));
     print("child", &each(true));
 }

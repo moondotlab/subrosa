@@ -416,11 +416,11 @@ fn a_doctest_links_with_the_lld_of_the_toolchain_as_its_crate_does() {
 
 /// Contract: a traced process starts subrosa with no tracer in it, so no process writes into the memory of
 /// subrosa. subrosa loads the tracer itself, and its parent names its record by the ID and the creation time of subrosa. This holds
-/// for subrosa as `$CARGO` and as the MSVC linker, whose run then keeps its result. A subrosa with no variable of the tracer
+/// for subrosa as `$CARGO` and as the MSVC linker, whose run then keeps its result. A subrosa without its parent scope
 /// writes no record, so the run that started it keeps no result and names why. Catches a tracer that enters subrosa, which
 /// Defender quarantines as `Behavior:Win32/DefenseEvasion.A!ml`. Catches a missing record of
 /// subrosa that leaves a run tool-bound, which keys nothing that the children of subrosa read. Oracle: each build script starts
-/// `$CARGO`, which is subrosa, then counts the records of its own trace whose token starts with `p`.
+/// `$CARGO`, which is subrosa, then finds the record with that child's process ID.
 #[cfg(windows)]
 #[test]
 fn a_traced_process_starts_sr_with_no_tracer_in_it() {
@@ -431,11 +431,12 @@ fn a_traced_process_starts_sr_with_no_tracer_in_it() {
         format!(
             "use std::{{env, fs, process::Command}};\n\nfn main() {{\n    \
              let mut cargo = Command::new(env::var_os(\"CARGO\").unwrap());\n    {before}\
-             assert!(cargo.arg(\"--version\").status().unwrap().success());\n    \
-             let prefix = env::var(\"SUBROSA_TRACE\").unwrap();\n    \
-             let (dir, name) = prefix.rsplit_once(['/', '\\\\']).unwrap();\n    \
+             let mut child = cargo.arg(\"--version\").spawn().unwrap();\n    \
+             let token = format!(\".p{{}}-\", child.id());\n    \
+             assert!(child.wait().unwrap().success());\n    \
+             let dir = env::temp_dir().parent().unwrap().join(\"reports\");\n    \
              let own = (fs::read_dir(dir).unwrap().flatten())\n        \
-             .filter(|entry| entry.file_name().to_string_lossy().starts_with(&format!(\"{{name}}p\")))\n        \
+             .filter(|entry| entry.file_name().to_string_lossy().contains(&token))\n        \
              .count();\n    println!(\"cargo::rustc-env=OWN={{own}}\");\n}}\n"
         )
     };
@@ -448,7 +449,7 @@ fn a_traced_process_starts_sr_with_no_tracer_in_it() {
     scratch.write("cleared/subrosa.toml", "[package]\nname = \"cleared\"\n");
     scratch.write(
         "cleared/build.rs",
-        &script("cargo.env_remove(\"SUBROSA_TRACE_DLL\");\n    "),
+        &script("cargo.env_remove(\"SUBROSA_JOBSERVER\");\n    "),
     );
     scratch.write("cleared/src/lib.rs", "pub const OWN: &str = env!(\"OWN\");\n");
     // Runs a build, and gives why each compile and run of a build script ran.
@@ -493,10 +494,10 @@ fn untracked() {
     assert_eq!(unsafe { nftw(dir.as_ptr(), each as *const c_void, 8, 1) }, 0);
 }
 
-// A subrosa with no variable of the tracer writes no record.
+// A subrosa without its parent scope writes no record.
 #[cfg(windows)]
 fn untracked() {
     let mut cargo = std::process::Command::new(std::env::var_os("CARGO").unwrap());
-    assert!(cargo.arg("--version").env_remove("SUBROSA_TRACE_DLL").status().unwrap().success());
+    assert!(cargo.arg("--version").env_remove("SUBROSA_JOBSERVER").status().unwrap().success());
 }
 "#;

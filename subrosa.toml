@@ -148,6 +148,10 @@ opt-level = 3
 inherits = "test"
 debug = "line-tables"
 
+# Keep the unwind table of the toolchain test binary below the 16 MiB limit of the macOS linker.
+[profile.replay.packages.rsc-fmt]
+opt-level = 1
+
 [profile.bench]
 overflow-checks = true
 lto = "fat"

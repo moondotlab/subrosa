@@ -168,7 +168,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | `sr test --since` runs ordinary Rust tests when runtime input coverage is incomplete. It can omit a verified, unchanged compile-fail case on supported hosts. | | [Affected tests](../ci.md#affected-work) |
 | A Cargo workspace supports unsharded `sr ci`. Import the workspace to create a CI shard plan. | SR1010 | [Cargo CI trial](../ci.md#try-ci-on-a-cargo-workspace) |
 | `sr ci` assigns each test binary to one shard. It cannot split the tests of one binary across shards. | | [CI](../ci.md#shards) |
-| A test that passes only in one process with the other tests of its binary needs a `[test.groups]` group with `process = "shared"`. Only a full run names the group to add. `sr fix` then writes it into the root `subrosa.toml`. | SR5072 | [Manifest keys](manifest-keys.md#testgroupsname) |
+| A case failed twice alone and passed after another case in the same process. Check the two cases for shared state or intermittent failure. The failure counts. `sr fix` keeps the test configuration. | SR5072 | [Manifest keys](manifest-keys.md#testgroupsname) |
 | SR5077 shows the last panic that the output of a failed test names for its thread. The output names no process. So the line can be that of a process that the test started: for a crate with `harness = false`, and for a test that runs its own binary again. | SR5077 | [CI](../ci.md#github-actions) |
 | A doctest, a test with a custom harness, and `sr bench` keep one process and one private temporary directory for each run. | | |
 | `sr test --no-run` leaves the test binaries in the store. Cargo prints the path of each one in `target/<profile>/deps/`. | | |

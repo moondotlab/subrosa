@@ -377,24 +377,7 @@ impl Token {
         if let Some(root) = machine::chosen_root() {
             result.push((machine::ROOT.into(), root.into_os_string()));
         }
-        let mut skip = result
-            .iter_mut()
-            .find(|(name, _)| name == "SUBROSA_TRACE_SKIP")
-            .map_or_else(OsString::new, |(_, value)| std::mem::take(value));
-        if !skip.is_empty() {
-            skip.push("\n");
-        }
-        if let Some(client) = self.owner.root.machine() {
-            #[cfg(windows)]
-            {
-                let path = crate::sys::fs::slashed_bytes(client.directory());
-                skip.push(String::from_utf8_lossy(&path).as_ref());
-            }
-            #[cfg(not(windows))]
-            skip.push(client.directory());
-        }
-        result.retain(|(name, _)| name != "SUBROSA_TRACE_SKIP");
-        result.push(("SUBROSA_TRACE_SKIP".into(), skip));
+        // The trace already excludes the whole admission namespace (exec::trace::prefixes).
         Ok(Cow::Owned(result))
     }
 

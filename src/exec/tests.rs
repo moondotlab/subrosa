@@ -6719,8 +6719,7 @@ fn a_test_record_marks_the_realtime_clock_entropy_and_each_socket() {
         let records = scratch.dir.join(format!("records-{case}"));
         fs::create_dir(&records).unwrap();
         let mut spec = process::tests::spec(binary.to_str().unwrap(), &["--exact", case]);
-        spec.observe(&library, &records.join(""));
-        spec.env.push(("SUBROSA_TRACE_SKIP".into(), "".into()));
+        spec.observation = Some(process::Observation::new(&library, &records.join(""), "".into()));
         spec.deadline = Some(Duration::from_secs(60));
         let result = rt::Runtime::new().unwrap().run(async |context| {
             let token = context.tokens().acquire().await.unwrap();
@@ -6813,7 +6812,7 @@ fn recorded(path: &Path) -> Vec<u8> {
 /// Contract (`tracer/src/entropy.rs`): a test run with a seed takes each request for system
 /// entropy from the stream of its process, the BLAKE3 keyed XOF of its token under the key of the seed and the case. A
 /// served request leaves `ENTROPY` clear, and a request that the tracer cannot serve keeps it. Each case runs alone, as
-/// in `marks`, with the variables that `Tracer::env` gives for a seed. `served` requests entropy through each served
+/// in `marks`, with the seed that `Tracer::observation` supplies. `served` requests entropy through each served
 /// function of its host, then its child of a fork (Unix) and its child `child`, started with no variable on Unix,
 /// request it too. `map` makes a `HashMap`, and `device` reads `/dev/urandom` (Unix). Catches a hook that does not
 /// serve on a host, a child of a fork that repeats the bytes of its parent, a key that a cleared environment loses, a
@@ -6853,8 +6852,8 @@ fn a_test_run_takes_its_entropy_from_the_stream_of_its_seed() {
         fs::create_dir(&temporary).unwrap();
         let mut spec = process::tests::spec(binary.to_str().unwrap(), &["--exact", case, "--nocapture"]);
         let seed = super::trace::Seed { seed: SEED, case };
-        spec.observe(tracer.library(), &records.join(""));
-        spec.env.extend(tracer.env(&temporary, (None, None), Some(seed)));
+        spec.observation = Some(tracer.observation(&records.join(""), (None, None), Some(seed)));
+        spec.env.extend(super::trace::temporaries(&temporary));
         spec.deadline = Some(Duration::from_secs(60));
         let result = rt::Runtime::new().unwrap().run(async |context| {
             let token = context.tokens().acquire().await.unwrap();
@@ -6951,8 +6950,7 @@ fn a_stalled_windows_tracer_stays_under_process_supervision() {
     for expected in [Status::Cancelled, Status::Deadline] {
         let held = fs::File::options().write(true).open(&library).unwrap();
         let mut spec = process::tests::spec(cmd.to_str().unwrap(), &["/D", "/C", "echo main ran"]);
-        spec.observe(&library, &marker);
-        spec.env.push(("SUBROSA_TRACE_SKIP".into(), "".into()));
+        spec.observation = Some(process::Observation::new(&library, &marker, "".into()));
         spec.deadline = Some(Duration::from_secs(3));
         let result = rt::Runtime::new().unwrap().run(async |context| {
             let stop = async {
@@ -7138,7 +7136,7 @@ fn a_run_is_pure_only_when_its_trace_shows_each_effect() {
             .filter(|done| done.impure.is_none())
             .all(|done| record(&store, done).purity == local)
     );
-    // Only the record of the shell of `system` names `/bin/sh`: no start does.
+    // The shell and its child must contribute both the executable and the file input.
     if cfg!(target_os = "linux") {
         let shell = (second.done())
             .find(|done| {
@@ -7435,10 +7433,9 @@ const HIDDEN: &[(&str, &str)] = &[
         "build.rs",
         "use std::{env, fs, process::Command};\n\nfn main() {\n    if env::args().len() > 1 {\n        return;\n    }\n    \
          assert!(Command::new(env::current_exe().unwrap()).arg(\"child\").status().unwrap().success());\n    \
-         let prefix = env::var(\"SUBROSA_TRACE\").unwrap();\n    \
-         let (dir, name) = prefix.rsplit_once('/').unwrap();\n    \
+         let dir = env::temp_dir().parent().unwrap().join(\"reports\");\n    \
          for entry in fs::read_dir(dir).unwrap().flatten() {\n        \
-         if entry.file_name().to_string_lossy().starts_with(&format!(\"{name}0.\")) {\n            \
+         if entry.file_name().to_string_lossy().split_once('.').is_some_and(|(_, token)| token.starts_with(\"0.\")) {\n            \
          fs::remove_file(entry.path()).unwrap();\n            \
          fs::create_dir(entry.path()).unwrap();\n        }\n    }\n}\n",
     ),
@@ -7805,7 +7802,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (492, "5f5cc4e25e1778882c93a58d7ffda13792fe108d865ab469158e8ccec760140e");
+    const PINNED: (u32, &str) = (493, "04afe1876fe8f4e53d0e740671e185c9d5b5a5e1cd64872ba6b133851290cd3f");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -7831,6 +7828,9 @@ fn the_observation_version_pins_its_sources() {
         include_str!("../view/mod.rs"),
         include_str!("../view/read.rs"),
         include_str!("../view/cargo.rs"),
+        include_str!("../sys/tracer.rs"),
+        include_str!("../sys/rt/tokens/children.rs"),
+        include_str!("../sys/process/case.rs"),
         include_str!("../sys/process/mod.rs"),
         include_str!("../sys/process/macos.rs"),
         include_str!("../sys/process/linux.rs"),
@@ -7868,7 +7868,7 @@ fn the_observation_version_pins_its_sources() {
 
 /// Contract: failed exec calls preserve the process environment across threads.
 /// Catches temporary process-wide replacement with a child environment whose storage can expire.
-/// Oracle: both missing programs return ENOENT. The trace token stays equal during and after both calls.
+/// Oracle: both missing programs return ENOENT. No trace token appears during or after either call.
 /// Successful calls keep child variables, native PATH search, shell fallback, and the trace of each child read.
 /// A linker inherits user loader settings (`execvp`). Inheriting private settings (`execv`) causes spurious warnings.
 #[cfg(any(target_os = "linux", target_os = "macos"))]

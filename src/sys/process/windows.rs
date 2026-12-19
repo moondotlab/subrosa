@@ -9,7 +9,7 @@ pub(in crate::sys) use pipe::Pipe;
 use std::{
     ffi::{OsString, c_void},
     fs::{self, File},
-    io,
+    io::{self, Read as _, Write as _},
     os::windows::{
         ffi::OsStrExt,
         fs::OpenOptionsExt,
@@ -259,6 +259,8 @@ pub(crate) fn same_variable(left: &str, right: &str) -> bool {
 pub(super) struct Tree {
     job: OwnedHandle,
     filter: Option<draft::Filter>,
+    /// The job owns the startup settings until its last descendant exits.
+    _observer: Option<File>,
     /// The job was seen empty.
     gone: bool,
 }
@@ -515,7 +517,8 @@ impl Tree {
     #[expect(unsafe_code, reason = "Windows calls")]
     pub(super) async fn spawn(
         mut command: tokio::process::Command,
-        terminal: bool,
+        spec: &super::ProcessSpec,
+        environment: &[(OsString, OsString)],
         context: &super::Context,
         token: &super::Token,
         workload: Option<&super::Workload>,
@@ -528,13 +531,34 @@ impl Tree {
             std::process::id(),
             TREES.fetch_add(1, Ordering::Relaxed)
         );
+        let observer = if let Some(observer) = &spec.observation
+            && let Some((_, dir)) = environment
+                .iter()
+                .find(|(name, _)| name == crate::format::trace::JOBSERVER_VARIABLE)
+            && observer.settings.iter().any(|(name, _)| name == "SUBROSA_TRACE_OWN")
+        {
+            let mut file = File::options()
+                .write(true)
+                .create_new(true)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(std::path::Path::new(dir).join(&endpoint))?;
+            file.write_all(&observer.block())?;
+            Some(file)
+        } else {
+            None
+        };
         command.env(PDB_ENDPOINT, endpoint);
-        command.creation_flags(if terminal {
+        command.creation_flags(if spec.terminal {
             CREATE_SUSPENDED
         } else {
             CREATE_SUSPENDED | DETACHED_PROCESS
         });
-        let mut child = unheld(|| command.spawn()).await?;
+        let prefix = spec
+            .observation
+            .as_ref()
+            .map(|observer| observer.prefix.as_os_str().as_encoded_bytes())
+            .or_else(|| spec.read_policy.as_ref().map(|_| b"".as_slice()));
+        let mut child = unheld(|| crate::sys::tracer::delegated(prefix, || command.spawn())).await?;
         let assigned = child
             .raw_handle()
             .ok_or_else(|| io::Error::other("a new child has no handle"))
@@ -569,6 +593,7 @@ impl Tree {
             Self {
                 job,
                 filter: None,
+                _observer: observer,
                 gone: false,
             },
             child,
@@ -773,7 +798,14 @@ pub(super) async fn start(
     }
     if let Some(observation) = &spec.observation {
         let library: Vec<u16> = observation.library.as_os_str().encode_wide().chain([0]).collect();
-        let variable = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+        let variable = |name: &str| match name {
+            "SUBROSA_TRACE" => Some(observation.prefix.as_os_str().to_owned()),
+            _ => observation
+                .settings
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone()),
+        };
         let settings = settings(variable, b"0")?;
         let error = |code| io::Error::from_raw_os_error(i32::from_ne_bytes(u32::to_ne_bytes(code)));
         let document = variable("SUBROSA_TRACE_DOCUMENT")
@@ -868,22 +900,49 @@ fn settings(variable: impl Fn(&str) -> Option<OsString>, token: &[u8]) -> io::Re
 /// no record, and the run that started it keeps no result.
 #[expect(unsafe_code, reason = "load the tracer into this process and start it")]
 pub fn trace_self() {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
-    let Some(library) = std::env::var_os("SUBROSA_TRACE_DLL") else {
+    // An ordinary program receives the settings directly through Injection. A nested sr can find
+    // them only inside the private scope of its tree. A cleared scope leaves a missing record.
+    let (Some(dir), Ok(endpoint)) = (
+        std::env::var_os(crate::format::trace::JOBSERVER_VARIABLE),
+        std::env::var(PDB_ENDPOINT),
+    ) else {
         return;
     };
-    let name = std::path::Path::new(&library).file_name().unwrap_or_default();
-    let name: Vec<u16> = name.encode_wide().chain([0]).collect();
-    // SAFETY: the name ends with NUL. A tracer that a parent loaded before this process ran stays the only one.
-    if !unsafe { GetModuleHandleW(name.as_ptr()) }.is_null() {
+    if !endpoint.starts_with("subrosa-") || !endpoint.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return;
+    }
+    let Ok(file) = File::open(std::path::Path::new(&dir).join(endpoint)) else {
+        return;
+    };
+    let mut block = String::new();
+    const LIMIT: u64 = 1 << 16;
+    if !matches!(file.take(LIMIT).read_to_string(&mut block), Ok(n) if (n as u64) < LIMIT && block.ends_with('\0')) {
+        return;
+    }
+    let variable = |name: &str| {
+        block
+            .split('\0')
+            .find_map(|entry| entry.strip_prefix(name)?.strip_prefix('=').map(OsString::from))
+    };
+    let Some(library) = variable(crate::sys::tracer::PRELOAD) else {
+        return;
+    };
+    // A project can set both variables. Only load the observer built into this executable.
+    let observer = include_bytes!(concat!(env!("OUT_DIR"), "/tracer"));
+    let Ok(held) = File::options().read(true).share_mode(FILE_SHARE_READ).open(&library) else {
+        return;
+    };
+    let mut bytes = Vec::new();
+    if (&held).take(observer.len() as u64 + 1).read_to_end(&mut bytes).is_err() || bytes != observer {
         return;
     }
     // SAFETY: the pseudo handle names this process.
     let Some(token) = inject::Token::of(unsafe { GetCurrentProcess() }) else {
         return;
     };
-    let Ok(mut settings) = settings(|name| std::env::var_os(name), token.as_bytes()) else {
+    let Ok(mut settings) = settings(variable, token.as_bytes()) else {
         return;
     };
     let path: Vec<u16> = library.encode_wide().chain([0]).collect();

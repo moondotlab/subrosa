@@ -67,12 +67,7 @@ impl Draft {
         let made = dir.clone();
         runtime.blocking(0, move || std::fs::create_dir(made)).await?;
         let prefix = dir.join("r");
-        run.observe(tracer.library(), &prefix);
-        let env = tracer.env(&dir, (None, None), None);
-        run.env.extend(
-            env.into_iter()
-                .filter(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name))),
-        );
+        run.observation = Some(tracer.observation(&prefix, (None, None), None));
         Ok((run, prefix))
     }
 

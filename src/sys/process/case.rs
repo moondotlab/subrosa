@@ -128,7 +128,7 @@ pub(super) fn spawn(
         return Ok(None);
     }
     // A tracer in this process must observe its normal spawn boundary.
-    if std::env::var_os("SUBROSA_TRACE").is_some() {
+    if crate::sys::tracer::traced() {
         return Ok(None);
     }
     let group = File::open(group)?;

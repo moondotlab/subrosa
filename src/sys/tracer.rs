@@ -1,6 +1,5 @@
 //! The tracer that traces this process, when the run of an outer subrosa started it: the entry point `sr_observe` of
-//! that tracer (`tracer/src/record.rs`). Unix finds it among the loaded libraries, and Windows in the tracer library of
-//! `SUBROSA_TRACE_DLL`, which this process loaded at its start (`process::trace_self`).
+//! that tracer (`tracer/src/record.rs`). Windows loads the tracer in subrosa itself (`process::trace_self`).
 
 use std::sync::{
     OnceLock,
@@ -92,39 +91,38 @@ pub(crate) fn left(name: &str) {
     observe(crate::format::trace::OBSERVATION, name.as_bytes(), &[], 0);
 }
 
-/// The entry point `sr_leave` of the tracer of this process, or none when no tracer traces it. A process that this
-/// subrosa detaches by a fork (`sys::fs::detach`) is no part of the run of that tracer, as one that it detaches by a
-/// start is not ([`leaving`]).
 #[cfg(unix)]
-pub(crate) struct Leave(Option<unsafe extern "C" fn(u32) -> u32>);
+type Handoff = unsafe extern "C" fn(u32, *const u8, usize) -> u32;
+
+/// End this image's trace before detaching or supervising another tree.
+#[cfg(unix)]
+pub(crate) struct Leave(Option<Handoff>);
 
 #[cfg(unix)]
 impl Leave {
-    /// Finds the entry point. Call it before the fork: the search takes the lock of the loader, which another thread
-    /// can hold at the fork.
+    /// Resolve the entry point before a fork. Another thread can hold the loader lock at the fork.
     pub(crate) fn find() -> Self {
-        Self(found(c"sr_leave").map(|address| {
-            // SAFETY: the tracer exports `sr_leave` with this C type.
+        Self(found(c"sr_handoff").map(|address| {
+            // SAFETY: the tracer exports `sr_handoff` with this C type.
             #[expect(unsafe_code, reason = "the entry point of the tracer")]
             unsafe {
-                std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(u32) -> u32>(address)
+                std::mem::transmute::<*mut std::ffi::c_void, Handoff>(address)
             }
         }))
     }
 
-    /// Tells the tracer that this process leaves its run: the record of this process ends now, and no process that it
-    /// forks writes a record. The call allocates nothing and takes no lock.
+    /// A supervisor requires a report from the new observer. A detached service has no such obligation.
     ///
     /// # Safety
     ///
-    /// This process is the child of a fork, in which one thread runs.
+    /// Only one thread can run in this process.
     #[expect(unsafe_code, reason = "the entry point of the tracer")]
-    pub(crate) unsafe fn leave(&self) {
+    pub(crate) unsafe fn leave(&self, prefix: Option<&[u8]>) {
         if let Some(leave) = self.0 {
-            // A tracer of another version changes nothing. It also keeps each flag of this subrosa ([`own`]), so its
-            // run keeps no result. So the answer needs no action.
-            // SAFETY: the function takes a number, and the caller gives its precondition.
-            let _ = unsafe { leave(crate::format::trace::OBSERVATION) };
+            let (data, len) = prefix.map_or((std::ptr::null(), 0), |s| (s.as_ptr(), s.len()));
+            // A version mismatch leaves the outer record incomplete and prevents reuse.
+            // SAFETY: the prefix stays live for the call. The caller guarantees exclusive access.
+            let _ = unsafe { leave(crate::format::trace::OBSERVATION, data, len) };
         }
     }
 }
@@ -138,19 +136,14 @@ fn found(name: &std::ffi::CStr) -> Option<*mut std::ffi::c_void> {
     (!address.is_null()).then_some(address)
 }
 
-/// The address of the function `name` in the tracer library of `SUBROSA_TRACE_DLL`, when this process loaded it.
+/// The loaded Windows observer always has the same file name (`exec::trace::file`).
 #[cfg(windows)]
 fn found(name: &std::ffi::CStr) -> Option<*mut std::ffi::c_void> {
-    use std::os::windows::ffi::OsStrExt as _;
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
-    let library = std::env::var_os(PRELOAD)?;
-    let file: Vec<u16> = (std::path::Path::new(&library).file_name()?.encode_wide())
-        .chain([0])
-        .collect();
     // SAFETY: the file name ends with NUL. A loaded module stays loaded, because no code of subrosa frees it.
     #[expect(unsafe_code, reason = "a Windows call")]
-    let module = unsafe { GetModuleHandleW(file.as_ptr()) };
+    let module = unsafe { GetModuleHandleA(c"sr_tracer.dll".as_ptr().cast()) };
     if module.is_null() {
         return None;
     }
@@ -158,4 +151,23 @@ fn found(name: &std::ffi::CStr) -> Option<*mut std::ffi::c_void> {
     #[expect(unsafe_code, reason = "a Windows call")]
     let address = unsafe { GetProcAddress(module, name.as_ptr().cast()) }?;
     Some(address as *mut std::ffi::c_void)
+}
+
+/// Keep an outer observer out of a Windows launch which applies its own containment or observation.
+/// Only the thread inside CreateProcess delegates. Ordinary application environments carry no marker.
+#[cfg(windows)]
+pub(super) fn delegated<T>(prefix: Option<&[u8]>, launch: impl FnOnce() -> T) -> T {
+    let Some((prefix, address)) = prefix.zip(found(c"sr_delegate")) else {
+        return launch();
+    };
+    type Delegate = unsafe extern "C" fn(u32, *const u8, usize);
+    // SAFETY: the tracer exports this ABI. The prefix stays live during the call.
+    #[expect(unsafe_code, reason = "the entry point of the Windows tracer")]
+    unsafe {
+        let delegate = std::mem::transmute::<*mut std::ffi::c_void, Delegate>(address);
+        delegate(crate::format::trace::OBSERVATION, prefix.as_ptr(), prefix.len());
+        let result = launch();
+        delegate(crate::format::trace::OBSERVATION, std::ptr::null(), 0);
+        result
+    }
 }

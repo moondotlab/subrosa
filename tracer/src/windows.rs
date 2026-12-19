@@ -2670,113 +2670,45 @@ impl Starting {
         }
     }
 
-    /// Enters the start of a process with the environment block `env` and the creation `flags`, unless the process
-    /// starts under another tracer ([`foreign`]), or leaves the job of its tree (`CREATE_BREAKAWAY_FROM_JOB`,
-    /// 0x01000000). A process under another tracer gets the event `G` of its prefix ([`record::opened`]), also when it
-    /// leaves the job, as the detached helper of a nested subrosa does. Each other one gets a gap. A process that leaves
-    /// the tree can outlive the run. Entered, it would keep the library of this tracer in use, and Windows cannot remove
-    /// a library that a process runs. The scope holds through the call also for a process under another tracer, with
-    /// `false` beside it, so its native start belongs to this wrapper and leaves no gap ([`create_native`]).
-    ///
-    /// # Safety
-    ///
-    /// `env` and `flags` are the arguments of a call of CreateProcess.
-    unsafe fn of(env: Handle, flags: u32) -> Option<(Self, bool)> {
+    /// A child that leaves the job can outlive its observer.
+    fn of(flags: u32) -> Option<Self> {
         let starting = Self::enter()?;
-        // SAFETY: the caller gives the block of a CreateProcess call.
-        match unsafe { foreign(env, flags) } {
-            None if flags & 0x0100_0000 == 0 => Some((starting, true)),
-            Some(Some(prefix)) => {
-                if state().document.is_some() {
-                    gap();
-                }
-                record::opened(prefix.as_bytes());
-                Some((starting, false))
-            }
-            None | Some(None) => {
-                gap();
-                None
-            }
+        if flags & 0x0100_0000 != 0 {
+            gap();
+            return None;
         }
+        Some(starting)
     }
 }
 
-/// The most units of an environment block that a start reads.
-const BLOCK: usize = 1 << 20;
-
-/// The units of the environment block `env` before the empty string that ends it, or `None` past [`BLOCK`] units.
+/// The executor owns this thread's next CreateProcess. Library callers use the same protocol as sr.
+/// A null prefix ends the call.
 ///
 /// # Safety
 ///
-/// `env` holds NUL-terminated strings up to an empty string, as CreateProcess requires.
-unsafe fn block<'a, T: Unit + Eq + From<u8>>(env: *const T) -> Option<&'a [T]> {
-    let nul = T::from(0);
-    let mut previous = nul;
-    for len in 0..BLOCK {
-        // SAFETY: the block ends with an empty string. Stop at it.
-        let unit = unsafe { *env.add(len) };
-        if unit == nul && previous == nul {
-            // SAFETY: each of these units precedes that end.
-            return Some(unsafe { core::slice::from_raw_parts(env, len) });
-        }
-        previous = unit;
+/// A non-null pointer gives the prefix of the delegated observation for `len` bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sr_delegate(version: u32, prefix: *const u8, len: usize) {
+    if version != record::OBSERVATION || !ACTIVE.load(Acquire) {
+        return;
     }
-    None
-}
-
-/// The prefix of the trace of another tracer under which a process with the environment block `env` and the creation
-/// `flags` starts, in the form of a record: the block names `SUBROSA_TRACE` with a value other than the prefix of this
-/// tracer, as a nested subrosa gives each of its traced runs. Such a process starts as given, and the tracer of its own
-/// subrosa enters it. This record then misses what it does, until that subrosa gives it. `None` for a process that
-/// stays in this trace: a null block is the environment of this process. `Some(None)` for a block that this tracer
-/// cannot read, or a prefix that does not fit, which count as foreign with no prefix.
-///
-/// # Safety
-///
-/// `env` is null, or a block that CreateProcess reads: UTF-16 with `CREATE_UNICODE_ENVIRONMENT` (0x400) in `flags`,
-/// else ANSI.
-unsafe fn foreign(env: Handle, flags: u32) -> Option<Option<Text<PATH>>> {
-    const NAME: &str = "SUBROSA_TRACE=";
-    if env.is_null() {
-        return None;
-    }
-    let widened;
-    let units = match flags & 0x400 {
-        // SAFETY: the caller gives a UTF-16 block.
-        0x400 => unsafe { block::<u16>(env.cast()) },
-        _ => {
-            // SAFETY: the caller gives an ANSI block. CreateProcess converts it with the ANSI code page, as this does.
-            widened = unsafe { block::<u8>(env.cast()) }.and_then(|bytes| {
-                let len = i32::try_from(bytes.len()).ok()?;
-                if len == 0 {
-                    return Heap::new(0);
-                }
-                // SAFETY: the block holds `len` bytes. A null buffer asks for the count of units.
-                let count = unsafe { MultiByteToWideChar(0, 0, bytes.as_ptr(), len, ptr::null_mut(), 0) };
-                let mut units = Heap::new(usize::try_from(count).ok().filter(|&count| count > 0)?)?;
-                // SAFETY: the buffer holds `count` units.
-                (unsafe { MultiByteToWideChar(0, 0, bytes.as_ptr(), len, units.as_mut_ptr(), count) } == count)
-                    .then_some(units)
-            });
-            widened.as_deref()
+    if !prefix.is_null() {
+        if state().document.is_some() {
+            gap();
         }
-    };
-    let (Some(units), Ok(prefix)) = (units, core::str::from_utf8(state().prefix.as_bytes())) else {
-        return Some(None);
-    };
-    // The name compares by the rule of `case`. Each character that matches a character of it is one unit.
-    let given = units.split(|&unit| unit == 0).find(|entry| {
-        entry.get(..NAME.len()).is_some_and(|name| {
-            char::decode_utf16(name.iter().copied())
-                .zip(NAME.chars())
-                .all(|(got, want)| got.is_ok_and(|got| case::upper(got) == want))
-        }) && !entry[NAME.len()..].iter().copied().eq(prefix.encode_utf16())
-    })?;
-    let mut form = Text::<PATH>::new();
-    let whole = crate::wtf8::encode(given[NAME.len()..].iter().copied(), |bytes| {
-        form.push(bytes).then_some(())
-    });
-    Some(whole.map(|()| form))
+        // SAFETY: the caller supplies this live slice.
+        record::opened(unsafe { core::slice::from_raw_parts(prefix, len) });
+    }
+    // SAFETY: `sr` holds the marker only across the synchronous call on this thread.
+    if unsafe {
+        TlsSetValue(
+            state().tls,
+            ptr::without_provenance_mut(if prefix.is_null() { 0 } else { 2 }),
+        )
+    } == 0
+    {
+        gap();
+    }
 }
 
 /// Whether the current Cargo view supplies this physical path.
@@ -3012,9 +2944,7 @@ unsafe extern "system" fn create_process_w(
     startup: Handle,
     process: *mut Process,
 ) -> i32 {
-    // SAFETY: the caller gives the block and the flags of this call.
-    let scope = unsafe { Starting::of(env, flags) };
-    let starting = scope.as_ref().filter(|(_, enters)| *enters);
+    let starting = Starting::of(flags);
     // SAFETY: the original ABI requires the command line through the call. Copy it before CreateProcess can change it.
     let saved = starting
         .as_ref()
@@ -3055,9 +2985,7 @@ unsafe extern "system" fn create_process_a(
     startup: Handle,
     process: *mut Process,
 ) -> i32 {
-    // SAFETY: the caller gives the block and the flags of this call.
-    let scope = unsafe { Starting::of(env, flags) };
-    let starting = scope.as_ref().filter(|(_, enters)| *enters);
+    let starting = Starting::of(flags);
     let (saved, directory) = match starting {
         // SAFETY: the original ABI requires these ANSI strings through the call.
         Some(_) => unsafe { (ansi(command).and_then(|units| command_text(&units)), ansi(dir)) },
@@ -4124,8 +4052,14 @@ unsafe extern "system" fn loaded(reason: u32, data: *const Loaded, _context: Han
     let named = unsafe { unicode(data.full_name) }.is_some_and(|units| path(&mut out, units));
     let later = !(named && system_image(out.as_bytes()));
     // SAFETY: the loader owns the image. The patch uses only ntdll's leaf memory-protection system call.
-    if unsafe { patch_image(data.base, data.size as usize, later) }.is_none() {
-        gap();
+    match unsafe { patch_image(data.base, data.size as usize, later) } {
+        Some(true) if named => {
+            record::mark(record::LOADED);
+            event(b'j', out.as_bytes());
+        }
+        Some(true) => record::mark(record::LOADED | record::UNATTRIBUTED),
+        Some(false) => {}
+        None => gap(),
     }
     // A full event buffer uses only NtWriteFile.
     loaded_image(named.then(|| out.as_bytes()));
@@ -4137,7 +4071,7 @@ unsafe extern "system" fn loaded(reason: u32, data: *const Loaded, _context: Han
 ///
 /// rustc looks for the MSVC linker in each compile that links. COM then loads the setup configuration from the data of
 /// the Visual Studio installer. That library imports shell32 and shlwapi, which [`system`] leaves out. As a later
-/// image, it would make the compile key each field of each metadata reply of rustc ([`record::UNATTRIBUTED`]). A proc
+/// image, it would make the compile key each field of each metadata reply of rustc. A proc
 /// macro has the name of its crate, which holds no `.`. So no proc macro has the name of that library.
 fn system_image(path: &[u8]) -> bool {
     let windows = state().windows.as_bytes();
@@ -4254,7 +4188,8 @@ fn patch() -> Option<()> {
 /// Replaces the import pointers of the image at `base`. An image that the process loaded after its start (`later`) takes
 /// the hooks of [`places`] that set `LOADED`, and those of [`lates`]. A library of the system takes those of the start
 /// ([`loaded`]).
-unsafe fn patch_image(base: *mut u8, size: usize, later: bool) -> Option<()> {
+/// Returns whether a later image imports a library outside the system. The reader checks its path against the compiler backend.
+unsafe fn patch_image(base: *mut u8, size: usize, later: bool) -> Option<bool> {
     // SAFETY: the caller pins a loader-validated image.
     let image = unsafe { Image::new(base, size) };
     let read = |at: usize| image.word(at);
@@ -4266,18 +4201,19 @@ unsafe fn patch_image(base: *mut u8, size: usize, later: bool) -> Option<()> {
         return None;
     }
     if read(pe + 24 + 108)? < 2 {
-        return Some(());
+        return Some(false);
     }
     // IMAGE_OPTIONAL_HEADER64: the import directory is the second data directory, at byte 120.
     let mut descriptor = read(pe + 24 + 120)? as usize;
     if descriptor == 0 {
-        return Some(());
+        return Some(false);
     }
     let (hooks, reader, randoms) = (hooks(), draft::hooks(), randoms());
     // An import slot of a later image takes the hook of `lates` before each other hook of its function.
     let lates = lates().map(|(original, hook)| (original, if later { hook } else { 0 }));
     let places = places().map(|(original, hooks)| (original, hooks[usize::from(later)]));
     // The import slots of one image lie together, so a patch changes the protection of each page once.
+    let mut outside = false;
     let mut writable: Option<Writable> = None;
     loop {
         let mut at = read(descriptor + 16)? as usize;
@@ -4287,9 +4223,7 @@ unsafe fn patch_image(base: *mut u8, size: usize, later: bool) -> Option<()> {
         let (first, lookup, library) = (at, read(descriptor)? as usize, read(descriptor + 12)? as usize);
         // The name of the library ends with a NUL byte within its first `PATH` bytes.
         let named = (0..PATH).find_map(|len| image.text(library, len));
-        if later && !named.is_some_and(system) {
-            record::mark(record::LOADED | record::UNATTRIBUTED);
-        }
+        outside |= later && !named.is_some_and(system);
         // Each function of entropy that the library of this descriptor exports, whose address no image gave yet.
         let wanted = RANDOM.each_ref().map(|random| {
             random.original.load(Acquire) == 0
@@ -4347,7 +4281,7 @@ unsafe fn patch_image(base: *mut u8, size: usize, later: bool) -> Option<()> {
         }
         descriptor = descriptor.checked_add(20)?;
     }
-    Some(())
+    Some(outside)
 }
 
 /// An import page that a patch made writable. Its drop gives the page its earlier protection back.

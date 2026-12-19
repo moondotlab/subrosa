@@ -386,6 +386,38 @@ pub(super) fn starter(spec: &super::ProcessSpec, use_helper: bool) -> Option<&'s
         .flatten()
 }
 
+/// The only injected loader entry names a link in the private report directory. Each image uses
+/// its own link name for its record token. All images read the same settings, including after exec.
+pub(super) fn prepare(observer: &super::Observation, original: Option<&OsStr>) -> io::Result<Option<OsString>> {
+    let mut path = observer.prefix.as_os_str().to_owned();
+    // The loader cannot quote its separators. Leave this run without a record in that case.
+    if path
+        .as_bytes()
+        .iter()
+        .any(|&c| c == b':' || cfg!(target_os = "linux") && c == b' ')
+    {
+        return Ok(None);
+    }
+    path.push(".sr");
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?
+        .write_all(&observer.block())?;
+    path.push(if original.is_some_and(OsStr::is_empty) {
+        "+0"
+    } else {
+        "-0"
+    });
+    std::os::unix::fs::symlink(&observer.library, &path)?;
+    if let Some(value) = original.filter(|value| !value.is_empty()) {
+        path.push(":");
+        path.push(value);
+    }
+    Ok(Some(path))
+}
+
 pub(super) fn command(
     spec: &super::ProcessSpec,
     env: &[(OsString, OsString)],

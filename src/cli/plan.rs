@@ -272,15 +272,7 @@ pub(super) async fn contexts(
     let mut failed = false;
     if set == Set::Fix {
         let operation = Operation::start("Fixing", format, environment, &inputs.counts);
-        let tests = self::tests(parsed, Class::Shared)?;
-        let fixed = edit::fix(
-            runtime,
-            &request,
-            &mut contexts,
-            (&wanted, &tests),
-            parsed.flag("baseline"),
-        )
-        .await;
+        let fixed = edit::fix(runtime, &request, &mut contexts, &wanted, parsed.flag("baseline")).await;
         let elapsed = operation.end();
         failed = fixes(&fixed, elapsed, (format, environment), (stdout, stderr));
     }
@@ -1002,17 +994,19 @@ async fn build(
         );
         super::report(stderr, stdout, &warning, format, environment);
     }
-    // `--failed` runs only the cases that failed, `--fail-fast` stops at a failure, and a candidate of `--edits` wants its
-    // verdict at once, so none of them runs a failed binary once more in one process (SR5072).
     let failed = parsed.flag("failed");
-    let probe_shared = !fail_fast && !failed && edits.is_none();
+    // A comparison must stay within the requested full run. It cannot verify a saved pass or a draft.
+    let probe_shared = !fail_fast
+        && !failed
+        && edits.is_none()
+        && since.is_none()
+        && selector.is_none()
+        && !parsed.flag("verify-reuse")
+        && !parsed.flag("no-capture")
+        && parsed.rest.is_empty();
     let tests = |class| {
-        // A tracer that traces this `sr`, such as that of a `sr test` that runs it, gives it the variables of that trace.
-        // They name no trace of a case, so no case gets them: a traced case gets those of this `sr` alone.
         let text = (inputs.env.vars.iter()).map(|(name, value)| (name.clone(), OsString::from(value)));
-        let mut env: Vec<(String, OsString)> = (text.chain(inputs.env.unreadable.iter().cloned()))
-            .filter(|(name, _)| !name.starts_with("SUBROSA_TRACE"))
-            .collect();
+        let mut env: Vec<_> = text.chain(inputs.env.unreadable.iter().cloned()).collect();
         env.sort_unstable();
         // `cargo bench` gives each bench `--bench` first, and criterion reads it.
         let bench = (class == Class::Exclusive).then(|| OsString::from("--bench"));

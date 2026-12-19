@@ -307,3 +307,6 @@ debug = true
 
 [profile.replay.package.rscrypto]
 opt-level = 3
+
+[profile.replay.package.rsc-fmt]
+opt-level = 1

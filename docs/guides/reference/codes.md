@@ -698,9 +698,9 @@ The kernel killed the process tree of a case of `sr test` for memory with no mor
 
 subrosa starts each child through a start helper. The helper leads the session of a child with no terminal, joins its memory group, records its process group with the guardian, gives the kernel the write rule of a build script of a dependency or of a compile, and executes the program. The message names the step that failed and its cause. The child exits with 127, and no program runs outside its session, its group, its rule, or the guardian. Check access to the executable and the resource named for the failed step. Correct the host error before starting the child again.
 
-## SR5072: a test that passes only in one process with the other tests of its binary
+## SR5072: a test failed alone and passed after another test
 
-`sr test` runs each case of a libtest binary in a process of its own, and `cargo test` runs the cases of a binary in one process. A case failed alone, so subrosa ran its binary once in one process, and there the case passed. Another case can leave state in the process that the case needs, such as a global default, or the case is flaky. The case stays failed. Make the case set up what it needs, or give its binary a group of `[test]` with `process = "shared"`, whose cases run in one process. The history of the binary marks the case until it passes, and `sr fix` writes the group of each marked case into the root `subrosa.toml`.
+The case failed twice alone. It passed after the named case in one process. Subrosa used the same seed for the comparison. The failure still counts. Check for shared state or an intermittent failure. Make each test set up the state it needs. `sr fix` leaves the test configuration unchanged.
 
 ## SR5073: a final file changed through its link to the store
 

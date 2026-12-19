@@ -808,11 +808,7 @@ impl Build {
         }
         spec.writes.clear();
         spec.keeps.clear();
-        // An outer Windows tracer can enter even when the caller cleared the environment. A distinct prefix
-        // keeps it from starting a thread in rustc before Windows applies the restricted token.
-        if spec.observation.take().is_none() && cfg!(windows) {
-            spec.env.push(("SUBROSA_TRACE".into(), op.report("").into_os_string()));
-        }
+        spec.observation = None;
         spec.env.retain(|(k, _)| {
             !k.to_str().is_some_and(|k| {
                 crate::exec::trace::temporary(k)

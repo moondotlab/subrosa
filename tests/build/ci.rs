@@ -1561,11 +1561,14 @@ fn sr_ci_verify_covers_a_plan_only_with_one_complete_record_of_each_shard() {
     assert_eq!((ended.get("items"), item_ends(&empty)), (&Json::Number(0), Vec::new()));
     assert_eq!(json("plan", &[&one, &two, &empty]), verified(each(0, "")));
     assert_eq!(shard("1/1", "empty", "plan").0, Some(2));
-    // With `--record`, a shard keeps human output, with the step summary of GitHub, and writes the records of a shard
-    // in JSON output, from another new store, to the file.
+    // Give both cold runs the same compiler arguments. Rustc includes the path of the fact collector
+    // in the crate hash. A different path changes the result key of each dependent.
+    let first = outside.join("one");
+    scratch::wait_for_flushes(&first, false).unwrap();
+    fs::rename(&first, outside.join("first-store")).unwrap();
     let summary = outside.join("shard-summary.md");
     let recorded = |file: &str| {
-        let store = format!("store={}", outside.join("recorded").display());
+        let store = format!("store={}", first.display());
         let args = [
             "ci",
             "--partition",

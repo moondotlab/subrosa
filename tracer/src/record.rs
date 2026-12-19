@@ -464,7 +464,7 @@ pub(crate) unsafe fn begin(view: View, process: u32, start: u64) {
 }
 
 /// The image drops its record. The child of a fork drops the record of its parent, which it shares: the image writes a
-/// record of its own. An image that leaves the trace (`sr_leave`) drops its own record after its end. Returns that
+/// record of its own. An image that leaves the trace (`sr_handoff`) drops its own record after its end. Returns that
 /// record, which the caller unmaps. One thread runs.
 #[cfg(unix)]
 pub(crate) fn forget() -> Option<View> {
@@ -615,7 +615,7 @@ pub(crate) fn mark(flag: u32) {
 }
 
 /// Whether the image is subrosa, which said so through [`sr_own`].
-static OWN: AtomicBool = AtomicBool::new(false);
+pub(crate) static OWN: AtomicBool = AtomicBool::new(false);
 
 /// The entry point that a subrosa that this library traces calls first. The realtime clock and the system entropy of
 /// subrosa name its records and time its work, and no result of it holds them, so the record of this image takes no

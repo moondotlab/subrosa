@@ -469,6 +469,18 @@ For example, the `settings` case reads an ignored settings file. The `words` cas
 Changing the settings makes `settings` fail and leaves `words` passing. A full run in a fresh store gives the same results.
 Changing the dictionary instead makes only `words` fail. Stock Cargo finds the same failure for each edit.
 
+## Check a failure in isolation
+
+A test can clear its child's environment or remove individual variables. Subrosa keeps the caller's loader settings.
+When a child supplies no record, Subrosa cannot reuse the pass. A change to a file that a grandchild reads invalidates a saved pass.
+
+A full run can compare one failed case with one earlier passing case. Subrosa runs just those cases in order on one thread.
+If both pass, Subrosa runs the failed case alone again. It keeps capture, tracing and the seed of the failed case.
+SR5072 names the pair only if the case fails alone again and all runs supply complete evidence.
+
+Check which state the first case leaves behind. The comparison can also expose an intermittent failure.
+The original failure counts. `sr fix` leaves the test configuration unchanged.
+
 ## Verify reuse on a schedule
 
 `sr test` reuses the pass of a test while each input that its trace observed keeps its value. A test can reach an

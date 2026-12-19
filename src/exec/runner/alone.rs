@@ -2,8 +2,8 @@
 
 use super::{
     Alone, Blob, Case, CaseMemory, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, PaidCase, Places, Ready, Room,
-    Slots, TestAdmission, Tested, Verified, blobs, executed, gave, observed, outcome, outcomes, timed_out, unmarked,
-    unstarted, without_threads,
+    Slots, TestAdmission, Tested, Verified, blobs, executed, observed, outcome, outcomes, timed_out, unmarked,
+    unstarted,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -716,13 +716,7 @@ fn traced_spec(
     let mut bytes = [0; 8];
     let seed = given.or_else(|| crate::sys::entropy::fill(&mut bytes).then(|| u64::from_le_bytes(bytes)));
     let entropy = seed.map(|seed| trace::Seed { seed, case: unit });
-    spec.observe(traced.tracer.library(), &prefix);
-    let env = traced.tracer.env(temporary, (None, Some(temporary)), entropy);
-    // The tracer gives the process the temporary directory of its run, as the run does with no tracer.
-    spec.env.extend(
-        env.into_iter()
-            .filter(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name))),
-    );
+    spec.observation = Some(traced.tracer.observation(&prefix, (None, Some(temporary)), entropy));
     (spec, prefix, seed)
 }
 
@@ -885,19 +879,7 @@ async fn keyed(
     (passed, micros, leaked): (bool, u64, bool),
     (started, temporary): (i64, &Path),
 ) -> (Result<(B3, Observed), String>, bool) {
-    let (tracer, prefix) = (Arc::clone(&traced.tracer), prefix.to_path_buf());
-    let (root, top, temporary) = (traced.root.clone(), traced.top.clone(), temporary.to_path_buf());
-    let read = move || {
-        trace::read(
-            &tracer,
-            &prefix,
-            (&root, top.as_deref()),
-            &[],
-            (None, Some(&temporary), None),
-            trace::Scope::Test,
-        )
-    };
-    let trace = runtime.blocking(0, read).await;
+    let trace = observed_tree(runtime, traced, prefix, temporary).await;
     let host = trace.entropy;
     if let Some(reason) = reuse::reason(&trace, leaked) {
         if !passed {
@@ -934,57 +916,118 @@ fn out_of_memory(unit: &str, peak: u64) -> Diagnostic {
     .help("lower the memory that the test uses, or run it on a host with more memory")
 }
 
-/// Each case of `failed`, by its place in the cases of `tested`, that passes when each case of the binary of `spec`
-/// runs in one process, as `cargo test` runs it. The process runs on a grant of its own, as the test `test` of `ready`,
-/// and on the room of a start of no record. Its deadline is the time of the processes of the cases of `tested`,
-/// together, and 10 s more. A process that does not end gives no case.
-pub(super) async fn shared_passes(
-    (runtime, stop, ready, test, room, jobs, admission): (
-        &rt::Context,
-        &Stop,
-        &RefCell<Vec<Ready>>,
-        usize,
-        &Room,
-        usize,
-        TestAdmission<'_>,
-    ),
-    (spec, draft): (&ProcessSpec, Option<&Draft>),
+/// The same evidence applies to ordinary cases and isolation comparisons.
+async fn observed_tree(runtime: &rt::Context, traced: &reuse::Traced, prefix: &Path, temporary: &Path) -> trace::Trace {
+    let (tracer, prefix) = (Arc::clone(&traced.tracer), prefix.to_path_buf());
+    let (root, top, temporary) = (traced.root.clone(), traced.top.clone(), temporary.to_path_buf());
+    let read = move || {
+        trace::read(
+            &tracer,
+            &prefix,
+            (&root, top.as_deref()),
+            &[],
+            (None, Some(&temporary), None),
+            trace::Scope::Test,
+        )
+    };
+    runtime.blocking(0, read).await
+}
+
+/// Compare at most one failure with its preceding runnable case. A comparison never publishes a result.
+/// A pass in a pair needs a second isolated failure under the same serial harness settings.
+pub(super) async fn compare(
+    runtime: &rt::Context,
+    stop: &Stop,
+    lone: &Lone<'_>,
     tested: &Tested,
-    failed: Vec<usize>,
-) -> Vec<usize> {
+) -> Option<(usize, usize)> {
+    let traced = lone.traced.as_ref()?;
+    if !lone.spec.args.is_empty()
+        || !lone.cases.is_empty()
+        || lone.root.retries != 0
+        || lone.root.timeout.is_some()
+        || !tested.reused.is_empty()
+        || !tested.flaky.is_empty()
+    {
+        return None;
+    }
+    let mut failed = tested
+        .alone
+        .iter()
+        .filter(|run| tested.cases[run.case].1 == Case::Failed);
+    let last = failed.next()?;
+    if failed.next().is_some() {
+        return None;
+    }
+    let first = tested
+        .alone
+        .iter()
+        .rev()
+        .find(|run| run.case < last.case && tested.cases[run.case].1 != Case::Ignored)?;
+    if tested.cases[first.case].1 != Case::Passed
+        || !matches!(first.status, Ok(Status::Exited(0)))
+        || [first, last]
+            .iter()
+            .any(|run| run.key.is_none() || run.leaked || run.oom.is_some())
+    {
+        return None;
+    }
+    let seed = last.entropy?.seed;
+    let unit = tested.case(last.case);
+    let (ready, test) = lone.ready;
     let (send, mut receive) = rt::channel();
     ready.borrow_mut().push(Ready {
         test,
         slots: Slots::Cases {
-            most: Some(tested.cases.len()),
-            whole: false,
+            most: Some(1),
+            whole: true,
         },
         token: None,
         send,
     });
-    let Some(held) = receive.next().await else {
-        return Vec::new();
-    };
-    let memory = admission.room(room, None, (held.tokens.len(), jobs));
-    let Ok(child) = memory
-        .process((runtime, stop, &held.tokens[0]), "", &spec.program, false)
-        .await
-    else {
-        return Vec::new();
-    };
-    let mut one = spec.clone();
-    one.args = without_threads(&spec.args);
-    one.args.push(format!("--test-threads={}", held.tokens.len()).into());
-    let micros = tested.alone.iter().map(|alone| alone.duration).sum::<u64>();
-    one.deadline = Some(Duration::from_micros(micros) + Duration::from_secs(10));
-    let Ok(result) = start((runtime, stop, &child.0), (&one, draft), None).await else {
-        return Vec::new();
-    };
-    let unrun = (tested.cases.iter())
-        .map(|(name, _)| (name.clone(), Case::Filtered))
-        .collect();
-    let gave = gave(true, &tested.krate, unrun, &result);
-    (failed.into_iter())
-        .filter(|&at| gave.get(at).is_some_and(|(_, case)| *case == Case::Passed))
-        .collect()
+    let held = receive.next().await?;
+    let token = &held.tokens[0];
+    let memory = lone
+        .admission
+        .room(lone.room, first.peak.max(last.peak), (1, lone.jobs));
+    for pair in [true, false] {
+        let child = memory
+            .process((runtime, stop, token), "", &lone.spec.program, false)
+            .await
+            .ok()?;
+        let mut spec = lone.spec.clone();
+        spec.args.extend(["--exact".into(), "--test-threads=1".into()]);
+        let mut cases = Vec::with_capacity(2);
+        for at in [first.case, last.case]
+            .into_iter()
+            .filter(|&at| pair || at == last.case)
+        {
+            let name = &tested.cases[at].0;
+            spec.args.push(name.into());
+            cases.push((name.clone(), Case::Filtered));
+        }
+        let micros = first.duration.saturating_add(last.duration);
+        spec.deadline = Some(Duration::from_micros(micros) + Duration::from_secs(10));
+        let temporary = runtime.blocking(0, private_temporary).await.ok()?;
+        with_temporary(&mut spec, &temporary);
+        let (spec, prefix, _) = traced_spec(traced, spec, &temporary, (Some(seed), &unit));
+        let result = executed((runtime, stop, &child.0), &spec, (true, lone.draft)).await;
+        drop(child);
+        let trace = observed_tree(runtime, traced, &prefix, &temporary).await;
+        // Failed cleanup leaves only this private directory on disk.
+        runtime
+            .blocking(0, move || drop(std::fs::remove_dir_all(temporary)))
+            .await;
+        let result = result.ok()?;
+        let (status, expected) = if pair { (0, Case::Passed) } else { (101, Case::Failed) };
+        if result.status != Status::Exited(status)
+            || result.memory.oom
+            || reuse::reason(&trace, result.leaked).is_some()
+            || !outcomes(&mut cases, &result)
+            || cases.iter().any(|(_, outcome)| *outcome != expected)
+        {
+            return None;
+        }
+    }
+    Some((first.case, last.case))
 }

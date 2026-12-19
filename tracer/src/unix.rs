@@ -188,7 +188,6 @@ unsafe extern "C" {
     fn ftruncate(fd: c_int, len: i64) -> c_int;
     fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
     fn getrlimit(resource: c_int, limit: *mut u64) -> c_int;
-    #[cfg(target_os = "linux")]
     fn read(fd: c_int, buffer: *mut c_void, count: usize) -> isize;
     #[cfg(target_os = "linux")]
     fn fallocate(fd: c_int, mode: c_int, offset: i64, len: i64) -> c_int;
@@ -243,28 +242,18 @@ struct State {
     record: Text<PATH>,
     /// The token of the image: the name of its record.
     token: Text<TOKEN>,
-    /// `SUBROSA_TRACE=<prefix>`, as each child gets it.
+    /// Private settings, loaded once per image.
     prefix: Text<PATH>,
-    /// `SUBROSA_TRACE_SKIP=<prefixes>`, as each child gets it.
     skip: Text<PATH>,
-    /// `SUBROSA_TRACE_SOURCE=<prefixes>`, as each child gets it, or nothing.
     source: Text<PATH>,
     /// The saved document whose actual reads make the draft incomplete.
     document: Option<crate::metadata::Identity>,
-    document_setting: Text<{ DOCUMENT.len() + 50 }>,
-    /// The draft root and its variable name for a child of this script.
-    draft: Text<{ PATH + DRAFT.len() + 1 }>,
-    /// `SUBROSA_TRACE_SERVE=<root>\n<dir>`, as each child gets it: the files that subrosa serves, or nothing.
+    document_setting: Text<50>,
+    draft: Text<PATH>,
     serve: Text<PATH>,
-    /// The preload variable with this library, as each child gets it.
     preload: Text<PATH>,
-    /// `SUBROSA_TRACE_SUPERVISOR=<sr>`, as each child gets it: subrosa, which supervises each program that loads no tracer
-    /// (Linux), or nothing.
     supervisor: Text<PATH>,
-    /// `SUBROSA_TRACE_ENTROPY=<key>`, as each child gets it: the key of the entropy of a test run, or nothing.
     entropy: Text<96>,
-    /// Only the compiler gets the private loader settings. Its children keep their own settings.
-    loader: bool,
     /// The stream of the entropy of the image, or none: the image serves no request.
     stream: Option<entropy::Stream>,
     pid: c_int,
@@ -283,7 +272,6 @@ static STATE: Shared<State> = Shared(UnsafeCell::new(State {
     preload: Text::new(),
     supervisor: Text::new(),
     entropy: Text::new(),
-    loader: false,
     stream: None,
     pid: 0,
 }));
@@ -308,84 +296,162 @@ fn tracing() -> Option<&'static State> {
 }
 
 /// Starts the trace as the library loads. Initializers run on one thread.
-extern "C" fn load() {
+fn load(env: *const *const c_char) {
     if STATUS.compare_exchange(UNSET, STARTING, AcqRel, Acquire).is_ok() {
         // SAFETY: only this thread writes the code, and no hook reads it before the status changes.
         START.store(Code::start(unsafe { &mut *CODE.0.get() }), Relaxed);
         // SAFETY: only this thread writes the state, and no thread reads it before the status changes.
-        let traced = start(unsafe { &mut *STATE.0.get() });
+        let traced = start(unsafe { &mut *STATE.0.get() }, env);
         STATUS.store(if traced { TRACING } else { OFF }, Release);
     }
 }
 
-#[cfg(target_os = "linux")]
+// glibc passes its startup vector directly. Its libc may not yet have published environ.
+#[cfg(all(target_os = "linux", not(subrosa_musl)))]
+extern "C" fn initialize(_: c_int, _: *const *const c_char, env: *const *const c_char) {
+    load(env);
+}
+
+#[cfg(all(target_os = "linux", not(subrosa_musl)))]
 #[used]
 #[unsafe(link_section = ".init_array")]
-static LOAD: extern "C" fn() = load;
+static LOAD: extern "C" fn(c_int, *const *const c_char, *const *const c_char) = initialize;
+
+#[cfg(any(target_os = "macos", subrosa_musl))]
+extern "C" fn initialize() {
+    load(environment());
+}
+
+#[cfg(any(target_os = "macos", subrosa_musl))]
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(subrosa_musl, unsafe(link_section = ".init_array"))]
+static LOAD: extern "C" fn() = initialize;
 
 #[cfg(target_os = "linux")]
 #[used]
 #[unsafe(link_section = ".fini_array")]
 static END: unsafe extern "C" fn() = end;
 
-#[cfg(target_os = "macos")]
-#[used]
-#[unsafe(link_section = "__DATA,__mod_init_func")]
-static LOAD: extern "C" fn() = load;
+struct Loader<'a> {
+    prefix: &'a [u8],
+    token: &'a [u8],
+    kept: Option<usize>,
+}
 
-/// Starts the trace of the image into `state` from its variables. Returns `false` when it has no trace prefix.
-fn start(state: &mut State) -> bool {
-    let Some(prefix) = variable(b"SUBROSA_TRACE") else {
+/// The first library is a link named `<prefix>.sr-<token>`. A caller can supply its own list,
+/// which follows the colon byte for byte. A plus sign marks an explicitly empty list.
+/// A trailing colon would ask dyld to open a file with an empty name.
+fn bootstrap(value: &[u8]) -> Option<Loader<'_>> {
+    let mut parts = value.splitn(2, |&c| c == b':');
+    let path = parts.next()?;
+    let at = path.windows(4).rposition(|part| matches!(part, b".sr-" | b".sr+"))?;
+    let token = &path[at + 4..];
+    (token.starts_with(b"0") && token.iter().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'~'))).then_some(
+        Loader {
+            prefix: &path[..at],
+            token,
+            kept: if path[at + 3] == b'+' {
+                Some(0)
+            } else {
+                parts.next().map(<[u8]>::len)
+            },
+        },
+    )
+}
+
+/// Restore the startup vector itself. An unsetenv call alone leaves the original bytes in
+/// /proc/self/environ on Linux. The loader has consumed these entries before initializers run.
+fn restore(env: *const *const c_char, index: usize, len: usize, kept: Option<usize>) {
+    let env = env.cast_mut();
+    // SAFETY: the loader gives this single startup thread writable strings and a null-terminated
+    // vector. The retained suffix lies inside the original value. Moves can overlap.
+    unsafe {
+        let entry = (*env.add(index)).cast_mut();
+        if let Some(bytes) = kept {
+            let head = PRELOAD.len() + 1;
+            ptr::copy(entry.add(len - bytes), entry.add(head), bytes);
+            ptr::write_bytes(entry.add(head + bytes), 0, len - head - bytes);
+        } else {
+            ptr::write_bytes(entry, 0, len);
+            let tail = env.add(index + 1);
+            ptr::copy(tail, env.add(index), entries(tail).count() + 1);
+        }
+    }
+}
+
+/// Consume the loader entry before reading any files, even if recording cannot start.
+fn start(state: &mut State, env: *const *const c_char) -> bool {
+    let Some((index, len, Loader { prefix, token, kept })) = strings(env).enumerate().find_map(|(i, entry)| {
+        let value = entry.strip_prefix(PRELOAD)?.strip_prefix(b"=")?;
+        Some((i, entry.len(), bootstrap(value)?))
+    }) else {
         return false;
     };
-    let token = variable(b"SUBROSA_TRACE_ID").unwrap_or(b"0");
-    if !(state.prefix.push(b"SUBROSA_TRACE=") && state.prefix.push(prefix) && state.token.push(token)) {
+    let mut path = Text::<PATH>::new();
+    let named = path.push(prefix) && path.push(b".sr") && state.prefix.push(prefix) && state.token.push(token);
+    restore(env, index, len, kept);
+    if !named {
         return false;
     }
-    let skip = variable(b"SUBROSA_TRACE_SKIP").unwrap_or_default();
-    if !(state.skip.push(b"SUBROSA_TRACE_SKIP=") && state.skip.push(skip)) {
-        state.skip.truncate(0);
+    // SAFETY: the path ends in NUL. This image alone owns the descriptor until close.
+    let fd = unsafe { real::open(path.as_ptr(), O_CLOEXEC, 0) };
+    if fd < 0 {
+        return false;
     }
-    let source = variable(SOURCE).unwrap_or_default();
-    if source.is_empty() || !(state.source.push(SOURCE) && state.source.push(b"=") && state.source.push(source)) {
-        state.source.truncate(0);
+    let mut block = [0u8; 8 * PATH];
+    // SAFETY: read fills at most the size of the array.
+    let size = unsafe { read(fd, block.as_mut_ptr().cast(), block.len()) };
+    // SAFETY: the descriptor is still open.
+    if unsafe { real::close(fd) } != 0 || size <= 0 || size.cast_unsigned() >= block.len() {
+        return false;
     }
-    if let Some(id) = variable(DOCUMENT) {
-        let Some(document) = core::str::from_utf8(id).ok().and_then(|text| text.parse().ok()) else {
+    let Some(block) = block[..size.cast_unsigned()].strip_suffix(&[0]) else {
+        return false;
+    };
+    let mut loader = false;
+    for entry in block.split(|&c| c == 0) {
+        let Some(at) = entry.iter().position(|&c| c == b'=') else {
             return false;
         };
-        if !(state.document_setting.push(DOCUMENT)
-            && state.document_setting.push(b"=")
-            && state.document_setting.push(id))
-        {
+        let value = &entry[at + 1..];
+        let fits = match &entry[..at] {
+            PRELOAD => state.preload.push(value),
+            b"SUBROSA_TRACE" => value == state.prefix.as_bytes(),
+            b"SUBROSA_TRACE_SKIP" => state.skip.push(value),
+            SOURCE => state.source.push(value),
+            DOCUMENT => {
+                state.document = core::str::from_utf8(value).ok().and_then(|text| text.parse().ok());
+                state.document.is_some() && state.document_setting.push(value)
+            }
+            DRAFT => state.draft.push(value),
+            SERVE => state.serve.push(value),
+            SUPERVISOR => state.supervisor.push(value),
+            ENTROPY => state.entropy.push(value),
+            LOADER => {
+                loader = state.token.as_bytes() == b"0";
+                true
+            }
+            _ => false,
+        };
+        if !fits {
             return false;
         }
-        state.document = Some(document);
     }
-    if let Some(root) = variable(DRAFT)
-        && !root.is_empty()
-        && !(state.draft.push(DRAFT) && state.draft.push(b"=") && state.draft.push(root))
-    {
+    if loader {
+        for index in (0..entries(env).count()).rev() {
+            // SAFETY: entries above this one may have moved. This entry is still in the startup vector.
+            let entry = unsafe { CStr::from_ptr(*env.add(index)) }.to_bytes();
+            if matches!(
+                entry,
+                b"DYLD_PRINT_SEARCHING=1" | b"DYLD_PRINT_LIBRARIES=1" | b"LD_DEBUG=libs,files"
+            ) {
+                restore(env, index, entry.len(), None);
+            }
+        }
+    }
+    if state.preload.as_bytes().is_empty() {
         return false;
-    }
-    let serve = variable(SERVE).unwrap_or_default();
-    if serve.is_empty() || !(state.serve.push(SERVE) && state.serve.push(b"=") && state.serve.push(serve)) {
-        state.serve.truncate(0);
-    }
-    let preload = variable(PRELOAD).unwrap_or_default();
-    if !(state.preload.push(PRELOAD) && state.preload.push(b"=") && state.preload.push(preload)) {
-        state.preload.truncate(0);
-    }
-    let supervisor = variable(SUPERVISOR).unwrap_or_default();
-    if supervisor.is_empty()
-        || !(state.supervisor.push(SUPERVISOR) && state.supervisor.push(b"=") && state.supervisor.push(supervisor))
-    {
-        state.supervisor.truncate(0);
-    }
-    state.loader = variable(LOADER) == Some(b"1");
-    let key = variable(ENTROPY).unwrap_or_default();
-    if key.is_empty() || !(state.entropy.push(ENTROPY) && state.entropy.push(b"=") && state.entropy.push(key)) {
-        state.entropy.truncate(0);
     }
     keep_directory();
     // SAFETY: `getpid` has no precondition.
@@ -415,7 +481,7 @@ fn start(state: &mut State) -> bool {
 /// Creates an image record with its header under its token. Otherwise, uses a unique image name and records that name
 /// in the token record.
 fn begin(state: &mut State) -> bool {
-    let prefix = &state.prefix.as_bytes()[b"SUBROSA_TRACE=".len()..];
+    let prefix = state.prefix.as_bytes();
     let mut program = Text::<PATH>::new();
     executable(&mut program);
     for attempt in 0..16u64 {
@@ -462,7 +528,7 @@ fn begin(state: &mut State) -> bool {
             }
             state.token = name;
         }
-        let key = state.entropy.as_bytes().get(ENTROPY.len() + 1..).unwrap_or_default();
+        let key = state.entropy.as_bytes();
         state.stream = entropy::Stream::of(key, state.token.as_bytes());
         return true;
     }
@@ -706,21 +772,25 @@ unsafe extern "C" fn child() {
     }
 }
 
-/// The entry point that a subrosa that this library traces calls in a process that it detaches by a fork (`sys::fs` of
-/// subrosa). The process can outlive the run of this trace, so it is no part of that run. The record of the image ends
-/// now, as at its exit. From then on the image records no event, and each process that it forks writes no record. So
-/// the trace waits for no end of them. A process that is not the image changes nothing (see [`own`]). `version` is the
-/// version of observation of that subrosa: another version returns 1 and changes nothing. Else it returns 0.
+/// End the outer trace before this process forks. A supervisor delegates the subtree to its own
+/// filter. Without a matching observation, the outer run cannot reuse the result.
 ///
 /// # Safety
 ///
-/// One thread runs in the process, as in the child of a fork. The call allocates nothing and takes no lock.
+/// One thread runs. A non-null prefix names `len` readable bytes. This call takes no lock.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn sr_leave(version: u32) -> u32 {
+unsafe extern "C" fn sr_handoff(version: u32, prefix: *const u8, len: usize) -> u32 {
     if version != record::OBSERVATION {
         return 1;
     }
-    if tracing().is_some_and(own) {
+    if let Some(state) = tracing().filter(|state| own(state)) {
+        if !prefix.is_null() {
+            if state.document.is_some() {
+                gap();
+            }
+            // SAFETY: the caller keeps the prefix live through this call.
+            opened(unsafe { core::slice::from_raw_parts(prefix, len) });
+        }
         record::end();
         STATUS.store(OFF, Release);
         if let Some(left) = record::forget() {
@@ -1062,8 +1132,7 @@ fn metadata(
         let path = unsafe { CStr::from_ptr(path) };
         // A draft compares each named reply with the saved file. The path of a directory descriptor is the path of
         // the private copy, which the saved file never answers, so a draft keeps that reply out.
-        let private =
-            dirfd != AT_FDCWD && !path.to_bytes().starts_with(b"/") && state.draft.as_bytes().len() > DRAFT.len() + 1;
+        let private = dirfd != AT_FDCWD && !path.to_bytes().starts_with(b"/") && !state.draft.as_bytes().is_empty();
         if path.is_empty() || private || !absolute(dirfd, path, &mut full) {
             record::unverified(late);
         } else if !skipped(state, full.as_bytes()) || serves(full.as_bytes()) {
@@ -1088,7 +1157,7 @@ fn descriptor_metadata(fd: c_int, call: Option<Call>, (buffer, at): (*mut c_void
     unsafe { document_stat(call, buffer.cast()) };
     let saved = errno();
     let mut path = Text::new();
-    let draft = state.draft.as_bytes().get(DRAFT.len() + 1..);
+    let draft = (!state.draft.as_bytes().is_empty()).then(|| state.draft.as_bytes());
     match (named(fd, &mut path), draft) {
         (Some(true), Some(root)) => {
             record::unverified(late);
@@ -1516,9 +1585,7 @@ fn moved() {
 
 /// Whether a delegated Cargo read came from the active generated directory.
 pub(crate) fn serves(path: &[u8]) -> bool {
-    tracing()
-        .and_then(|state| state.serve.as_bytes().get(SERVE.len() + 1..))
-        .is_some_and(|setting| record::served_path(setting, path))
+    tracing().is_some_and(|state| record::served_path(state.serve.as_bytes(), path))
 }
 
 /// The served file for `path` relative to `dirfd`. `SUBROSA_TRACE_SERVE` maps `<root>/<rest>` to
@@ -1526,8 +1593,8 @@ pub(crate) fn serves(path: &[u8]) -> bool {
 /// ([`record::served`]).
 fn serving(dirfd: c_int, path: *const c_char) -> Option<Text<PATH>> {
     let state = tracing()?;
-    let serve = state.serve.as_bytes().get(SERVE.len() + 1..)?;
-    if path.is_null() {
+    let serve = state.serve.as_bytes();
+    if serve.is_empty() || path.is_null() {
         return None;
     }
     // SAFETY: the path ends with a NUL byte.
@@ -1639,7 +1706,7 @@ fn dir_of(fd: c_int, out: &mut Text<PATH>) -> bool {
 fn skipped(state: &State, path: &[u8]) -> bool {
     #[cfg(target_os = "linux")]
     procfs(path);
-    under(&state.skip, b"SUBROSA_TRACE_SKIP=".len(), path)
+    under(state.skip.as_bytes(), path)
 }
 
 /// Marks `PLACE` when `path` names an entry of procfs that gives a process where it runs: its working directory, its
@@ -1666,12 +1733,11 @@ fn procfs(path: &[u8]) {
 /// Whether `path` is below the package of the run of a build script in the store: it is under a prefix of
 /// `SUBROSA_TRACE_SOURCE`. A run that has no such package has no prefix.
 fn sourced(state: &State, path: &[u8]) -> bool {
-    under(&state.source, SOURCE.len() + 1, path)
+    under(state.source.as_bytes(), path)
 }
 
-/// Whether `path` is under a prefix of `variable`, whose value starts at `value` and holds one prefix on each line.
-fn under(variable: &Text<PATH>, value: usize, path: &[u8]) -> bool {
-    let prefixes = variable.as_bytes().get(value..).unwrap_or_default();
+/// Each line names a directory prefix.
+fn under(prefixes: &[u8], path: &[u8]) -> bool {
     (prefixes.split(|&byte| byte == b'\n'))
         .any(|prefix| !prefix.is_empty() && (path.starts_with(prefix) || prefix.strip_suffix(b"/") == Some(path)))
 }
@@ -1733,20 +1799,24 @@ impl Drop for Scratch {
     }
 }
 
-/// The number of strings in the array `list`, which ends with a null pointer.
-fn count(list: *const *const c_char) -> usize {
-    let mut count = 0;
-    // SAFETY: the array ends with a null pointer.
-    while !list.is_null() && !unsafe { *list.add(count) }.is_null() {
-        count += 1;
-    }
-    count
+/// Visit a null-terminated argument or environment vector once. A null vector has no entries.
+fn entries(mut list: *const *const c_char) -> impl Iterator<Item = *const c_char> {
+    core::iter::from_fn(move || {
+        // SAFETY: each live pointer names a C string. The last pointer is null.
+        unsafe {
+            if list.is_null() || (*list).is_null() {
+                return None;
+            }
+            let entry = *list;
+            list = list.add(1);
+            Some(entry)
+        }
+    })
 }
 
-/// Each string of the array `list`, which ends with a null pointer.
 fn strings(list: *const *const c_char) -> impl Iterator<Item = &'static [u8]> {
-    // SAFETY: the array holds `count(list)` strings, and each ends with a NUL byte.
-    (0..count(list)).map(move |index| unsafe { CStr::from_ptr(*list.add(index)) }.to_bytes())
+    // SAFETY: each entry names a C string that lives for the call.
+    entries(list).map(|entry| unsafe { CStr::from_ptr(entry) }.to_bytes())
 }
 
 /// Child startup data: token, environment, program, and backing memory. For supervised programs, also holds
@@ -1754,6 +1824,8 @@ fn strings(list: *const *const c_char) -> impl Iterator<Item = &'static [u8]> {
 struct Start {
     token: Text<TOKEN>,
     program: Text<PATH>,
+    argc: usize,
+    arguments: usize,
     env: *const *const c_char,
     route: Option<(*const c_char, *const *const c_char)>,
     scratch: Scratch,
@@ -1762,53 +1834,137 @@ struct Start {
 impl Start {
     /// Prepares the start of the program `file` with `argv` and the environment `env`. `searched` holds when the
     /// start searches `PATH` for it. Returns `None` when tracing is inactive, an outer library call already prepares
-    /// startup, the program starts under another tracer ([`foreign`]), or startup cannot obtain its trace.
+    /// startup, or another tracer already observes the program.
     fn new(file: *const c_char, argv: *const *const c_char, env: *const *const c_char, searched: bool) -> Option<Self> {
         let state = tracing()?;
-        if file.is_null() || prepared(state, env) {
+        if file.is_null() {
             return None;
         }
-        if let Some(prefix) = foreign(state, env) {
-            if state.document.is_some() {
-                gap();
+        let mut preload = None;
+        let mut given = 0;
+        for (index, text) in strings(env).enumerate() {
+            given = index + 1;
+            if let Some(value) = text.strip_prefix(PRELOAD).and_then(|rest| rest.strip_prefix(b"=")) {
+                if let Some(Loader { prefix, .. }) = bootstrap(value) {
+                    // macOS execvp can call execve with our prepared vector. A nested sr instead
+                    // starts a separate trace and sends back its events.
+                    if state.prefix.as_bytes() != prefix {
+                        if state.document.is_some() {
+                            gap();
+                        }
+                        opened(prefix);
+                    }
+                    return None;
+                }
+                preload = Some((index, value));
+            } else if let Some(name) = text.strip_prefix(b"SUBROSA_TRACE=")
+                && name.starts_with(b"detached-")
+                && record::OWN.load(Relaxed)
+            {
+                opened(name);
+                return None;
             }
-            opened(prefix);
-            return None;
         }
         let saved = errno();
-        let mut token = Text::new();
-        let number = NEXT.fetch_add(1, Relaxed);
-        let named = token.push(state.token.as_bytes()) && token.push(b".") && token.number(u64::from(number));
-        let mut program = Text::new();
-        // SAFETY: the file ends with a NUL byte.
-        let file = unsafe { CStr::from_ptr(file) };
-        let found = match searched {
-            true => search(file, &mut program),
-            false => absolute(AT_FDCWD, file, &mut program),
-        };
-        if !found {
-            program.truncate(0);
-        }
-        let arguments: usize = strings(argv).map(|argument| argument.len() + 1).sum();
-        let route = (count(argv) + 3) * size_of::<usize>() + PATH + ELF;
-        let len = (count(env) + 8) * size_of::<usize>() + 5 * PATH + 2 * TOKEN + arguments + route + 64;
-        let mut scratch = Scratch::new(len.next_multiple_of(4096))?;
-        #[cfg(target_os = "linux")]
-        let route = match found && supervised(state, &program, &mut scratch) {
-            true => Some(supervisor(state, &program, argv, &mut scratch)?),
-            false => None,
-        };
-        #[cfg(target_os = "macos")]
-        let route = None;
-        let env = child_env(state, env, token.as_bytes(), route.is_some(), &mut scratch);
+        let start = (|| {
+            let mut token = Text::new();
+            let number = NEXT.fetch_add(1, Relaxed);
+            let named = token.push(state.token.as_bytes()) && token.push(b".") && token.number(u64::from(number));
+            let mut program = Text::new();
+            // SAFETY: the file ends with a NUL byte.
+            let file = unsafe { CStr::from_ptr(file) };
+            let found = match searched {
+                true => search(file, &mut program),
+                false => absolute(AT_FDCWD, file, &mut program),
+            };
+            if !found {
+                program.truncate(0);
+            }
+            let (argc, arguments) = strings(argv).fold((0, 0), |(n, bytes), arg| (n + 1, bytes + arg.len() + 1));
+            let route = (argc + 10) * size_of::<usize>() + PATH + ELF;
+            let len = (given + 2) * size_of::<usize>()
+                + 5 * PATH
+                + 2 * TOKEN
+                + arguments
+                + route
+                + 64
+                + preload.map_or(0, |(_, value)| value.len());
+            let mut scratch = Scratch::new(len.next_multiple_of(4096))?;
+            if !named {
+                return None;
+            }
+            #[cfg(target_os = "linux")]
+            if found && supervised(&program, &mut scratch) {
+                let route = if state.supervisor.as_bytes().is_empty()
+                    || state.supervisor.as_bytes() == program.as_bytes()
+                    || preload.is_some_and(|(_, value)| !value.is_empty())
+                {
+                    // Do not run a caller's libraries inside the supervisor. No record means no reuse.
+                    None
+                } else {
+                    Some(supervisor(state, &program, token.as_bytes(), argv, &mut scratch)?)
+                };
+                return Some(Self {
+                    token,
+                    program,
+                    argc,
+                    arguments,
+                    env,
+                    route,
+                    scratch,
+                });
+            }
+            let list = scratch.pointers(given + 2)?;
+            if given != 0 {
+                // SAFETY: the first `given` entries are live until the call returns. Scratch is private.
+                unsafe { ptr::copy_nonoverlapping(env, list, given) };
+            }
+            let mut end = given;
+            let prefix = state.prefix.as_bytes();
+            let marker = if matches!(preload, Some((_, []))) {
+                b".sr+"
+            } else {
+                b".sr-"
+            };
+            let link = scratch.text(&[prefix, marker, token.as_bytes()])?;
+            static LINK: AtomicUsize = AtomicUsize::new(0);
+            // SAFETY: both paths end with NUL. Use the real symlink to keep this private write out of the trace.
+            if unsafe {
+                call(&LINK, c"symlink", -1, |next: TwoPaths| {
+                    next(state.preload.as_ptr(), link)
+                })
+            } != 0
+            {
+                return None;
+            }
+            let (at, separator, value) = match preload {
+                Some((index, [])) => (index, b"".as_slice(), b"".as_slice()),
+                Some((index, value)) => (index, b":".as_slice(), value),
+                None => {
+                    end += 1;
+                    (given, b"".as_slice(), b"".as_slice())
+                }
+            };
+            let entry = scratch.text(&[PRELOAD, b"=", prefix, marker, token.as_bytes(), separator, value])?;
+            // SAFETY: the index replaces the caller's loader entry or appends one.
+            unsafe { *list.add(at) = entry };
+            // SAFETY: the last slot terminates the array.
+            unsafe { *list.add(end) = ptr::null() };
+            Some(Self {
+                token,
+                program,
+                argc,
+                arguments,
+                env: list.cast_const(),
+                route: None,
+                scratch,
+            })
+        })();
         set_errno(saved);
-        Some(Self {
-            token,
-            program,
-            env: env.filter(|_| named)?,
-            route,
-            scratch,
-        })
+        if start.is_none() {
+            gap();
+        }
+        start
     }
 
     /// The event `tag` of the start, with the arguments `argv`, in the memory of the start.
@@ -1819,7 +1975,7 @@ impl Start {
         let mut cwd = Text::new();
         directory(&mut cwd);
         let mut count = Text::<24>::new();
-        count.number(strings(argv).count() as u64);
+        count.number(self.argc as u64);
         let head = [
             self.token.as_bytes(),
             cwd.as_bytes(),
@@ -1827,7 +1983,7 @@ impl Start {
             count.as_bytes(),
         ];
         let fields: usize = head.iter().map(|field| field.len() + 1).sum();
-        let len = 1 + fields + strings(argv).map(|argument| argument.len() + 1).sum::<usize>();
+        let len = 1 + fields + self.arguments;
         let Some(start) = self.scratch.take(len) else {
             return &[];
         };
@@ -1848,134 +2004,9 @@ impl Start {
     }
 }
 
-/// Whether `env` belongs to an inner startup call already prepared by this image. Detects a token for this image's
-/// child. On macOS, `execvp` of the C library calls `execve` through the table of dyld.
-fn prepared(state: &State, env: *const *const c_char) -> bool {
-    find(env, b"SUBROSA_TRACE_ID")
-        .and_then(|token| token.strip_prefix(state.token.as_bytes()))
-        .is_some_and(|rest| rest.first() == Some(&b'.'))
-}
-
-/// The prefix of the trace of another tracer that `env` holds: a `SUBROSA_TRACE` with another prefix, as a nested
-/// subrosa gives each of its traced runs. Such a child starts with `env` as it is, so it loads the library that the
-/// other tracer names, also when that is this library, and that tracer traces it as it does alone. This record then
-/// misses what the child does, until that subrosa gives it ([`record::opened`]).
-fn foreign(state: &State, env: *const *const c_char) -> Option<&'static [u8]> {
-    let prefix = state.prefix.as_bytes().get(b"SUBROSA_TRACE=".len()..);
-    find(env, b"SUBROSA_TRACE").filter(|given| Some(*given) != prefix)
-}
-
 /// Whether the trace leaves out the path `path` of an event that a nested subrosa gives ([`record::sr_observe`]).
 pub(crate) fn skips(path: &[u8]) -> bool {
     tracing().is_some_and(|state| skipped(state, path))
-}
-
-/// What a child gets to trace: `env` with the variables of the trace and its token `token`. A preload variable that
-/// does not name this library gets it first. Routed startup replaces the program with subrosa and removes this library
-/// from preload variables. The subrosa filter sees program and descendant calls.
-fn child_env(
-    state: &State,
-    env: *const *const c_char,
-    token: &[u8],
-    routed: bool,
-    scratch: &mut Scratch,
-) -> Option<*const *const c_char> {
-    let given = count(env);
-    let list = scratch.pointers(given + 12)?;
-    let mut len = 0;
-    let mut add = |entry: *const c_char| {
-        // SAFETY: the list holds `given + 12` pointers, including the final null pointer.
-        unsafe { *list.add(len) = entry };
-        len += 1;
-    };
-    let ours = state.preload.as_bytes().get(PRELOAD.len() + 1..).unwrap_or_default();
-    let mut preloaded = false;
-    for (index, text) in strings(env).enumerate() {
-        // SAFETY: the array holds `given` strings.
-        let entry = unsafe { *env.add(index) };
-        let name = text.split(|&byte| byte == b'=').next().unwrap_or_default();
-        match name {
-            b"SUBROSA_TRACE" | b"SUBROSA_TRACE_ID" | b"SUBROSA_TRACE_SKIP" => {}
-            _ if state.loader
-                && matches!(
-                    text,
-                    b"SUBROSA_TRACE_LOADER=1"
-                        | b"DYLD_PRINT_SEARCHING=1"
-                        | b"DYLD_PRINT_LIBRARIES=1"
-                        | b"LD_DEBUG=libs,files"
-                ) => {}
-            name if name == SUPERVISOR
-                || name == SERVE
-                || name == SOURCE
-                || name == ENTROPY
-                || name == DRAFT
-                || name == DOCUMENT => {}
-            name if name == PRELOAD && routed => add(unloaded(text, ours, scratch)?),
-            name if name == PRELOAD => {
-                preloaded = true;
-                let value = text.get(name.len() + 1..).unwrap_or_default();
-                match ours.is_empty() || value.windows(ours.len()).any(|window| window == ours) {
-                    true => add(entry),
-                    false => add(scratch.text(&[PRELOAD, b"=", ours, b":", value])?),
-                }
-            }
-            _ => add(entry),
-        }
-    }
-    if !preloaded && !routed && !ours.is_empty() {
-        add(state.preload.as_ptr());
-    }
-    add(state.prefix.as_ptr());
-    if !state.skip.as_bytes().is_empty() {
-        add(state.skip.as_ptr());
-    }
-    if !state.source.as_bytes().is_empty() {
-        add(state.source.as_ptr());
-    }
-    if state.document.is_some() {
-        add(state.document_setting.as_ptr());
-        if routed {
-            // A supervised static image cannot identify its returned file descriptors before it reads them.
-            gap();
-        }
-    }
-    if !state.draft.as_bytes().is_empty() {
-        add(state.draft.as_ptr());
-    }
-    if !state.supervisor.as_bytes().is_empty() {
-        add(state.supervisor.as_ptr());
-    }
-    if !state.serve.as_bytes().is_empty() {
-        add(state.serve.as_ptr());
-    }
-    if !state.entropy.as_bytes().is_empty() {
-        add(state.entropy.as_ptr());
-    }
-    if routed {
-        add(c"SUBROSA_TRACE_STATIC=1".as_ptr());
-    }
-    add(scratch.text(&[b"SUBROSA_TRACE_ID=", token])?);
-    add(ptr::null());
-    Some(list.cast_const())
-}
-
-/// A copy of the preload variable `entry` with a space in place of each library that is `ours`. The loader takes a
-/// space as a separator too, so it then loads each other library and not this one.
-fn unloaded(entry: &[u8], ours: &[u8], scratch: &mut Scratch) -> Option<*const c_char> {
-    let copy = scratch.text(&[entry])?.cast_mut().cast::<u8>();
-    let start = PRELOAD.len() + 1;
-    let mut from = start;
-    for end in start..=entry.len() {
-        if end < entry.len() && !matches!(entry[end], b':' | b' ') {
-            continue;
-        }
-        if !ours.is_empty() && entry.get(from..end) == Some(ours) {
-            // SAFETY: the copy holds the bytes of `entry`, and `from..end` lies in it.
-            unsafe { ptr::write_bytes(copy.add(from), b' ', end - from) };
-        }
-        from = end + 1;
-    }
-    Some(copy.cast_const().cast())
 }
 
 /// Whether subrosa supervises host ELF `program` instead of starting it directly. Routes images without
@@ -1983,15 +2014,7 @@ fn unloaded(entry: &[u8], ours: &[u8], scratch: &mut Scratch) -> Option<*const c
 /// programs gaining privileges start unchanged. Privileges include set-user-ID, set-group-ID, and file capabilities.
 /// subrosa filters would remove them.
 #[cfg(target_os = "linux")]
-fn supervised(state: &State, program: &Text<PATH>, scratch: &mut Scratch) -> bool {
-    let supervisor = state
-        .supervisor
-        .as_bytes()
-        .get(SUPERVISOR.len() + 1..)
-        .unwrap_or_default();
-    if supervisor.is_empty() || supervisor == program.as_bytes() {
-        return false;
-    }
+fn supervised(program: &Text<PATH>, scratch: &mut Scratch) -> bool {
     let Some(buffer) = scratch.take(ELF) else {
         return false;
     };
@@ -2012,29 +2035,37 @@ fn supervised(state: &State, program: &Text<PATH>, scratch: &mut Scratch) -> boo
     supervised
 }
 
-/// Replacement subrosa startup for `program` and `argv`. Gives subrosa path and arguments: its own path, program, then `argv`.
+/// Only the supervisor sees these arguments. It starts the program with the original environment.
 #[cfg(target_os = "linux")]
 fn supervisor(
     state: &State,
     program: &Text<PATH>,
+    token: &[u8],
     argv: *const *const c_char,
     scratch: &mut Scratch,
 ) -> Option<(*const c_char, *const *const c_char)> {
-    // SAFETY: the supervisor variable holds its name, `=`, and a path that ends with a NUL byte.
-    let supervisor = unsafe { state.supervisor.as_ptr().add(SUPERVISOR.len() + 1) };
-    let program = scratch.text(&[program.as_bytes()])?;
-    let given = count(argv);
-    let list = scratch.pointers(given + 3)?;
-    // SAFETY: the list holds `given + 3` pointers, and the array `argv` holds `given`.
+    let head = [
+        state.supervisor.as_ptr(),
+        c"--sr-supervise".as_ptr(),
+        state.prefix.as_ptr(),
+        scratch.text(&[token])?,
+        state.skip.as_ptr(),
+        state.source.as_ptr(),
+        state.entropy.as_ptr(),
+        state.document_setting.as_ptr(),
+        scratch.text(&[program.as_bytes()])?,
+    ];
+    let given = entries(argv).count();
+    let list = scratch.pointers(head.len() + given + 1)?;
+    // SAFETY: scratch holds the header, all arguments and the terminating null.
     unsafe {
-        *list = supervisor;
-        *list.add(1) = program;
-        for index in 0..given {
-            *list.add(2 + index) = *argv.add(index);
+        ptr::copy_nonoverlapping(head.as_ptr(), list, head.len());
+        if given != 0 {
+            ptr::copy_nonoverlapping(argv, list.add(head.len()), given);
         }
-        *list.add(2 + given) = ptr::null();
+        *list.add(head.len() + given) = ptr::null();
     }
-    Some((supervisor, list.cast_const()))
+    Some((state.supervisor.as_ptr(), list.cast_const()))
 }
 
 /// What the tracer reads of the ELF images of the host (Linux): the program headers, the notes, and the mode of a
@@ -2551,8 +2582,7 @@ fn search(file: &CStr, out: &mut Text<PATH>) -> bool {
 }
 
 /// Flushes image events, then runs `exec` with program, arguments, and environment. Replaces the image with `file`.
-/// The new image gets `env` with the variables of the trace, unless it starts under another tracer ([`foreign`]). A
-/// start that fails writes `F`. In a process that is not the image, the program is a child of the image (see [`own`]).
+/// A failed start writes `F`. A replacement outside the original image starts a child (see [`own`]).
 fn replace(
     file: *const c_char,
     argv: *const *const c_char,
@@ -3797,9 +3827,8 @@ unsafe fn commands(header: *const c_void, mut each: impl FnMut(u32, &[u8]) -> bo
     Some(false)
 }
 
-/// Marks `LOADED` and `UNATTRIBUTED` when an image that dyld loaded after the start links a library outside the system:
-/// a hook takes the code of such a library for code of the start when the start loaded it, as the standard library of
-/// rustc is for a proc macro with `-C prefer-dynamic`. The image calls it as it ends and before it replaces its program.
+/// Report later images that link a library outside the system. They can call the standard library of rustc
+/// with no mark at the call site. The reader knows which library is the compiler's own backend.
 #[cfg(target_os = "macos")]
 fn scan() {
     /// The load commands of a library: `LC_LOAD_DYLIB`, `LC_LAZY_LOAD_DYLIB`, `LC_LOAD_WEAK_DYLIB`,
@@ -3834,12 +3863,11 @@ fn scan() {
             // SAFETY: the loader gives the NUL-terminated path of this image while it is loaded.
             let name = unsafe { _dyld_get_image_name(index) };
             if name.is_null() {
-                record::mark(record::UNATTRIBUTED);
+                record::mark(record::LOADED | record::UNATTRIBUTED);
             } else {
                 // SAFETY: the loader gave the name of this image.
                 push([b"j", unsafe { CStr::from_ptr(name) }.to_bytes_with_nul()]);
             }
-            record::mark(record::LOADED);
         }
     }
 }
@@ -4760,6 +4788,163 @@ unsafe extern "C" fn dlopen() {
         "br x16",
         loading = sym loading,
     );
+}
+
+/// libc starts the shell through private functions. Its child no longer inherits a tracer.
+/// Use the same shell, signal dispositions and wait status through the observed spawn boundary.
+#[cfg(target_os = "linux")]
+mod shell {
+    use super::{AtomicU32, AtomicUsize, Shared, UnsafeCell, c_char, c_int, ptr};
+
+    // Storage for the opaque glibc and musl objects on the two supported 64-bit targets.
+    // The first word of sigaction is the handler. SIG_IGN is 1 on both targets.
+    type Action = [usize; 32];
+    type Set = [u64; 16];
+    type Attributes = [usize; 64];
+    unsafe extern "C" {
+        fn sigaction(signal: c_int, action: *const Action, old: *mut Action) -> c_int;
+        fn sigprocmask(how: c_int, mask: *const Set, old: *mut Set) -> c_int;
+        fn posix_spawnattr_init(attr: *mut Attributes) -> c_int;
+        fn posix_spawnattr_setsigmask(attr: *mut Attributes, mask: *const Set) -> c_int;
+        fn posix_spawnattr_setsigdefault(attr: *mut Attributes, mask: *const Set) -> c_int;
+        fn posix_spawnattr_setflags(attr: *mut Attributes, flags: i16) -> c_int;
+        fn posix_spawnattr_destroy(attr: *mut Attributes) -> c_int;
+        fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    }
+
+    /// Dispositions belong to the process. Only the last concurrent caller restores them.
+    static USERS: AtomicU32 = AtomicU32::new(0);
+    static SAVED: Shared<[Action; 2]> = Shared(UnsafeCell::new([[0; 32]; 2]));
+
+    fn dispositions(enter: bool) -> Option<Set> {
+        let mut turns = 0;
+        let count = loop {
+            let n = USERS.swap(u32::MAX, super::Acquire);
+            if n != u32::MAX {
+                break n;
+            }
+            if !super::spin(&mut turns) {
+                return None;
+            }
+        };
+        let mut reset = [0; 16];
+        let mut ignore = [0; 32];
+        ignore[0] = 1;
+        let mut ok = true;
+        // SAFETY: the sentinel excludes concurrent access. SIGINT and SIGQUIT are valid signals.
+        let saved = unsafe { &mut *SAVED.0.get() };
+        for (signal, action) in [2, 3].into_iter().zip(saved) {
+            // SAFETY: each buffer holds a complete sigaction. A null old action discards the previous one.
+            unsafe {
+                if enter && count == 0 {
+                    ok &= sigaction(signal, &raw const ignore, action) == 0;
+                } else if !enter && count == 1 {
+                    ok &= sigaction(signal, action, ptr::null_mut()) == 0;
+                }
+            }
+            if action[0] != 1 {
+                reset[0] |= 1 << (signal - 1);
+            }
+        }
+        USERS.store(if enter { count + 1 } else { count.saturating_sub(1) }, super::Release);
+        ok.then_some(reset)
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn system(command: *const c_char) -> c_int {
+        if command.is_null() || super::tracing().is_none() {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            // SAFETY: a null command asks whether a shell is available.
+            return unsafe {
+                super::call(
+                    &NEXT,
+                    c"system",
+                    -1,
+                    |next: unsafe extern "C" fn(*const c_char) -> c_int| next(command),
+                )
+            };
+        }
+        let Some(reset) = dispositions(true) else {
+            super::gap();
+            super::set_errno(11);
+            return -1;
+        };
+        let mut child = [0; 16];
+        child[0] = 1 << 16; // SIGCHLD
+        let mut mask = [0; 16];
+        let mut attrs = [0; 64];
+        let mut status = -1;
+        let mut pid = 0;
+        let args = [c"sh".as_ptr(), c"-c".as_ptr(), c"--".as_ptr(), command, ptr::null()];
+        // SAFETY: the mask and attribute storage outlive spawn. Block SIGCHLD here and give the
+        // shell the original mask and dispositions (POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF).
+        unsafe {
+            if sigprocmask(0, &raw const child, &raw mut mask) == 0 {
+                if posix_spawnattr_init(&raw mut attrs) == 0 {
+                    if posix_spawnattr_setsigmask(&raw mut attrs, &raw const mask) == 0
+                        && posix_spawnattr_setsigdefault(&raw mut attrs, &raw const reset) == 0
+                        && posix_spawnattr_setflags(&raw mut attrs, 12) == 0
+                    {
+                        let error = super::posix_spawn(
+                            &raw mut pid,
+                            c"/bin/sh".as_ptr(),
+                            ptr::null(),
+                            (&raw const attrs).cast(),
+                            args.as_ptr(),
+                            super::environment(),
+                        );
+                        if error == 0 {
+                            for _ in 0..super::TURNS {
+                                if waitpid(pid, &raw mut status, 0) == pid || super::errno() != 4 {
+                                    break;
+                                }
+                            }
+                        } else {
+                            super::set_errno(error);
+                            status = 127 << 8;
+                        }
+                    }
+                    if posix_spawnattr_destroy(&raw mut attrs) != 0 {
+                        super::gap();
+                    }
+                }
+                if sigprocmask(2, &raw const mask, ptr::null_mut()) != 0 {
+                    super::gap();
+                }
+            }
+        }
+        if dispositions(false).is_none() {
+            super::gap();
+        }
+        status
+    }
+}
+
+/// A pipe that libc opens to a private shell gives no record of that shell.
+#[cfg_attr(target_os = "linux", unsafe(no_mangle))]
+unsafe extern "C" fn popen(command: *const c_char, mode: *const c_char) -> *mut c_void {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    type Open = unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void;
+    gap();
+    // SAFETY: preserve the caller's command and mode for the real popen.
+    unsafe { call(&NEXT, c"popen", ptr::null_mut(), |next: Open| next(command, mode)) }
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn system(command: *const c_char) -> c_int {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    if !command.is_null() {
+        gap();
+    }
+    // SAFETY: the system shell cannot load a tracer. Preserve the complete native call.
+    unsafe {
+        call(
+            &NEXT,
+            c"system",
+            -1,
+            |next: unsafe extern "C" fn(*const c_char) -> c_int| next(command),
+        )
+    }
 }
 
 /// glibc `execl`, `execlp`, and `execle` take their lists as variadic arguments. They call internal `execve`, which
@@ -5768,6 +5953,8 @@ mod interpose {
         fn execvp();
         fn posix_spawn();
         fn posix_spawnp();
+        fn system();
+        fn popen();
         fn _exit();
         fn _Exit();
         fn socket();
@@ -5804,7 +5991,7 @@ mod interpose {
     }
 
     /// The name of each original of the table, in its order.
-    static NAMES: [&CStr; 86] = [
+    static NAMES: [&CStr; 88] = [
         c"open",
         c"openat",
         c"fopen",
@@ -5863,6 +6050,8 @@ mod interpose {
         c"execvp",
         c"posix_spawn",
         c"posix_spawnp",
+        c"system",
+        c"popen",
         c"_exit",
         c"_Exit",
         c"socket",
@@ -5901,7 +6090,7 @@ mod interpose {
 
     #[used]
     #[unsafe(link_section = "__DATA,__interpose")]
-    static TABLE: [Pair; 86] = [
+    static TABLE: [Pair; 88] = [
         Pair {
             new: super::open as *const c_void,
             old: open as *const c_void,
@@ -6133,6 +6322,14 @@ mod interpose {
         Pair {
             new: super::posix_spawnp as *const c_void,
             old: posix_spawnp as *const c_void,
+        },
+        Pair {
+            new: super::system as *const c_void,
+            old: system as *const c_void,
+        },
+        Pair {
+            new: super::popen as *const c_void,
+            old: popen as *const c_void,
         },
         Pair {
             new: super::_exit as *const c_void,

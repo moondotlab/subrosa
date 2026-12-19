@@ -1376,6 +1376,105 @@ fn reuse_cases(name: &str, cases: &str) -> Scratch {
     scratch
 }
 
+/// A cleared environment reaches the system program exactly. A system program without
+/// a record cannot justify reuse, even when the assertion passes.
+#[cfg(unix)]
+#[test]
+fn a_cleared_environment_reaches_env() {
+    let scratch = reuse_cases(
+        "test-env-clear",
+        r#"
+#[test]
+fn allowlist() {
+    let child = std::process::Command::new("/usr/bin/env").env_clear().env("ALLOWED", "1").output().unwrap();
+    assert_eq!(child.status.code(), Some(0));
+    assert_eq!(child.stdout, b"ALLOWED=1\n");
+}
+"#,
+    );
+    age(&scratch.0);
+    let runs = reuses(&scratch, &[]);
+    let expected = |reused| vec![("allowlist".to_owned(), reused)];
+    assert_eq!(runs, [expected(false), expected(cfg!(target_os = "linux"))]);
+}
+
+/// A grandchild inherits only caller settings and reads the only variable input.
+/// A missing grandchild record either defeats warm reuse or hides the changed input.
+#[test]
+fn a_cleared_child_keeps_the_grandchild_in_the_key() {
+    let scratch = reuse_cases(
+        "test-env-tree",
+        r#"
+use std::{env, process::Command};
+
+#[test]
+fn tree() {
+    let loader = if cfg!(target_os = "macos") { "DYLD_INSERT_LIBRARIES" } else { "LD_PRELOAD" };
+    let mut next = Command::new(env::current_exe().unwrap());
+    next.args(["--exact", "tree"]);
+    match env::var("SUBROSA_TRACE").as_deref() {
+        Ok("caller") => {
+            let library = if cfg!(target_os = "macos") { "/usr/lib/libSystem.B.dylib" } else { "libc.so.6" };
+            if env::var_os("REMOVE").is_none() {
+                assert_eq!(env::var(loader).unwrap(), library);
+                #[cfg(unix)]
+                assert_eq!(env::vars_os().count(), 2);
+                assert_eq!(std::fs::read("value").unwrap(), b"one");
+                return;
+            }
+            assert_eq!(env::var("REMOVE").unwrap(), "yes");
+            assert_eq!(env::var(loader).unwrap(), "");
+            next.env_remove("REMOVE").env(loader, library);
+        }
+        Err(env::VarError::NotPresent) => {
+            assert_eq!(env::var_os("SUBROSA_TRACE_ID"), None);
+            next.env_clear().env("SUBROSA_TRACE", "caller").env("REMOVE", "yes").env(loader, "");
+        }
+        other => panic!("{other:?}"),
+    }
+    let child = next.output().unwrap();
+    assert_eq!(child.status.code(), Some(0), "{child:?}");
+}
+"#,
+    );
+    scratch.write("util/value", "one");
+    age(&scratch.0);
+    let expected = |reused| vec![("tree".to_owned(), reused)];
+    assert_eq!(reuses(&scratch, &[]), [expected(false), expected(true)]);
+    let verified = scratch.sr(&["--format", "json", "test", "--verify-reuse"]);
+    let stdout = String::from_utf8(verified.stdout).unwrap();
+    assert_eq!(verified.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("\"verified\":1"), "{stdout}");
+    scratch.write("util/value", "two");
+    let changed = scratch.sr(&["--format", "json", "test"]);
+    let stdout = String::from_utf8(changed.stdout).unwrap();
+    assert_eq!(changed.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("\"name\":\"tree\",\"outcome\":\"failed\""), "{stdout}");
+}
+
+/// A failed test cannot depend on another case when it runs alone.
+/// The first run writes the sentinel and fails. A second launch would pass and produce a false SR5072.
+#[test]
+fn a_single_failure_never_starts_an_isolation_comparison() {
+    let scratch = reuse_cases(
+        "single-failure",
+        r#"
+#[test]
+fn single() {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open("attempts").unwrap();
+    writeln!(file, "single").unwrap();
+    assert_ne!(file.metadata().unwrap().len(), 7);
+}
+"#,
+    );
+    let result = scratch.sr(&["--format", "json", "test"]);
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(result.status.code(), Some(1), "{text}");
+    assert_eq!(fs::read_to_string(scratch.0.join("util/attempts")).unwrap(), "single\n");
+    assert!(!text.contains("SR5072"), "{text}");
+}
+
 /// The case of [`a_binary_whose_traced_run_wins_nothing_runs_with_no_trace_while_its_digest_stays`]: it reads the realtime
 /// clock and passes.
 const UNREUSABLE_CASE: &str = r#"const VERSION: &str = "one";

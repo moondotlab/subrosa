@@ -1,12 +1,10 @@
 //! The tracer of subrosa (observed execution).
 //!
-//! Each build of `sr` compiles this crate into a dynamic library for the host of `sr` (`build.rs`), which `sr` carries and
-//! loads into each process of an action. Unix uses `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES`. Windows loads the DLL before the main thread resumes,
-//! except into subrosa itself: a process of subrosa (`SUBROSA_TRACE_OWN`) loads the DLL at its start, and no process writes into its
-//! memory. A child gets the library and its variables
-//! again, also when its parent changes its environment.
+//! Each build of `sr` embeds its observer libraries. On Unix a private loader link names the record prefix and
+//! image token. The initializer restores the caller's loader entry and reads the settings of its tree.
+//! Windows passes the settings directly to the suspended image. A nested sr loads its own observer.
 //!
-//! Each program image writes one record: the file `<prefix><token>`, where `SUBROSA_TRACE` gives the prefix. The token of
+//! Each image writes one record at `<prefix><token>`. The token of
 //! the first image is `0`, and the token of the child `n` of the image `t` is `t.n`. On Windows, a process of subrosa takes
 //! the token `p<ID>-<creation time>` instead, which it reads itself. An image whose record exists already
 //! got its token from an image that started it through no call of this library. It takes the name `<token>~<pid>`, and

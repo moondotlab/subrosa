@@ -26,16 +26,6 @@ pub(crate) fn last_runs(store: &Store, keys: &[String]) -> Vec<Option<(u64, bool
     recorded(store, keys, |history| history.micros)
 }
 
-/// Whether the history note of each key of `keys` in `store` marks a case that SR5072 names. A key with no note that
-/// validates marks no case.
-pub(crate) fn shared_marks(store: &Store, keys: &[String]) -> Vec<bool> {
-    let marked = |key: &String| {
-        let note = store.note(crate::store::Notes::History, key);
-        (note.and_then(|note| History::read(&note))).is_some_and(|history| history.cases.iter().any(|case| case.shared))
-    };
-    keys.iter().map(marked).collect()
-}
-
 /// What `of` gives of the history note of each key of `keys` in `store`, and whether a case of its last run failed.
 /// `None` for a key with no note that validates.
 pub(super) fn recorded(store: &Store, keys: &[String], of: fn(&History) -> u64) -> Vec<Option<(u64, bool)>> {
@@ -105,8 +95,7 @@ pub(super) struct Recorded {
     /// Whether it ran on the grant of its run (`true`) or on a grant of its group (`false`), when it ran in processes of
     /// its own.
     own: Option<bool>,
-    /// Whether it failed in a process of its own and passed in one process with the other cases of its binary (SR5072).
-    /// A later run that does not run the binary in one process keeps the mark while the case fails alone.
+    /// The last run compared this failure with a passing pair. This flag never authorizes an edit.
     shared: bool,
 }
 
@@ -144,8 +133,7 @@ impl History {
     /// one process gives the full key and the seed of its process tree, and the run gives its step: that key, that
     /// seed, and whether it failed. A case or a step is flaky when a case failed, then passed on a retry, or when its
     /// key is that of its earlier record, and that record is flaky or holds another outcome: two outcomes for one key.
-    /// A new key starts with no mark. A case that SR5072 names takes its mark, and keeps it while it fails alone in a
-    /// run that did not run its binary in one process. A reused case keeps its earlier line whole.
+    /// A reused case keeps its earlier line. Only a new comparison can mark a failure.
     pub(super) fn of(tested: &Tested, earlier: Option<&History>) -> Self {
         let each = tested.harness == Harness::Libtest && !tested.shared_process;
         let reports = tested
@@ -170,7 +158,6 @@ impl History {
             let twice = before.is_some_and(|before| {
                 key.is_some() && before.key == key && (before.flaky || before.outcome != recorded.outcome)
             });
-            let kept = before.is_some_and(|before| before.shared) && each && !tested.probe_shared;
             Recorded {
                 flaky: twice || tested.flaky.iter().any(|(flaky, ..)| *flaky == recorded.name),
                 micros: alone.map(|alone| alone.duration),
@@ -178,7 +165,7 @@ impl History {
                 key,
                 seed,
                 own: alone.map(|alone| alone.own),
-                shared: tested.shared_passes.contains(&at) || (kept && recorded.outcome == Case::Failed),
+                shared: tested.comparison.is_some_and(|(_, failed)| at == failed),
                 ..recorded
             }
         });

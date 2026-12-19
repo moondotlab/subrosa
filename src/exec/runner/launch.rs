@@ -3,8 +3,8 @@
 use super::{
     Case, Class, Described, Draft, Entropy, FinalFile, Fuzzing, Grant, Harness, History, Lone, Notes, Owned, Places,
     Ready, Recorded, Replay, Room, RunUnit, Slots, TestAdmission, Tested, Tests, Tree, Verifying, alone_args, attempts,
-    cancelled, corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept, lines, list_note,
-    listed_cases, noted, noted_cases, of_case, recorded, remember, replayed, runner_identity, shared_passes, unmarked,
+    cancelled, compare, corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept, lines,
+    list_note, listed_cases, noted, noted_cases, of_case, recorded, remember, replayed, runner_identity, unmarked,
     unnamed, unstarted, within, without_threads,
 };
 use crate::{
@@ -45,7 +45,6 @@ impl Tested {
     pub(super) fn new(
         (package, krate, kind, set, harness): (String, String, CrateKind, Option<String>, Harness),
         class: Class,
-        probe_shared: bool,
     ) -> Self {
         Self {
             package,
@@ -70,8 +69,7 @@ impl Tested {
             leaked: false,
             alone: Vec::new(),
             shared_process: false,
-            shared_passes: Vec::new(),
-            probe_shared,
+            comparison: None,
             reused: Vec::new(),
             verified: Vec::new(),
             tree: (None, None),
@@ -394,6 +392,7 @@ struct Launch<'r> {
     blobs: (Store, Option<Arc<Operation>>),
     store: Store,
     /// `--failed`, whether the arguments select cases, `--no-capture`, and `--seed`.
+    probe_shared: bool,
     failed_only: bool,
     selects: bool,
     shown: bool,
@@ -549,7 +548,7 @@ impl<'r> Launch<'r> {
             corpus: held.unwrap_or_default().then(|| format!("corpus/{krate}")),
             committed,
         });
-        let tested = Tested::new((package, krate, kind, set, harness), class, tests.probe_shared);
+        let tested = Tested::new((package, krate, kind, set, harness), class);
         let draft = (exec.candidate.as_ref()).map(|view| Draft::new((exec, view), &mut spec, tested.named()));
         Self {
             admission,
@@ -586,6 +585,7 @@ impl<'r> Launch<'r> {
             notes: Arc::clone(&exec.notes),
             blobs: (exec.store.clone(), exec.operation.clone()),
             store: exec.store.clone(),
+            probe_shared: tests.probe_shared && reusing && !tests.affected && !tests.verify_reuse,
             failed_only: tests.failed,
             selects: !tests.args.is_empty(),
             shown: tests.no_capture,
@@ -1527,32 +1527,9 @@ impl<'r> Launch<'r> {
                 })
                 .await;
         }
-        // A case can fail in a process of its own and pass beside the other cases of its binary, as under `cargo test`,
-        // when another case leaves state in the process that it needs. One run of the binary in one process finds each
-        // such case, which stays failed, on a full run alone ([`Tests::probe_shared`]). Only a case whose own process
-        // ended with a failure counts: a timeout or a stop says nothing of the state of a process, and one process has no
-        // timeout for each case.
-        let failed: Vec<usize> = (tested.alone.iter())
-            .filter(|alone| tested.cases[alone.case].1 == Case::Failed)
-            .filter(|alone| {
-                matches!(alone.status, Ok(Status::Exited(code)) if code != 0)
-                    || matches!(alone.status, Ok(Status::Signaled(_)))
-            })
-            .map(|alone| alone.case)
-            .collect();
-        let ended = !matches!(tested.status, Ok(Status::Cancelled | Status::CaptureFailed));
-        if !failed.is_empty() && ended && self.tested.probe_shared {
-            let ran = (
-                self.runtime,
-                self.stop,
-                self.ready,
-                self.test,
-                &*self.room,
-                self.jobs,
-                self.admission,
-            );
-            let process = (&self.spec, self.draft.as_ref());
-            self.tested.shared_passes = shared_passes(ran, process, &self.tested, failed).await;
+        if self.probe_shared && checked.whole && complete && matches!(tested.status, Ok(Status::Exited(101))) {
+            tested.comparison = compare(self.runtime, self.stop, &lone, tested).await;
+            tested.duration = rt::elapsed(started);
         }
     }
 

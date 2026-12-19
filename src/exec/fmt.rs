@@ -196,9 +196,9 @@ async fn check(
         let format = &roots[at];
         let mut env = host.clone();
         let prefix = operation.report("");
-        if let Some(tracer) = &tracer {
+        if tracer.is_some() {
             env.retain(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name)));
-            env.extend(tracer.env(&operation.temporary(), (None, None), None));
+            env.extend(trace::temporaries(&operation.temporary()));
         }
         let config = format.config.as_deref().unwrap_or(&empty);
         let mut spec = spec(
@@ -209,7 +209,7 @@ async fn check(
             true,
         );
         if let Some(tracer) = &tracer {
-            spec.observe(tracer.library(), &prefix);
+            spec.observation = Some(tracer.observation(&prefix, (None, None), None));
         }
         prefixes.push(prefix);
         runs.push(async move {

@@ -21,7 +21,7 @@ A command that requires native manifests reports `SR1010`. Project-independent c
 | Fuzz | `cargo fuzz` | [`sr fuzz`](commands.md#sr-fuzz) | |
 | Document | `cargo doc` | [`sr doc`](commands.md#sr-doc) | |
 | Format | `cargo fmt` | [`sr fmt`](commands.md#sr-fmt) | |
-| Apply the fixes of the compiler | `cargo fix` | [`sr fix`](commands.md#sr-fix) | `sr fix` also fixes unused dependencies (SR4017) and unused private features (SR4019). It writes the test group that SR5072 names. |
+| Apply the fixes of the compiler | `cargo fix` | [`sr fix`](commands.md#sr-fix) | `sr fix` also fixes unused dependencies (SR4017) and unused private features (SR4019). It leaves test isolation unchanged. |
 | Add a dependency | `cargo add` | [`sr add`](commands.md#sr-add) | |
 | Remove a dependency | `cargo remove` | [`sr remove`](commands.md#sr-remove) | |
 | Write the lock | `cargo generate-lockfile` | [`sr lock`](commands.md#sr-lock) | |

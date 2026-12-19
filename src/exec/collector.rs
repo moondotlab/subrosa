@@ -35,14 +35,17 @@ pub(super) async fn library(
     key: &B3,
 ) -> Option<PathBuf> {
     let library = store.toolchains(&collected::file(key));
-    let dir = library.parent()?.to_path_buf();
-    store.hold(&dir);
-    let (at, there) = (library.clone(), dir.clone());
-    let known = runtime
+    store.hold(library.parent()?);
+    let (library, known) = runtime
         .blocking(0, move || {
             // A store that cannot hold the directory gives no collector. The check then runs without facts.
-            std::fs::create_dir_all(&there).ok()?;
-            Some((at.exists(), there.join(FAILED).exists()))
+            let dir = library.parent()?;
+            std::fs::create_dir_all(dir).ok()?;
+            // The loader can resolve a symlink or expand a short Windows path before it reports the image.
+            #[cfg(any(target_os = "macos", windows))]
+            let library = crate::sys::fs::real(dir).ok()?.join(library.file_name()?);
+            let known = (library.exists(), dir.join(FAILED).exists());
+            Some((library, known))
         })
         .await?;
     match known {
@@ -50,6 +53,7 @@ pub(super) async fn library(
         (false, true) => return None,
         (false, false) => {}
     }
+    let dir = library.parent()?.to_path_buf();
     let id = std::process::id();
     let (source, built) = (
         dir.join(format!("sr_facts.{id}.rs")),

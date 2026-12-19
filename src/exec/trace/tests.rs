@@ -473,5 +473,5 @@ fn only_an_sdk_query_of_the_host_xcrun_leaves_no_gap_in_a_build_script() {
     for (program, args, sdk) in gaps {
         assert_eq!(asked(program, args, sdk, Scope::Action), gap, "{program} {args:?}");
     }
-    assert_eq!(asked(host, &version, true, Scope::Test), (Purity::ToolBound, false));
+    assert_eq!(asked(host, &version, true, Scope::Test), gap);
 }

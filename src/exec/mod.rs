@@ -60,7 +60,7 @@ pub use runner::{
     Alone, Blob, Campaign, Case, Class, Entropy, Fresh, Fuzz, Harness, History, Minimized, Panic, Skipped, Tested,
     Tests, panicked,
 };
-pub(crate) use runner::{Runs, chosen, corpus, histories, inputs, last_runs, shared_marks};
+pub(crate) use runner::{Runs, chosen, corpus, histories, inputs, last_runs};
 pub(crate) use trace::{TRACED, probing};
 pub(crate) use why::{lines, plan_lines};
 

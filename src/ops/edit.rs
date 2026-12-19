@@ -1384,8 +1384,7 @@ struct Planned {
 /// `sr fix` over the policy contexts of `contexts`, in rounds: the required check of `sr check --all-contexts`, then
 /// each fix that it confirms as one edit revision, then the required check again. An unused entry (SR4017) goes, or
 /// moves to `[test-deps]`, as its fix plan says. A private feature that no required context enables (SR4019) gets a
-/// policy context. A libtest binary of `tests` whose history marks a case that SR5072 names gets the group of that
-/// help in the root manifest. A round whose check has a new error goes back with SR5040, with each lock that its
+/// policy context. A round whose check has a new error goes back with SR5040, with each lock that its
 /// check wrote. The rounds stop at a check with no fix, at a repeated edit state, and after eight rounds. An SR5032 of
 /// a check stops them, because that check confirms no fix, and its round goes back. A write fails with SR5032 or
 /// SR1027, and SR1028 names a file that keeps a round that goes back.
@@ -1393,7 +1392,7 @@ pub async fn fix(
     runtime: &rt::Context,
     request: &Request<'_>,
     contexts: &mut query::Contexts,
-    (wanted, tests): (&crate::plan::Request, &crate::plan::Request),
+    wanted: &crate::plan::Request,
     baseline: bool,
 ) -> Fixed {
     let mut fixed = Fixed::default();
@@ -1402,25 +1401,12 @@ pub async fn fix(
         fixed.diagnostics.push(stale);
         return fixed;
     }
-    // `--baseline` writes the allowances alone.
-    let mut groups = Vec::new();
-    if !baseline {
-        let (session, root) = contexts.parts();
-        let root = (**root).clone();
-        match shared_groups(runtime, session, &root, tests).await {
-            Ok(shared) => groups = shared,
-            Err(errors) => {
-                fixed.diagnostics.extend(errors);
-                return fixed;
-            }
-        }
-    }
     // The findings that no fix covers in the last plan, which the state after the rounds holds.
     let (mut states, mut skipped) = (Vec::new(), Vec::new());
     for round in 1..=ROUNDS {
         let (session, root) = contexts.parts();
         let root = (**root).clone();
-        let planned = match fixes(runtime, session, &root, (&checked, &groups, baseline)).await {
+        let planned = match fixes(runtime, session, &root, &checked, baseline).await {
             Ok(planned) => planned,
             Err(errors) => {
                 fixed.diagnostics.extend(errors);
@@ -1854,12 +1840,12 @@ fn suggestions(
 
 /// The fixes of `required` in the project at `root`: one edit of each manifest that a fix changes, and of each file
 /// that a suggestion of rustc edits. A suggestion whose edits meet those of an earlier one waits for the next round.
-/// Each group of `groups` ([`shared_groups`]) that the root manifest does not hold goes into it.
 async fn fixes(
     runtime: &rt::Context,
     session: &mut Session,
     root: &Root,
-    (required, groups, baseline): (&Required, &[(String, Vec<String>)], bool),
+    required: &Required,
+    baseline: bool,
 ) -> Result<Planned, Vec<Diagnostic>> {
     let mut dirs = Vec::new();
     if !baseline {
@@ -1970,8 +1956,7 @@ async fn fixes(
         }
     }
     let manifest = root.dir.join(crate::MANIFEST);
-    let rooted = !allowed.is_empty() || !groups.is_empty();
-    if rooted && !documents.iter().any(|(_, document, _)| document.path == manifest) {
+    if !allowed.is_empty() && !documents.iter().any(|(_, document, _)| document.path == manifest) {
         let document = Document::read(runtime, session, (root, Path::new(""))).await?;
         documents.push(("", document, Vec::new()));
     }
@@ -1980,18 +1965,6 @@ async fn fixes(
             planned.skipped.extend(document.allowance(package, (stale, &new))?);
             let code = if new.is_empty() { "SR4025" } else { "SR4017" };
             codes.resize(document.keys.len(), code);
-        }
-        // A group of that name, of the user or of an earlier round, stays as it is.
-        for (name, tests) in groups {
-            let parsed = document.parsed()?;
-            let held = entry_at(&parsed, &["test", "groups"], name).is_some();
-            if held {
-                continue;
-            }
-            let path = ["test", "groups", name.as_str()];
-            document.set(&path, "tests", &toml::string_array(tests))?;
-            document.set(&path, "process", &toml::quote("shared"))?;
-            codes.resize(document.keys.len(), "SR5072");
         }
     }
     planned.skipped.extend(required.skipped.iter().cloned());
@@ -2055,60 +2028,6 @@ async fn fixes(
             .extend(plan.edits.into_iter().map(|(edit, old)| (edit, Some(old))));
     }
     Ok(planned)
-}
-
-/// The group of `[test]` that SR5072 names for each libtest binary of the test request `tests` whose history note marks
-/// a case, by its name, with the selector of each such binary. The crate name of a binary names its group, so two
-/// packages with test crates of one name share one group.
-async fn shared_groups(
-    runtime: &rt::Context,
-    session: &mut Session,
-    root: &Root,
-    tests: &crate::plan::Request,
-) -> Result<Vec<(String, Vec<String>)>, Vec<Diagnostic>> {
-    let key = crate::plan::Plan::key(root, tests);
-    let units = session.engine.get::<crate::plan::Plan>(runtime, &key).await?;
-    let (of, keys): (Vec<usize>, Vec<String>) = {
-        let names = session.engine.names().read();
-        crate::exec::histories(&units, &names, &crate::store::workspace(&root.dir))
-            .into_iter()
-            .unzip()
-    };
-    let store = crate::store::Store::new(session.store("read the history of the tests")?);
-    let marks = runtime
-        .blocking(0, move || crate::exec::shared_marks(&store, &keys))
-        .await;
-    let settings = session.engine.get::<crate::project::TestTable>(runtime, root).await?;
-    let names = session.engine.names().read();
-    let mut marked: Vec<(&str, Vec<String>)> = Vec::new();
-    for (unit, _) in of.into_iter().zip(marks).filter(|(_, marked)| *marked) {
-        let unit = &units.units[unit];
-        let (package, krate, kind) = (names.text(unit.package), names.text(unit.krate), unit.kind.as_str());
-        let ids = [((package, krate, kind), None)];
-        if settings
-            .groups
-            .iter()
-            .any(|g| g.process.is_some() && g.tests.iter().any(|selector| selector.takes(&ids)))
-        {
-            continue;
-        }
-        let selector = format!("package:{package} crate:{krate} kind:{kind}");
-        match marked.iter_mut().find(|(name, _)| *name == krate) {
-            Some((_, selectors)) => selectors.push(selector),
-            None => marked.push((krate, vec![selector])),
-        }
-    }
-    let mut groups: Vec<(String, Vec<String>)> = Vec::with_capacity(marked.len());
-    for (base, selectors) in marked {
-        let taken = settings
-            .groups
-            .iter()
-            .map(|group| group.name.as_str())
-            .chain(groups.iter().map(|(name, _)| name.as_str()));
-        let name = crate::project::free_name(base, taken);
-        groups.push((name, selectors));
-    }
-    Ok(groups)
 }
 
 /// The words that no module takes as its name (the Rust reference, Keywords).

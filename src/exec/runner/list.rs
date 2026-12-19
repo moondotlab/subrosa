@@ -115,7 +115,8 @@ pub(super) fn gave(
 
 /// Reads the named results of libtest. A quiet run of one case gives its outcome in the final counts.
 /// A failed process must report a failure even when it gives no named result.
-pub(super) fn outcomes(cases: &mut [(String, Case)], result: &process::ProcessResult) {
+/// Return true only if the harness explicitly reported each requested case.
+pub(super) fn outcomes(cases: &mut [(String, Case)], result: &process::ProcessResult) -> bool {
     let index: FastMap<String, usize> = (cases.iter().enumerate())
         .map(|(at, (name, _))| (unmarked(name).to_owned(), at))
         .collect();
@@ -177,6 +178,7 @@ pub(super) fn outcomes(cases: &mut [(String, Case)], result: &process::ProcessRe
     }
     let passed = result.status == Status::Exited(0);
     let ended = matches!(result.status, Status::Exited(0 | 101));
+    let explicit = known && given.iter().all(Option::is_some);
     if !passed && (cases.len() == 1 || ended && !given.contains(&Some(Case::Failed))) {
         known = false;
     }
@@ -188,6 +190,7 @@ pub(super) fn outcomes(cases: &mut [(String, Case)], result: &process::ProcessRe
             _ => Case::Failed,
         };
     }
+    explicit
 }
 
 /// The name of a case as its list names it: with no mark of a doctest that rustdoc only compiles (` - compile`, ` -

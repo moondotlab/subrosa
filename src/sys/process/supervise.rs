@@ -1,6 +1,6 @@
 //! The supervisor of a program that the tracer cannot enter. A static program loads no tracer,
 //! and a program of Go calls the kernel itself. So the tracer starts subrosa in place of such a program, with
-//! `SUBROSA_TRACE_STATIC`. A subrosa server starts the program under a seccomp user-notification filter. It records the program
+//! `--sr-supervise`. A subrosa server starts the program under a seccomp user-notification filter. It records the program
 //! and permits each call to continue. A filter stays across each fork and exec, so the record holds each process that
 //! the program starts. No process of that subtree loads the tracer, so each call has one recorder.
 //!
@@ -42,23 +42,9 @@ use std::{
 use crate::format::trace::{self, Call};
 use crate::model::hash::FastSet;
 
-/// The variable that makes subrosa the supervisor of the program that its arguments name.
-pub const STATIC: &str = "SUBROSA_TRACE_STATIC";
-/// The variable that names subrosa to the tracer of each traced run.
+/// Private arguments select the supervisor. An application can supply any environment name.
+const STATIC: &str = "--sr-supervise";
 pub(crate) const SUPERVISOR: &str = "SUBROSA_TRACE_SUPERVISOR";
-/// The variable of the key of the entropy of a test run (`tracer/src/entropy.rs`).
-const ENTROPY: &str = "SUBROSA_TRACE_ENTROPY";
-/// The variables of the trace, which the program does not get.
-const TRACE: [&str; 8] = [
-    "SUBROSA_TRACE",
-    "SUBROSA_TRACE_ID",
-    "SUBROSA_TRACE_SKIP",
-    "SUBROSA_TRACE_SOURCE",
-    "SUBROSA_TRACE_DOCUMENT",
-    SUPERVISOR,
-    STATIC,
-    ENTROPY,
-];
 
 /// The `AUDIT_ARCH` of the host, which `seccomp_data` holds. `None` on an architecture whose calls subrosa does not read.
 /// There the tracer does not run, so no traced action starts the supervisor. A filter with gaps would end a record that
@@ -202,11 +188,13 @@ const LEGACY: &[(libc::c_long, Kind)] = &[
 #[cfg(not(target_arch = "x86_64"))]
 const LEGACY: &[(libc::c_long, Kind)] = &[];
 
-/// Supervises the program that `args` name when the tracer started subrosa in its place (`SUBROSA_TRACE_STATIC`), and gives the
+/// Supervises the program that `args` name when the tracer started subrosa in its place (`--sr-supervise`), and gives the
 /// exit of subrosa. Else subrosa becomes the supervisor of each such program that a traced run starts.
 pub fn enter(args: &[OsString]) -> Option<ExitCode> {
-    if std::env::var_os(STATIC).is_some() {
-        return Some(supervise(args));
+    if let Some((role, rest)) = args.split_first()
+        && role == STATIC
+    {
+        return Some(supervise(rest));
     }
     if let Ok(program) = std::env::current_exe() {
         super::enter(program);
@@ -214,33 +202,40 @@ pub fn enter(args: &[OsString]) -> Option<ExitCode> {
     None
 }
 
-/// The start of `spec` with the variables `env` when they trace it and the tracer cannot enter its program: subrosa, which
-/// `SUBROSA_TRACE_SUPERVISOR` names, in place of the program, as the tracer starts it. Its arguments are the program,
-/// its name, and the arguments of `spec`. Its variables lose the preload, so no process of the subtree loads the
-/// tracer, and gain `SUBROSA_TRACE_STATIC`. A traced run starts its first process with the tracer as its last preload
-/// value, so the variables hold no other. `None` for each other start.
-pub(super) fn route(
-    spec: &super::ProcessSpec,
-    env: &[(OsString, OsString)],
-) -> Option<(super::ProcessSpec, Vec<(OsString, OsString)>)> {
-    let (_, supervisor) = env.iter().rev().find(|(name, _)| name == SUPERVISOR)?;
+/// Only the supervisor receives the settings. The program inherits the caller's environment.
+pub(super) fn route(spec: &super::ProcessSpec) -> Option<super::ProcessSpec> {
+    let observer = spec.observation.as_ref()?;
+    let (_, supervisor) = observer.settings.iter().find(|(name, _)| name == SUPERVISOR)?;
     let program = spec.program.as_os_str();
     if supervisor == program || !unhooked(&spec.program) {
         return None;
     }
     let mut routed = spec.clone();
     routed.program = supervisor.into();
-    routed.args = [program, program]
-        .map(OsStr::to_owned)
-        .into_iter()
-        .chain(spec.args.iter().cloned())
-        .collect();
-    let env = (env.iter())
-        .filter(|(name, _)| name != "LD_PRELOAD")
-        .cloned()
-        .chain([(STATIC.into(), "1".into())])
-        .collect();
-    Some((routed, env))
+    let setting = |key: &str| {
+        observer
+            .settings
+            .iter()
+            .find(|(name, _)| name == key)
+            .map_or_else(|| OsStr::new(""), |(_, value)| value.as_os_str())
+    };
+    routed.args = [
+        OsStr::new(STATIC),
+        observer.prefix.as_os_str(),
+        OsStr::new("0"),
+        setting("SUBROSA_TRACE_SKIP"),
+        setting("SUBROSA_TRACE_SOURCE"),
+        setting("SUBROSA_TRACE_ENTROPY"),
+        setting("SUBROSA_TRACE_DOCUMENT"),
+        program,
+        program,
+    ]
+    .map(OsStr::to_owned)
+    .into_iter()
+    .chain(spec.args.iter().cloned())
+    .collect();
+    routed.observation = None;
+    Some(routed)
 }
 
 /// The rule by which a program loads no tracer, which the tracer follows too.
@@ -272,36 +267,37 @@ fn unhooked(program: &Path) -> bool {
     (file.metadata()).is_ok_and(|file| !elf::privileged(u64::from(file.mode()), capabilities))
 }
 
-/// Supervises the program of `args`: its path, then its arguments from its name on. Ends with the status of the
-/// program, or with 127 when it does not start, as a shell does. The record takes the name `0` with no
-/// `SUBROSA_TRACE_ID`, as the tracer names the record of the first process of a run.
+/// The supervisor consumes its own arguments and passes the caller's arguments through unchanged.
 fn supervise(args: &[OsString]) -> ExitCode {
-    let [program, name, rest @ ..] = args else {
+    let [prefix, token, skip, source, seed, document, program, name, rest @ ..] = args else {
         eprintln!("subrosa: `{STATIC}` names no program to run");
         return ExitCode::from(127);
     };
-    let var = |name: &str| std::env::var_os(name).unwrap_or_default();
-    let token = std::env::var_os("SUBROSA_TRACE_ID").unwrap_or_else(|| "0".into());
-    let mut record = var("SUBROSA_TRACE");
-    record.push(&token);
-    let prefixes = |name: &str| -> Vec<Vec<u8>> {
-        (var(name).as_bytes().split(|&byte| byte == b'\n'))
+    // An outer tracer would route this static exec through a second supervisor with a different seed.
+    // SAFETY: the supervisor runs before the runtime starts, on the sole thread of this image.
+    #[expect(unsafe_code, reason = "transfer the trace to the syscall filter")]
+    unsafe {
+        crate::sys::tracer::Leave::find().leave(Some(prefix.as_bytes()));
+    }
+    let mut record = prefix.clone();
+    record.push(token);
+    let prefixes = |value: &OsStr| -> Vec<Vec<u8>> {
+        value
+            .as_bytes()
+            .split(|&byte| byte == b'\n')
             .filter(|prefix| !prefix.is_empty())
             .map(<[u8]>::to_vec)
             .collect()
     };
-    let (skips, sources) = (prefixes("SUBROSA_TRACE_SKIP"), prefixes("SUBROSA_TRACE_SOURCE"));
-    let stream = stream(&var(ENTROPY), &token);
-    let env: Vec<(OsString, OsString)> = std::env::vars_os()
-        .filter(|(name, _)| !TRACE.iter().any(|trace| name == trace))
-        .collect();
+    let (skips, sources) = (prefixes(skip), prefixes(source));
+    let stream = stream(seed, token);
     let mut command = Command::new(program);
-    command.arg0(name).args(rest).env_clear().envs(env.iter().cloned());
+    command.arg0(name).args(rest);
     let first = [b"H".as_slice(), token.as_bytes(), b"\0", program.as_bytes(), b"\0"].concat();
     // The server writes the record, and no kill at the end of the linger reaches it, so the record names
     // no process: its end is its own. Up to its end, the record says that the program read the clock and requested
     // entropy.
-    let draft = std::env::var_os("SUBROSA_TRACE_DOCUMENT").is_some();
+    let draft = !document.is_empty();
     let unseen = trace::CLOCK | trace::ENTROPY | if draft { trace::GAP } else { 0 };
     let first = trace::frame(&first)
         .map(|frame| [&trace::header(trace::HEADER + frame.len(), unseen, (0, 0))[..], &frame].concat());
@@ -325,7 +321,7 @@ fn supervise(args: &[OsString]) -> ExitCode {
     let server = unsafe { libc::fork() };
     if server == 0 {
         drop(status);
-        return match filtered(program, name, rest, &env) {
+        return match filtered(program, name, rest) {
             Ok(Some(started)) => {
                 let record = Record {
                     file: BufWriter::new(file),
@@ -424,14 +420,9 @@ struct Started {
     children: OwnedFd,
 }
 
-/// Starts the program `program` with its name `name`, the arguments `rest`, and the environment `env`, under the
+/// Starts the program `program` with its name `name`, the arguments `rest`, and the inherited environment, under the
 /// filter. `None` when the host has no filter or cannot serve it: then no child runs.
-fn filtered(
-    program: &OsStr,
-    name: &OsStr,
-    rest: &[OsString],
-    env: &[(OsString, OsString)],
-) -> io::Result<Option<Started>> {
+fn filtered(program: &OsStr, name: &OsStr, rest: &[OsString]) -> io::Result<Option<Started>> {
     let Some(filter) = filter() else {
         return Ok(None);
     };
@@ -441,7 +432,7 @@ fn filtered(
         .chain(rest.iter().map(OsString::as_os_str))
         .map(|arg| text(arg.as_bytes()))
         .collect::<io::Result<_>>()?;
-    let envp: Vec<CString> = (env.iter())
+    let envp: Vec<CString> = std::env::vars_os()
         .map(|(name, value)| text(&[name.as_bytes(), b"=", value.as_bytes()].concat()))
         .collect::<io::Result<_>>()?;
     let pointers = |list: &[CString]| -> Vec<*const libc::c_char> {

@@ -2796,21 +2796,9 @@ fn machine_lease_a_group_bounds_its_cases_across_binaries() {
     );
 }
 
-/// Contract: each case of a libtest binary runs in a process of its own, unless a group with `process = "shared"` takes
-/// the binary. Then its cases run in one process, as under `cargo test`, so a case sees the default that another case
-/// installs in the process. A case that fails alone and passes in one run of its binary in one process stays failed,
-/// and SR5072 names the group. The history note marks such a case: a `--failed` run, which runs no binary in one
-/// process, keeps the mark while the case fails, and a pass clears it. From the mark, `sr fix` writes the group of the
-/// help of SR5072 into the root manifest, and a second fix finds the group in place. The group gives libtest
-/// `--test-threads` from its places, and the words of `sr test` choose the cases of the process. The process tree of
-/// the binary is one unit of reuse: a run after one that traced it starts no process. Catches a group that changes no
-/// process, a case of such a group that runs alone, a word that chooses no case of the process, a run with no change
-/// that starts the binary, a failure alone that names no cause, a mark of SR5072 that the note loses or keeps after a
-/// pass, a fix that writes no group or another group than the help names, and a fix that writes the group again.
-/// Oracle: the written contract, the help of SR5072, and the layout of the note: bit 7 of the flags of a case, which
-/// start 61 bytes before its name. The case `a_installs` sets a process default, and `b_reads` fails when it finds
-/// none. With `threads = 1`, and with one job for the run of the binary in one process after a failure, libtest runs
-/// them in the order of their names.
+/// A shared group keeps a process default and reuses the pair as one unit.
+/// The isolated read fails twice with the same seed. The serial pair passes after installing the default.
+/// SR5072 reports that comparison. An old history mark must never make `sr fix` change the manifest.
 #[test]
 fn a_shared_group_runs_the_cases_of_a_binary_in_one_process() {
     let scratch = Scratch::new("shared-process");
@@ -2827,48 +2815,8 @@ fn a_shared_group_runs_the_cases_of_a_binary_in_one_process() {
          #[test]\nfn b_reads() {\n    assert_eq!(DEFAULT.get(), Some(&1), \"no default is installed\");\n}\n",
     );
     let shared = "[test.groups.state]\ntests = [\"crate:state\"]\nprocess = \"shared\"\nthreads = 1\n";
-    // Whether the history note marks `b_reads` with SR5072. Its case follows the length of its name.
-    let marked = || {
-        let named = [&7_u32.to_le_bytes()[..], b"b_reads"].concat();
-        (fs::read_dir(scratch.0.join("store/history-v4")).unwrap().flatten())
-            .find_map(|entry| {
-                let note = fs::read(entry.path()).unwrap();
-                let at = note.windows(named.len()).position(|bytes| bytes == named)?;
-                Some(note[at + 4 - 61] & 0x80 != 0)
-            })
-            .unwrap()
-    };
-    let (mut ran, mut marks, mut fixes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut ran = Vec::new();
     for (table, words) in [("", &[][..]), ("", &["--failed"][..]), (shared, &[][..])] {
-        // After the `--failed` run, which keeps the mark, `sr fix` writes the group that SR5072 names, under a free
-        // name when another group holds the name. A second fix finds the group in place. `--baseline` writes none, and
-        // neither does a fix where a group with `process` takes the binary.
-        if table == shared {
-            let together = "[test.groups.together]\ntests = [\"crate:state\"]\nprocess = \"shared\"\n";
-            let other = "[test.groups.state]\ntests = [\"package:none\"]\nthreads = 2\n";
-            for (root, words) in [
-                ("", &["--baseline"][..]),
-                (together, &[][..]),
-                (other, &[][..]),
-                ("", &[][..]),
-                ("", &[][..]),
-            ] {
-                if !(root.is_empty() && words.is_empty() && fixes.len() == 4) {
-                    scratch.write("subrosa.toml", &grouped_root(root));
-                }
-                let output = scratch.sr(&[&["--format", "json", "fix"][..], words].concat());
-                let stdout = String::from_utf8(output.stdout).unwrap();
-                let changes: Vec<String> = (records(&stdout, "fix").into_iter().map(Json::parse))
-                    .flat_map(|round| {
-                        (round.get("fixes").items().iter())
-                            .map(|fix| [fix.get("code").text(), fix.get("change").text()].join(" "))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect();
-                let root = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
-                fixes.push((output.status.code(), changes, root));
-            }
-        }
         scratch.write("subrosa.toml", &grouped_root(table));
         let output = scratch.sr(&[&["--format", "json", "test", "--set", "jobs=1"][..], words].concat());
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -2883,46 +2831,25 @@ fn a_shared_group_runs_the_cases_of_a_binary_in_one_process() {
             })
             .collect();
         ran.push((output.status.code(), case_outcomes(&stdout), hints));
-        marks.push(marked());
+        if table.is_empty() {
+            let fixed = scratch.sr(&["--format", "json", "fix"]);
+            assert_eq!(fixed.status.code(), Some(0), "{fixed:?}");
+            assert_eq!(
+                fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap(),
+                grouped_root("")
+            );
+        }
     }
     let outcomes =
         |first: &str, second: &str| vec![format!("state a_installs {first}"), format!("state b_reads {second}")];
-    let hint = "`b_reads` of the test `state` of `util` failed in a process of its own, and passed in one process with \
-                the other tests of its binary\nmake the test set up what it needs, or add `[test.groups.state]` with \
-                `tests = [\"package:util crate:state kind:test\"]` and `process = \"shared\"` to the root `subrosa.toml`";
+    let hint = "`b_reads` of the test `state` of `util` failed twice alone and passed after `a_installs` in one process\n\
+                check which state the earlier test sets. Make each test set up the state it needs";
     assert_eq!(
-        (ran, marks),
-        (
-            vec![
-                (Some(1), outcomes("passed", "failed"), vec![hint.to_owned()]),
-                (Some(1), outcomes("filtered", "failed"), Vec::new()),
-                (Some(0), outcomes("passed", "passed"), Vec::new())
-            ],
-            vec![true, true, false]
-        )
-    );
-    // The editor keeps the keys of a sorted table sorted.
-    let written = |name: &str| {
-        let group =
-            format!("[test.groups.{name}]\nprocess = \"shared\"\ntests = [\"package:util crate:state kind:test\"]\n");
-        let changes = vec![
-            format!("SR5072 set test.groups.{name}.tests = [\"package:util crate:state kind:test\"]"),
-            format!("SR5072 set test.groups.{name}.process = \"shared\""),
-        ];
-        (group, changes)
-    };
-    let together = "[test.groups.together]\ntests = [\"crate:state\"]\nprocess = \"shared\"\n";
-    let other = "[test.groups.state]\ntests = [\"package:none\"]\nthreads = 2\n";
-    let (state, changes) = written("state");
-    let (second, more) = written("state-2");
-    assert_eq!(
-        fixes,
+        ran,
         [
-            (Some(0), Vec::new(), grouped_root("")),
-            (Some(0), Vec::new(), grouped_root(together)),
-            (Some(0), more, grouped_root(&format!("{other}\n{second}"))),
-            (Some(0), changes, grouped_root(&state)),
-            (Some(0), Vec::new(), grouped_root(&state))
+            (Some(1), outcomes("passed", "failed"), vec![hint.to_owned()]),
+            (Some(1), outcomes("filtered", "failed"), Vec::new()),
+            (Some(0), outcomes("passed", "passed"), Vec::new()),
         ]
     );
     // The previous run of the shared group recorded both cases.
@@ -3442,8 +3369,8 @@ fn a_run_of_one_process_takes_the_threads_of_its_group() {
 /// process of its own. `timeout` stops the process of a case, which fails with SR5024, and so does its `test` record.
 /// A case that the arguments do not select runs no process and is filtered. `slow` warns of a slower case with SR5025.
 /// `retries` runs each failed case again, up to that many times: a case that then passes is flaky, passes, and SR5026
-/// names it, and a case that fails each time stays failed. A case that passed does not run again, but for the one run of
-/// its binary in one process after a case failed alone (SR5072). With `--no-capture`, each case gives one line of
+/// names it, and a case that fails each time stays failed. A filtered run starts no shared comparison.
+/// With `--no-capture`, each case gives one line of
 /// human output as it ends. The option gives the harness `--nocapture` and prints the output of each passing case.
 /// An edit of `[test]` keys no action. SR5077 shows where a failed case panicked, not where a child process
 /// of it panicked, and its command names the seed that `--seed` gives it.
@@ -3451,8 +3378,8 @@ fn a_run_of_one_process_takes_the_threads_of_its_group() {
 /// filtered case that fails with the timeout, a retry that masks a deterministic failure, a retry of a passed case, a
 /// flaky pass that no warning names, output that stays hidden, and the location of the panic of a child process.
 /// Oracle: the fixture, by hand: `flaky` fails on its first run alone, `fails` fails on each run, `hangs` sleeps 60 s,
-/// `naps` sleeps 2 s, and `prints` prints one line. With `retries = 2`, `fails` runs three times alone and once in one
-/// process, and `flaky` twice alone and once there. `fails` runs the binary `app`, which panics on the standard error
+/// `naps` sleeps 2 s, and `prints` prints one line. With `retries = 2`, `fails` runs three times and `flaky` twice.
+/// `fails` runs the binary `app`, which panics on the standard error
 /// that it inherits, then panics at line 19, column 5. Its failure names the seed of that run.
 #[test]
 fn the_test_table_times_out_warns_and_retries_each_test_binary() {
@@ -3499,7 +3426,7 @@ fn the_test_table_times_out_warns_and_retries_each_test_binary() {
     );
     let mut ran: Vec<String> = fs::read_to_string(&runs).unwrap().lines().map(str::to_owned).collect();
     ran.sort();
-    assert_eq!(ran, ["fails", "fails", "fails", "fails", "flaky", "flaky", "flaky"]);
+    assert_eq!(ran, ["fails", "fails", "fails", "flaky", "flaky"]);
     assert!(!stderr.lines().any(|line| line.contains("app::test/app")), "{stderr}");
     let (code, _, stdout) = test("timeout = 1\n", &["--format", "json", "--seed", "5eed", "--", "hangs"]);
     // Only the runs read `[test]`, so its edit keys no action: the event log ends each action as reused at its start,

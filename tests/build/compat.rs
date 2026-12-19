@@ -798,12 +798,14 @@ fn main() {
     // The output of a run with the token `token` and the argument `arg`, and the clock and entropy flags of its record.
     let run = |token: &str, arg: &str| {
         let ran = Command::new(env!("CARGO_BIN_EXE_sr"))
+            .arg("--sr-supervise")
+            .arg(records.join(""))
+            .arg(token)
+            .args(["", ""])
+            .arg(hex(&key))
+            .arg("")
             .args([program.as_os_str(), "random".as_ref(), arg.as_ref()])
             .env_remove("LD_PRELOAD")
-            .env("SUBROSA_TRACE_STATIC", "1")
-            .env("SUBROSA_TRACE", records.join(""))
-            .env("SUBROSA_TRACE_ID", token)
-            .env("SUBROSA_TRACE_ENTROPY", hex(&key))
             .output()
             .unwrap();
         assert!(ran.status.success(), "{ran:?}");
@@ -1131,14 +1133,15 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
     );
     let dir = fs::canonicalize(&calls).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_sr"))
+        .arg("--sr-supervise")
+        .arg(dir.join("record."))
+        .arg("calls")
+        .arg(format!("/nowhere/\n{}/skip/", dir.display()))
+        .args(["", "", ""])
         .args([&program, Path::new("static"), Path::new("calls")])
         .current_dir(&dir)
         .env_clear()
         .env("WORD", "one")
-        .env("SUBROSA_TRACE_STATIC", "1")
-        .env("SUBROSA_TRACE_ID", "calls")
-        .env("SUBROSA_TRACE", dir.join("record."))
-        .env("SUBROSA_TRACE_SKIP", format!("/nowhere/\n{}/skip/", dir.display()))
         .output()
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -1186,12 +1189,14 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
     // Leftover processes retain syscall service after subrosa exits. Includes program-group kills and arriving signals.
     // Then no process of subrosa holds the output of the program.
     let mut orphan = Command::new(env!("CARGO_BIN_EXE_sr"))
+        .arg("--sr-supervise")
+        .arg(dir.join("record."))
+        .arg("orphan")
+        .arg("")
+        .args(["", "", ""])
         .args([&program, Path::new("static"), Path::new("orphan")])
         .current_dir(&dir)
         .env_clear()
-        .env("SUBROSA_TRACE_STATIC", "1")
-        .env("SUBROSA_TRACE_ID", "orphan")
-        .env("SUBROSA_TRACE", dir.join("record."))
         .process_group(0)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1227,12 +1232,14 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
     assert_eq!(events("orphan"), ["Rdir/leaf", "m10=ok dir/leaf", "Z"]);
     // subrosa reaps the server when the record ends, so the CPU time of the program counts for the parent of subrosa.
     let mut busy = Command::new(env!("CARGO_BIN_EXE_sr"))
+        .arg("--sr-supervise")
+        .arg(dir.join("record."))
+        .arg("busy")
+        .arg("")
+        .args(["", "", ""])
         .args([&program, Path::new("static"), Path::new("busy")])
         .current_dir(&dir)
         .env_clear()
-        .env("SUBROSA_TRACE_STATIC", "1")
-        .env("SUBROSA_TRACE_ID", "busy")
-        .env("SUBROSA_TRACE", dir.join("record."))
         .spawn()
         .unwrap();
     // After subrosa exits, its `stat` state is `Z`, and fields 13 and 14 after the name hold the CPU time of reaped
@@ -1252,12 +1259,14 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
     assert_eq!(busy.wait().unwrap().code(), Some(0));
     // A signal for subrosa reaches the program, and subrosa ends as the program ends, after the end of its record.
     let mut waiting = Command::new(env!("CARGO_BIN_EXE_sr"))
+        .arg("--sr-supervise")
+        .arg(dir.join("record."))
+        .arg("wait")
+        .arg("")
+        .args(["", "", ""])
         .args([&program, Path::new("static"), Path::new("wait")])
         .current_dir(&dir)
         .env_clear()
-        .env("SUBROSA_TRACE_STATIC", "1")
-        .env("SUBROSA_TRACE_ID", "wait")
-        .env("SUBROSA_TRACE", dir.join("record."))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -1289,12 +1298,14 @@ fn programs_that_the_tracer_cannot_enter_run_under_sr() {
     for call in ["open", "list"] {
         let id = format!("undumpable-{call}");
         let output = Command::new(env!("CARGO_BIN_EXE_sr"))
+            .arg("--sr-supervise")
+            .arg(dir.join("record."))
+            .arg(&id)
+            .arg("")
+            .args(["", "", ""])
             .args([&program, Path::new("static"), Path::new("undumpable"), Path::new(call)])
             .current_dir(&dir)
             .env_clear()
-            .env("SUBROSA_TRACE_STATIC", "1")
-            .env("SUBROSA_TRACE_ID", &id)
-            .env("SUBROSA_TRACE", dir.join("record."))
             .output()
             .unwrap();
         let record = record_events(&dir.join(format!("record.{id}")));
@@ -1318,10 +1329,11 @@ fn a_build_helper_calls_its_system_v_hash_library() {
         r#"#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <glob.h>
-#include <string.h>
 int main(int argc, char **argv) {
-    Dl_info owner;
-    if (argc > 1 && (!dladdr(dlsym(RTLD_DEFAULT, "glob"), &owner) || !strstr(owner.dli_fname, "sr_tracer"))) return 18;
+    Dl_info owner, tracer;
+    if (argc > 1 && (!dladdr(dlsym(RTLD_DEFAULT, "glob"), &owner) ||
+                     !dladdr(dlsym(RTLD_DEFAULT, "sr_observe"), &tracer) ||
+                     owner.dli_fbase != tracer.dli_fbase)) return 18;
     glob_t g = {0};
     return glob("absent-fixture-*", 0, 0, &g) == GLOB_NOSPACE ? 42 : 19;
 }

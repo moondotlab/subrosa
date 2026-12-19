@@ -33,12 +33,21 @@ const LIBC: [(&str, &[&str]); 6] = [
             "getsockname",
             "getsockopt",
             "lseek",
+            "memmove",
             "memset",
             "mmap",
             "munmap",
+            "posix_spawnattr_destroy",
+            "posix_spawnattr_init",
+            "posix_spawnattr_setflags",
+            "posix_spawnattr_setsigdefault",
+            "posix_spawnattr_setsigmask",
             "pread",
             "read",
+            "sigaction",
+            "sigprocmask",
             "strlen",
+            "waitpid",
         ],
     ),
     ("GLIBC_2.3", &["fgetxattr"]),
@@ -163,6 +172,8 @@ fn tracer(target: &str, arch: &str, out: &Path, library: &Path, musl: bool) -> R
                 symbols.extend(["pthread_atfork", "dlclose"]);
                 stub(&lld, &stubs, ("libc.so", "libc"), &[("", &symbols)], aarch64)?;
             } else {
+                // glibc calls this initializer before the executable's preinit array and other libraries.
+                compile.args(["-C", "link-arg=-zinitfirst"]);
                 stub(&lld, &stubs, ("libc.so.6", "libc"), &LIBC, aarch64)?;
                 stub(&lld, &stubs, ("libdl.so.2", "libdl"), &LIBDL, aarch64)?;
             }

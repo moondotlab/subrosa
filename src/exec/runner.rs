@@ -9,13 +9,13 @@ mod history;
 mod launch;
 mod list;
 mod room;
-use alone::{Lone, Tree, Verifying, alone_args, each, shared_passes, start};
+use alone::{Lone, Tree, Verifying, alone_args, compare, each, start};
 pub(super) use dispatch::Dispatch;
 use draft::Draft;
 use fuzz::{Fuzzing, Replay, fuzzed, replayed};
 pub use history::History;
 use history::{Recorded, recorded, within};
-pub(crate) use history::{histories, last_runs, shared_marks};
+pub(crate) use history::{histories, last_runs};
 pub(in crate::exec) use list::inventory;
 pub use list::{Panic, panicked};
 use list::{
@@ -86,8 +86,7 @@ pub struct Tests {
     pub(crate) case_files: Vec<String>,
     /// `--fail-fast`: whether a case failed, so no case starts after it.
     pub fail_fast: Option<Arc<AtomicBool>>,
-    /// Whether a libtest binary whose case failed in a process of its own runs once more in one process (SR5072): a full
-    /// run of `sr test`, with no `--failed`, `--fail-fast`, or `--edits`.
+    /// Whether a full test run permits a serial comparison of two cases (SR5072).
     pub probe_shared: bool,
     /// `--bless`: a compile-fail case whose expected file is missing or differs gives the file, and passes.
     pub bless: bool,
@@ -393,12 +392,8 @@ pub struct Tested {
     pub alone: Vec<Alone>,
     /// Whether it is a libtest binary whose cases run in one process, as a group with `process = "shared"` sets.
     pub shared_process: bool,
-    /// Each case, by its place in `cases`, that failed in a process of its own and passed when each case of its binary
-    /// ran in one process (SR5072).
-    pub shared_passes: Vec<usize>,
-    /// Whether the run runs a binary with a case that failed in a process of its own once more in one process, as
-    /// [`Tests::probe_shared`] gives it. A run that does not keeps the mark of SR5072 of each case that fails again.
-    pub probe_shared: bool,
+    /// The passing pair that reproduced the failure when its second case ran alone again (SR5072).
+    pub comparison: Option<(usize, usize)>,
     /// Each reused pass in inventory order, with its case index, origin, and seed. It started no process.
     pub reused: Vec<(usize, Origin, Option<u64>)>,
     /// Each pass that `--verify-reuse` ran fresh in place of its reuse, in inventory order.
@@ -671,28 +666,17 @@ impl Tested {
                 alone.oom?.div_ceil(1024 * 1024)
             )))
         });
-        // A case that passed in one process with the other cases of its binary names the group that runs them so.
-        let shared = self.shared_passes.iter().map(|&at| {
-            let message = format!(
-                "{} failed in a process of its own, and passed in one process with the other tests of its binary",
-                self.case(at)
-            );
-            let selector = format!(
-                "package:{} crate:{} kind:{}",
-                self.package,
-                self.krate,
-                self.kind.as_str()
-            );
-            let group = crate::project::group_table(&self.krate);
-            Diagnostic::warning("SR5072", message)
-                .note(
-                    "another test of the binary can leave state in the process that this test needs, or the test is \
-                     flaky",
-                )
-                .help(format!(
-                    "make the test set up what it needs, or add `{group}` with `tests = [\"{selector}\"]` and \
-                     `process = \"shared\"` to the root `subrosa.toml`"
-                ))
+        let shared = self.comparison.map(|(before, failed)| {
+            Diagnostic::warning(
+                "SR5072",
+                format!(
+                    "{} failed twice alone and passed after `{}` in one process",
+                    self.case(failed),
+                    self.cases[before].0
+                ),
+            )
+            .note("the comparison used the same seed and one test thread. The failure still counts")
+            .help("check which state the earlier test sets. Make each test set up the state it needs")
         });
         // A fuzz crate with no input replays nothing.
         let inputless = (self.harness == Harness::Fuzz && self.cases.is_empty()).then(|| {
@@ -1931,7 +1915,6 @@ async fn omit_ui(cx: &mut Cx<'_>, exec: &Exec<'_>) {
                         Harness::Ui,
                     ),
                     Class::Shared,
-                    false,
                 );
                 tested.cases.push((path, Case::Omitted));
                 drop(names);

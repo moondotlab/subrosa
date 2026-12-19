@@ -2585,7 +2585,6 @@ impl Exec<'_> {
         self.loader(self.loaded(index), &mut env);
         if observe_loader {
             // Only rustc loads the backend. Rustc reports loader logs from the linker as warnings.
-            env.push(("SUBROSA_TRACE_LOADER".into(), "1".into()));
             if cfg!(target_os = "macos") {
                 env.extend([
                     ("DYLD_PRINT_SEARCHING".into(), "1".into()),
@@ -2627,26 +2626,27 @@ impl Exec<'_> {
         {
             let prefix = miss.operation.report("");
             env.retain(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name)));
-            env.extend(tracer.env(
-                &miss.operation.temporary(),
-                (source.as_deref(), skipped.as_deref()),
-                None,
-            ));
+            env.extend(trace::temporaries(&miss.operation.temporary()));
+            let mut observation = tracer.observation(&prefix, (source.as_deref(), skipped.as_deref()), None);
+            let settings = &mut observation.settings;
+            if observe_loader {
+                settings.push(("SUBROSA_TRACE_LOADER".into(), "1".into()));
+            }
             if let Some(id) = self.candidate.as_ref().and_then(|view| view.source_identity()) {
-                env.push(("SUBROSA_TRACE_DOCUMENT".into(), id.to_string().into()));
+                settings.push(("SUBROSA_TRACE_DOCUMENT".into(), id.to_string().into()));
             }
             #[cfg(unix)]
             if run && let Some((private, _)) = self.candidate.as_ref().and_then(|view| view.document.as_ref()) {
-                env.push(("SUBROSA_TRACE_DRAFT".into(), private.as_os_str().to_owned()));
+                settings.push(("SUBROSA_TRACE_DRAFT".into(), private.as_os_str().to_owned()));
             }
             if let Some(served) = self.served(miss) {
                 let mut serve = self.root.clone().into_os_string();
                 serve.push("\n");
                 serve.push(served);
-                env.push(("SUBROSA_TRACE_SERVE".into(), serve));
+                settings.push(("SUBROSA_TRACE_SERVE".into(), serve));
             }
-            miss.trace = Some(prefix.clone());
-            Some((tracer.library(), prefix))
+            miss.trace = Some(prefix);
+            Some(observation)
         } else {
             None
         };
@@ -2725,9 +2725,7 @@ impl Exec<'_> {
             keeps,
             ..ProcessSpec::new(program, args, env, dir)
         };
-        if let Some((library, prefix)) = observer {
-            spec.observe(library, &prefix);
-        }
+        spec.observation = observer;
         let confinement = miss.team.as_ref().map(|build| {
             let mut inputs = Vec::new();
             for dep in &self.units.libraries(unit) {
@@ -2971,9 +2969,9 @@ impl Exec<'_> {
         let observer = if let trace::Tracing::Ready(Some(tracer)) = &self.tracer {
             let prefix = miss.operation.report("");
             env.retain(|(name, _)| name.to_str().is_none_or(|name| !trace::temporary(name)));
-            env.extend(tracer.env(&miss.operation.temporary(), (None, skip.as_deref()), None));
+            env.extend(trace::temporaries(&miss.operation.temporary()));
             miss.trace = Some(prefix.clone());
-            Some((tracer.library(), prefix))
+            Some(tracer.observation(&prefix, (None, skip.as_deref()), None))
         } else {
             None
         };
@@ -2983,9 +2981,7 @@ impl Exec<'_> {
             stdout: false,
             ..ProcessSpec::new(program, args, env, dir)
         };
-        if let Some((library, prefix)) = observer {
-            spec.observe(library, &prefix);
-        }
+        spec.observation = observer;
         async move {
             let mut messages = Vec::new();
             let ended = async {

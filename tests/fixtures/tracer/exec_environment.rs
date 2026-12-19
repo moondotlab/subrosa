@@ -22,23 +22,18 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("leaf") {
         assert_eq!(std::env::var("EXEC_KEEP").unwrap(), "kept");
-        assert_eq!(std::env::var_os("SUBROSA_TRACE_LOADER"), None);
-        let expected = (args[3] == "execvp").then_some(LOADER.1);
-        assert_eq!(std::env::var(LOADER.0).ok().as_deref(), expected);
-        if !args[2].is_empty() {
-            let token = std::env::var("SUBROSA_TRACE_ID").unwrap();
-            assert_ne!(token, args[2], "exec must give the new image its own trace");
-        }
-        assert_eq!(std::fs::read(format!("../{}-child", args[3])).unwrap(), b"child");
+        assert_eq!(std::env::var_os("SUBROSA_TRACE_ID"), None);
+        assert_eq!(std::env::var("SUBROSA_TRACE_LOADER").unwrap(), "mine");
+        assert_eq!(std::env::var(LOADER.0).unwrap(), LOADER.1);
+        assert_eq!(std::fs::read(format!("../{}-child", args[2])).unwrap(), b"child");
         return;
     }
     let program = std::env::current_exe().unwrap();
     if let Some(mode) = args.get(1) {
         let path = if mode == "execv" { program.as_os_str() } else { program.file_name().unwrap() };
         let path = CString::new(path.as_bytes()).unwrap();
-        let token = CString::new(std::env::var("SUBROSA_TRACE_ID").unwrap_or_default()).unwrap();
         let kind = CString::new(mode.as_str()).unwrap();
-        let argv = [c"child".as_ptr(), c"leaf".as_ptr(), token.as_ptr(), kind.as_ptr(), std::ptr::null()];
+        let argv = [c"child".as_ptr(), c"leaf".as_ptr(), kind.as_ptr(), std::ptr::null()];
         // Each argument and both pointer lists are terminated and remain live across the call.
         let result = unsafe {
             match mode.as_str() {
@@ -85,14 +80,12 @@ fn main() {
     for mode in ["execv", "execvp"].into_iter().chain(fallback.then_some("fallback")) {
         let path = if mode == "fallback" { std::env::current_dir().unwrap() } else { program.parent().unwrap().to_owned() };
         let mut child = Command::new(&program);
-        if mode == "execv" {
-            child.env("SUBROSA_TRACE_LOADER", "1");
-        }
         let status = child
             .arg(mode)
             .env(LOADER.0, LOADER.1)
             .env("PATH", path)
             .env("EXEC_KEEP", "kept")
+            .env("SUBROSA_TRACE_LOADER", "mine")
             .env("EXEC_OUT", &output)
             .status()
             .unwrap();

@@ -17,7 +17,7 @@ use super::{
     action::{Exec, Failed},
     store_error,
 };
-use crate::sys::rt;
+use crate::sys::{process::Observation, rt};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder},
@@ -107,26 +107,24 @@ impl Tracer {
         &self.library
     }
 
-    /// The variables of an observed process with the temporary directory `temporary`. The
-    /// trace leaves out each path of the store, but it holds each write below `source`, the private copy of the package
-    /// of a run of a build script, and each write that the host refused. It leaves out each path below `skip` too. A
-    /// test run gives its `seed`, so the tracer serves each request of the run for system entropy from it.
-    pub(super) fn env(
+    /// Configure the observer separately from the program's environment. The observer records writes
+    /// under the private package copy and ignores the test's private temporary directory.
+    pub(super) fn observation(
         &self,
-        temporary: &Path,
+        prefix: &Path,
         (source, skip): (Option<&Path>, Option<&Path>),
         seed: Option<Seed<'_>>,
-    ) -> Vec<(OsString, OsString)> {
+    ) -> Observation {
         let mut skipped = self.prefixes.clone();
         for line in skip.iter().flat_map(|dir| sources(dir)) {
             skipped.push('\n');
             skipped.push_str(&line);
         }
-        let mut env = vec![("SUBROSA_TRACE_SKIP".into(), skipped.into())];
+        let mut observation = Observation::new(&self.library, prefix, skipped.into());
+        let env = &mut observation.settings;
         if let Some(source) = source {
             env.push(("SUBROSA_TRACE_SOURCE".into(), sources(source).join("\n").into()));
         }
-        env.extend(temporaries(temporary));
         if let Some(Seed { seed, case }) = seed {
             let key = B3::record(Domain::Entropy, &[&seed.to_le_bytes(), case.as_bytes()].concat());
             env.push((ENTROPY.into(), key.hex().digits(64).into()));
@@ -153,7 +151,7 @@ impl Tracer {
                 sr.strip_prefix("//?/").unwrap_or(&sr).into(),
             ));
         }
-        env
+        observation
     }
 
     /// Whether a trace excludes `path`: a `SUBROSA_TRACE_SKIP` prefix matches it or names it, or the path embeds a name of
@@ -378,8 +376,8 @@ pub(crate) fn probing(budget: &rt::Budget) -> Option<Probing> {
 impl Probing {
     /// Configure the probe to record its own inputs.
     pub(crate) fn configure(&self, spec: &mut crate::sys::process::ProcessSpec) {
-        spec.observe(self.tracer.library(), &self.prefix);
-        spec.env.extend(self.tracer.env(&self.dir, (None, None), None));
+        spec.env.extend(temporaries(&self.dir));
+        spec.observation = Some(self.tracer.observation(&self.prefix, (None, None), None));
     }
 
     /// Reads the records of the probe, which gives the tracer of the outer run what it did ([`delegate`]), with no
@@ -759,7 +757,7 @@ impl Scope<'_> {
 
 /// Reads run records with `prefix`, from process `0` through each process start recorded there. Each path of `needed`
 /// must be in the trace: a path that the trace misses is a gap of the tracer, so the run is not tracked. `source` and
-/// `skip` are those that the tracer received ([`Tracer::env`]).
+/// `skip` are those that the tracer received ([`Tracer::observation`]).
 pub(super) fn read(
     tracer: &Tracer,
     prefix: &Path,
@@ -822,7 +820,8 @@ pub(super) fn read(
         let program = (native::name(record.program).as_deref().map(Path::new))
             .and_then(|program| Some(program.file_name()?.to_string_lossy().into_owned()))
             .unwrap_or_default();
-        // A record that can hold a reply of a proc macro with no mark keys each reply as for an action.
+        // A later library can call through code of the start. Bind its environment and metadata reads
+        // unless the compiler loaded its own backend. A direct read keeps its mark in either case.
         let compile = scope.compiles()
             && !record.unattributed
             && !record.events.iter().any(|event| {
@@ -1082,7 +1081,8 @@ pub(super) fn read(
                 // `O`, in the record of the process of that subrosa.
                 Event::Foreign(prefix) => opened.push((program.clone(), prefix.to_vec())),
                 Event::Observed(prefix) => closed.push(prefix.to_vec()),
-                Event::Failed(_) | Event::MetadataLibrary(_) | Event::End => {}
+                Event::MetadataLibrary(_) => seen.asked.loaded |= !compile,
+                Event::Failed(_) | Event::End => {}
             }
         }
         for (dir, open) in listings {
@@ -1546,7 +1546,7 @@ impl Seen {
             self.sdk = true;
             self.untraced.push((dir, program, args));
         } else if own
-            || matches!(scope, Scope::Action)
+            || matches!(scope, Scope::Action | Scope::Test)
             || program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("git"))
         {
             self.missed(format!("`{name}` wrote no record"));
@@ -2149,7 +2149,7 @@ pub(super) fn keyed(name: &str) -> bool {
         return false;
     }
     let private = |variable: &str| name == variable || cfg!(windows) && variable.eq_ignore_ascii_case(name);
-    !temporary(name) && !is_path(name) && !private(ENTROPY) && !private(crate::sys::rt::ADMISSION_ROOT)
+    !temporary(name) && !is_path(name) && !private(crate::sys::rt::ADMISSION_ROOT)
 }
 
 fn is_path(name: &str) -> bool {

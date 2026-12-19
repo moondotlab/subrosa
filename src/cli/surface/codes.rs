@@ -1517,14 +1517,11 @@ pub(super) const CODES: &[Code] = &[
     },
     Code {
         code: "SR5072",
-        summary: "a test that passes only in one process with the other tests of its binary",
-        explanation: "`sr test` runs each case of a libtest binary in a process of its own, and `cargo test` runs \
-                      the cases of a binary in one process. A case failed alone, so subrosa ran its binary once in \
-                      one process, and there the case passed. Another case can leave state in the process that the \
-                      case needs, such as a global default, or the case is flaky. The case stays failed. Make the case set up what it \
-                      needs, or give its binary a group of `[test]` with `process = \"shared\"`, whose cases run \
-                      in one process. The history of the binary marks the case until it passes, and `sr fix` writes \
-                      the group of each marked case into the root `subrosa.toml`.",
+        summary: "a test failed alone and passed after another test",
+        explanation: "The case failed twice alone. It passed after the named case in one process. \
+                      Subrosa used the same seed for the comparison. The failure still counts. \
+                      Check for shared state or an intermittent failure. Make each test set up the state it needs. \
+                      `sr fix` leaves the test configuration unchanged.",
     },
     Code {
         code: "SR5073",

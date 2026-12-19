@@ -272,7 +272,9 @@ fn start_detached(
         return Err(io::Error::other("only the program subrosa starts itself again"));
     }
     let leaving = crate::sys::tracer::leaving();
+    #[cfg(unix)]
     let mut given = variables.to_vec();
+    #[cfg(unix)]
     if let Some(name) = &leaving {
         given.push((std::ffi::OsStr::new("SUBROSA_TRACE"), std::ffi::OsStr::new(name)));
         given.push((
@@ -281,7 +283,9 @@ fn start_detached(
         ));
     }
     #[cfg(windows)]
-    let started = windows::start_sr(args, &given);
+    let started = crate::sys::tracer::delegated(leaving.as_deref().map(str::as_bytes), || {
+        windows::start_sr(args, variables)
+    });
     #[cfg(unix)]
     let started = detach_program(&std::env::current_exe()?, args, &given, dir, stdin);
     if let (Ok(_), Some(name)) = (&started, &leaving) {
@@ -477,8 +481,9 @@ const CHUNK: usize = 64 * 1024;
 #[derive(Clone, Debug)]
 pub struct Observation {
     pub(crate) prefix: PathBuf,
-    #[cfg(windows)]
     library: PathBuf,
+    /// Private launch settings. Only the platform observer reads these values.
+    pub(crate) settings: Vec<(OsString, OsString)>,
 }
 
 /// One child process to run.
@@ -520,27 +525,38 @@ pub struct ProcessSpec {
     pub read_policy: Option<Vec<PathBuf>>,
 }
 
-impl ProcessSpec {
-    /// Request observation for this process and pass its library to the child.
-    pub(crate) fn observe(&mut self, library: &Path, prefix: &Path) {
-        self.env.retain(|(name, _)| {
-            name.to_str().is_none_or(|name| {
-                !same_variable(name, crate::sys::tracer::PRELOAD) && !same_variable(name, "SUBROSA_TRACE")
-            })
-        });
-        self.env.extend([
-            (crate::sys::tracer::PRELOAD.into(), library.as_os_str().to_owned()),
-            ("SUBROSA_TRACE".into(), prefix.as_os_str().to_owned()),
-        ]);
-        self.observation = Some(Observation {
-            prefix: prefix.to_owned(),
-            #[cfg(windows)]
-            library: library.to_owned(),
-        });
+impl Observation {
+    /// The operating system's NUL-terminated name and value entries. The observer alone consumes them.
+    fn block(&self) -> Vec<u8> {
+        let mut block = Vec::new();
+        for (key, value) in self
+            .settings
+            .iter()
+            .map(|(k, v)| (k.as_os_str(), v.as_os_str()))
+            .chain([
+                (crate::sys::tracer::PRELOAD.as_ref(), self.library.as_os_str()),
+                ("SUBROSA_TRACE".as_ref(), self.prefix.as_os_str()),
+            ])
+        {
+            block.extend_from_slice(key.as_encoded_bytes());
+            block.push(b'=');
+            block.extend_from_slice(value.as_encoded_bytes());
+            block.push(0);
+        }
+        block
     }
 
-    /// The spec of `program` with `args`, the environment `env`, and the working directory `dir`. It has no deadline
-    /// and no standard input. The caller reads the standard output. The child keeps the terminal and has no write rule.
+    pub(crate) fn new(library: &Path, prefix: &Path, skip: OsString) -> Self {
+        Self {
+            prefix: prefix.to_owned(),
+            library: library.to_owned(),
+            settings: vec![("SUBROSA_TRACE_SKIP".into(), skip)],
+        }
+    }
+}
+
+impl ProcessSpec {
+    /// A child with the given arguments, complete environment and working directory.
     #[must_use]
     pub fn new(program: PathBuf, args: Vec<OsString>, env: Vec<(OsString, OsString)>, dir: PathBuf) -> Self {
         Self {
@@ -1205,17 +1221,41 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     };
     #[cfg(not(target_os = "macos"))]
     let case_start = CaseStart::Ordinary;
-    let environment = token.environment(context, &spec.env, case_start)?;
     #[cfg(target_os = "linux")]
-    let routed = supervise::route(spec, &environment);
+    let routed = supervise::route(spec);
+    #[cfg(target_os = "linux")]
+    let launch = routed.as_ref().unwrap_or(spec);
+    #[cfg(not(target_os = "linux"))]
+    let launch = spec;
     #[cfg(unix)]
-    let original = (spec, environment.as_ref());
-    #[cfg(target_os = "linux")]
-    let original = routed.as_ref().map_or(original, |(spec, env)| (spec, env.as_slice()));
-    #[cfg(target_os = "linux")]
-    let starter = unix::starter(original.0, workload.is_none());
+    let preload = if let Some(observer) = &launch.observation {
+        let observer = observer.clone();
+        let value = launch
+            .env
+            .iter()
+            .rev()
+            .find(|(key, _)| key == crate::sys::tracer::PRELOAD)
+            .map(|(_, value)| value.clone());
+        context
+            .blocking(0, move || unix::prepare(&observer, value.as_deref()))
+            .await?
+    } else {
+        None
+    };
+    let environment = token.environment(context, &launch.env, case_start)?;
     #[cfg(unix)]
-    if spec.read_policy.is_some() && starter.is_none() {
+    let environment = {
+        let mut environment = environment;
+        if let Some(path) = preload {
+            // Both Command and the direct Linux case launch keep the last value of a name.
+            environment.to_mut().push((crate::sys::tracer::PRELOAD.into(), path));
+        }
+        environment
+    };
+    #[cfg(target_os = "linux")]
+    let starter = unix::starter(launch, workload.is_none());
+    #[cfg(unix)]
+    if launch.read_policy.is_some() && starter.is_none() {
         return Err(io::Error::other("cannot start the team compiler under its read policy"));
     }
     #[cfg(target_os = "macos")]
@@ -1224,12 +1264,13 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     let helper_case = false;
     #[cfg(unix)]
     let (mut command, helper) = unix::command(
-        original.0,
-        original.1,
+        launch,
+        &environment,
         starter,
         helper_case,
         #[cfg(target_os = "macos")]
-        spec.read_policy
+        launch
+            .read_policy
             .as_ref()
             .and_then(|_| token.jobserver_fifo())
             .as_deref(),
@@ -1258,10 +1299,10 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         token.inherit(),
         workload,
         #[cfg(target_os = "linux")]
-        (_case && spec.terminal && helper && spec.writes.is_empty()).then_some(original),
+        (_case && spec.terminal && helper && spec.writes.is_empty()).then_some((launch, &environment)),
     );
     #[cfg(windows)]
-    let spawned = Tree::spawn(command, spec.terminal, context, token, workload)
+    let spawned = Tree::spawn(command, spec, &environment, context, token, workload)
         .await
         .map(Started::from);
     // A child that did not start ends its count on the token, as a child that ran does.

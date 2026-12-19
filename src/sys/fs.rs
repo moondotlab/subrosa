@@ -908,7 +908,7 @@ pub(crate) unsafe fn detach<const N: usize>(mut kept: [i32; N]) -> io::Result<bo
         -1 => Err(io::Error::last_os_error()),
         // SAFETY: as above. The exit status of the child tells subrosa whether the grandchild started.
         0 => unsafe {
-            tracer.leave();
+            tracer.leave(None);
             inherited.close(&kept);
             match libc::fork() {
                 0 => Ok(true),
