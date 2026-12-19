@@ -13,6 +13,7 @@ use crate::{
     engine::{Cx, Failure, Query, Reads, Value, inputs::FileDigest},
     exec::Format,
     format::state::persist,
+    model::hash::FastMap,
     project::{
         self, Edition, Load, Resolve, Root, RustSources,
         modules::{Children, declared, module_dir},
@@ -379,59 +380,20 @@ enum Line<'a> {
     Formatted(&'a str),
 }
 
-/// The cells of the table of the longest common subsequence. A larger change gives all of its original lines, then all
-/// of its formatted lines, which is what the walk below gives for a table of zeros.
+/// The cells of the table of the longest common subsequence. A larger change is split where [`SYNC`] lines agree.
 const TABLE: usize = 1 << 22;
+
+/// Equal lines in a row that end a change of more than [`TABLE`] cells. Within [`WINDOW`] lines of its start.
+const SYNC: usize = 3;
+const WINDOW: usize = 2048;
 
 /// The lines of `original` and `formatted` in order, as `diff::lines` 0.1.13 of rustfmt gives them: `str::lines`, their
 /// common prefix and suffix, the longest common subsequence of the rest walked back from its end (a formatted line first,
 /// then an original line, then a common one), and one empty line for a final line end.
 fn lines<'a>(original: &'a str, formatted: &'a str) -> Vec<Line<'a>> {
     let (a, b): (Vec<&str>, Vec<&str>) = (original.lines().collect(), formatted.lines().collect());
-    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let suffix = a[prefix..]
-        .iter()
-        .rev()
-        .zip(b[prefix..].iter().rev())
-        .take_while(|(x, y)| x == y)
-        .count();
-    let (x, y) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
-    let mut out: Vec<Line<'a>> = a[..prefix].iter().map(|&line| Line::Both(line)).collect();
-    if (x.len() + 1).saturating_mul(y.len() + 1) > TABLE {
-        out.extend(x.iter().map(|&line| Line::Original(line)));
-        out.extend(y.iter().map(|&line| Line::Formatted(line)));
-    } else {
-        // `table[i * width + j]` is the length of the common subsequence of `x[..i]` and `y[..j]`.
-        let width = y.len() + 1;
-        let mut table = vec![0u32; (x.len() + 1) * width];
-        for (i, l) in x.iter().enumerate() {
-            for (j, r) in y.iter().enumerate() {
-                table[(i + 1) * width + j + 1] = if l == r {
-                    table[i * width + j] + 1
-                } else {
-                    table[i * width + j + 1].max(table[(i + 1) * width + j])
-                };
-            }
-        }
-        let (start, (mut i, mut j)) = (out.len(), (x.len(), y.len()));
-        loop {
-            let here = table[i * width + j];
-            if j > 0 && (i == 0 || here == table[i * width + j - 1]) {
-                j -= 1;
-                out.push(Line::Formatted(y[j]));
-            } else if i > 0 && (j == 0 || here == table[(i - 1) * width + j]) {
-                i -= 1;
-                out.push(Line::Original(x[i]));
-            } else if i > 0 && j > 0 {
-                (i, j) = (i - 1, j - 1);
-                out.push(Line::Both(x[i]));
-            } else {
-                break;
-            }
-        }
-        out[start..].reverse();
-    }
-    out.extend(a[a.len() - suffix..].iter().map(|&line| Line::Both(line)));
+    let mut out = Vec::with_capacity(a.len().max(b.len()));
+    align(&a, &b, &mut out);
     match (original.ends_with('\n'), formatted.ends_with('\n')) {
         (true, true) => out.push(Line::Both("")),
         (true, false) => out.push(Line::Original("")),
@@ -439,6 +401,80 @@ fn lines<'a>(original: &'a str, formatted: &'a str) -> Vec<Line<'a>> {
         (false, false) => {}
     }
     out
+}
+
+/// The lines of `a` and `b` in diff order. A change larger than [`TABLE`] cells, which rustfmt tables in full, ends at the
+/// nearest [`SYNC`] equal lines, so a file with distant changes gives one hunk per change. Without them it gives all of
+/// its original lines, then all of its formatted lines.
+fn align<'a>(mut a: &[&'a str], mut b: &[&'a str], out: &mut Vec<Line<'a>>) {
+    loop {
+        let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        let suffix = (a[prefix..].iter().rev())
+            .zip(b[prefix..].iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
+        out.extend(a[..prefix].iter().map(|&line| Line::Both(line)));
+        let (x, y) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
+        if (x.len() + 1).saturating_mul(y.len() + 1) <= TABLE {
+            table(x, y, out);
+        } else if let Some((i, j)) = sync(x, y) {
+            table(&x[..i], &y[..j], out);
+            (a, b) = (&a[prefix + i..], &b[prefix + j..]);
+            continue;
+        } else {
+            out.extend(x.iter().map(|&line| Line::Original(line)));
+            out.extend(y.iter().map(|&line| Line::Formatted(line)));
+        }
+        out.extend(a[a.len() - suffix..].iter().map(|&line| Line::Both(line)));
+        return;
+    }
+}
+
+/// The first [`SYNC`] equal lines `x[i..]` and `y[j..]` with the least `i + j` inside [`WINDOW`]. `x` and `y` start with
+/// a change, so the lines are never at `(0, 0)`.
+fn sync(x: &[&str], y: &[&str]) -> Option<(usize, usize)> {
+    let starts = |lines: &[&str]| lines.len().saturating_sub(SYNC - 1).min(WINDOW);
+    let mut at: FastMap<&[&str], usize> = FastMap::default();
+    for j in (0..starts(y)).rev() {
+        at.insert(&y[j..j + SYNC], j);
+    }
+    (0..starts(x))
+        .filter_map(|i| at.get(&x[i..i + SYNC]).map(|&j| (i, j)))
+        .min_by_key(|&(i, j)| i + j)
+}
+
+/// The longest common subsequence of `x` and `y`, walked back from its end: a formatted line first, then an original
+/// line, then a common one.
+fn table<'a>(x: &[&'a str], y: &[&'a str], out: &mut Vec<Line<'a>>) {
+    // `table[i * width + j]` is the length of the common subsequence of `x[..i]` and `y[..j]`.
+    let width = y.len() + 1;
+    let mut table = vec![0u32; (x.len() + 1) * width];
+    for (i, l) in x.iter().enumerate() {
+        for (j, r) in y.iter().enumerate() {
+            table[(i + 1) * width + j + 1] = if l == r {
+                table[i * width + j] + 1
+            } else {
+                table[i * width + j + 1].max(table[(i + 1) * width + j])
+            };
+        }
+    }
+    let (start, (mut i, mut j)) = (out.len(), (x.len(), y.len()));
+    loop {
+        let here = table[i * width + j];
+        if j > 0 && (i == 0 || here == table[i * width + j - 1]) {
+            j -= 1;
+            out.push(Line::Formatted(y[j]));
+        } else if i > 0 && (j == 0 || here == table[(i - 1) * width + j]) {
+            i -= 1;
+            out.push(Line::Original(x[i]));
+        } else if i > 0 && j > 0 {
+            (i, j) = (i - 1, j - 1);
+            out.push(Line::Both(x[i]));
+        } else {
+            break;
+        }
+    }
+    out[start..].reverse();
 }
 
 /// The hunks of the diff of `rustfmt --check`: each change with three lines of context, and the number of its first line
@@ -492,4 +528,40 @@ fn titled(shown: &str, hunks: &[(usize, String)]) -> String {
     (hunks.iter())
         .map(|(line, body)| format!("Diff in {shown}:{line}:\n{body}"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    /// Contract: each distant change of a large file is its own hunk with three lines of context, as the full table of
+    /// rustfmt gives it. Catches a diff that prints each line between the first and the last change: 2,981 lines on
+    /// each side pass the table of 4,194,304 cells. Oracle: the two hunks of `diff -U3` of the same texts.
+    #[test]
+    fn distant_changes_of_a_large_file_give_one_hunk_each() {
+        let text = |changed: &[usize]| -> String {
+            (0..3000)
+                .map(|i| {
+                    if changed.contains(&i) {
+                        format!("LINE {i}\n")
+                    } else {
+                        format!("line {i}\n")
+                    }
+                })
+                .collect()
+        };
+        let hunk = |i: usize| {
+            format!(
+                " line {}\n line {}\n line {}\n-line {i}\n+LINE {i}\n line {}\n line {}\n line {}\n",
+                i - 3,
+                i - 2,
+                i - 1,
+                i + 1,
+                i + 2,
+                i + 3
+            )
+        };
+        assert_eq!(
+            super::hunks(&text(&[]), &text(&[10, 2990])),
+            [(8, hunk(10)), (2988, hunk(2990))]
+        );
+    }
 }
