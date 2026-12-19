@@ -1204,6 +1204,9 @@ impl Session {
             self.engine.lend(report);
         }
         let (mut locks, mut errors) = (Vec::new(), Vec::new());
+        if update.is_none() && outline.domains.len() > 1 && !outline.settings.patches.is_empty() {
+            self.engine.lend(crate::resolve::UpdateEdits::default());
+        }
         for (domain, named) in outline.domains.iter().enumerate() {
             let key = (root.clone(), domain);
             match self.engine.get::<Q>(runtime, &key).await {
@@ -1258,6 +1261,12 @@ impl Session {
                     Err(mut failed) => errors.append(&mut failed),
                 }
             }
+        }
+        if errors.is_empty()
+            && let Err(mut failed) =
+                crate::resolve::global_patches(&outline.settings, locks.iter().map(|(_, lock)| &**lock))
+        {
+            errors.append(&mut failed);
         }
         if let Some(edits) = self.engine.reclaim::<crate::resolve::UpdateEdits>()
             && errors.is_empty()
@@ -1343,21 +1352,24 @@ impl Session {
     ) -> Result<Vec<crate::resolve::Resolved>, Vec<Diagnostic>> {
         let outline = self.engine.get::<project::Load>(runtime, root).await?;
         self.lend_resolves(false);
+        let mut locks = Vec::new();
         let mut errors = Vec::new();
         for domain in 0..outline.domains.len() {
-            if let Err(mut failed) = self
+            match self
                 .engine
                 .get::<crate::resolve::Drafted>(runtime, &(root.clone(), domain))
                 .await
             {
-                errors.append(&mut failed);
+                Ok(lock) => locks.push(lock),
+                Err(mut failed) => errors.append(&mut failed),
             }
         }
         let drafts = self.resolved().resolved;
-        match errors.is_empty() {
-            true => Ok(drafts),
-            false => Err(errors),
+        if !errors.is_empty() {
+            return Err(errors);
         }
+        crate::resolve::global_patches(&outline.settings, locks.iter().map(|lock| &**lock))?;
+        Ok(drafts)
     }
 
     /// The file and the inventory of each lock of the project at `root`, and each resolve that wrote one (see
@@ -1429,14 +1441,18 @@ impl Session {
         }
         let mut inventories: Vec<(String, crate::resolve::inventory::Inventory)> =
             files.into_iter().zip(inventories).collect();
-        // Each package of the root `Cargo.lock` that no solution binds, which a scanner of that file sees. A file that
-        // does not read adds none: `sr import` reports it.
-        if let Some(bytes) = self.engine.read(runtime, &root.dir.join("Cargo.lock")).await? {
-            let held = crate::format::lock::cargo::read(&bytes).unwrap_or_default();
-            let outline = self.engine.get::<project::Load>(runtime, root).await?;
-            let restricted =
-                (outline.settings.toolchain.as_ref()).is_some_and(|toolchain| !toolchain.targets.is_empty());
-            crate::resolve::inventory::unbound(&mut inventories, &held, restricted);
+        // A package of another workspace cannot account for a missing entry here.
+        let outline = self.engine.get::<project::Load>(runtime, root).await?;
+        let restricted = outline
+            .settings
+            .toolchain
+            .as_ref()
+            .is_some_and(|tc| !tc.targets.is_empty());
+        for (workspace, file) in outline.cargo_locks() {
+            if let Some(bytes) = self.engine.read(runtime, &root.dir.join(&file)).await? {
+                let held = crate::format::lock::cargo::read(&bytes).unwrap_or_default();
+                crate::resolve::inventory::unbound(&mut inventories, (&outline, workspace, &file), &held, restricted);
+            }
         }
         Ok((inventories, report.resolved))
     }

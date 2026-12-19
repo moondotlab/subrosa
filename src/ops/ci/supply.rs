@@ -314,7 +314,7 @@ pub(crate) async fn audit_packages(
             else {
                 continue;
             };
-            let registry = crate::resolve::cargo_source(package);
+            let registry = crate::resolve::cargo_source(package, &[]);
             let index = match &registry {
                 Some((project::Source::Registry(name), _)) => name.as_ref(),
                 _ => index,

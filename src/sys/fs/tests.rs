@@ -4,7 +4,7 @@ use std::{fs, io::ErrorKind, path::Path};
 
 use super::{Edit, apply, flush};
 #[cfg(unix)]
-use super::{EntryKind, listing, metadata, note_probe, noted, probed, withdraw};
+use super::{EntryKind, listing, metadata, note_probe, noted, probed};
 use crate::digest::B3;
 #[cfg(unix)]
 use crate::sys::rt::Runtime;
@@ -95,13 +95,10 @@ fn a_racy_change_gets_no_note() {
 /// bytes. A new file refuses each entry at its path, also a symlink to nothing, and the error says that another
 /// process changed it. A failed set removes each file that it published, and no temporary file stays. A staged file
 /// takes the next temporary name after the name of a writer that died. An edit in a missing directory fails at its
-/// stage. An edit with a base replaces a file only while the file holds the bytes of the base. A withdrawal removes
-/// each published file that holds the bytes of its edit. Other content stays at its path: other bytes, a directory,
-/// or a symlink even when its target holds the expected bytes. A failed move names the path. Catches first-file retention
+/// stage. An edit with a base replaces a file only while the file holds the bytes of the base. Catches first-file retention
 /// after later failure, publication through or over symlinks, abandoned temporary files, and edits replacing another
 /// process's bytes. Catches a raw error of the host in place of the changed-file error. Catches a stage that fails on
-/// the name of a dead writer, or that retries a missing directory. Catches withdrawals that remove other bytes, that
-/// leave other content under a temporary name, or that report a failed move as a removal. Oracle: the names and bytes
+/// the name of a dead writer, or that retries a missing directory. Oracle: the names and bytes
 /// in the directory, by hand. A temporary name is `<name>.<process ID>.<count>`. The count of a new process starts at
 /// 0, and nextest runs each test in a process of its own.
 #[cfg(unix)]
@@ -157,20 +154,8 @@ fn a_set_of_edits_applies_whole_and_only_over_its_bases() {
             "c".to_owned()
         )
     );
-    let (a, b) = (edit("a", None, b"a"), edit("b", None, b"c"));
-    fs::write(&b.path, "other").unwrap();
-    withdraw([&b]).unwrap();
-    assert_eq!(read("b"), "other");
-    fs::remove_file(&b.path).unwrap();
-    fs::create_dir(&b.path).unwrap();
-    withdraw([&b]).unwrap();
-    assert!(b.path.is_dir());
-    fs::remove_dir(&b.path).unwrap();
-    symlink("gone", &b.path).unwrap();
-    withdraw([&b]).unwrap();
-    assert_eq!(fs::read_link(&b.path).unwrap(), Path::new("gone"));
     fs::write(dir.join("target"), b"c").unwrap();
-    for name in ["replace", "remove", "withdraw"] {
+    for name in ["replace", "remove"] {
         symlink("target", dir.join(name)).unwrap();
     }
     let replacement = edit("replace", Some(b"c"), b"new");
@@ -180,23 +165,17 @@ fn a_set_of_edits_applies_whole_and_only_over_its_bases() {
     };
     let replaced = apply(&[replacement], None).err().map(|(_, error)| error.kind());
     let removed = apply(&[deletion], None).err().map(|(_, error)| error.kind());
-    withdraw([&edit("withdraw", None, b"c")]).unwrap();
     assert_eq!(
         (replaced, removed),
         (Some(ErrorKind::AlreadyExists), Some(ErrorKind::AlreadyExists))
     );
-    for name in ["replace", "remove", "withdraw"] {
+    for name in ["replace", "remove"] {
         assert_eq!(fs::read_link(dir.join(name)).unwrap(), Path::new("target"));
         fs::remove_file(dir.join(name)).unwrap();
     }
     assert_eq!(fs::read(dir.join("target")).unwrap(), b"c");
     fs::remove_file(dir.join("target")).unwrap();
-    let under = edit("a/x", None, b"x");
-    let error = withdraw([&under]).unwrap_err();
-    let named = error.to_string().starts_with(&format!("{}: ", under.path.display()));
-    assert_eq!((error.kind(), named), (ErrorKind::NotADirectory, true));
-    withdraw([&a]).unwrap();
-    assert_eq!(names(), [dead, "b".to_owned()]);
+    assert_eq!(names(), ["a".to_owned(), dead, "b".to_owned()]);
 }
 
 /// Contract: an edit with no bytes removes its file while the file holds its base, and an edit

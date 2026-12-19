@@ -64,14 +64,15 @@ pub(super) async fn run(
         }
     };
     let mut line = Writer::new();
-    // A check writes no file, so it names none.
+    let failed = imported.report.iter().any(|line| line.severity == Severity::Error);
+    // A check or a failed import writes no file.
     for (verb, file) in imported
         .written
         .iter()
         .chain(&imported.locks)
         .map(|file| ("wrote", file))
         .chain(imported.fixed.iter().map(|file| ("applied fix to", file)))
-        .filter(|_| !check)
+        .filter(|_| !check && !failed)
     {
         // A closed output ends the results. It is not a failure.
         let written = match format {
@@ -161,6 +162,7 @@ pub(super) async fn run(
             };
             let (what, done) = match check {
                 true => ("import check", ", not written"),
+                false if failed => ("import", ", not written"),
                 false => ("import", " written"),
             };
             stderr.push_str(&cargo_line(&imported));
@@ -182,7 +184,7 @@ pub(super) async fn run(
             w.key("type");
             w.string("report");
             w.key("written");
-            w.bool(!check);
+            w.bool(!check && !failed);
             for (key, value) in [
                 ("manifests", imported.written.len()),
                 ("locks", imported.locks.len()),
@@ -199,11 +201,7 @@ pub(super) async fn run(
             }
         })),
     }
-    if imported
-        .report
-        .iter()
-        .any(|diagnostic| diagnostic.severity == Severity::Error)
-    {
+    if failed {
         return Err((Vec::new(), EXIT_FAILED));
     }
     Ok(())

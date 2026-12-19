@@ -65,7 +65,8 @@ Finished export · 2 files, 0 written
 | `[policy]` keys of the root, and `[policy] features` of a member | Cargo runs no check of the policy. `sr ci` runs it. |
 | `[test]` | Cargo has no timeout, slow test, retry, or test group. |
 | `default-target` (Cargo `build.target`), `[env]`, `[target]`, `[registries]`, and `[vendor]` | Cargo reads them from `.cargo/config.toml`, which the export does not write. |
-| `[domains]` | Cargo resolves each member in one workspace, with one lock. |
+| `[domains]` | A Cargo workspace has one lock. Each independent domain with `root` keeps its own Cargo manifest and lock. |
+| `[patch]` | The root export takes the patches that cover `default`. A scoped entry keeps its original registry and package name. |
 | Each solution of `subrosa.lock` but `default` | `Cargo.lock` holds the `default` solution of each domain. |
 | `[toolchain] nightly` | Cargo builds each unit with one toolchain. |
 | `[toolchain] components` and `std`, with no `channel` | The export writes no `rust-toolchain.toml`, so rustup installs nothing more for Cargo. |

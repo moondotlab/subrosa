@@ -25,7 +25,7 @@ use crate::{
     engine::exceeded,
     format::semver::{Bucket, Version, VersionReq},
     model::{Id, Names, Sym, hash::FastMap},
-    project::{Dep, DepClass, Entry, Source},
+    project::{Dep, DepClass, Entry, Patch, Source},
 };
 
 /// The versions of each package. The metadata bridge waits for a miss only.
@@ -401,54 +401,90 @@ impl<'a, I: Index> Encoding<'a, I> {
             .map(|&(_, package)| package)
     }
 
-    /// The source of the package of an edge on `name` from `source` with `requirement`, after the root `[patch]`.
-    /// `Err` with the source of the patch of the name while its package is not loaded, because its versions
-    /// decide.
+    /// The newest kept candidate that matches an edge, in reverse index order.
+    fn newest_kept<'s>(
+        &'s self,
+        source: &Source,
+        name: Sym,
+        accepts: impl Fn(&Version) -> bool,
+    ) -> Option<&'s Version> {
+        let package = &self.packages[self.known(source, name)? as usize];
+        package
+            .buckets
+            .iter()
+            .rev()
+            .flat_map(|(_, (start, end))| self.lists[*start as usize..*end as usize].iter().rev())
+            .map(|&at| &package.candidates[at as usize].version)
+            .find(|version| accepts(version))
+    }
+
+    fn patch(&self, source: &Source, name: Sym) -> Option<&'a Patch> {
+        if self.request.patches.is_empty() {
+            return None;
+        }
+        self.request.patch(&self.names.read(), source, name)
+    }
+
+    /// Select the source of an edge. A member needs no external record. An error requests one missing index entry.
     fn target<'s>(
         &self,
         (source, name, requirement): (&'s Source, Sym, Option<&VersionReq>),
-    ) -> Result<&'s Source, &'s Source>
+        patch: Option<&'s Patch>,
+    ) -> Result<Option<&'s Source>, &'s Source>
     where
         'a: 's,
     {
         let request = self.request;
-        let Some(patch) = request.patch(&self.names.read(), source, name) else {
-            return Ok(request.indexed(source));
+        let original = request.indexed(source);
+        let Some(patch) = patch else {
+            return Ok(Some(original));
         };
-        if request.patch_member(patch).is_some() {
-            return Ok(request.patched(&self.names.read(), (source, name, requirement), &mut std::iter::empty()));
+        if let Some(member) = request.patch_member(patch) {
+            return Ok(
+                (member.name != name || !patch.accepts(requirement, member.version.as_ref())).then_some(original),
+            );
         }
-        let Some(package) = self.known(&patch.source, name) else {
+        if self.known(&patch.source, name).is_none() {
             return Err(&patch.source);
+        }
+        let Some(candidate) =
+            self.newest_kept(&patch.source, name, |version| patch.accepts(requirement, Some(version)))
+        else {
+            return Ok(Some(original));
         };
-        let versions = &mut (self.packages[package as usize].candidates.iter()).map(|candidate| &candidate.version);
-        Ok(request.patched(&self.names.read(), (source, name, requirement), versions))
+        let wins = match patch.preferred(self.prefer, (original, name, requirement), candidate) {
+            Some(wins) => wins,
+            None if self.known(original, name).is_none() => return Err(original),
+            None => self
+                .newest_kept(original, name, |v| self.prefer.takes((original, name), requirement, v))
+                .is_none_or(|published| candidate >= published),
+        };
+        Ok(Some(if wins { &patch.source } else { original }))
     }
 
-    /// Names the package of an edge to the index, which reads it before the encoding needs it ([`Index::want`]). It
-    /// skips a loaded package and a member. While the package of a patch of the name is not loaded, it names that
-    /// package.
+    /// Prefetch only the first source that can decide the edge.
     fn soon(&mut self, (source, name, requirement, features, default): Written<'_>) {
-        if (self.request)
-            .bound_member(&self.names.read(), (source, name, requirement))
-            .is_some()
-        {
-            return;
-        }
-        let (Ok(source) | Err(source)) = self.target((source, name, requirement));
+        let source = match self.target((source, name, requirement), self.patch(source, name)) {
+            Ok(None) => return,
+            Ok(Some(source)) | Err(source) => source,
+        };
         if self.known(source, name).is_none() {
             self.index.want((source, name, requirement, features, default));
         }
     }
 
-    /// The package of an edge on `name` from `source` with `requirement`, after the root `[patch]`
-    /// ([`Encoding::target`]).
-    fn package(&mut self, (source, name, requirement): (&Source, Sym, Option<&VersionReq>)) -> Result<u32, Diagnostic> {
-        match self.target((source, name, requirement)) {
-            Ok(source) => self.load(source, name),
-            Err(patch) => {
-                self.load(patch, name)?;
-                self.package((source, name, requirement))
+    /// Each missing entry loads once. Only the replacement and its original registry can be missing.
+    fn package(
+        &mut self,
+        edge: (&Source, Sym, Option<&VersionReq>),
+        patch: Option<&Patch>,
+    ) -> Result<Option<u32>, Diagnostic> {
+        match self.target(edge, patch) {
+            Ok(None) => Ok(None),
+            Ok(Some(source)) => self.load(source, edge.1).map(Some),
+            Err(missing) => {
+                self.load(missing, edge.1)?;
+                self.package(edge, patch)
             }
         }
     }
@@ -533,13 +569,14 @@ impl<'a, I: Index> Encoding<'a, I> {
         cause: Cause,
         out: &mut Vec<Incompatibility>,
     ) -> Result<Option<(u32, Run, Option<u32>)>, Diagnostic> {
-        if (self.request)
-            .bound_member(&self.names.read(), (source, name, version))
-            .is_some()
-        {
+        let patch = self.patch(source, name);
+        let Some(package) = self.package((source, name, version), patch)? else {
             return Ok(None);
-        }
-        let package = self.package((source, name, version))?;
+        };
+        // A second registry can also supply unrelated edges. The patch version constrains only this edge.
+        let limit = patch
+            .filter(|patch| patch.source == self.packages[package as usize].source)
+            .and_then(|patch| patch.version.as_ref());
         let (start, end) = self.matched(package, version);
         let count = (end - start) as usize;
         let choice = match count {
@@ -591,6 +628,10 @@ impl<'a, I: Index> Encoding<'a, I> {
             let (var, set) = &self.sets[start as usize + bucket];
             let (var, mut outside) = (*var, set.complement());
             let mut excluded = false;
+            if let Some(limit) = limit {
+                outside.union_with(&self.matching(var, |c| !limit.matches(&c.version)));
+                excluded = outside.len() == self.size(var) + 1;
+            }
             if let Some(parent) = parent {
                 for ban in policy.edge_bans(parent, name, self.now) {
                     outside.union_with(
@@ -901,7 +942,10 @@ impl<'a, I: Index> Encoding<'a, I> {
             }
             if position >= current.len() {
                 let (source, name, requirement, ..) = want.written();
-                let target = self.target((source, name, requirement)).ok();
+                let target = self
+                    .target((source, name, requirement), self.patch(source, name))
+                    .ok()
+                    .flatten();
                 if target.and_then(|source| self.known(source, name)).is_none() {
                     continue;
                 }

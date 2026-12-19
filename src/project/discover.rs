@@ -361,7 +361,8 @@ impl Query for Members {
                         &*cx.get::<DirEntries>(&root.join(&*dir)).await?,
                         crate::MANIFEST,
                         EntryKind::File,
-                    ) {
+                    ) || cx.proposed(&root.join(&*dir).join(crate::MANIFEST)).is_some()
+                    {
                         if let Some(odd) = super::not_utf8_dir(dir) {
                             let member = slashed(dir);
                             let message = format!(
@@ -412,7 +413,7 @@ pub(crate) async fn cargo_order<T>(
     let dir = root.dir.to_path_buf();
     let order = if root.trial.is_some() {
         let membership = cx.get::<super::import::CargoMembership>(&dir).await?;
-        let (_, _, visits) = membership.as_ref();
+        let visits = &membership.visits;
         visits
             .iter()
             .enumerate()

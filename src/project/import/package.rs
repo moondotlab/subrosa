@@ -250,9 +250,17 @@ impl Manifest<'_, '_, '_> {
                 "Cargo reads it only in the root manifest"
             };
             let patched = (member.manifest.patches.iter())
-                .filter(|patch| patch.replace.is_none() && patch.source == "crates-io")
+                .filter(|patch| !own && patch.replace.is_none() && patch.source == "crates-io")
                 .map(|patch| format!("patch.crates-io.{}", patch.key));
             for fact in member.manifest.facts.iter().cloned().chain(patched) {
+                if own
+                    && member.manifest.patches.iter().any(|patch| {
+                        self.context.registries.iter().any(|(name, _)| name == &patch.source)
+                            && fact == format!("patch.{}.{}", patch.source, patch.key)
+                    })
+                {
+                    continue;
+                }
                 let root_only = ["patch", "replace", "profile"].contains(&fact.split('.').next().unwrap_or_default());
                 report.extend(match root_only {
                     true => Some(line("SR3002", file, format!("`{fact}`"), why)),

@@ -1,6 +1,4 @@
-//! `sr import`, for the library and the CLI. It writes `subrosa.toml` beside each `Cargo.toml` of
-//! the Cargo workspace that holds the start directory, and translates its `Cargo.lock` into `subrosa.lock`. Then it loads
-//! the native project, checks each package against the Cargo lowering of its manifest, and locks the project.
+//! `sr import` validates the proposed native files and Cargo exports before one conditional publication.
 
 use std::{
     borrow::Cow,
@@ -58,21 +56,13 @@ pub struct Imported {
     pub fixed: Vec<String>,
 }
 
-/// Imports the Cargo workspace that holds `start`, and locks it with the machine keys of `set`. The errors of the lock
-/// join the report, and a lock that cannot complete leaves the translated `Cargo.lock`.
-///
-/// Each `subrosa.toml` and the translated `subrosa.lock` are one set of new files, which the workspace lock covers. A `subrosa.toml`
-/// that holds the bytes of the plan counts as written, so an import that a kill cut short completes when it runs again.
-/// After the lock, the import writes the export over each Cargo file that it read, on the base of its read, and the
-/// lines of the export join the report.
+/// Validate the native manifests, all domain locks and the export of the Cargo workspace at `start`.
+/// The import checks the inputs again under the workspace lock. Identical files keep their bytes and timestamps.
 ///
 /// # Errors
 ///
-/// SR3001 when a `subrosa.toml` holds other bytes, or when a Cargo file is an export, and its note names each such file.
-/// SR3007 when a file that the import read changed before the write, or when a write fails. Both write nothing. SR1001
-/// and SR1003 for a Cargo manifest that cannot be read, and SR6007 for a `Cargo.lock`. The errors of a verification
-/// load that fails: the import first
-/// removes each file of the set that holds the bytes of the plan.
+/// SR3001 for a different native manifest or a Cargo export. SR3007 for changed inputs or a failed write.
+/// A failed load, resolve or export leaves the workspace intact.
 pub async fn import(
     runtime: &rt::Context,
     start: &Path,
@@ -964,12 +954,6 @@ fn record(line: &[u8]) -> Option<Record> {
 struct Planned {
     /// The root of the Cargo workspace.
     root: PathBuf,
-    /// The translation of `Cargo.lock`, if any, and whether a `subrosa.lock` exists, which the import keeps.
-    translated: (Option<lock::Lock>, bool),
-    /// The same for the lock of the domain `fuzz`.
-    fuzz: (Option<lock::Lock>, bool),
-    /// The full revision of each short `rev` of the manifests, by its URL.
-    revisions: Vec<(String, String)>,
     translation: import::Translation,
     /// Each member as Cargo lowers it, by directory.
     packages: Vec<(String, crate::engine::Value<project::Package>)>,
@@ -997,7 +981,7 @@ async fn plan(
         locked: false,
         held: None,
     };
-    // The export set of an import that a kill cut short goes back first, so the plan reads the Cargo files of the team.
+    // Recover an interrupted import before reading the files of the team.
     // The state directory, and a new store with it, comes before the first listing, so the lock of the acceptance sees
     // no change of another writer below the root (SR3007). A directory that cannot be made fails at the lock.
     let mut recovered = None;
@@ -1014,43 +998,16 @@ async fn plan(
     }
     machine.lend(engine, env);
     let read = async {
-        let (cargo_lock, kept) = translated(runtime, engine, (&root, &root.join(crate::LOCK))).await?;
-        let mut revisions = import::git_revisions(cargo_lock.as_ref());
-        let (mut translation, mut packages) = import::plan(&mut At { runtime, engine }, &root, &revisions).await?;
-        // The `Cargo.lock` of the member of the domain `fuzz` becomes the lock of that domain, and its git records give
-        // full revisions too.
-        let fuzz = match &translation.fuzz {
-            Some(dir) => {
-                let native = root.join(resolve::file(1, import::FUZZ));
-                translated(runtime, engine, (&root.join(dir), &native)).await?
-            }
-            None => (None, false),
-        };
-        revisions.extend(import::git_revisions(fuzz.0.as_ref()));
-        // A resolve gives each short `rev` that no git record gives, once, and the engine keeps each manifest that it
-        // read. The plan runs again when a lock or a resolve gave one.
-        let rest: Vec<(String, String)> = (translation.unresolved.iter())
-            .filter(|(url, rev)| import::full(&revisions, url, rev).is_none())
-            .cloned()
-            .collect();
-        if !rest.is_empty() {
-            revisions.extend(query::revisions(runtime, &request, &rest).await?);
+        let (translation, packages) = import::plan(&mut At { runtime, engine }, &root, Vec::new()).await?;
+        if translation.unresolved.is_empty() {
+            return Ok((translation, packages));
         }
-        if !translation.unresolved.is_empty() {
-            (translation, packages) = import::plan(&mut At { runtime, engine }, &root, &revisions).await?;
-        }
-        let cargo_lock = match (translation.rustup.as_deref(), kept) {
-            (Some(sysroot), false) => rustup_release(runtime, engine, (sysroot, &packages), cargo_lock).await?,
-            _ => cargo_lock,
-        };
-        Ok::<_, Vec<Diagnostic>>(((cargo_lock, kept), fuzz, revisions, translation, packages))
+        let revisions = query::revisions(runtime, &request, &translation.unresolved).await?;
+        import::plan(&mut At { runtime, engine }, &root, revisions).await
     };
     match read.await {
-        Ok((translated, fuzz, revisions, translation, packages)) => Ok(Planned {
+        Ok((translation, packages)) => Ok(Planned {
             root,
-            translated,
-            fuzz,
-            revisions,
             translation,
             packages,
             recovered,
@@ -1059,9 +1016,8 @@ async fn plan(
     }
 }
 
-/// Checks each package of `loaded`, the workspace at `dest` that the import wrote, which the engine `native` loaded:
-/// against its Cargo package of `compared`, which `engine` read, for each attribute that names
-/// `unused_crate_dependencies`, and for each path dependency that must lower from `root`.
+/// Compare each proposed package with its Cargo package. Check each attribute that names
+/// `unused_crate_dependencies` and each path dependency that must lower from `root`.
 async fn compare(
     runtime: &rt::Context,
     (engine, native): (&mut Engine, &mut Engine),
@@ -1139,229 +1095,132 @@ type Compared<'c> = (
     &'c [String],
 );
 
-/// Locks the import of `request`, unless its report has an error, and gives what each lock moved. Each duplicate of
-/// the solution becomes an entry of the root manifest, the edit of `manifest` among `edits` and `adopted`, whose bytes
-/// `root_held` holds when a kill cut an earlier import short. Then the project locks again.
-async fn locked(
+/// Publish the validated manifests, locks, Cargo exports and accepted fixes as one journaled revision.
+async fn publish(
     runtime: &rt::Context,
-    request: &query::Request<'_>,
-    (edits, adopted, manifest): (&[Edit], &[Edit], &Path),
-    (mut root_held, state): (Option<Vec<u8>>, Option<PathBuf>),
-    report: &mut Vec<Line>,
-) -> Vec<resolve::Resolved> {
-    // An import whose report has an error is not done, so it does not lock.
-    let mut resolved = Vec::new();
-    if !report.iter().any(|line| line.diagnostic.severity == Severity::Error) {
-        let answer = query::lock(runtime, request).await;
-        report.extend(answer.warnings.into_iter().map(Line::from));
-        match answer.result {
-            Ok(locked) => {
-                resolved = locked.report.resolved;
-                // The policy is an input of the lock, so the project locks again, which moves nothing. A root
-                // manifest that holds the entries already, from an import that a kill cut short, stays.
-                let duplicates = (locked.locks.first()).map_or_else(Vec::new, |(_, lock)| resolve::duplicates(lock));
-                let root_edit = edits.iter().chain(adopted).find(|edit| edit.path == manifest);
-                let edit = root_edit.map(|edit| allow(edit, &duplicates, root_held.take()));
-                if let Some(edit) = edit.filter(|edit| edit.base != edit.bytes.as_deref().map(B3::of)) {
-                    let state = state.clone();
-                    let appended = runtime
-                        .blocking(edit.bytes.as_ref().map_or(0, Vec::len), move || {
-                            let applied = crate::sys::fs::apply(std::slice::from_ref(&edit), state.as_deref());
-                            let path = edit.path.display();
-                            applied.map_err(|(_, error)| unwritten(format!("cannot write `{path}`: {error}")))
-                        })
-                        .await;
-                    if let Err(error) = appended {
-                        report.push(Line::from(error));
-                    } else {
-                        let again = query::lock(runtime, request).await;
-                        report.extend(again.warnings.into_iter().map(Line::from));
-                        match again.result {
-                            Ok(_) => (resolved.iter_mut())
-                                .for_each(|written| written.warnings.retain(|line| line.code != "SR6004")),
-                            Err(errors) => report.extend(errors.into_iter().map(Line::from)),
-                        }
-                    }
-                }
-            }
-            Err(errors) => report.extend(errors.into_iter().map(Line::from)),
-        }
-    }
-    resolved
-}
-
-/// Writes the export of the locked import of `request` at `dest` over each Cargo file of `cargo`, whose bytes the plan
-/// read are `olds`: one revision of the pending edit, with its journal in `state`, in the session of the render, while
-/// each input of the render holds. `removed` holds when the import removes the legacy toolchain file. Gives each path
-/// that the export wrote, and none when the report has an error.
-async fn export(
-    runtime: &rt::Context,
-    request: &query::Request<'_>,
+    (engine, native): (&mut Engine, &mut Engine),
     (dest, cargo, olds): (&Path, &[String], &[Option<Vec<u8>>]),
-    (removed, state): (bool, Option<PathBuf>),
+    (pending, export, state): (Vec<Edit>, Export, Option<PathBuf>),
     report: &mut Vec<Line>,
     choose: Option<fn(&[String]) -> bool>,
-) -> (Vec<String>, Vec<String>) {
-    let mut exported = Vec::new();
-    let mut fixed = Vec::new();
-    if !report.iter().any(|line| line.diagnostic.severity == Severity::Error) {
-        let unwritten = |message: String| {
-            Diagnostic::error("SR3007", message)
-                .note("the native files hold the import, and each Cargo file keeps its bytes")
-                .help("run `sr export`, or remove each `subrosa.toml` and run `sr import` again")
-        };
-        let failed = |path: &Path, error: &dyn std::fmt::Display| {
-            unwritten(format!("cannot write the export over `{}`: {error}", path.display()))
-        };
-        let fixable = |file: &str| import::recipe(file) || import::dependabot(file) || file == import::UPDATE_JOB;
-        let files: Vec<_> = report
-            .iter()
-            .filter(|line| fixable(&line.file))
-            .map(|line| line.file.as_str())
-            .collect();
-        let write = async |session: &mut query::Session, export: Export| -> Result<Written, Vec<Diagnostic>> {
-            let (mut edits, mut backs, mut paths) = over(export.files, (cargo, olds), dest);
-            if let Some(choose) = choose {
-                let mut fixes = Vec::new();
-                let mut fix = |file: &str, old: Option<&[u8]>, next: Option<String>| {
-                    let edit = Edit {
-                        path: dest.join(file),
-                        base: old.map(B3::of),
-                        bytes: next.map(String::into_bytes),
-                    };
-                    fixes.push((file.to_owned(), edit.back(old.map(<[u8]>::to_vec)), edit));
-                };
-                for &file in &files {
-                    let Some(old) = session.engine.read(runtime, &dest.join(file)).await? else {
-                        continue;
-                    };
-                    if import::dependabot(file) {
-                        if let Some((job, remaining)) =
-                            crate::REVISION.and_then(|revision| import::schedule(&old, revision))
-                            && session
-                                .engine
-                                .read(runtime, &dest.join(import::UPDATE_JOB))
-                                .await?
-                                .is_none()
-                            && files.iter().filter(|file| import::dependabot(file)).count() == 1
-                        {
-                            fix(import::UPDATE_JOB, None, Some(job));
-                            fix(file, Some(&old), remaining);
-                        }
-                    } else if let Some(next) = import::fix_recipe(file, &old) {
-                        fix(file, Some(&old), Some(next));
-                    }
-                }
-                let names: Vec<_> = fixes.iter().map(|(file, ..)| file.clone()).collect();
-                if !names.is_empty() && runtime.blocking(0, move || choose(&names)).await {
-                    for (file, back, edit) in fixes {
-                        paths.push(file);
-                        backs.push(back);
-                        edits.push(edit);
-                    }
-                }
-            }
-            // The export holds `rust-toolchain.toml` only when the root names a channel, so its check comes now, after
-            // the native set.
-            let checked = paths
-                .iter()
-                .filter(|path| *path == "rust-toolchain.toml" || fixable(path))
-                .cloned()
-                .chain(removed.then(|| LEGACY.to_owned()))
-                .collect();
-            let way = "replace the link with the file that it names, then run `sr export`";
-            let stopped = |mut error: Diagnostic| {
-                error.help = vec![way.to_owned()];
-                error.note("the native files hold the import, and each Cargo file keeps its bytes")
-            };
-            (super::export::confined(runtime, dest, checked).await)
-                .map_err(|errors| errors.into_iter().map(stopped).collect::<Vec<_>>())?;
-            for edit in &edits {
-                session.engine.wrote(&edit.path)?;
-            }
-            let held = match query::accept(runtime, &mut session.engine, state.clone()).await? {
-                Ok(held) => held,
-                Err(query::Refused::Changed(path)) => {
-                    let message = format!(
-                        "`{}` changed while subrosa imported the workspace, so the import writes no export",
-                        path.display()
-                    );
-                    return Ok((export.lines, paths, Some(unwritten(message))));
-                }
-                Err(query::Refused::Locked(error)) => {
-                    let path = edits.first().map_or(dest, |edit| &edit.path);
-                    return Ok((export.lines, paths, Some(failed(path, &error))));
-                }
-            };
-            let bytes = edits.iter().flat_map(|edit| &edit.bytes).map(Vec::len).sum();
-            let (root, journals) = (dest.to_path_buf(), state.clone());
-            let written = runtime
-                .blocking(bytes, move || {
-                    let _held = held;
-                    super::edit::Revision::write(&edits, (backs, &[]), (&root, journals), None)
-                })
-                .await;
-            match written {
-                Ok(revision) => Ok((export.lines, paths, revision.settle(runtime).await.err())),
-                // The journal comes first, in the state directory of the workspace.
-                Err((path, error)) if state.as_deref().is_some_and(|state| path.starts_with(state)) => {
-                    let message = format!(
-                        "cannot write the journal of the export in `{}`: {error}",
-                        path.display()
-                    );
-                    Ok((export.lines, paths, Some(unwritten(message))))
-                }
-                Err((path, error)) => Ok((export.lines, paths, Some(failed(&path, &error)))),
-            }
-        };
-        let answer = super::export::render(runtime, request, write).await;
-        report.extend(answer.warnings.into_iter().map(Line::from));
-        let mut targets = Vec::new();
-        match answer.result {
-            Ok((lines, paths, refused)) => {
-                let lines: Vec<Line> = (lines.into_iter())
-                    .filter(|line| !import::restated(line, report))
-                    .map(Line::from)
-                    .collect();
-                report.extend(lines);
-                if refused.is_none() {
-                    (fixed, exported) = paths.iter().cloned().partition(|path| fixable(path));
-                }
-                report.extend(refused.map(Line::from));
-                targets = paths;
-            }
-            Err(errors) => report.extend(errors.into_iter().map(Line::from)),
+) -> Result<(Vec<String>, Vec<String>), Vec<Diagnostic>> {
+    let removed = cargo.iter().any(|file| file == LEGACY);
+    let failed =
+        |path: &Path, error: &dyn std::fmt::Display| unwritten(format!("cannot write `{}`: {error}", path.display()));
+    let fixable = |file: &str| import::recipe(file) || import::dependabot(file) || file == import::UPDATE_JOB;
+    let files: Vec<_> = report
+        .iter()
+        .filter(|line| fixable(&line.file))
+        .map(|line| line.file.as_str())
+        .collect();
+    let (mut edits, mut backs, mut paths) = over(export.files, (cargo, olds), dest);
+    for edit in pending {
+        let held = engine.read(runtime, &edit.path).await?;
+        if held.as_deref().map(|bytes| &bytes[..]) != edit.bytes.as_deref() {
+            backs.push(edit.back(held.map(|bytes| bytes.to_vec())));
+            edits.push(edit);
         }
-        // Each key that the export holds no form of leaves the project with the file that the export writes over. The
-        // help of a failed write names `sr export`, so the line says it then too.
-        for line in report.iter_mut() {
-            if line.diagnostic.code == "SR3011" && fixed.contains(&line.file) {
-                line.diagnostic.help.clear();
-                let applied = if import::dependabot(&line.file) {
-                    "the import moved the Cargo schedule to the pinned subrosa workflow"
-                } else {
-                    "the import replaced each supported literal Cargo command in this file"
-                };
-                line.diagnostic.notes.push(applied.into());
-            }
-            let file = match line.file.as_str() {
-                LEGACY if removed => "rust-toolchain.toml",
-                file => file,
+    }
+    if let Some(choose) = choose {
+        let mut fixes = Vec::new();
+        let mut fix = |file: &str, old: Option<&[u8]>, next: Option<String>| {
+            let edit = Edit {
+                path: dest.join(file),
+                base: old.map(B3::of),
+                bytes: next.map(String::into_bytes),
             };
-            if targets.iter().any(|path| path == file)
-                && let Some(note) = import::left(file, line)
-            {
-                line.diagnostic.notes.push(note);
+            fixes.push((file.to_owned(), edit.back(old.map(<[u8]>::to_vec)), edit));
+        };
+        for &file in &files {
+            let Some(old) = engine.read(runtime, &dest.join(file)).await? else {
+                continue;
+            };
+            if import::dependabot(file) {
+                if let Some((job, remaining)) = crate::REVISION.and_then(|revision| import::schedule(&old, revision))
+                    && engine.read(runtime, &dest.join(import::UPDATE_JOB)).await?.is_none()
+                    && files.iter().filter(|file| import::dependabot(file)).count() == 1
+                {
+                    fix(import::UPDATE_JOB, None, Some(job));
+                    fix(file, Some(&old), remaining);
+                }
+            } else if let Some(next) = import::fix_recipe(file, &old) {
+                fix(file, Some(&old), Some(next));
+            }
+        }
+        let names: Vec<_> = fixes.iter().map(|(file, ..)| file.clone()).collect();
+        if !names.is_empty() && runtime.blocking(0, move || choose(&names)).await {
+            for (file, back, edit) in fixes {
+                paths.push(file);
+                backs.push(back);
+                edits.push(edit);
             }
         }
     }
-    (exported, fixed)
+    // The export holds `rust-toolchain.toml` only when the root names a channel, so its check comes now, after
+    // the native set.
+    let checked = paths
+        .iter()
+        .filter(|path| *path == "rust-toolchain.toml" || fixable(path))
+        .cloned()
+        .chain(removed.then(|| LEGACY.to_owned()))
+        .collect();
+    super::export::confined(runtime, dest, checked).await?;
+    let changed = |path: &Path| {
+        vec![unwritten(format!(
+            "`{}` changed while subrosa imported the workspace, so nothing is written",
+            path.display()
+        ))]
+    };
+    let held = match query::accept(runtime, engine, state.clone()).await? {
+        Ok(held) => held,
+        Err(query::Refused::Changed(path)) => return Err(changed(&path)),
+        Err(query::Refused::Locked(error)) => return Err(vec![failed(dest, &error)]),
+    };
+    if let Some(path) = native.drifted(runtime).await? {
+        return Err(changed(&path));
+    }
+    let bytes = edits.iter().flat_map(|edit| &edit.bytes).map(Vec::len).sum();
+    let root = dest.to_path_buf();
+    let revision = runtime
+        .blocking(bytes, move || {
+            super::edit::Revision::write(&edits, (backs, &[]), (&root, state), None)
+        })
+        .await
+        .map_err(|(path, error)| vec![failed(&path, &error)])?;
+    revision.settle(runtime).await.map_err(|error| vec![error])?;
+    drop(held);
+    let lines: Vec<Line> = export
+        .lines
+        .into_iter()
+        .filter(|line| !import::restated(line, report))
+        .map(Line::from)
+        .collect();
+    report.extend(lines);
+    let (fixed, exported): (Vec<_>, Vec<_>) = paths.iter().cloned().partition(|path| fixable(path));
+    for line in report.iter_mut() {
+        if line.diagnostic.code == "SR3011" && fixed.contains(&line.file) {
+            line.diagnostic.help.clear();
+            let applied = if import::dependabot(&line.file) {
+                "the import moved the Cargo schedule to the pinned subrosa workflow"
+            } else {
+                "the import replaced each supported literal Cargo command in this file"
+            };
+            line.diagnostic.notes.push(applied.into());
+        }
+        let file = match line.file.as_str() {
+            LEGACY if removed => "rust-toolchain.toml",
+            file => file,
+        };
+        if paths.iter().any(|path| path == file)
+            && let Some(note) = import::left(file, line)
+        {
+            line.diagnostic.notes.push(note);
+        }
+    }
+    Ok((exported, fixed))
 }
 
-/// Writes the files of `planned` into the directory `dest`, which holds the workspace of `planned.root`. Then it loads
-/// and locks the workspace at `dest` with the machine keys of `set`. `engine` holds each read of the plan, which it
-/// checks again before the write. Gives the import with no report, and the lines of its report, which the caller
-/// orders ([`import::ordered`]) once each line has joined it.
+/// Validate the same plan in a private preview or in the original tree. Only publication writes files.
 async fn write(
     runtime: &rt::Context,
     mut engine: Engine,
@@ -1371,13 +1230,15 @@ async fn write(
 ) -> Result<(Imported, Vec<Line>), Vec<Diagnostic>> {
     let Planned {
         root,
-        translated: (translated, kept),
-        fuzz: (fuzz, fuzz_kept),
-        revisions,
         translation,
         packages,
         ..
     } = planned;
+    let import::CargoLocks {
+        root: translated,
+        independent: fuzz,
+        revisions,
+    } = translation.locks;
     let request = query::Request {
         start: dest,
         env,
@@ -1412,154 +1273,205 @@ async fn write(
                 .map(|bytes| bytes.to_vec()),
         );
     }
-    let planned: Vec<Edit> = (translation.files.into_iter().zip(&written))
-        .map(|((_, text), path)| new(dest.join(path), text))
-        .collect();
-    // A `subrosa.toml` that holds the bytes of the plan is written already: a kill cut an earlier import short. The
-    // bytes of the plan of the root manifest also hold the entries that the import appends after its first lock
-    // ([`allow`]).
+    let mut edits = Vec::new();
+    let mut other = Vec::new();
     let manifest = dest.join(crate::MANIFEST);
-    let root_manifest = manifest.clone();
-    let (mut edits, adopted, other, root_held) = runtime
-        .blocking(0, move || {
-            let (mut edits, mut adopted, mut other, mut root) = (Vec::new(), Vec::new(), Vec::new(), None);
-            for (index, edit) in planned.into_iter().enumerate() {
-                let plan = edit.bytes.as_deref().unwrap_or_default();
-                match fs::symlink_metadata(&edit.path) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => edits.push(edit),
-                    _ => match fs::read(&edit.path) {
-                        Ok(held) if held == plan => adopted.push(edit),
-                        Ok(held) if edit.path == root_manifest && held.strip_prefix(plan).is_some_and(appended) => {
-                            root = Some(held);
-                            adopted.push(edit);
-                        }
-                        _ => other.push(index),
-                    },
-                }
+    for ((_, text), file) in translation.files.into_iter().zip(&written) {
+        let mut edit = new(dest.join(file), text);
+        if let Some(held) = engine.read(runtime, &edit.path).await? {
+            let plan = edit.bytes.as_deref().unwrap_or_default();
+            // Only the solved graph can supply the exact duplicate allowances. Check those bytes below.
+            if held[..] != *plan
+                && !(edit.path == manifest
+                    && held
+                        .strip_prefix(plan)
+                        .is_some_and(|suffix| suffix.starts_with(ALLOWED.as_bytes())))
+            {
+                other.push(format!("`{file}`"));
             }
-            (edits, adopted, other, root)
-        })
-        .await;
-    if !other.is_empty() {
-        let found: Vec<String> = other.iter().map(|&index| format!("`{}`", written[index])).collect();
-        return Err(vec![
+            edit.base = Some(B3::of(&held));
+        }
+        edits.push(edit);
+    }
+    let existing = |found: &str| {
+        vec![
             Diagnostic::error(
                 "SR3001",
                 "the workspace has a native manifest already, so nothing is written",
             )
-            .note(format!("found {}", found.join(", ")))
+            .note(format!("found {found}"))
             .help("run `sr export` to keep each `subrosa.toml` and each edit in it")
             .help("or remove each `subrosa.toml` to import again, which loses each edit in it"),
-        ]);
+        ]
+    };
+    if !other.is_empty() {
+        return Err(existing(&other.join(", ")));
     }
-    // No file that the import writes is a link or below a link. The export holds `rust-toolchain.toml` only when the
-    // root names a channel, so the check of the toolchain files waits for the render.
-    let mut files: Vec<String> = written.iter().cloned().chain([crate::LOCK.to_owned()]).collect();
+    let mut files = written.clone();
+    files.push(crate::LOCK.to_owned());
+    if translation.fuzz.is_some() {
+        files.push(resolve::file(1, import::FUZZ));
+    }
     files.extend(
-        (cargo.iter())
+        cargo
+            .iter()
             .filter(|file| file.ends_with("Cargo.toml") || *file == "Cargo.lock")
             .cloned(),
     );
-    super::export::confined(runtime, &root, files).await?;
-    // `Cargo.lock` becomes `subrosa.lock`, as each `Cargo.toml` becomes a `subrosa.toml`, so no resolve reads a Cargo file.
-    let mut locks = Vec::new();
-    let native = [
-        (translated, kept, crate::LOCK.to_owned()),
-        (fuzz, fuzz_kept, resolve::file(1, import::FUZZ)),
-    ];
-    for (translated, _, file) in native.into_iter().filter(|(_, kept, _)| !kept) {
-        if let Some(translated) = translated {
-            edits.push(new(dest.join(&file), lock::write(&translated)));
-            locks.push(file);
+    super::export::confined(runtime, dest, files).await?;
+    let manifests = edits.len();
+    for (domain, lock) in [translated, fuzz].into_iter().enumerate() {
+        if domain != 0 && translation.fuzz.is_none() {
+            continue;
+        }
+        let path = dest.join(resolve::file(domain, import::FUZZ));
+        if engine.get::<FileDigest>(runtime, &path).await?.is_some() {
+            continue;
+        }
+        let lock = match (domain, translation.rustup.as_deref()) {
+            (0, Some(sysroot)) => rustup_release(runtime, &mut engine, (sysroot, &packages), lock).await?,
+            _ => lock,
+        };
+        if let Some(lock) = lock {
+            edits.push(new(path, lock::write(&lock)));
         }
     }
-    let state = query::state(runtime, &request, dest).await?;
-    let held = match query::accept(runtime, &mut engine, state.clone()).await? {
-        Ok(held) => held,
-        Err(query::Refused::Changed(path)) => {
-            let path = path.display();
-            return Err(vec![unwritten(format!(
-                "`{path}` changed while subrosa imported the workspace, so nothing is written"
-            ))]);
-        }
-        Err(query::Refused::Locked(error)) => {
-            let path = edits
-                .first()
-                .map(|edit| edit.path.display().to_string())
-                .unwrap_or_default();
-            return Err(vec![unwritten(format!("cannot write `{path}`: {error}"))]);
-        }
-    };
-    let bytes = edits.iter().flat_map(|edit| &edit.bytes).map(Vec::len).sum();
-    let (edits, applied) = runtime
-        .blocking(bytes, move || {
-            let applied = crate::sys::fs::apply(&edits, None);
-            drop(held);
-            (edits, applied)
-        })
-        .await;
-    if let Err((index, error)) = applied {
-        let path = edits[index].path.display();
-        return Err(vec![unwritten(format!("cannot write `{path}`: {error}"))]);
-    }
-    let mut report = translation.report;
-    let translation_repeated = translation.repeated;
-    let checked = translation.checked;
-    // A new engine sees the manifests just written: the first one listed each directory before.
+    let mut machine = query::machine_of(runtime, &request).await?;
+    let state = machine.state(dest);
     let mut native = Engine::new(runtime, env.clone());
-    let loaded = async {
-        let found = project::find(runtime, &mut native, dest).await?;
-        let (loaded, _) = project::load_in(runtime, &mut native, &found).await?;
-        loaded.packages.iter().map(|encoded| encoded.decode()).collect()
+    if let Some(store) = &machine.store {
+        native.share(store.clone());
     }
-    .await;
-    // A load that fails removes each file that this run wrote, so a later import can run. A `subrosa.toml` that holds
-    // the bytes of the plan stays: it can be a file of the repository, which this run did not write.
-    let loaded: Vec<_> = match loaded {
-        Ok(loaded) => loaded,
-        Err(mut errors) => {
-            let withdrawn = runtime.blocking(0, move || crate::sys::fs::withdraw(&edits)).await;
-            errors.extend(
-                withdrawn
-                    .err()
-                    .map(|error| unwritten(format!("cannot remove a file of the import: {error}"))),
-            );
-            return Err(errors);
-        }
-    };
-    let compared = (&packages[..], &translation_repeated[..], &revisions[..], &checked[..]);
+    machine.lend(&mut native, env);
+    native.lend(resolve::UpdateEdits::default());
+    native.lend(crate::source::ImportReads::default());
+    native.propose(runtime, &edits)?;
+    edits.truncate(manifests);
+    let found = project::find(runtime, &mut native, dest).await?;
+    let (loaded, _) = project::load_in(runtime, &mut native, &found).await?;
+    let packages_native: Vec<_> = loaded
+        .packages
+        .iter()
+        .map(|encoded| encoded.decode())
+        .collect::<Result<_, _>>()?;
+    let mut report = translation.report;
     compare(
         runtime,
         (&mut engine, &mut native),
-        &loaded,
+        &packages_native,
         (dest, &root),
-        compared,
+        (&packages, &translation.repeated, &revisions, &translation.checked),
         &mut report,
     )
     .await;
-    let resolved = locked(
-        runtime,
-        &request,
-        (&edits, &adopted, &manifest),
-        (root_held, state.clone()),
-        &mut report,
-    )
-    .await;
-    for written in &resolved {
-        if !locks.contains(&written.file) {
-            locks.push(written.file.clone());
+    let mut locks = Vec::new();
+    let mut resolved = Vec::new();
+    let mut exported = Vec::new();
+    let mut fixed = Vec::new();
+    if !report.iter().any(|line| line.diagnostic.severity == Severity::Error) {
+        native.lend(resolve::Report {
+            now: resolve::instant(),
+            jobs: machine.jobs,
+            ..resolve::Report::default()
+        });
+        let prepare = async {
+            let outline = native.get::<project::Load>(runtime, &found).await?;
+            let mut drafts = Vec::new();
+            let mut errors = Vec::new();
+            for domain in 0..outline.domains.len() {
+                match native
+                    .get::<resolve::Replayed>(runtime, &(found.as_ref().clone(), domain))
+                    .await
+                {
+                    Ok(lock) => drafts.push(lock),
+                    Err(mut failed) => errors.append(&mut failed),
+                }
+            }
+            if !errors.is_empty() {
+                return Err(errors);
+            }
+            let policies = import::export_policy(
+                &mut At {
+                    runtime,
+                    engine: &mut native,
+                },
+                &found,
+                &outline.settings,
+                import::PolicyAction::Import,
+            )
+            .await?;
+            let export = super::export::rendered(&mut native, runtime, &found, policies).await?;
+            // An allowance names buckets of every domain. Only common duplicates qualify for a global allowance.
+            let mut duplicates = drafts.first().map_or_else(Vec::new, |lock| resolve::duplicates(lock));
+            for draft in drafts.iter().skip(1) {
+                let other = resolve::duplicates(draft);
+                duplicates.retain(|entry| other.contains(entry));
+            }
+            if let Some(edit) = edits.iter_mut().find(|edit| edit.path == manifest) {
+                allow(edit, &duplicates);
+                if edit.base.is_some() && edit.base != edit.bytes.as_deref().map(B3::of) {
+                    return Err(existing("`subrosa.toml`"));
+                }
+            }
+            let mut report = native.reclaim::<resolve::Report>().unwrap_or_default();
+            if drafts.len() == 1 {
+                for lock in &mut report.resolved {
+                    lock.warnings.retain(|line| line.code != "SR6004");
+                }
+            }
+            let mut staged = native.reclaim::<resolve::UpdateEdits>().unwrap_or_default().0;
+            for (domain, lock) in drafts.into_iter().enumerate() {
+                let file = resolve::file(domain, &outline.domains[domain].name);
+                let path = dest.join(&file);
+                let mut edit = if duplicates.is_empty() {
+                    let Some(at) = staged.iter().position(|edit| edit.path == path) else {
+                        continue;
+                    };
+                    staged.swap_remove(at)
+                } else {
+                    let request = native
+                        .get::<resolve::Request>(runtime, &(found.as_ref().clone(), domain))
+                        .await?;
+                    let mut lock = resolve::unbound(&lock, &request, &native.names().read())?;
+                    // These grants only acknowledge buckets of the validated solution. They cannot change its selection.
+                    for (package, buckets) in &duplicates {
+                        lock.options.allow.push(resolve::allowance(&project::Allowance {
+                            rule: "duplicates",
+                            scope: project::Scope::Package(package.clone()),
+                            buckets: buckets.clone(),
+                            reason: "imported".to_owned(),
+                            aliases: Vec::new(),
+                            expires: None,
+                        }));
+                    }
+                    new(path, lock::write(&lock))
+                };
+                edit.base = *engine.get::<FileDigest>(runtime, &edit.path).await?;
+                if edit.base != edit.bytes.as_deref().map(B3::of) {
+                    locks.push(file);
+                    edits.push(edit);
+                }
+            }
+            resolved = report.resolved;
+            Ok::<_, Vec<Diagnostic>>(export)
+        }
+        .await;
+        match prepare {
+            Ok(export) if !export.lines.iter().any(|line| line.severity == Severity::Error) => {
+                (exported, fixed) = publish(
+                    runtime,
+                    (&mut engine, &mut native),
+                    (dest, &cargo, &olds),
+                    (edits, export, state),
+                    &mut report,
+                    choose,
+                )
+                .await?;
+            }
+            Ok(export) => report.extend(export.lines.into_iter().map(Line::from)),
+            Err(errors) => report.extend(errors.into_iter().map(Line::from)),
         }
     }
-    let removed = cargo.iter().any(|file| file == LEGACY);
-    let (exported, fixed) = export(
-        runtime,
-        &request,
-        (dest, &cargo, &olds),
-        (removed, state),
-        &mut report,
-        choose,
-    )
-    .await;
     let imported = Imported {
         root,
         written,
@@ -1616,10 +1528,6 @@ async fn exports(
     Err(vec![error])
 }
 
-/// What the write of the export gives the report: the lines of the export, the path of each file that it writes over,
-/// and the SR3007 of a write that fails, which writes nothing.
-type Written = (Vec<Diagnostic>, Vec<String>, Option<Diagnostic>);
-
 /// The edits in `dest` that write each file of `export` at the path of a Cargo file of `cargo`, on the base of its
 /// bytes in `olds`, the back edit of each, and the path of each such file. A legacy `rust-toolchain` goes, and
 /// `rust-toolchain.toml` takes its place.
@@ -1631,8 +1539,10 @@ fn over(
     let read = |path: &str| (cargo.iter().position(|file| file == path)).map(|at| olds[at].as_ref());
     let (mut edits, mut backs, mut paths) = (Vec::new(), Vec::new(), Vec::new());
     let mut push = |edit: Edit, old: Option<&Vec<u8>>| {
-        backs.push(edit.back(old.cloned()));
-        edits.push(edit);
+        if edit.bytes.as_ref() != old {
+            backs.push(edit.back(old.cloned()));
+            edits.push(edit);
+        }
     };
     for (path, text) in export {
         let legacy = read(LEGACY).flatten().filter(|_| path == "rust-toolchain.toml");
@@ -1674,11 +1584,9 @@ fn unwritten(message: String) -> Diagnostic {
     Diagnostic::error("SR3007", message).help("run `sr import` again")
 }
 
-/// The edit of the root manifest of the plan `edit` that allows each package and bucket of `duplicates`:
-/// an entry of `[policy.allow] duplicates` with the reason `imported` for each. Its base is `held`, the bytes of the
-/// root manifest when they are not those of the plan, else the plan.
-fn allow(edit: &Edit, duplicates: &[(String, Vec<Bucket>)], held: Option<Vec<u8>>) -> Edit {
-    let mut bytes = edit.bytes.clone().unwrap_or_default();
+/// Acknowledge the duplicate packages that every domain selected.
+fn allow(edit: &mut Edit, duplicates: &[(String, Vec<Bucket>)]) {
+    let Some(bytes) = &mut edit.bytes else { return };
     for (package, buckets) in duplicates {
         bytes.extend_from_slice(
             format!(
@@ -1689,46 +1597,10 @@ fn allow(edit: &Edit, duplicates: &[(String, Vec<Bucket>)], held: Option<Vec<u8>
             .as_bytes(),
         );
     }
-    Edit {
-        path: edit.path.clone(),
-        base: held.as_deref().or(edit.bytes.as_deref()).map(B3::of),
-        bytes: Some(bytes),
-    }
 }
 
 /// The header of each entry that [`allow`] appends.
 const ALLOWED: &str = "\n[[policy.allow.duplicates]]\n";
-
-/// Whether `rest`, the bytes of a root manifest after those of the plan, holds only entries that [`allow`] appends.
-fn appended(rest: &[u8]) -> bool {
-    let Ok(rest) = std::str::from_utf8(rest) else {
-        return false;
-    };
-    let mut entries = rest.split(ALLOWED);
-    entries.next() == Some("")
-        && entries.all(|entry| {
-            let lines: Vec<&str> = entry.lines().collect();
-            entry.ends_with('\n')
-                && matches!(lines[..], [package, buckets, "reason = \"imported\""]
-                    if package.starts_with("package = ") && buckets.starts_with("buckets = ["))
-        })
-}
-
-/// Translates the `Cargo.lock` in `dir`, or returns `None` if absent. Also reports
-/// whether the native lock `native` exists, which must remain unchanged. Each read joins the ledger of `engine`. SR0012
-/// for a `Cargo.lock` that is not a file, and SR6007 for one that does not read.
-async fn translated(
-    runtime: &rt::Context,
-    engine: &mut Engine,
-    (dir, native): (&Path, &Path),
-) -> Result<(Option<lock::Lock>, bool), Vec<Diagnostic>> {
-    let kept = engine
-        .get::<FileDigest>(runtime, &native.to_path_buf())
-        .await?
-        .is_some();
-    let translated = import::cargo_lock(&mut At { runtime, engine }, dir).await?;
-    Ok((translated, kept))
-}
 
 /// The translation of `Cargo.lock`, `translated`, with the record of the build toolchain at `sysroot`, the sysroot that
 /// rustup selects for Cargo at the root (owner, 2026-12-01). So the import keeps the compiler that Cargo used, and a

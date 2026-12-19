@@ -1310,8 +1310,8 @@ pub(super) struct Context<'w> {
     pub(super) workspace_dir: PathBuf,
     /// Each member with its version, in byte order of its directory.
     pub(super) members: &'w [Member],
-    /// The `[patch]` of a build at the root ([`patches`]).
-    pub(super) patches: Patches<'w>,
+    /// The effective overrides of this workspace, grouped by package.
+    pub(super) patches: FastMap<&'w str, Vec<(usize, &'w CargoPatch)>>,
     pub(super) registries: &'w [(String, String)],
     pub(super) root: Option<&'w Path>,
     /// The name of each absolute directory outside the spelling of `root` that a path of the manifests names
@@ -1335,15 +1335,30 @@ pub(super) fn absolute<'m>(root: &Path, manifests: impl IntoIterator<Item = &'m 
     dirs
 }
 
-/// The two sources of the `[patch]` of a build at the root: the configuration file of the root, then the root manifest.
-/// Each holds its path and git entries.
-pub(super) type Patches<'p> = [&'p [CargoPatch]; 2];
+/// The configuration overrides the manifest for the same source and key (`Workspace::root_patch`).
+/// The index of the origin is 0 for the configuration and 1 for the manifest.
+pub(super) fn patches([config, manifest]: [&[CargoPatch]; 2]) -> impl Iterator<Item = (usize, &CargoPatch)> {
+    let overrides: FastSet<_> = config.iter().map(|patch| (&patch.source, &patch.key)).collect();
+    config.iter().map(|patch| (0, patch)).chain(
+        manifest
+            .iter()
+            .filter(move |patch| !overrides.contains(&(&patch.source, &patch.key)))
+            .map(|patch| (1, patch)),
+    )
+}
 
-/// Each entry of the `[patch]` of a build at the root, with the index of its source: 0 for the configuration, 1 for the
-/// manifest. Of the entries for one key and package, Cargo takes the first: an entry of the configuration goes over the
-/// entry of the manifest (`Workspace::root_patch`).
-pub(super) fn patches(sources: Patches<'_>) -> impl Iterator<Item = (usize, &CargoPatch)> {
-    (sources.into_iter().enumerate()).flat_map(|(source, entries)| entries.iter().map(move |patch| (source, patch)))
+/// Index once per lowering. A dependency can only bind a member through an override of its own package.
+pub(super) fn member_patches(sources: [&[CargoPatch]; 2]) -> FastMap<&str, Vec<(usize, &CargoPatch)>> {
+    let mut by_name = FastMap::<_, Vec<_>>::default();
+    for (origin, patch) in patches(sources) {
+        if patch.dep.path.is_some() {
+            by_name
+                .entry(patch.dep.name.as_str())
+                .or_default()
+                .push((origin, patch));
+        }
+    }
+    by_name
 }
 
 /// The edition of a Cargo value: 2015 when absent, as in Cargo.
@@ -1852,46 +1867,54 @@ pub(super) fn member_of<'c>(
     let source = shared.unwrap_or(dep);
     let package = source.package.as_deref().unwrap_or(&dep.name);
     let path = path_of(dep, shared, (relative, &context.workspace_dir));
-    let patch = patches(context.patches).find_map(|(_, patch)| {
-        if patch.dep.name != package {
-            return None;
-        }
-        let applies = match &patch.replace {
-            None => path.is_none() && patched(&patch.source, source),
-            Some(version) => {
-                let selected = source
-                    .version
-                    .as_ref()
-                    .is_none_or(|text| VersionReq::parse(text).is_ok_and(|wanted| wanted.matches(version)));
-                let original = match (&path, &source.git) {
-                    (Some(path), _) => Source::Path(path.clone()),
-                    (_, Some((url, reference))) => Source::Git {
-                        url: url.clone(),
-                        reference: reference.clone().unwrap_or_else(|| GitRef::Branch("HEAD".to_owned())),
-                    },
-                    _ => Source::Registry(
-                        source
-                            .registry_index
-                            .as_deref()
-                            .unwrap_or_else(|| source.registry.as_deref().unwrap_or(CRATES_IO))
-                            .into(),
-                    ),
-                };
-                selected
-                    && CargoId::parse(&patch.key).is_some_and(|id| {
-                        id.matches_source(
-                            &original,
-                            context.registries,
-                            context.root.unwrap_or_else(|| Path::new("")),
-                        )
-                    })
-            }
-        };
-        applies.then_some(patch)
-    });
+    let patch = context
+        .patches
+        .get(package)
+        .into_iter()
+        .flatten()
+        .find_map(|&(origin, patch)| {
+            let applies = match &patch.replace {
+                None => path.is_none() && patched(&patch.source, source),
+                Some(version) => {
+                    let selected = source
+                        .version
+                        .as_ref()
+                        .is_none_or(|text| VersionReq::parse(text).is_ok_and(|wanted| wanted.matches(version)));
+                    let original = match (&path, &source.git) {
+                        (Some(path), _) => Source::Path(path.clone()),
+                        (_, Some((url, reference))) => Source::Git {
+                            url: url.clone(),
+                            reference: reference.clone().unwrap_or_else(|| GitRef::Branch("HEAD".to_owned())),
+                        },
+                        _ => Source::Registry(
+                            source
+                                .registry_index
+                                .as_deref()
+                                .unwrap_or_else(|| source.registry.as_deref().unwrap_or(CRATES_IO))
+                                .into(),
+                        ),
+                    };
+                    selected
+                        && CargoId::parse(&patch.key).is_some_and(|id| {
+                            id.matches_source(
+                                &original,
+                                context.registries,
+                                context.root.unwrap_or_else(|| Path::new("")),
+                            )
+                        })
+                }
+            };
+            applies.then_some((origin, patch))
+        });
     let path = patch
-        .and_then(|patch| patch.dep.path.as_deref())
-        .map(|path| rooted(Path::new(""), path))
+        .and_then(|(origin, patch)| {
+            let dir = if origin == 0 {
+                Path::new("")
+            } else {
+                &context.workspace_dir
+            };
+            patch.dep.path.as_deref().map(|path| rooted(dir, path))
+        })
         .or(path)?;
     let path = match super::lexical(context.root?, &path) {
         Ok(name) => name,
@@ -1903,7 +1926,10 @@ pub(super) fn member_of<'c>(
     };
     let at = context.members.binary_search_by(|member| member.dir.cmp(&path)).ok()?;
     let member = &context.members[at];
-    if let Some(patch) = patch {
+    if !context.workspace_dir.as_os_str().is_empty() && !Path::new(&member.dir).starts_with(&context.workspace_dir) {
+        return None;
+    }
+    if let Some((_, patch)) = patch {
         if patch.replace.is_some()
             && !CargoId::parse(&patch.key).is_some_and(|id| id.selects(&member.name, &member.version))
         {

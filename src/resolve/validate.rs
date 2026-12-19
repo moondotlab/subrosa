@@ -45,7 +45,7 @@ use crate::{
     engine::exceeded,
     format::semver::{Bucket, Version, VersionReq},
     model::{Id, Interner, Names, Sym, hash::FastMap},
-    project::{Dep, DepClass, Entry, Source, Target},
+    project::{Dep, DepClass, Entry, Patch, Source, Target},
 };
 
 /// A package of a solution: one bucket of one name from one source.
@@ -92,6 +92,10 @@ pub(super) enum Subject {
 /// ```
 #[derive(Clone, Debug)]
 pub struct Solution {
+    /// One validated edge for each replacement. A candidate alone proves nothing.
+    pub(super) patches: Vec<(String, String)>,
+    /// Why a matching edge stayed on its original source. Only unused entries need this evidence.
+    pub(super) rejected: FastMap<String, String>,
     /// Each version that it holds, sorted by name, version, and source.
     records: Vec<Record>,
     /// The record that each requirement binds, or none when it binds a member.
@@ -329,20 +333,51 @@ impl<'a, I: Index> Validator<'a, I> {
         &mut self,
         (source, name, requirement): (&Source, Sym, Option<&VersionReq>),
     ) -> Result<Source, Stop> {
-        let (request, names) = (self.request, self.names);
-        let Some(patch) = request.patch(&names.read(), source, name) else {
-            return Ok(request.indexed(source).clone());
+        let patch = self.request.patch(&self.names.read(), source, name);
+        self.selected((source, name, requirement), patch)
+    }
+
+    /// Compare the kept versions independently of the solver's bucket lists.
+    fn selected(
+        &mut self,
+        (source, name, requirement): (&Source, Sym, Option<&VersionReq>),
+        patch: Option<&Patch>,
+    ) -> Result<Source, Stop> {
+        let request = self.request;
+        let original = request.indexed(source);
+        let Some(patch) = patch else {
+            return Ok(original.clone());
         };
-        if request.patch_member(patch).is_some() {
-            return Ok(request
-                .patched(&names.read(), (source, name, requirement), &mut std::iter::empty())
-                .clone());
-        }
-        let candidates = Arc::clone(&self.file(&patch.source, name)?.candidates);
-        let versions = &mut candidates.iter().map(|candidate| &candidate.version);
-        Ok(request
-            .patched(&names.read(), (source, name, requirement), versions)
-            .clone())
+        let prefer = self.prefer;
+        let selected = if let Some(member) = request.patch_member(patch) {
+            member.name == name && patch.accepts(requirement, member.version.as_ref())
+        } else {
+            let file = self.file(&patch.source, name)?;
+            let candidate = file
+                .kept
+                .iter()
+                .rev()
+                .map(|&at| &file.candidates[at].version)
+                .find(|version| patch.accepts(requirement, Some(version)));
+            let Some(version) = candidate else {
+                return Ok(original.clone());
+            };
+            match patch.preferred(prefer, (original, name, requirement), version) {
+                Some(wins) => wins,
+                None => {
+                    let version = version.clone();
+                    let registry = self.file(original, name)?;
+                    !registry
+                        .kept
+                        .iter()
+                        .rev()
+                        .map(|&at| &registry.candidates[at].version)
+                        .take_while(|published| **published > version)
+                        .any(|published| prefer.takes((original, name), requirement, published))
+                }
+            }
+        };
+        Ok(if selected { &patch.source } else { original }.clone())
     }
 
     /// The versions of `name` from `source`, read once.
@@ -482,6 +517,8 @@ impl<'a, I: Index> Validator<'a, I> {
             }
         }
         let mut check = Check {
+            patches: FastMap::default(),
+            rejected: FastMap::default(),
             default: self.names.intern("default").map_err(exceeded)?,
             validator: self,
             held,
@@ -670,7 +707,11 @@ impl<'a, I: Index> Validator<'a, I> {
         rest: &[Term],
     ) -> Result<bool, Stop> {
         let of = |term: &Term| &subjects[term.var as usize];
-        let source = self.target((source, name, requirement))?;
+        let patch = self.request.patch(&self.names.read(), source, name);
+        let source = self.selected((source, name, requirement), patch)?;
+        let limit = patch
+            .filter(|patch| patch.source == source)
+            .and_then(|patch| patch.version.as_ref());
         let buckets = self.buckets(&source, name, requirement)?;
         let choice = Subject::Choice(dependent.cloned(), source.clone(), name, requirement.cloned());
         let (bucket, target) = match (buckets, rest) {
@@ -706,6 +747,7 @@ impl<'a, I: Index> Validator<'a, I> {
         let outside = (versions.iter().enumerate()).all(|(at, &index)| {
             target.is_some_and(|target| !target.set.contains(value(at)))
                 || !prefer.takes((&package.0, name), requirement, &candidates[index].version)
+                || limit.is_some_and(|wanted| !wanted.matches(&candidates[index].version))
                 || policy.edge_bans(parent, name, now).any(|r| {
                     r.version
                         .as_ref()
@@ -1073,6 +1115,8 @@ enum Work {
 
 /// The check of one solution: the least closure of its requirements under rules 2 to 6, then rules 7 and 8.
 struct Check<'a, I> {
+    patches: FastMap<String, String>,
+    rejected: FastMap<String, String>,
     validator: Validator<'a, I>,
     held: Vec<Held>,
     by_package: FastMap<Package, usize>,
@@ -1103,16 +1147,48 @@ impl<I: Index> Check<'_, I> {
                 _ => Err(broken("an edge of no package")),
             };
         };
-        let member = (self.validator.request)
-            .bound_member(&self.validator.names.read(), (source, name, requirement))
-            .map(|member| member.name);
+        let request = self.validator.request;
+        let patch = if request.patches.is_empty() {
+            None
+        } else {
+            request.patch(&self.validator.names.read(), source, name)
+        };
+        let member = patch.and_then(|patch| {
+            request
+                .patch_member(patch)
+                .filter(|member| member.name == name && patch.accepts(requirement, member.version.as_ref()))
+        });
+        let interner = self.validator.names;
+        let original = request.indexed(source);
+        let mut used = |version: Option<&Version>| {
+            let Some(patch) = patch else { return };
+            if self.patches.contains_key(patch.key()) {
+                return;
+            }
+            let names = interner.read();
+            let parent = names.text(parent);
+            let wanted = super::lock::requirement_text(requirement);
+            let Source::Registry(registry) = original else {
+                return;
+            };
+            let version = version.map_or_else(|| "member".to_owned(), ToString::to_string);
+            let selected = super::lock::source_suffix(&patch.source);
+            self.patches.insert(
+                patch.key().to_owned(),
+                format!(
+                    "`{parent}` requires `{} {wanted}` from `{registry}` and selects `{} {version}{selected}`",
+                    patch.name, patch.name
+                ),
+            );
+        };
         if let Some(member) = member {
             if let Some(from) = from {
-                self.held[from].members.push(member);
+                self.held[from].members.push(member.name);
             }
+            used(member.version.as_ref());
             return Ok(None);
         }
-        let source = self.validator.target((source, name, requirement))?;
+        let source = self.validator.selected((source, name, requirement), patch)?;
         let buckets = self.validator.buckets(&source, name, requirement)?;
         let bucket = match buckets[..] {
             [] => return Err(broken("an edge that no kept version matches")),
@@ -1141,6 +1217,45 @@ impl<I: Index> Check<'_, I> {
         }
         if !(self.validator.prefer).takes((&held.package.0, name), requirement, &held.candidate().version) {
             return Err(broken("an edge that binds a version that it does not match"));
+        }
+        if let Some(patch) = patch {
+            let selected = &held.candidate().version;
+            if patch.source == held.package.0 && (original != &patch.source || patch.version.is_some()) {
+                if !patch.accepts(requirement, Some(selected)) {
+                    return Err(broken("an edge outside its patch version"));
+                }
+                used(Some(selected));
+            } else if !self.rejected.contains_key(patch.key()) && !self.patches.contains_key(patch.key()) {
+                let file = self.validator.files.get(&(patch.source.clone(), name));
+                let reason = match file {
+                    Some(file)
+                        if file
+                            .candidates
+                            .iter()
+                            .all(|v| !patch.accepts(requirement, Some(&v.version))) =>
+                    {
+                        "the version requirement excludes the replacement"
+                    }
+                    Some(file)
+                        if file
+                            .kept
+                            .iter()
+                            .any(|&at| patch.accepts(requirement, Some(&file.candidates[at].version))) =>
+                    {
+                        "the locked or newer registry version takes precedence"
+                    }
+                    _ => "another constraint excludes the replacement",
+                };
+                let parent = interner.read().text(parent).to_owned();
+                let wanted = super::lock::requirement_text(requirement);
+                self.rejected.insert(
+                    patch.key().to_owned(),
+                    format!(
+                        "`{parent}` requires `{} {wanted}` and selects `{selected}` – {reason}",
+                        patch.name
+                    ),
+                );
+            }
         }
         if !std::mem::replace(&mut held.bound, true) {
             self.work.push(Work::Bound(record));
@@ -1357,7 +1472,11 @@ impl<I: Index> Check<'_, I> {
                 }
             })
             .collect();
+        let mut patches: Vec<_> = self.patches.into_iter().collect();
+        patches.sort_unstable();
         Ok(Solution {
+            patches,
+            rejected: self.rejected,
             records,
             requirements: requirements.iter().map(|record| record.map(narrow)).collect(),
         })

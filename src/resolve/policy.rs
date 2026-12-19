@@ -83,9 +83,11 @@ impl ResolveRequest {
         };
         // The versions of one package share its name and source, so each rule of the package is found once.
         let name = names.text(first.name);
-        let patches: Vec<_> = (self.patches.iter())
-            .filter(|patch| patch.source == first.source && patch.name == name)
-            .collect();
+        // A native registry pin limits this registry. A path or git version constrains only the edge it replaces.
+        let pin_version = self
+            .patch(names, &first.source, first.name)
+            .filter(|patch| patch.source == first.source)
+            .and_then(|patch| patch.version.as_ref());
         let bans: Vec<_> = self
             .policy
             .denied
@@ -104,8 +106,7 @@ impl ResolveRequest {
         for (index, candidate) in candidates.iter().enumerate() {
             let held = locked.contains(&candidate.version);
             let above = |bound: &Version| candidate.rust_version.as_ref().is_some_and(|needs| needs > bound);
-            let unpatched = (patches.iter())
-                .any(|patch| (patch.version.as_ref()).is_some_and(|version| !version.matches(&candidate.version)));
+            let unpatched = pin_version.is_some_and(|version| !version.matches(&candidate.version));
             let young = age.as_ref().is_some_and(|(span, exempt)| {
                 !exempt.iter().any(|version| version.matches(&candidate.version))
                     && (candidate.published).is_none_or(|published| published.saturating_add(*span) > now)
@@ -205,65 +206,85 @@ impl ResolveRequest {
     }
 }
 
+impl Patch {
+    /// A native replacement wins outright. A registry overlay competes with published versions.
+    /// A lock or an exact edge can decide without consulting the registry.
+    pub(super) fn preferred(
+        &self,
+        prefer: &Prefer,
+        (original, name, requirement): (&Source, Sym, Option<&VersionReq>),
+        version: &Version,
+    ) -> Option<bool> {
+        if self.from.is_none()
+            || self.source == *original
+            || requirement.is_some_and(VersionReq::is_exact)
+            || prefer.versions(&self.source, name).contains(version)
+        {
+            return Some(true);
+        }
+        prefer
+            .versions(original, name)
+            .iter()
+            .find(|held| prefer.takes((original, name), requirement, held))
+            .map(|held| held == version)
+    }
+
+    /// The replacement must satisfy the edge and its own declared version.
+    pub(super) fn accepts(&self, requirement: Option<&VersionReq>, version: Option<&Version>) -> bool {
+        match version {
+            Some(version) => {
+                requirement.is_none_or(|wanted| wanted.matches(version))
+                    && self.version.as_ref().is_none_or(|wanted| wanted.matches(version))
+            }
+            None => requirement.is_none() && self.version.is_none(),
+        }
+    }
+}
+
 impl ResolveRequest {
-    /// The root `[patch]` entry of `name` from `source`: an entry of the name patches each registry source.
+    /// The domain has at most one patch for each package and registry. A native wildcard occupies the whole name.
     pub(super) fn patch(&self, names: &Interner, source: &Source, name: Sym) -> Option<&Patch> {
-        let registry = matches!(self.indexed(source), Source::Registry(_));
-        (self.patches.iter()).find(|patch| registry && names.text(name) == patch.name)
+        if self.patches.is_empty() {
+            return None;
+        }
+        let Source::Registry(registry) = self.indexed(source) else {
+            return None;
+        };
+        let package = names.text(name);
+        let index = self
+            .patches
+            .binary_search_by(|patch| {
+                patch.name.as_str().cmp(package).then_with(|| {
+                    patch
+                        .from
+                        .as_deref()
+                        .map_or(std::cmp::Ordering::Equal, |from| from.cmp(registry))
+                })
+            })
+            .ok()?;
+        Some(&self.patches[index])
     }
 
-    /// The source after root `[patch]` for an edge on `name` from `source` with `requirement`. Uses a
-    /// same-name patch entry's source when a package version in `versions` matches both `requirement` and the entry's
-    /// `version`. Follows Cargo's patch rules. Else `source`, so an edge that the patch cannot take keeps its
-    /// registry.
-    pub(super) fn patched<'s>(
-        &'s self,
-        names: &Interner,
-        (source, name, requirement): (&'s Source, Sym, Option<&VersionReq>),
-        mut versions: &mut dyn Iterator<Item = &Version>,
-    ) -> &'s Source {
-        let source = self.indexed(source);
-        let Some(patch) = self.patch(names, source, name) else {
-            return source;
-        };
-        let takes = |version: &Version| {
-            requirement.is_none_or(|wanted| wanted.matches(version))
-                && (patch.version.as_ref()).is_none_or(|kept| kept.matches(version))
-        };
-        if let Some(member) = self.patch_member(patch) {
-            return match &member.version {
-                Some(version) if takes(version) => &patch.source,
-                None if requirement.is_none() && patch.version.is_none() => &patch.source,
-                _ => source,
-            };
-        }
-        match Iterator::any(&mut versions, takes) {
-            true => &patch.source,
-            false => source,
-        }
-    }
-
-    /// The member that an edge on `name` from `source` with `requirement` binds. A root `[patch]` must
-    /// name that member's directory and a matching version. Such an edge binds no record, because the member is that
-    /// package.
+    /// A path replacement can bind a member directly. Both package identity and version must match.
     pub(super) fn bound_member(
         &self,
         names: &Interner,
         (source, name, requirement): (&Source, Sym, Option<&VersionReq>),
     ) -> Option<&super::Member> {
         let patch = self.patch(names, source, name)?;
-        if self.patched(names, (source, name, requirement), &mut std::iter::empty()) != &patch.source {
-            return None;
-        }
         self.patch_member(patch)
+            .filter(|member| member.name == name && patch.accepts(requirement, member.version.as_ref()))
     }
 
     /// The member whose directory `patch` names.
     pub(super) fn patch_member(&self, patch: &Patch) -> Option<&super::Member> {
-        let Source::Path(dir) = &patch.source else {
-            return None;
-        };
-        (self.roots.iter()).find(|member| member.dir == std::path::Path::new(dir))
+        let Source::Path(dir) = &patch.source else { return None };
+        // Discovery sorts directories. A domain request keeps that order.
+        let at = self
+            .roots
+            .binary_search_by(|member| member.dir.as_path().cmp(std::path::Path::new(dir)))
+            .ok()?;
+        Some(&self.roots[at])
     }
 
     /// Whether duplicate policy forbids buckets `a` and `b` of `name` together at `now`. `deny` forbids

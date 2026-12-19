@@ -180,7 +180,7 @@ pub(super) fn default_text(defaults: Option<&[String]>, text: &mut Text) {
 /// lock stays apart.
 pub(super) fn domain_text(fuzz: Option<&str>, text: &mut Text) {
     if let Some(dir) = fuzz {
-        write!(text, "\n[domains.{FUZZ}]\nmembers = [{}]\n", quote(dir)).unwrap_or_default();
+        write!(text, "\n[domains.{FUZZ}]\nroot = {0}\nmembers = [{0}]\n", quote(dir)).unwrap_or_default();
     }
 }
 
@@ -340,6 +340,12 @@ pub(super) fn unresolved(
             root.patches
                 .iter()
                 .chain(&config.patches)
+                .chain(
+                    members
+                        .iter()
+                        .filter(|member| super::apart(root, member.dir, member.manifest))
+                        .flat_map(|member| &member.manifest.patches),
+                )
                 .filter(|patch| patch.replace.is_some() || patch.source == "crates-io" || registry(&patch.source))
                 .map(|patch| &patch.dep),
         )

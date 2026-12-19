@@ -23,7 +23,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `tools` | The host executables that the project locks independently. Only the root manifest takes it. |
 | `target` | The rustc flags and the test runner of each platform, by a condition such as `cfg(windows)`. Only the root manifest takes it. |
 | `toolchain` | The Rust toolchain of the project: its channel, its targets, and its components. Only the root manifest takes it. |
-| `patch` | Each package that another source replaces in each lock, by name. Only the root manifest takes it. |
+| `patch` | Source replacements for direct and transitive registry dependencies. Only the root manifest takes it. |
 | `registries` | Each alternative registry, by name, with the URL of its sparse index. Only the root manifest takes it. |
 | `vendor` | The directory that holds the sources of each lock, which `sr vendor` writes and each build reads. Only the root manifest takes it. |
 | `policy` | The rules of the dependencies, and the checks that `sr ci` runs. |
@@ -96,6 +96,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 
 | Key | What it sets |
 | --- | --- |
+| `root` | The directory of an independent workspace. Its path dependencies resolve in this domain. |
 | `members` | The members of the domain, as patterns over the members of the workspace. |
 | `deps` | The shared requirement of each dependency of the domain, by name. |
 
@@ -239,6 +240,9 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `tag` | The tag of the git repository. |
 | `branch` | The branch of the git repository. |
 | `path` | The directory of the package, relative to the manifest. |
+| `package` | The package to replace. The default is the entry key. |
+| `domain` | The resolution domain to patch. The default is all domains. |
+| `from` | The registry to patch. The default is all registries. |
 
 ## `[registries.<name>]`
 

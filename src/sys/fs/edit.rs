@@ -363,18 +363,6 @@ fn copy_acl(source: &fs::File, file: &fs::File) -> io::Result<()> {
     }
 }
 
-/// Removes each new file of `edits`, which [`apply`] published, while it holds the bytes of its edit. A file of other
-/// bytes stays.
-///
-/// # Errors
-///
-/// The first error, which names its file, and where the bytes of that file stay when they cannot come back.
-pub(crate) fn withdraw<'e>(edits: impl IntoIterator<Item = &'e Edit>) -> io::Result<()> {
-    (edits.into_iter())
-        .filter_map(|edit| Some(withdrawn(&edit.path, edit.bytes.as_deref()?).at(&edit.path)))
-        .fold(Ok(()), Result::and)
-}
-
 /// Removes the file at `path` while it holds `bytes`. It goes aside first, so no writer opens it by its name between the
 /// check and the removal. A file of other bytes comes back.
 fn withdrawn(path: &Path, bytes: &[u8]) -> io::Result<()> {

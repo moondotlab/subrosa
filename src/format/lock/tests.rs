@@ -2,7 +2,7 @@ use super::{Bind, Lock, Member, Options, Package, Read, Tool, Toolchain, read, w
 use crate::format::semver::Version;
 
 /// A lock with each key of the grammar, in the canonical form of the lock.
-const CANONICAL: &str = r#"version = "1.0"
+const CANONICAL: &str = r#"version = "1.3"
 
 [options]
 duplicates = "deny"
@@ -15,6 +15,9 @@ registries.corp = "https://index.corp.example"
 
 [patch]
 serde = { path = "vendor/serde" }
+
+[patch-use]
+serde = "app selects serde from vendor/serde"
 
 [toolchain.build]
 channel = "stable"
@@ -142,6 +145,7 @@ fn a_lock_reads_its_canonical_text_and_writes_it_back() {
             registries: vec![("corp".to_owned(), "https://index.corp.example".to_owned())],
         },
         patch: vec![("serde".to_owned(), r#"{ path = "vendor/serde" }"#.to_owned())],
+        patch_use: vec![("serde".to_owned(), "app selects serde from vendor/serde".to_owned())],
         build: Some(Box::new(Toolchain {
             channel: "stable".to_owned(),
             release: Version::parse("1.99.1").unwrap(),
@@ -479,6 +483,7 @@ fn the_state_encoding_of_a_lock_reports_each_allocation() {
         + list(&options.allow)
         + pairs(&options.registries)
         + pairs(&lock.patch)
+        + pairs(&lock.patch_use)
         + 2 * size_of::<Toolchain>()
         + toolchain(build)
         + toolchain(nightly)
@@ -525,7 +530,7 @@ fn a_lock_rejects_what_its_revision_does_not_know_and_splits_a_merge() {
         Err("unknown key `new-key`".to_owned())
     );
     assert_eq!(
-        message("version = \"1.3\"\nnew-key = 1\n"),
+        message("version = \"1.4\"\nnew-key = 1\n"),
         Ok(Read::One(Lock::default()))
     );
     let side = |version: &str| Lock {
@@ -628,7 +633,7 @@ fn a_lock_rejects_what_its_revision_does_not_know_and_splits_a_merge() {
     );
     // A later revision can add a role, which this revision skips.
     assert_eq!(
-        message("version = \"1.3\"\n\n[toolchain.later]\nchannel = \"stable\"\n"),
+        message("version = \"1.4\"\n\n[toolchain.later]\nchannel = \"stable\"\n"),
         Ok(Read::One(Lock::default()))
     );
     assert_eq!(

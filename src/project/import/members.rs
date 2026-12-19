@@ -7,7 +7,7 @@ use crate::{
         Cx, Failure, Query,
         inputs::{DirEntries, PathKind},
     },
-    format::toml::edit::Comments,
+    format::{state::persist, toml::edit::Comments},
     project::{
         Crate, CrateKind, Inside, Package,
         cargo::{self, CargoManifest, Context, load},
@@ -46,16 +46,30 @@ async fn listed(cx: &mut Cx<'_>, root: &Path, workspace: &cargo::CargoWorkspace)
     Ok(queue)
 }
 
-/// Collect each Cargo member in a single walk. Keep the directory index sorted for dependency lookup.
-/// The second result names the default packages. The third keeps the first visits in Cargo metadata.
-/// A separate cargo-fuzz workspace joins the index after the walk. Its features stay local to that workspace.
+/// The packages of one Cargo workspace in directory and discovery order.
+#[derive(Debug)]
+pub(in crate::project) struct Membership {
+    /// A separate workspace joins this index after the walk.
+    pub(in crate::project) members: Vec<cargo::Member>,
+    pub(super) defaults: Option<Vec<String>>,
+    /// Only members of this workspace have a first visit.
+    pub(in crate::project) visits: Vec<String>,
+}
+
+persist!(Membership {
+    members,
+    defaults,
+    visits
+});
+
+/// Collect each Cargo member in a single walk.
 #[derive(Debug)]
 pub(in crate::project) struct CargoMembership;
 
 impl Query for CargoMembership {
     const NAME: &'static str = "CargoMembership";
     type Key = PathBuf;
-    type Value = (Vec<cargo::Member>, Option<Vec<String>>, Vec<String>);
+    type Value = Membership;
 
     async fn compute(cx: &mut Cx<'_>, root: &PathBuf) -> Result<Self::Value, Failure> {
         let manifest = load(cx, root, Path::new("")).await?;
@@ -143,7 +157,11 @@ impl Query for CargoMembership {
             .into_iter()
             .map(|(dir, (name, version))| cargo::Member { dir, name, version })
             .collect();
-        Ok((members, defaults, visits))
+        Ok(Membership {
+            members,
+            defaults,
+            visits,
+        })
     }
 }
 
@@ -201,9 +219,8 @@ pub(in crate::project) fn apart(root: &CargoManifest, dir: &str, manifest: &Carg
 }
 
 /// Why the import leaves out a root table of the package of `cargo fuzz init` that is the root of its own workspace.
-/// A native root table covers each domain.
 pub(super) const APART: &str = "the import takes the `[workspace]` of the package of cargo-fuzz as the domain `fuzz`, and its \
-                     `[profile.release]` as `[profile.fuzz]`, and no other root table";
+                     `[profile.release]` as `[profile.fuzz]`, and scopes its patches to that domain";
 
 /// Whether a path from the root leaves it, after `rooted`.
 pub(super) fn outside(path: &str) -> bool {
@@ -400,8 +417,8 @@ impl Query for CargoMember {
         let context = Context {
             workspace: holder.workspace.as_ref(),
             workspace_dir: PathBuf::from(if own { dir.as_str() } else { "" }),
-            members: &members.0,
-            patches: [&config.patches, &holder.patches],
+            members: &members.members,
+            patches: cargo::member_patches([&config.patches, &holder.patches]),
             registries: &config.registries,
             root: Some(root),
             spelled: &spelled,

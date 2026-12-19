@@ -79,7 +79,12 @@ impl Query for Request {
             roots: Vec::with_capacity(packages.len()),
             requirements: Vec::new(),
             removed: Vec::new(),
-            patches: settings.patches.clone(),
+            patches: settings
+                .patches
+                .iter()
+                .filter(|patch| patch.covers(&outline.domains[*domain].name))
+                .cloned()
+                .collect(),
             policy: Policy {
                 denied,
                 features,
@@ -98,13 +103,14 @@ impl Query for Request {
             indexes: super::indexes(&settings.registries),
         };
         // Whether each dependency of each package names a member, which planning reads as that member.
+        let members = outline.members(*domain);
         let mut named = Vec::with_capacity(packages.len());
         for package in &packages {
             let mut of = Vec::with_capacity(package.deps.len());
             for dep in &package.deps {
                 of.push(match &dep.target {
                     Target::External(written) => {
-                        project::names_member(cx, &root.dir, &outline.packages, &written.source).await?
+                        project::names_member(cx, &root.dir, &members, &written.source).await?
                     }
                     _ => false,
                 });
@@ -218,7 +224,22 @@ impl Query for Request {
         for list in [&mut request.requirements, &mut request.removed] {
             order(list);
         }
-        request.patches.sort_by(|a, b| a.name.cmp(&b.name));
+        request
+            .patches
+            .sort_by(|a, b| (&a.name, &a.from).cmp(&(&b.name, &b.from)));
+        for pair in request.patches.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if a.name == b.name && (a.from.is_none() || a.from == b.from) {
+                let message = format!(
+                    "the patch entries {} and {} both replace {} in domain {}",
+                    a.key(),
+                    b.key(),
+                    a.name,
+                    outline.domains[*domain].name
+                );
+                return Err(vec![crate::diagnostic::Diagnostic::error("SR1003", message)]);
+            }
+        }
         Ok(request)
     }
 }

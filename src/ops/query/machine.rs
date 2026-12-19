@@ -22,7 +22,7 @@ pub(in crate::ops) struct Machine {
     pub(in crate::ops) settings: Vec<Setting>,
     pub(in crate::ops) store: Option<PathBuf>,
     pub(in crate::ops) budget: crate::store::Budgets,
-    pub(super) jobs: Option<usize>,
+    pub(in crate::ops) jobs: Option<usize>,
     pub(super) index: Option<crate::source::Location>,
     /// The trust, the driver, the proxies, and the offline mode of the client of the network.
     pub(in crate::ops) net: crate::sys::net::client::Config,

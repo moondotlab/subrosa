@@ -163,20 +163,14 @@ impl Graph {
     ) -> Result<(), Failure> {
         let mut ids = Vec::with_capacity(cargo.len());
         for r in cargo {
-            let (source, revision) = if let Some(s) = resolve::cargo_source(r) {
+            let (source, revision) = if let Some(s) = resolve::cargo_source(r, registries) {
                 s
             } else if let Some(index) = r
                 .source
                 .as_deref()
                 .and_then(|s| s.strip_prefix("registry+").or_else(|| s.strip_prefix("sparse+")))
             {
-                let registry = registries
-                    .iter()
-                    .find(|(_, url)| {
-                        url.trim_start_matches("sparse+").trim_end_matches('/') == index.trim_end_matches('/')
-                    })
-                    .map_or(index, |(name, _)| name);
-                (Source::Registry(registry.into()), None)
+                (Source::Registry(index.into()), None)
             } else if r.source.is_none() {
                 let dir = locals.get(&(r.name.clone(), r.version.clone())).ok_or_else(|| {
                     invalid(format!(
@@ -641,7 +635,7 @@ async fn cargo_paths(
     root: &Root,
     cargo: &[lock::cargo::Locked],
     locals: &mut BTreeMap<(String, Version), String>,
-    outline: &project::Outline,
+    (outline, workspace): (&project::Outline, usize),
 ) -> Result<(), Failure> {
     let missing: BTreeSet<_> = cargo
         .iter()
@@ -666,12 +660,19 @@ async fn cargo_paths(
     };
     for patch in &outline.settings.patches {
         if let Source::Path(path) = &patch.source
+            && patch.domain.as_ref().is_none_or(|name| {
+                outline
+                    .domains
+                    .iter()
+                    .enumerate()
+                    .any(|(i, d)| d.name == *name && outline.workspace(i) == workspace)
+            })
             && names.contains(patch.name.as_str())
         {
             pending.insert(path.clone());
         }
     }
-    for dir in outline.packages.iter() {
+    for dir in outline.members(workspace).iter() {
         let package = cx.get::<project::Resolve>(&(root.clone(), dir.to_path_buf())).await?;
         paths(cx, &package, &mut pending);
     }
@@ -714,19 +715,15 @@ impl Query for Coverage {
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Vec<Entry>, Failure> {
         let outline = cx.get::<project::Load>(root).await?;
         let mut graph = Graph::default();
-        let mut locals = BTreeMap::new();
+        // Cargo omits path directories. Equal names and versions can denote different paths in different workspaces.
+        let mut locals = vec![BTreeMap::new(); outline.domains.len()];
         let mut members = BTreeMap::new();
-        let mut cargo_locks = vec![std::path::PathBuf::from("Cargo.lock")];
         for (dir, &domain) in outline.packages.iter().zip(&outline.package_domains) {
             let p = cx.get::<project::Resolve>(&(root.clone(), dir.to_path_buf())).await?;
-            // Export leaves this independent Cargo workspace and its lock in place.
-            if domain != 0 && crate::view::read::cargo_fuzz(p.metadata.as_deref()) {
-                cargo_locks.push(dir.join("Cargo.lock"));
-            }
             let name = cx.names().read().text(p.name).to_owned();
             let version = p.version.as_deref().cloned().unwrap_or_else(|| Version::new(0, 0, 0));
             let dir = dir.to_string_lossy().into_owned();
-            locals.insert((name.clone(), version.clone()), dir.clone());
+            locals[outline.workspace(domain)].insert((name.clone(), version.clone()), dir.clone());
             let id = graph.insert(name.clone(), version, Source::Path(dir.clone()), None, None, dir)?;
             graph.items[id].entry.member = true;
             members.insert(name, id);
@@ -745,18 +742,19 @@ impl Query for Coverage {
                 )));
             };
             locked = true;
-            graph.native(&lock.packages, &lock.members, &mut locals, &members)?;
+            let paths = &mut locals[outline.workspace(index)];
+            graph.native(&lock.packages, &lock.members, paths, &members)?;
             // Cargo has no separate solutions for older Rust versions.
             if !lock.solutions.is_empty()
                 && (project::import::native_policy(cx, root, &outline.settings).await?
-                    || cx.read(&root.dir.join("Cargo.lock")).await?.is_none())
+                    || cx.read(&root.dir.join(domain.cargo_lock())).await?.is_none())
             {
                 for (_, records) in &lock.solutions {
-                    graph.native(records, &lock.members, &mut locals, &members)?;
+                    graph.native(records, &lock.members, paths, &members)?;
                 }
             }
         }
-        for file in cargo_locks {
+        for (workspace, file) in outline.cargo_locks() {
             let Some(bytes) = cx.read(&root.dir.join(&file)).await? else {
                 if !locked {
                     return Err(invalid(
@@ -766,10 +764,11 @@ impl Query for Coverage {
                 continue;
             };
             locked = true;
-            let cargo = lock::cargo::read(&bytes)
-                .map_err(|e| invalid(format!("cannot check {}: {}", file.display(), e.message)))?;
-            cargo_paths(cx, root, &cargo, &mut locals, &outline).await?;
-            graph.cargo(&cargo, &locals, &outline.settings.registries)?;
+            let cargo =
+                lock::cargo::read(&bytes).map_err(|e| invalid(format!("cannot check {file}: {}", e.message)))?;
+            let paths = &mut locals[workspace];
+            cargo_paths(cx, root, &cargo, paths, (&outline, workspace)).await?;
+            graph.cargo(&cargo, paths, &outline.settings.registries)?;
         }
         graph.acquire(cx, root).await?;
         let default = project::supply::Supply::default();

@@ -133,10 +133,12 @@ A private source permission still requires a license check. Set `private-license
 Keep a separate check for any rule you still need outside the imported policy.
 Import sets `scope = "full-lock"` in `[policy.supply-chain]` even without Cargo policy files.
 Run `sr audit` to check the rules. Add `supply-chain` to `[policy] required` to enforce the check before builds.
-The full-lock check reads each native lock and the root `Cargo.lock` when present. It also reads the separate `Cargo.lock` of an independent cargo-fuzz workspace.
-It includes optional packages and packages for other targets.
-With `cargo-policy` and a root `Cargo.lock`, a manual audit checks the default native solution and the Cargo locks.
-When you require `supply-chain` or remove `Cargo.lock`, the check also includes solutions for older Rust versions.
+The full-lock check reads every native lock and each workspace's `Cargo.lock` when present.
+Set `root` in an independent domain to identify its workspace. Import sets it for a separate cargo-fuzz workspace.
+The check includes optional packages and packages for other targets, even when a default build omits them.
+With `cargo-policy`, a manual audit checks the default native solution and the Cargo lock of each workspace.
+When you require `supply-chain`, the check also includes solutions for older Rust versions.
+Those solutions also count for each workspace without a Cargo lock.
 Set `graph-features` to include an additional workspace plan for each target.
 Use `workspace-default-features` for members and `external-default-features` for dependencies outside the workspace.
 Each accepts `allow`, `warn`, or `deny`. A package feature rule can explicitly permit `default` for a reviewed version.

@@ -962,8 +962,19 @@ impl Query for Plan {
         };
         domains.sort_unstable();
         domains.dedup();
+        let complete = domains.len() == outline.domains.len()
+            && outline.settings.patches.iter().any(|patch| patch.domain.is_none());
+        let mut locks = Vec::new();
         for &domain in &domains {
-            cx.check::<resolve::Replayed>(&(root.clone(), domain)).await?;
+            let key = (root.clone(), domain);
+            if complete {
+                locks.push(cx.get::<resolve::Replayed>(&key).await?);
+            } else {
+                cx.check::<resolve::Replayed>(&key).await?;
+            }
+        }
+        if complete {
+            resolve::global_patches(&outline.settings, locks.iter().map(|lock| &**lock))?;
         }
         // The walk checks each edge that it reads. Without `--locked`, a broken lock
         // resolves again through `Locked`, and the plan walks again. A lock that comes back with the same records means
@@ -1334,7 +1345,8 @@ struct Walk {
     rustix: Option<(Sym, Sym)>,
     pkgs: Vec<Pkg>,
     members: FastMap<Sym, usize>,
-    paths: FastMap<String, usize>,
+    /// The first map serves shared domains. Independent workspaces have their own member paths.
+    paths: Vec<Option<FastMap<String, usize>>>,
     /// The linked package by its stored directory and source. Identical bytes can come from different origins.
     trees: FastMap<(Sym, Sym), usize>,
     /// Each registry whose trees that the store lacks wait for their download, in place of SR4001.
@@ -1433,7 +1445,12 @@ impl Walk {
             rustix: None,
             pkgs: Vec::new(),
             members: FastMap::default(),
-            paths: FastMap::default(),
+            paths: outline
+                .domains
+                .iter()
+                .enumerate()
+                .map(|(of, domain)| (of == 0 || domain.root.is_some()).then(FastMap::default))
+                .collect(),
             trees: FastMap::default(),
             fetches: Vec::new(),
             registries: outline.settings.registries.clone(),
@@ -1546,7 +1563,7 @@ impl Walk {
             cx.renew::<FileDigest>(&manifest).await?;
         }
         let package = match &source {
-            Source::Path(dir) => Some(self.external(cx, dir).await?),
+            Source::Path(dir) => Some(self.external(cx, dir, 0).await?),
             Source::Registry(registry) => {
                 self.tree(
                     cx,
@@ -2374,7 +2391,7 @@ impl Walk {
                 } else if let Source::Path(path) = &requirement.source
                     && !matches!(self.pkgs[key.0].place, Place::Git { .. })
                 {
-                    let target = self.external(cx, path).await?;
+                    let target = self.external(cx, path, key.1).await?;
                     self.bound.insert(key, Some(target));
                     target
                 } else {
@@ -2699,7 +2716,7 @@ impl Walk {
         let waiting = acquire.then_some((node, index));
         let target = match next {
             Some(Next::Member(member)) => return Ok(Some(member)),
-            Some(Next::Path(dir)) => self.external(cx, &dir).await?,
+            Some(Next::Path(dir)) => self.external(cx, &dir, domain).await?,
             Some(Next::Tree(registry, version, checksum)) => {
                 match self.tree(cx, waiting, &registry, &to, (&version, &checksum)).await? {
                     Some(package) => package,
@@ -2826,21 +2843,26 @@ impl Walk {
     }
 
     /// The dependency package at `path`, relative to the root.
-    async fn external(&mut self, cx: &mut Cx<'_>, path: &str) -> Result<usize, Failure> {
-        // A path to the directory of a member names that member, as in Cargo. Before the first dependency package,
-        // each package is a member.
-        if self.paths.is_empty() {
+    async fn external(&mut self, cx: &mut Cx<'_>, path: &str, domain: usize) -> Result<usize, Failure> {
+        let workspace = |at: usize| if self.paths[at].is_some() { at } else { 0 };
+        let scope = workspace(domain);
+        if self.paths[scope].as_ref().is_none_or(FastMap::is_empty) {
             let names = cx.names().read();
+            let mut paths = FastMap::default();
             for (index, pkg) in self.pkgs.iter().enumerate() {
-                self.paths.insert(names.text(pkg.dir).to_owned(), index);
+                if pkg.domain.is_some_and(|of| workspace(of) == scope) {
+                    paths.insert(names.text(pkg.dir).to_owned(), index);
+                }
             }
+            self.paths[scope] = Some(paths);
         }
-        if let Some(&package) = self.paths.get(path) {
+        let paths = self.paths[scope].get_or_insert_default();
+        if let Some(&package) = paths.get(path) {
             return Ok(package);
         }
         // The walk keeps the path as written too, which the inputs of a unit look up.
         let dir = inside(cx, &self.root.dir, path).await?;
-        let index = match self.paths.get(&dir) {
+        let index = match paths.get(&dir) {
             Some(&package) => package,
             None => {
                 let key = (self.root.dir.clone(), PathBuf::from(&dir));
@@ -2849,8 +2871,8 @@ impl Walk {
                 self.pkgs.len() - 1
             }
         };
-        self.paths.insert(dir, index);
-        self.paths.insert(path.to_owned(), index);
+        paths.insert(dir, index);
+        paths.insert(path.to_owned(), index);
         Ok(index)
     }
 

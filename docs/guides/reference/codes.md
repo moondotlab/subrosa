@@ -276,7 +276,7 @@ A key of the Cargo configuration is machine policy in subrosa, so `sr import` do
 
 ## SR3007: import files not written
 
-`sr import` writes each `subrosa.toml` and `subrosa.lock` as one set of new files. When a file that it read changed before the write, or when a write fails, it writes nothing. When the load of the result fails, it removes the set again. Then it writes the export over each Cargo file that it read, as one edit set. A file that changed since, or a write that fails, gives SR3007 too: the native files stay, and each Cargo file keeps its bytes. The message names the file and the cause. Run `sr import` again.
+`sr import` checks all manifests, locks, and Cargo exports before it writes any file. It checks the inputs again before publication. A concurrent edit or write failure stops the entire import. Review the reported path and run `sr import` again.
 
 ## SR3008: a native facility replaces the item
 
@@ -784,7 +784,7 @@ A resolve keeps a version of the lock, and the lock holds another checksum for i
 
 ## SR6013: a `[patch]` entry matches nothing
 
-A root `[patch]` entry replaces a package, and no package of the resolved graph comes from its source. The entry is stale, or its name is wrong. Remove it, or require the package that it replaces.
+No dependency in the covered domains selected this replacement. Check the package name, registry, domain, and version requirement. A direct path or Git dependency does not use a registry patch. A matching workspace member can provide the package. Remove an unused entry.
 
 ## SR6014: the `rust-version` promise does not hold
 

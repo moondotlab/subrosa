@@ -162,7 +162,9 @@ fn an_import_with_warnings_exits_0_and_ends_with_its_summary() {
         fs::remove_file(dir.join("a/subrosa.toml")).unwrap();
         std::os::unix::fs::symlink("../outside.toml", dir.join("a/subrosa.toml")).unwrap();
         let (code, _, stderr) = import("human");
-        let found = stderr.contains("\n  = note: found `a/subrosa.toml`\n");
+        let found = stderr.contains(
+            "error[SR1025]: the write of `a/subrosa.toml` names no file of the workspace: `a/subrosa.toml` is a link",
+        );
         assert_eq!(
             (code, found, dir.join("outside.toml").exists()),
             (Some(1), true, false),
@@ -1825,21 +1827,16 @@ fn export_checkout(dir: &Path) -> std::path::PathBuf {
     repository
 }
 
-/// Contract: the export of this repository imports again,
-/// so a team that goes back to Cargo keeps the project. In a copy of the root, with line 1 of each file of the export
-/// removed and with no root, `tracer`, or `xtask` `subrosa.toml`, the import takes the export as the Cargo files of a
-/// team, and writes each native manifest. `fuzz/subrosa.toml` keeps its bytes, and counts as written, because it holds
-/// the plan of `fuzz/Cargo.toml`. That package of cargo-fuzz has no export, so both of its files
-/// stay by hand. Each lock needs the index, which the test does not give, so its errors are one SR6006 for each domain.
-/// Catches a `fuzz/subrosa.toml` that drifts from `fuzz/Cargo.toml`, and an export that the import refuses. Oracle: the
-/// members of the root `Cargo.toml`, by hand: the root package, `tracer`, and `xtask`, and the package of cargo-fuzz at
-/// `fuzz/` as the domain `fuzz`.
+/// Reimport accepts the native fuzz manifest of this repository. Both domains need an index.
+/// A failed resolve leaves the existing fuzz manifest in place and creates no other native manifest.
 #[test]
 fn the_export_of_this_repository_imports_again() {
     let dir = scratch::Scratch::new("self").unwrap();
     let store = dir.join("store");
     // The import runs in a copy of the checkout, so no write of an import can reach a file of the checkout.
     let repository = export_checkout(&dir);
+    let fuzz = repository.join("fuzz/subrosa.toml");
+    let existing = fs::read(&fuzz).unwrap();
     for file in [
         "Cargo.toml",
         "tracer/Cargo.toml",
@@ -1868,12 +1865,13 @@ fn the_export_of_this_repository_imports_again() {
         .collect();
     assert_eq!(
         (String::from_utf8_lossy(&output.stdout).as_ref(), errors),
-        (
-            "wrote subrosa.toml\nwrote fuzz/subrosa.toml\nwrote tracer/subrosa.toml\nwrote xtask/subrosa.toml\n",
-            vec!["SR6006"; 2]
-        ),
+        ("", vec!["SR6006"; 2]),
         "{stderr}"
     );
+    assert_eq!(fs::read(fuzz).unwrap(), existing);
+    for file in ["subrosa.toml", "tracer/subrosa.toml", "xtask/subrosa.toml"] {
+        assert!(!repository.join(file).exists(), "{file}");
+    }
 }
 
 /// Each `trial` record of `stdout`, without the wall and CPU times of its phase, which vary.
@@ -4013,9 +4011,7 @@ fn an_import_keeps_the_comments_of_the_toolchain_file_that_rustup_does_not_read(
 /// Contract: `sr import` writes no file that
 /// is a symbolic link, and no file below a member directory that is a link: no native file, and no export of a Cargo
 /// file that it read. SR1025 names the path, and the import writes nothing. The export holds `rust-toolchain.toml` only
-/// with a channel, so the import finds a linked one after the native files, and a linked one with no channel passes.
-/// That SR1025 says that the native files hold the import and that each Cargo file keeps its bytes, and names the way
-/// on: replace the link, then run `sr export`. Catches an import that replaces a linked `Cargo.lock` or
+/// with a channel. A linked one with no channel passes. Catches an import that replaces a linked `Cargo.lock` or
 /// `rust-toolchain.toml` with its export, one that writes `subrosa.toml` and the export through a linked member into a
 /// directory outside the root, one that refuses a link that it does not write, and a stop that hides what it wrote.
 /// Oracle: the link, the bytes of its target, and the files outside the root, by hand.
@@ -4061,7 +4057,7 @@ fn an_import_writes_no_file_through_a_link() {
         "{stderr}"
     );
     // The export holds `rust-toolchain.toml` only when it names a channel, so only then does the import refuse a linked
-    // one, after the native files.
+    // one, before any file is written.
     fs::remove_file(ws.join("Cargo.lock")).unwrap();
     std::os::unix::fs::symlink("../shared/rust-toolchain.toml", ws.join("rust-toolchain.toml")).unwrap();
     let channel = "[toolchain]\nchannel = \"1.90.0\"\n";
@@ -4069,13 +4065,12 @@ fn an_import_writes_no_file_through_a_link() {
     let (code, stderr) = bare(&dir, &[], &["import"]);
     assert_eq!(code, Some(1), "{stderr}");
     let refused = "error[SR1025]: the write of `rust-toolchain.toml` names no file of the workspace: \
-                   `rust-toolchain.toml` is a link\n  = note: the native files hold the import, and each Cargo file \
-                   keeps its bytes\n  = help: replace the link with the file that it names, then run `sr export`\n";
+                   `rust-toolchain.toml` is a link\n  = help: replace the link with the file or the directory that it names\n";
     assert!(stderr.contains(refused), "{stderr}");
     assert_eq!(fs::read_to_string(shared.join("rust-toolchain.toml")).unwrap(), channel);
     assert_eq!(fs::read_to_string(ws.join("a/Cargo.toml")).unwrap(), member);
     for path in ["subrosa.toml", "a/subrosa.toml", "subrosa.lock"] {
-        fs::remove_file(ws.join(path)).unwrap();
+        assert!(!ws.join(path).exists(), "{path}");
     }
     let path = "[toolchain]\npath = \"/opt/rust\"\n";
     fs::write(shared.join("rust-toolchain.toml"), path).unwrap();
@@ -4089,15 +4084,8 @@ fn an_import_writes_no_file_through_a_link() {
     assert_eq!(fs::read_to_string(shared.join("rust-toolchain.toml")).unwrap(), path);
 }
 
-/// Contract (SR3007): when the write of the export fails,
-/// the import exits 1 with SR3007, and each Cargo file keeps its bytes. The native files stay, and the line of the
-/// Cargo files names no export. The help names `sr export`, so the line of each key with no native home says that the
-/// key leaves the project when the export writes over its file. A member directory with no write permission makes the
-/// stage of its export fail, while its `subrosa.toml` holds the bytes of the plan, so the native set writes nothing
-/// there. A journal directory with no write permission makes only the export fail, because the export set alone writes
-/// a journal. Catches an export set that writes a part of its files, a report that names a write that did not happen, a
-/// staged file or a journal that stays, a key that leaves with no line that says so, and an export set with no journal.
-/// Oracle: the fixture, by hand.
+/// An unwritable export or journal stops the entire import with SR3007. Each existing file keeps its bytes.
+/// An identical member manifest must keep its modification time. No new lock, root manifest or temporary file survives.
 #[cfg(unix)]
 #[test]
 fn an_export_that_the_import_cannot_write_leaves_each_cargo_file() {
@@ -4121,6 +4109,17 @@ fn an_export_that_the_import_cannot_write_leaves_each_cargo_file() {
     let (code, stderr) = bare(&dir, &[], &["import"]);
     assert_eq!(code, Some(0), "{stderr}");
     restore();
+    for path in ["subrosa.toml", "subrosa.lock"] {
+        fs::remove_file(ws.join(path)).unwrap();
+    }
+    let member = ws.join("a/subrosa.toml");
+    let held = || {
+        (
+            fs::read(&member).unwrap(),
+            fs::metadata(&member).unwrap().modified().unwrap(),
+        )
+    };
+    let existing = held();
     let names = |at: &Path| {
         let mut names: Vec<String> = (fs::read_dir(at).unwrap())
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -4134,17 +4133,12 @@ fn an_export_that_the_import_cannot_write_leaves_each_cargo_file() {
     fs::set_permissions(ws.join("a"), fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(code, Some(1), "{stderr}");
     // The root of the import is the real path of the scratch directory.
-    let (failed, note) = (
-        "error[SR3007]: cannot write the export over `",
-        "/ws/a/Cargo.toml`: Permission denied (os error 13)\n  = note: the native files hold the import, and each Cargo \
-         file keeps its bytes\n",
-    );
-    assert!(stderr.contains(failed) && stderr.contains(note), "{stderr}");
-    let left = "the export of `a/Cargo.toml` holds no `package.authors`, so the item leaves the project";
     assert!(
-        stderr.contains(left) && stderr.contains("Import leaves 2 `Cargo.toml` unchanged."),
+        stderr.contains("error[SR3007]: cannot write `")
+            && stderr.contains("/ws/a/Cargo.toml`: Permission denied (os error 13)"),
         "{stderr}"
     );
+    assert_eq!(held(), existing);
     for (path, text) in team {
         assert_eq!(fs::read_to_string(ws.join(path)).unwrap(), text);
     }
@@ -4155,17 +4149,19 @@ fn an_export_that_the_import_cannot_write_leaves_each_cargo_file() {
         .unwrap();
     let journals = state.join("edits-v1");
     assert_eq!(fs::read_dir(&journals).map_or(0, Iterator::count), 0);
-    // The journal of the export cannot be written. The native set and the lock write none, so only the export fails.
+    // The common journal cannot be written.
     fs::create_dir_all(&journals).unwrap();
     fs::set_permissions(&journals, fs::Permissions::from_mode(0o555)).unwrap();
     let (code, stderr) = bare(&dir, &[], &["import"]);
     fs::set_permissions(&journals, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(code, Some(1), "{stderr}");
-    let (failed, note) = (
-        "error[SR3007]: cannot write the journal of the export in `",
-        "  = note: the native files hold the import, and each Cargo file keeps its bytes\n",
+    assert!(
+        stderr.contains("error[SR3007]: cannot write `")
+            && stderr.contains("/store/state/")
+            && stderr.contains("Permission denied (os error 13)"),
+        "{stderr}"
     );
-    assert!(stderr.contains(failed) && stderr.contains(note), "{stderr}");
+    assert_eq!(held(), existing);
     for (path, text) in team {
         assert_eq!(fs::read_to_string(ws.join(path)).unwrap(), text);
     }
@@ -5709,7 +5705,7 @@ fn cargo_metadata_without_dependencies_keeps_workspaces_separate() {
         &[
             (
                 "subrosa.toml",
-                "[workspace]\nmembers = ['lib', 'fuzz']\n[domains.fuzz]\nmembers = ['fuzz']\n",
+                "[workspace]\nmembers = ['lib', 'fuzz']\n[domains.fuzz]\nroot = 'fuzz'\nmembers = ['fuzz']\n",
             ),
             ("lib/subrosa.toml", "[package]\nname = 'member'\n"),
             ("lib/src/lib.rs", ""),

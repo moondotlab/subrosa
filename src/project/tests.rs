@@ -278,6 +278,9 @@ fn lone_package_writes_its_own_requirements() {
     let dev = &settings.profiles[0].own;
     assert_eq!((dev.opt_level, dev.frame_pointers), (Some("s"), Some(true)));
     let patch = Patch {
+        alias: None,
+        domain: None,
+        from: None,
         name: "serde".to_owned(),
         source: Source::Path("vendor/serde".to_owned()),
         version: None,

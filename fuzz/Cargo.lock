@@ -146,6 +146,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsc-analysis"
+version = "0.1.0"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#950b85dec5c55e3f63b3d0766348242d0b79cc8c"
+dependencies = [
+ "rsc-syntax",
+]
+
+[[package]]
+name = "rsc-fmt"
+version = "0.1.0"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#950b85dec5c55e3f63b3d0766348242d0b79cc8c"
+dependencies = [
+ "rsc-syntax",
+]
+
+[[package]]
+name = "rsc-lint"
+version = "0.1.0"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#950b85dec5c55e3f63b3d0766348242d0b79cc8c"
+dependencies = [
+ "rsc-analysis",
+ "rsc-resolve",
+ "rsc-syntax",
+]
+
+[[package]]
+name = "rsc-resolve"
+version = "0.1.0"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#950b85dec5c55e3f63b3d0766348242d0b79cc8c"
+dependencies = [
+ "rsc-syntax",
+]
+
+[[package]]
+name = "rsc-syntax"
+version = "0.1.0"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#950b85dec5c55e3f63b3d0766348242d0b79cc8c"
+
+[[package]]
 name = "rscrypto"
 version = "0.15.0"
 source = "git+https://github.com/loadingalias/rscrypto?branch=main#c6fda5cac6e4d90c07344e46325493dfeffe3555"
@@ -260,6 +299,10 @@ version = "0.3.0"
 dependencies = [
  "libc",
  "rsasync",
+ "rsc-analysis",
+ "rsc-fmt",
+ "rsc-lint",
+ "rsc-syntax",
  "rscrypto",
  "rscrypto-rustls",
  "rustls",

@@ -134,10 +134,19 @@ impl Project {
 /// One lock and one dependency policy.
 #[derive(Clone, Debug)]
 pub struct Domain {
+    /// The directory of an independent workspace. Its path dependencies resolve in the caller's domain.
+    pub root: Option<String>,
     /// `default` for the workspace's own, otherwise the `[domains.<name>]` name.
     pub name: String,
     /// Its shared requirements: `[workspace.deps]`, or the domain's `deps`.
     pub requirements: Vec<Requirement>,
+}
+
+impl Domain {
+    /// The Cargo lock that supplies this domain's original source selection.
+    pub(crate) fn cargo_lock(&self) -> String {
+        display(Path::new(self.root.as_deref().unwrap_or_default()), "Cargo.lock")
+    }
 }
 
 /// A dependency's requirement and source, as written in one manifest.
@@ -1369,6 +1378,12 @@ pub fn nightly(toolchain: Option<&Toolchain>) -> Option<&str> {
 /// A replacement source for a package across the domain graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Patch {
+    /// The key when the entry names another package.
+    pub alias: Option<String>,
+    /// The domain of the declaring workspace. An absent domain covers all domains.
+    pub domain: Option<String>,
+    /// The registry to replace. An absent registry covers each registry.
+    pub from: Option<String>,
     /// The package replaced.
     pub name: String,
     /// The replacement.
@@ -1376,6 +1391,19 @@ pub struct Patch {
     /// The version: of a registry replacement, or of a git or a path replacement that writes one, which Cargo checks
     /// against the package of its source.
     pub version: Option<VersionReq>,
+}
+
+impl Patch {
+    /// The key of this entry in the manifest and the lock.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        self.alias.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Whether the entry covers this domain.
+    pub(crate) fn covers(&self, domain: &str) -> bool {
+        self.domain.as_deref().is_none_or(|scope| scope == domain)
+    }
 }
 
 /// Where a project is: its root directory, whether that holds a `[workspace]` (otherwise it is a lone package), and
@@ -2479,11 +2507,26 @@ impl Query for Load {
             return Err(errors);
         }
         let mut domains = vec![Domain {
+            root: None,
             name: "default".to_owned(),
             requirements: draft.requirements.clone(),
         }];
         for domain in draft.workspace.iter().flat_map(|workspace| &workspace.domains) {
+            if let Some(dir) = &domain.root
+                && (!manifest::relative(dir, false)
+                    || !resolved
+                        .iter()
+                        .zip(&package_domains)
+                        .any(|(path, &of)| of == domains.len() && path == Path::new(dir)))
+            {
+                let message = format!(
+                    "`domains.{}.root` must name a member directory of this domain",
+                    domain.name
+                );
+                return Err(vec![Diagnostic::error("SR1011", message)]);
+            }
             domains.push(Domain {
+                root: domain.root.clone(),
                 name: domain.name.clone(),
                 requirements: domain.requirements.clone(),
             });
@@ -2492,6 +2535,14 @@ impl Query for Load {
         #[cfg(feature = "toolchain")]
         settings.lints.retain(|lint| !lint.native());
         for patch in &mut settings.patches {
+            if !domains.iter().any(|domain| patch.covers(&domain.name)) {
+                let message = format!(
+                    "the `[patch]` entry `{}` names an unknown domain `{}`",
+                    patch.key(),
+                    patch.domain.as_deref().unwrap_or_default()
+                );
+                return Err(vec![Diagnostic::error("SR1003", message)]);
+            }
             patch.source.normalize_path(&root.dir);
         }
         Ok(Outline {
@@ -2512,6 +2563,36 @@ pub(crate) struct Outline {
     pub(crate) package_domains: Vec<usize>,
     pub(crate) domains: Vec<Domain>,
     pub(crate) settings: Settings,
+}
+
+impl Outline {
+    /// Native domains share a workspace unless they declare their own root.
+    pub(crate) fn workspace(&self, domain: usize) -> usize {
+        if self.domains[domain].root.is_some() { domain } else { 0 }
+    }
+
+    /// Each workspace has one Cargo lock, even when it contains several native domains.
+    pub(crate) fn cargo_locks(&self) -> impl Iterator<Item = (usize, String)> {
+        self.domains
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| self.workspace(*at) == *at)
+            .map(|(at, domain)| (at, domain.cargo_lock()))
+    }
+
+    /// A path into another workspace is an external package in the workspace that uses it.
+    pub(crate) fn members(&self, domain: usize) -> std::borrow::Cow<'_, Paths> {
+        if self.domains.iter().all(|domain| domain.root.is_none()) {
+            return std::borrow::Cow::Borrowed(&self.packages);
+        }
+        let mut paths = Paths::default();
+        for (path, &of) in self.packages.iter().zip(&self.package_domains) {
+            if self.workspace(of) == self.workspace(domain) {
+                paths.push(path);
+            }
+        }
+        std::borrow::Cow::Owned(paths)
+    }
 }
 
 /// Each file of each package of the project at the root that no crate takes, because its name is not UTF-8, relative to

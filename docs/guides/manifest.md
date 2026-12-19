@@ -126,6 +126,33 @@ subrosa.lock: removed zmij 1 1.0.23
 Finished remove in 298ms · 2 keys changed, 1 lock written
 ```
 
+### Replace a dependency
+
+Put `[patch]` in the root manifest. An entry covers direct and transitive dependencies, including renamed dependencies.
+The key names the package unless you set `package`. Use separate keys when two workspaces replace the same package.
+
+```toml
+[domains.fuzz]
+root = "fuzz"
+members = ["fuzz"]
+
+[patch]
+itoa = { path = "vendor/itoa", from = "crates-io", domain = "default" }
+fuzz-itoa = { package = "itoa", path = "fuzz/local", from = "crates-io", domain = "fuzz" }
+```
+
+Each path starts at the root manifest. `domain` limits the entry to one lock. Omit it to cover all domains.
+`from` names the original registry. Its replacement competes with published versions and takes precedence at the same version.
+A matching lock can keep an older version. Without `from`, a compatible replacement takes precedence across registries.
+The replacement must satisfy the dependency and any `version` on the patch.
+An explicit path or Git dependency keeps its source.
+
+Set `root` to the member directory of an independent workspace.
+A path from that workspace to a parent package resolves the package's dependencies in the independent lock.
+Use `member` to request a native workspace member explicitly.
+A matching workspace member provides the package even without an external record.
+Run `sr why package itoa` to see the selected source and `sr why lock` to see each domain's bindings.
+
 ## Project tools
 
 Declare host tools in the root manifest. Each tool has its own records in `subrosa.lock`.
@@ -315,6 +342,12 @@ lock needs a change.
 $ sr lock
 Lock unchanged in 3ms · 7 packages
 ```
+
+A lock with replacements records the entries for its domain in `[patch]`.
+`[patch-use]` identifies a selected dependency or a matching workspace member.
+Run `sr why lock` to inspect the evidence. Run `sr why package itoa` to see the dependency paths.
+`sr lock` reports SR6013 when no covered domain uses a replacement.
+A build of one domain can leave a global entry for another domain.
 
 `sr update` resolves each lock again and takes newer versions. `sr update <package>` takes newer versions of one
 package.

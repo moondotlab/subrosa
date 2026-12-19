@@ -256,6 +256,9 @@ impl Query for FileDigest {
     type Value = Option<B3>;
 
     async fn compute(cx: &mut Cx<'_>, path: &PathBuf) -> Result<Option<B3>, Failure> {
+        if let Some(bytes) = cx.proposed(path) {
+            return Ok(Some(B3::of(&bytes)));
+        }
         let (owned, (stamp, read)) = match cx.engine.ahead_files.remove_entry(path.as_path()) {
             Some(entry) => entry,
             None => {
@@ -1766,6 +1769,16 @@ impl Cx<'_> {
         Ok(Some((digest, bytes)))
     }
 
+    /// Whether this revision validates a proposed file set before publication.
+    pub(crate) fn proposing(&self) -> bool {
+        self.engine.proposed.is_some()
+    }
+
+    /// A proposed input for this revision.
+    pub(crate) fn proposed(&self, path: &Path) -> Option<Arc<Bytes>> {
+        self.engine.proposed.as_ref()?.get(path).cloned()
+    }
+
     async fn contents(&mut self, path: &Path, keep: bool) -> Result<Option<(B3, FileBytes)>, Failure> {
         let path = path.to_path_buf();
         let Some(digest) = *self.get::<FileDigest>(&path).await? else {
@@ -1780,6 +1793,22 @@ impl Cx<'_> {
 }
 
 impl Engine {
+    /// Supply the proposed files before the first query. The original ledger checks the actual files.
+    pub(crate) fn propose(&mut self, runtime: &rt::Context, edits: &[fs::Edit]) -> Result<(), Failure> {
+        let mut files = FastMap::default();
+        for edit in edits {
+            if let Some(bytes) = &edit.bytes {
+                let data = runtime
+                    .buffers()
+                    .read(&bytes[..], bytes.len() as u64)
+                    .map_err(resource)?;
+                files.insert(edit.path.clone(), Arc::new(data));
+            }
+        }
+        self.proposed = Some(Box::new(files));
+        Ok(())
+    }
+
     /// The contents of the file at `path`, as [`Cx::read`] gives them to a query, for an operation outside the queries.
     /// Its [`FileDigest`] joins the ledger, so [`Engine::drifted`] checks it. `None` when it is not a file.
     ///
@@ -1802,6 +1831,12 @@ impl Engine {
         path: PathBuf,
         keep: bool,
     ) -> Result<Option<FileBytes>, Failure> {
+        if let Some(bytes) = self.proposed.as_ref().and_then(|files| files.get(&path)) {
+            return Ok(Some(FileBytes {
+                bytes: Arc::clone(bytes),
+                hashed: true,
+            }));
+        }
         let read = if keep {
             self.files.get(path.as_path()).cloned()
         } else {

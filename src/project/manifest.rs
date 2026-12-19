@@ -177,6 +177,7 @@ pub(super) struct WorkspaceDraft {
 #[derive(Debug)]
 pub(super) struct DomainDraft {
     pub(super) name: String,
+    pub(super) root: Option<String>,
     /// Patterns over the workspace's members.
     pub(super) members: Vec<String>,
     pub(super) requirements: Vec<Requirement>,
@@ -344,7 +345,7 @@ pub(crate) const TOP: &[ManifestKey] = &[
     ),
     key(
         "patch",
-        "Each package that another source replaces in each lock, by name.",
+        "Source replacements for direct and transitive registry dependencies.",
     ),
     key(
         "registries",
@@ -490,6 +491,18 @@ const BRANCH: ManifestKey = key("branch", "The branch of the git repository.");
 const PATH: ManifestKey = key("path", "The directory of the package, relative to the manifest.");
 /// The keys of a source: a version and a registry, a git repository with one reference, or a path.
 const REQUIREMENT: &[ManifestKey] = &[VERSION, REGISTRY_NAME, GIT, REV, TAG, BRANCH, PATH];
+const PATCH: &[ManifestKey] = &[
+    VERSION,
+    REGISTRY_NAME,
+    GIT,
+    REV,
+    TAG,
+    BRANCH,
+    PATH,
+    key("package", "The package to replace. The default is the entry key."),
+    key("domain", "The resolution domain to patch. The default is all domains."),
+    key("from", "The registry to patch. The default is all registries."),
+];
 const VERSION_FROM: ManifestKey = key("version-from", "The locked library whose exact version the tool takes.");
 const TOOL_REQUIREMENT: &[ManifestKey] = &[VERSION, REGISTRY_NAME, GIT, REV, TAG, BRANCH, PATH, VERSION_FROM];
 /// Each key of an entry of a shared table: a requirement, and the use keys that each use takes.
@@ -853,6 +866,10 @@ const ALLOW_KEYS: [&[ManifestKey]; 4] = [
 /// The keys of an entry of `[domains]`.
 const DOMAIN: &[ManifestKey] = &[
     key(
+        "root",
+        "The directory of an independent workspace. Its path dependencies resolve in this domain.",
+    ),
+    key(
         "members",
         "The members of the domain, as patterns over the members of the workspace.",
     ),
@@ -944,7 +961,7 @@ pub(crate) const TABLES: &[(&str, &[ManifestKey])] = &[
     ("`[target.\"<platform>\"]`", TARGET),
     ("An entry of `[tools]`", TOOL_REQUIREMENT),
     ("`[toolchain]`", TOOLCHAIN),
-    ("`[patch.<name>]`", REQUIREMENT),
+    ("`[patch.<name>]`", PATCH),
     ("`[registries.<name>]`", REGISTRY),
     ("`[vendor]`", VENDOR),
     ("An entry of `[env]`", ENV),
@@ -1471,14 +1488,18 @@ impl<'d, 'a> Cx<'d, 'a> {
             };
             let mut members = Vec::new();
             let mut requirements = Vec::new();
+            let mut root = None;
             for (field, node) in self.entries(domain, DOMAIN, "[domains]") {
-                if &*field.name == "members" {
+                if &*field.name == "root" {
+                    root = self.read.string(node, "root").map(str::to_owned);
+                } else if &*field.name == "members" {
                     members = self.patterns(node, false);
                 } else if let Some(table) = self.read.table(node, "deps") {
                     requirements = self.requirements(table);
                 }
             }
             domains.push(DomainDraft {
+                root,
                 name: key.name.to_string(),
                 members,
                 requirements,
@@ -3123,15 +3144,24 @@ impl<'d, 'a> Cx<'d, 'a> {
             if !self.read.name(&key.name, key.span) {
                 continue;
             }
-            if !matches!(node.value, Value::Table(_)) {
+            let Value::Table(fields) = &node.value else {
                 let message = format!("patch `{}` must be a source table", key.name);
                 self.read
                     .push(self.read.error("SR1003", node.span, message, "not a table"));
                 continue;
-            }
-            if let Some(requirement) = self.requirement(&key.name, node, REQUIREMENT) {
+            };
+            if let Some(requirement) = self.requirement(&key.name, node, PATCH) {
+                let mut scope = |field| {
+                    let value = self.read.document.get(fields, field)?;
+                    let text = self.read.string(value, field)?;
+                    self.read.name(text, value.span).then(|| text.to_owned())
+                };
+                let name = self.names.text(requirement.name).to_owned();
                 patches.push(Patch {
-                    name: key.name.to_string(),
+                    alias: (name != key.name).then(|| key.name.to_string()),
+                    domain: scope("domain"),
+                    from: scope("from"),
+                    name,
                     version: requirement.version,
                     source: requirement.source,
                 });
@@ -3688,7 +3718,8 @@ pub(crate) fn schema() -> String {
             w.raw(r#"{"type":"string"}"#);
             true
         }
-        "subrosa-version" | "features" | "feature-groups" | "cfg" | "lints" | "patch" | "env" => false,
+        "subrosa-version" | "features" | "feature-groups" | "cfg" | "lints" | "env" => false,
+        "patch" => map(w, |w| object(w, PATCH, |_, _| false)),
         #[expect(
             clippy::unreachable,
             reason = "a key of `TOP` with no shape fails `sr debug schema` and its test"

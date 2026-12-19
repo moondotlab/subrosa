@@ -320,7 +320,10 @@ impl Records {
         };
         if needs {
             for (domain, lock) in self.locks.iter_mut().enumerate() {
-                *lock = cx.get::<crate::resolve::CargoLock>(&(root.clone(), domain)).await?;
+                // The root Cargo workspace excludes independent members and keeps their Cargo files intact.
+                if self.outline.domains[domain].root.is_none() {
+                    *lock = cx.get::<crate::resolve::CargoLock>(&(root.clone(), domain)).await?;
+                }
             }
         }
         Ok(needs)
@@ -372,8 +375,12 @@ impl Records {
             && let Some(form) = &mut form
         {
             let (members, exclude, _) = form.to_mut();
-            members.retain(|dir| dir != project::import::FUZZ);
-            exclude.push(project::import::FUZZ.to_owned());
+            for domain in &self.outline.domains[self.domains..] {
+                if let Some(root) = &domain.root {
+                    members.retain(|dir| dir != root);
+                    exclude.push(root.clone());
+                }
+            }
         }
         let resolution = Resolution {
             toolchain: self.toolchain.as_deref(),
@@ -640,7 +647,13 @@ fn resolved(n: &Interner, root: &Path, domains: &[Domain], resolution: &Resoluti
         });
     }
     for (domain, package) in resolution.packages {
-        put(&mut |w| self::package(w, n, (domains, *domain), package, None, &|_| true));
+        put(&mut |w| {
+            self::package(w, n, (domains, *domain), package, None, &|_| true);
+            if domains[*domain].root.is_some() {
+                w.key("separate");
+                w.bool(true);
+            }
+        });
     }
     for (_, package) in resolution.paths {
         put(&mut |w| self::package(w, n, (&[], 0), package, None, &|_| true));
@@ -836,6 +849,10 @@ pub(crate) fn domain(w: &mut Writer, n: &Interner, domain: &Domain) {
     w.string("domain");
     w.key("name");
     w.string(&domain.name);
+    if let Some(root) = &domain.root {
+        w.key("root");
+        w.string(root);
+    }
     w.key("requirements");
     w.array_start();
     for requirement in &domain.requirements {

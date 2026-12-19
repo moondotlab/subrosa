@@ -152,7 +152,7 @@ impl Members {
     pub(super) fn dirs(&self) -> Vec<&Path> {
         match self {
             Self::Native(native) => native.packages.iter().collect(),
-            Self::Trial(cargo) => cargo.0.iter().map(|member| Path::new(&member.dir)).collect(),
+            Self::Trial(cargo) => cargo.members.iter().map(|member| Path::new(&member.dir)).collect(),
         }
     }
 }

@@ -74,8 +74,7 @@ pub(crate) async fn separate_trial(cx: &mut impl Reads, root: &super::Root, dir:
         return Ok(false);
     }
     let membership = cx.get::<CargoMembership>(&root.dir.to_path_buf()).await?;
-    let (members, _, visits) = membership.as_ref();
-    Ok(members.len() != visits.len())
+    Ok(membership.members.len() != membership.visits.len())
 }
 
 /// The full revision of each short `rev`: each a URL and the hex digits of a commit.
@@ -104,13 +103,12 @@ impl Query for TrialLowering {
     type Value = Lowering;
 
     async fn compute(cx: &mut Cx<'_>, root: &PathBuf) -> Result<Lowering, Failure> {
-        let translated = cargo_lock(cx, root).await?;
-        let revisions = git_revisions(translated.as_ref());
-        let (translation, packages) = plan(cx, root, &revisions).await?;
-        let fuzz = match &translation.fuzz {
-            Some(dir) => cargo_lock(cx, &root.join(dir)).await?,
-            None => None,
-        };
+        let (translation, packages) = plan(cx, root, Vec::new()).await?;
+        let CargoLocks {
+            root: translated,
+            independent: fuzz,
+            ..
+        } = translation.locks;
         let mut files: Vec<_> = translation
             .files
             .into_iter()
@@ -132,12 +130,18 @@ impl Query for TrialLowering {
     }
 }
 
-/// The translation of the `Cargo.lock` in `dir`, or `None` when it is absent. Its read joins the ledger of `r`.
+/// Translate the Cargo lock below `root` at `relative`. Each path patch uses the project root as its base.
 ///
 /// # Errors
 ///
 /// SR0012 for a `Cargo.lock` that is not a file, and SR6007 for one that does not read.
-pub(crate) async fn cargo_lock(r: &mut impl Reads, dir: &Path) -> Result<Option<lock::Lock>, Failure> {
+async fn cargo_lock(
+    r: &mut impl Reads,
+    root: &Path,
+    relative: &str,
+    (config, manifest): (&CargoManifest, &CargoManifest),
+) -> Result<Option<lock::Lock>, Failure> {
+    let dir = root.join(relative);
     let path = dir.join("Cargo.lock");
     let Some(bytes) = r.read(&path).await? else {
         return match *r.get::<PathKind>(&path).await? {
@@ -145,20 +149,27 @@ pub(crate) async fn cargo_lock(r: &mut impl Reads, dir: &Path) -> Result<Option<
             None => Ok(None),
         };
     };
-    let membership = r.get::<CargoMembership>(&dir.to_path_buf()).await?;
-    let (members, _, visits) = membership.as_ref();
+    let membership = r.get::<CargoMembership>(&dir).await?;
+    let members::Membership { members, visits, .. } = membership.as_ref();
     // The index includes a detached fuzz package. Only its own Cargo lock can name it as a member.
     let declared = members
         .iter()
         .filter(|member| member.dir != FUZZ || members.len() == visits.len())
         .map(|member| (member.name.as_str(), &member.version));
-    crate::resolve::translate(&bytes, declared)
+    let paths = cargo::patches([&config.patches, &manifest.patches]).filter_map(|(origin, patch)| {
+        let base = if origin == 0 { "" } else { relative };
+        Some((
+            patch.dep.name.as_str(),
+            rooted(Path::new(base), patch.dep.path.as_deref()?),
+        ))
+    });
+    crate::resolve::translate(&bytes, declared, paths, &config.registries)
         .map(Some)
         .map_err(|error| vec![error])
 }
 
 /// The full revision of each git record of `lock`, by its URL: each gives a short `rev` of that URL.
-pub(crate) fn git_revisions(lock: Option<&lock::Lock>) -> Vec<(String, String)> {
+fn git_revisions(lock: Option<&lock::Lock>) -> Vec<(String, String)> {
     (lock.iter().flat_map(|lock| &lock.packages))
         .filter_map(|package| match crate::resolve::identity_of(&package.identity)?.2 {
             super::Source::Git { url, .. } => Some((url, package.revision.as_deref()?.split_once(':')?.1.to_owned())),
@@ -209,8 +220,16 @@ pub(crate) async fn rustup_stable(
     Ok((!wanted.any(|wanted| bound(wanted).is_none_or(|wanted| wanted > release))).then_some(release))
 }
 
+/// Lock inputs of the same plan for a trial, a preview and a writable import.
+pub(crate) struct CargoLocks {
+    pub(crate) root: Option<lock::Lock>,
+    pub(crate) independent: Option<lock::Lock>,
+    pub(crate) revisions: Vec<(String, String)>,
+}
+
 /// The native manifests of a Cargo workspace, and the report.
 pub(crate) struct Translation {
+    pub(crate) locks: CargoLocks,
     /// Each `subrosa.toml` to write: its directory relative to the root, and its text.
     pub(crate) files: Vec<(String, String)>,
     /// One coded line for each key that does not translate, and for each change of meaning.
@@ -417,77 +436,83 @@ impl std::ops::Deref for Text {
     }
 }
 
-/// Writes the native `[patch]` of the `[patch]` and `[replace]` of `root` and of the configuration of `inherited`, and
-/// of its `paths`. `config` names the configuration file, and `fuzz` holds when the package of `cargo fuzz init` is the
-/// root of its own workspace. `root_registry` says whether the configuration of the root names a registry.
+/// Keep the source and workspace of each patch. Cargo configuration entries take precedence in each workspace.
 fn patches_text(
     (root, inherited): (&CargoManifest, &Inherited<'_>),
-    (config, fuzz): (&str, bool),
+    (config, independent): (&str, Option<&Member<'_>>),
     (revisions, root_registry): (&Revisions, &dyn Fn(&str) -> bool),
     root_text: &mut Text,
     report: &mut Vec<Line>,
 ) {
-    // Native patches apply to each registry. Cargo scopes each entry to its named source.
     let mut patched = root_text.part();
-    let mut named: Vec<(&str, &str)> = Vec::new();
-    // The tables of `Cargo.toml` that the native `[patch]` takes.
+    let mut named = crate::model::hash::FastSet::default();
+    let mut keys = crate::model::hash::FastSet::default();
     let mut tables: Vec<Vec<&str>> = Vec::new();
-    let sources = [config, "Cargo.toml"];
-    for (source, entry) in cargo::patches([&inherited.config.patches, &root.patches]) {
-        let (registry, patch) = (&entry.source, &entry.dep);
-        if entry.replace.is_none() && registry != "crates-io" && !root_registry(&entry.source) {
-            continue;
-        }
-        let what = if entry.replace.is_some() {
-            format!("`replace.{}`", entry.key)
-        } else {
-            format!("`patch.{registry}.{}`", entry.key)
-        };
-        if let Some((_, previous)) = named.iter().find(|(name, _)| *name == patch.name) {
-            if previous != registry || entry.replace.is_some() {
-                report.push(line(
-                    "SR3002",
-                    sources[source],
-                    what,
-                    &format!(
-                        "native `[patch]` already replaces `{}` from `{}`",
-                        patch.name,
-                        if previous.is_empty() { "[replace]" } else { previous }
-                    ),
-                ));
+    let roots =
+        std::iter::once(("default", "", root)).chain(independent.map(|member| (FUZZ, member.dir, member.manifest)));
+    for (domain, dir, manifest) in roots {
+        let file = display(Path::new(dir), "Cargo.toml");
+        for (source, entry) in cargo::patches([&inherited.config.patches, &manifest.patches]) {
+            let registry = &entry.source;
+            if entry.replace.is_none() && registry != CRATES_IO && !root_registry(registry) {
+                continue;
             }
-            continue;
+            let mut patch = entry.dep.clone();
+            let origin = if source == 0 { config } else { &file };
+            git_lines(
+                &patch,
+                revisions,
+                (origin, &format!("git patch `{}`", patch.name)),
+                report,
+            );
+            let table = match entry.replace {
+                Some(_) => vec!["replace"],
+                None => vec!["patch", registry],
+            };
+            if dir.is_empty() {
+                patched.item(&[&table[..], &[entry.key.as_str()]].concat());
+                if !tables.contains(&table) {
+                    tables.push(table);
+                }
+            } else if source != 0
+                && let Some(path) = &mut patch.path
+            {
+                *path = rooted(Path::new(dir), path);
+            }
+            let mut extra = Vec::new();
+            let mut alias = if entry.replace.is_some() {
+                patch.name.clone()
+            } else {
+                entry.key.clone()
+            };
+            if !dir.is_empty() {
+                alias = format!("{domain}-{alias}");
+            }
+            if keys.contains(&alias) {
+                alias = format!("{registry}-{alias}");
+            }
+            if !keys.insert(alias.clone()) {
+                report.push(
+                    crate::diagnostic::Diagnostic::error(
+                        "SR3005",
+                        format!("{origin}: duplicate native patch key `{alias}`"),
+                    )
+                    .into(),
+                );
+                continue;
+            }
+            if alias != patch.name {
+                patch.package = Some(patch.name.clone());
+            }
+            if entry.replace.is_none() {
+                extra.push(format!("from = {}", quote(registry)));
+            }
+            if entry.replace.is_none() || independent.is_some() {
+                extra.push(format!("domain = {}", quote(domain)));
+            }
+            named.insert(patch.name.clone());
+            writeln!(patched, "{} = {}", key(&alias), source_text(&patch, &extra, revisions)).unwrap_or_default();
         }
-        named.push((&patch.name, registry));
-        if entry.replace.is_none() && registry != "crates-io" {
-            report.push(line(
-                "SR3004",
-                sources[source],
-                format!("`patch.{registry}.{}`", entry.key),
-                "a native patch replaces the package in each registry",
-            ));
-        }
-        // Cargo applies the `[patch]` and `[replace]` of the root manifest only to the workspace of the root, so not to
-        // the package of cargo-fuzz that is the root of its own workspace.
-        if fuzz && sources[source] == "Cargo.toml" {
-            let why = "a native patch replaces the package in each domain, also in the domain `fuzz`";
-            report.push(line("SR3004", sources[source], what, why));
-        }
-        git_lines(
-            patch,
-            revisions,
-            (sources[source], &format!("git patch `{}`", patch.name)),
-            report,
-        );
-        let table = match entry.replace {
-            Some(_) => vec!["replace"],
-            None => vec!["patch", registry],
-        };
-        patched.item(&[&table[..], &[entry.key.as_str()]].concat());
-        if !tables.contains(&table) {
-            tables.push(table);
-        }
-        writeln!(patched, "{} = {}", key(&patch.name), source_text(patch, &[], revisions)).unwrap_or_default();
     }
     for (path, packages) in &inherited.paths {
         if packages.is_empty() {
@@ -499,11 +524,10 @@ fn patches_text(
             ));
         }
         for (dir, name) in packages {
-            if named.iter().any(|(patched, _)| *patched == name) {
+            if !named.insert(name.clone()) {
                 let why = format!("`[patch]` names its package `{name}` already");
                 report.push(line("SR3002", config, format!("`{dir}` of `paths`"), &why));
             } else {
-                named.push((name, "paths"));
                 writeln!(patched, "{} = {{ path = {} }}", key(name), quote(dir)).unwrap_or_default();
             }
         }
@@ -528,7 +552,12 @@ fn used_registries(root: &CargoManifest, members: &[Member<'_>], inherited: &Inh
     let publish = members
         .iter()
         .flat_map(|member| member.package.publish.iter().flatten());
-    let patches = cargo::patches([&inherited.config.patches, &root.patches]).map(|(_, patch)| patch);
+    let patches = inherited.config.patches.iter().chain(&root.patches).chain(
+        members
+            .iter()
+            .filter(|member| apart(root, member.dir, member.manifest))
+            .flat_map(|member| &member.manifest.patches),
+    );
     let mut used: Vec<String> = std::iter::once(CRATES_IO)
         .chain(deps.filter_map(|dep| dep.registry.as_deref()))
         .chain(publish.map(String::as_str))
@@ -658,7 +687,7 @@ fn members_text<'m>(
         workspace,
         workspace_dir: PathBuf::new(),
         members: cargo_members,
-        patches: [&inherited.config.patches, &root.patches],
+        patches: cargo::member_patches([&inherited.config.patches, &root.patches]),
         registries: &inherited.config.registries,
         root: Some(root_dir),
         spelled: &inherited.spelled,
@@ -669,7 +698,7 @@ fn members_text<'m>(
         workspace: member.manifest.workspace.as_ref(),
         workspace_dir: PathBuf::from(member.dir),
         members: cargo_members,
-        patches: [&inherited.config.patches, &member.manifest.patches],
+        patches: cargo::member_patches([&inherited.config.patches, &member.manifest.patches]),
         registries: &inherited.config.registries,
         root: Some(root_dir),
         spelled: &inherited.spelled,
@@ -744,9 +773,10 @@ fn translate(
     (members, cargo_members, defaults): (&[Member<'_>], &[cargo::Member], Option<&[String]>),
     inherited: Inherited<'_>,
     names: &Interner,
-    revisions: &Revisions,
+    locks: CargoLocks,
     visits: &[String],
 ) -> Result<Translation, Failure> {
+    let revisions = locks.revisions.as_slice();
     let mut report = Vec::new();
     let workspace = root.workspace.as_ref();
     // A setting of the configuration file of the root wins over the manifest, as Cargo takes it.
@@ -858,7 +888,7 @@ fn translate(
     );
     patches_text(
         (root, &inherited),
-        (config, fuzz.is_some()),
+        (config, fuzz),
         (revisions, &root_registry),
         &mut root_text,
         &mut report,
@@ -909,6 +939,7 @@ fn translate(
         report,
         repeated,
         unresolved: unresolved((root, &inherited.config), members, revisions, &root_registry),
+        locks,
         cargo: (walk.toolchain.iter().chain(&walk.shadowed).chain(configs))
             .map(|read| read.file.clone())
             .chain(inherited.nextest.map(|_| nextest::FILE.to_owned()))
@@ -1162,11 +1193,16 @@ pub(crate) async fn audit_policy(r: &mut impl Reads, root: &Path) -> Result<(), 
 pub(crate) async fn plan(
     r: &mut impl crate::engine::Reads,
     root: &Path,
-    revisions: &Revisions,
+    mut revisions: Vec<(String, String)>,
 ) -> Result<(Translation, Vec<(String, crate::engine::Value<Package>)>), Failure> {
     let root = root.to_path_buf();
     let membership = r.get::<CargoMembership>(&root).await?;
-    let (members, defaults, visits) = membership.as_ref();
+    let members::Membership {
+        members,
+        defaults,
+        visits,
+        ..
+    } = membership.as_ref();
     let walk = walk(r, &root, members).await?;
     let configs: Vec<(&str, Document<'_>)> = (walk.configs.iter())
         .map(|read| read.document().map(|document| (&*read.file, document)))
@@ -1337,13 +1373,29 @@ pub(crate) async fn plan(
             comments: &comments[index],
         })
         .collect();
+    // Both locks supply short Git revisions before any remote lookup. Each workspace keeps its own path base.
+    let config = &inherited.config;
+    let primary = cargo_lock(r, &root, "", (config, root_manifest.0)).await?;
+    let independent = match members_view
+        .iter()
+        .find(|member| apart(root_manifest.0, member.dir, member.manifest))
+    {
+        Some(member) => cargo_lock(r, &root, member.dir, (config, member.manifest)).await?,
+        None => None,
+    };
+    revisions.extend(git_revisions(primary.as_ref()));
+    revisions.extend(git_revisions(independent.as_ref()));
     let mut translation = translate(
         &root,
         root_manifest,
         (&members_view, members, defaults.as_deref()),
         inherited,
         &r.names().read(),
-        revisions,
+        CargoLocks {
+            root: primary,
+            independent,
+            revisions,
+        },
         visits,
     )?;
     translation.report.extend(lines);

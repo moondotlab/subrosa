@@ -2,9 +2,8 @@
 //! its package URL, its scope, and the items that its edges bind. The documents of dependency tools come from it: a
 //! GitHub dependency snapshot, CycloneDX, and SPDX. It reads the lock alone, so it reads no index file and no tree.
 //!
-//! A project of several locks gives one document ([`merged`]): a scanner and a dependency submission take one document
-//! of a repository. Each item names its locks. The root `Cargo.lock` adds each package that no edge of a solution binds
-//! ([`unbound`]), so a scanner of the document sees each package that a scanner of that file sees.
+//! [`merged`] combines the locks for a repository. Each item names its locks.
+//! Each workspace contributes packages that only its Cargo lock lists. See [`Item::unbound`].
 
 use std::fmt::Write as _;
 
@@ -70,7 +69,7 @@ pub struct Item {
     pub deps: Vec<usize>,
     /// The file of each lock that holds it.
     pub locks: Vec<String>,
-    /// Whether no edge of a solution binds it: a package of the root `Cargo.lock` alone.
+    /// Whether no edge of a solution binds it: a package of its workspace Cargo lock alone.
     pub unbound: bool,
 }
 
@@ -412,24 +411,35 @@ pub fn merged(inventories: &[(String, Inventory)]) -> Inventory {
     Inventory { members, items }
 }
 
-/// Adds to the inventory of the root lock, the first of `inventories`, each package of crates.io or of git of the root
-/// `Cargo.lock` `held` that no item of `inventories` names by its package URL. Its lock is `Cargo.lock`. Such a package
-/// is unbound when the locks cover each platform: no edge of a solution binds it. With `restricted`, a project of
-/// `[toolchain] targets`, the locks cover only those targets, and the export keeps the packages of `Cargo.lock` for each
-/// other platform, so such a package is a runtime package of another platform.
-pub fn unbound(inventories: &mut [(String, Inventory)], held: &[lock::cargo::Locked], restricted: bool) {
-    let named: FastSet<String> = (inventories.iter())
-        .flat_map(|(_, inventory)| inventory.items.iter().filter_map(|item| item.purl.clone()))
+/// Add the Cargo packages outside this workspace's native solutions. Only a target restriction can
+/// leave a runtime package of another platform unbound.
+pub(crate) fn unbound(
+    inventories: &mut [(String, Inventory)],
+    (outline, workspace, file): (&crate::project::Outline, usize, &str),
+    held: &[lock::cargo::Locked],
+    restricted: bool,
+) {
+    let named: FastSet<_> = inventories
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| outline.workspace(*at) == workspace)
+        .flat_map(|(_, (_, inventory))| inventory.items.iter().filter_map(|item| item.purl.as_deref()))
         .collect();
     let mut added = Vec::new();
     for package in held {
-        let Some((source, revision)) = super::lock::cargo_source(package) else {
+        let Some((source, revision)) = super::lock::cargo_source(package, &outline.settings.registries) else {
             continue;
         };
-        let Some(purl) = purl(&package.name, &package.version, &source, revision.as_deref(), &[]) else {
+        let Some(purl) = purl(
+            &package.name,
+            &package.version,
+            &source,
+            revision.as_deref(),
+            &outline.settings.registries,
+        ) else {
             continue;
         };
-        if named.contains(&purl) {
+        if named.contains(purl.as_str()) {
             continue;
         }
         added.push(Item {
@@ -447,13 +457,11 @@ pub fn unbound(inventories: &mut [(String, Inventory)], held: &[lock::cargo::Loc
             // No build reaches it, so it has the scope of no runtime: `excluded` and `development`.
             development: !restricted,
             deps: Vec::new(),
-            locks: vec!["Cargo.lock".to_owned()],
+            locks: vec![file.to_owned()],
             unbound: !restricted,
         });
     }
-    if let Some((_, inventory)) = inventories.first_mut() {
-        inventory.items.extend(added);
-    }
+    inventories[workspace].1.items.extend(added);
 }
 
 /// The package URL of a member or of a path package, `name` at `version`, as a scanner of `Cargo.lock` takes such a

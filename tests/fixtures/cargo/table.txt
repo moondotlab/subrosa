@@ -142,7 +142,7 @@ config net.git-fetch-with-cli SR3008 net.git-fetch-with-cli = true
 config net.offline SR3006 net.offline = true
 config net.retry SR3008 net.retry = 5
 config net.ssh.known-hosts SR3008 net.ssh.known-hosts = ["git.example ssh-ed25519 AAAA"]
-config patch.<source>.<name> - patch.crates-io.b = { path = "b" } => [patch]\nb = { path = "b" }
+config patch.<source>.<name> - patch.crates-io.b = { path = "b" } => [patch]\nb = { path = "b", from = "crates-io", domain = "default" }
 config paths SR3004 paths = ["b"]
 config profile.<name>.<key> - profile.release.lto = true => [profile.release]\nlto = "fat"
 config registries.<name>.credential-provider SR3006 registries.corp.credential-provider = "cargo:token-from-stdout corp-token"
@@ -295,7 +295,7 @@ manifest package.rust-version - package.rust-version = "1.80" => rust-version = 
 manifest package.version - package.version = "2.0.0" => version = "2.0.0"
 manifest package.workspace SR3008 package.workspace = "."
 manifest patch.<source>.<name> SR3003 patch."https://example.com/r".b = { path = "b" }
-manifest patch.crates-io.<name> - patch.crates-io.b = { path = "b" } => [patch]\nb = { path = "b" }
+manifest patch.crates-io.<name> - patch.crates-io.b = { path = "b" } => [patch]\nb = { path = "b", from = "crates-io", domain = "default" }
 manifest profile.<name>.build-override - profile.release.build-override = { opt-level = 2 } => [profile.release.host]\nopt-level = 2
 manifest profile.<name>.codegen-units - profile.release.codegen-units = 4 => [profile.release]\ncodegen-units = 4
 manifest profile.<name>.debug - profile.release.debug = 0 => [profile.release]\ndebug = "none"

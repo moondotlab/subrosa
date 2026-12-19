@@ -20,8 +20,8 @@ use crate::{
 /// The format of the lock.
 pub const FORMAT: u32 = 1;
 
-/// Revision 1 adds `binds`. Revision 2 adds independent project tool solutions.
-pub const REVISION: u32 = 2;
+/// Revision 1 adds `binds`. Revision 2 adds tool solutions. Revision 3 records patch scope and selected edges.
+pub const REVISION: u32 = 3;
 
 /// A lock file: the inputs of the resolve that wrote it, and its records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -30,6 +30,8 @@ pub struct Lock {
     pub options: Options,
     /// `[patch]`: each root patch, by name, as the text of its inline table.
     pub patch: Vec<(String, String)>,
+    /// One validated binding per selected replacement, by patch key.
+    pub patch_use: Vec<(String, String)>,
     /// `[toolchain.build]`: the build toolchain of the project, in the lock of the default domain alone.
     pub build: Option<Box<Toolchain>>,
     /// `[toolchain.nightly]`: the toolchain of the `nightly` role of a project whose build toolchain is no nightly, in the
@@ -231,7 +233,9 @@ pub fn write(lock: &Lock) -> String {
                 .iter()
                 .flat_map(|(_, packages)| packages.iter().map(|package| &package.binds)),
         );
-    let revision = if lock.tools.is_empty() {
+    let revision = if !lock.patch.is_empty() {
+        3
+    } else if lock.tools.is_empty() {
         u32::from(binds.into_iter().any(|binds| !binds.is_empty()) || !lock.binds.is_empty())
     } else {
         2
@@ -251,6 +255,12 @@ pub fn write(lock: &Lock) -> String {
         out.push_str("\n[patch]\n");
         for (name, value) in &lock.patch {
             line(&mut out, &toml::key(name), value);
+        }
+    }
+    if !lock.patch_use.is_empty() {
+        out.push_str("\n[patch-use]\n");
+        for (key, edge) in &lock.patch_use {
+            line(&mut out, &toml::key(key), &toml::quote(edge));
         }
     }
     if let Some(build) = &lock.build {
@@ -554,6 +564,7 @@ fn document(bytes: &[u8], whole: bool) -> Result<Lock, Error> {
             "version",
             "options",
             "patch",
+            "patch-use",
             "toolchain",
             "msrv",
             "shared",
@@ -589,6 +600,24 @@ fn document(bytes: &[u8], whole: bool) -> Result<Lock, Error> {
     if let Some(patch) = reader.table(root, "patch")? {
         for (key, node) in document.entries(patch) {
             lock.patch.push((key.name.to_string(), reader.inline(node)?));
+        }
+    }
+    if let Some(used) = reader.table(root, "patch-use")? {
+        let keys: crate::model::hash::FastSet<_> = lock.patch.iter().map(|(name, _)| name.as_str()).collect();
+        for (key, node) in document.entries(used) {
+            let Value::String(edge) = &node.value else {
+                return Err(Error {
+                    message: "a patch binding takes a string".to_owned(),
+                    span: node.span.range(),
+                });
+            };
+            if !keys.contains(&*key.name) {
+                return Err(Error {
+                    message: "a patch binding needs a patch entry".to_owned(),
+                    span: key.span.range(),
+                });
+            }
+            lock.patch_use.push((key.name.to_string(), edge.to_string()));
         }
     }
     if let Some(toolchains) = reader.table(root, "toolchain")? {

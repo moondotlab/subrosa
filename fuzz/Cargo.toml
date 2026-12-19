@@ -20,6 +20,9 @@ libfuzzer-sys = "=0.4.13"
 semver = "=1.0.28"
 subrosa = { path = ".." }
 
+[features]
+toolchain = ["subrosa/toolchain"]
+
 [lints.rust]
 unexpected_cfgs = { level = "deny", check-cfg = ["cfg(fuzzing)"] }
 

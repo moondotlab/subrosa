@@ -575,7 +575,14 @@ persist!(Toolchain {
     nightly
 });
 
-persist!(Patch { name, source, version });
+persist!(Patch {
+    alias,
+    domain,
+    from,
+    name,
+    source,
+    version
+});
 
 impl Persist for Settings {
     fn encode(&self, e: &mut Writer<'_, impl Sink>) {
@@ -766,7 +773,11 @@ impl Persist for Bucket {
     }
 }
 
-persist!(Domain { name, requirements });
+persist!(Domain {
+    root,
+    name,
+    requirements
+});
 
 /// The same encoding as `(Vec<(String, PathBuf)>, Vec<u32>)`: each name with its directory, then the positions.
 impl Persist for Index {
@@ -905,6 +916,7 @@ persist!(PackageDraft {
 
 persist!(DomainDraft {
     name,
+    root,
     members,
     requirements
 });

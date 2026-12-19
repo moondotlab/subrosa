@@ -22,6 +22,9 @@ default-members = ["editor"]
 ```
 
 A workspace can divide its members into domains. Each domain has its own lock and dependency policy.
+A root patch covers all domains by default. Import limits each Cargo registry patch to the domain of its workspace.
+An independent workspace resolves path dependencies in its own lock, even when the path leads into the parent workspace.
+See [Replace a dependency](../manifest.md#replace-a-dependency).
 A package claims a native library with `links`. Use one owner for each library in a domain.
 Separate programs in different domains can use different owners.
 If two members claim the same library in a domain, `sr lock` reports `SR4030`.

@@ -49,10 +49,43 @@ impl Query for Explained {
         let file = file(*domain, &outline.domains[*domain].name);
         cx.get::<Drift>(&root.native().join(&file)).await?;
         let lock = cx.get::<Locked>(&(root.clone(), *domain)).await?;
-        if !holds(&lock, name) {
+        let external = holds(&lock, name);
+        if !external && lock.patch_use.is_empty() {
             return Ok(Vec::new());
         }
         let request = cx.get::<Request>(&(root.clone(), *domain)).await?;
+        let mut whys = Vec::new();
+        let bindings = request
+            .patches
+            .iter()
+            .filter(|patch| patch.name == *name)
+            .filter_map(|patch| {
+                let at = lock
+                    .patch_use
+                    .binary_search_by(|(key, _)| key.as_str().cmp(patch.key()))
+                    .ok()?;
+                let (key, edge) = &lock.patch_use[at];
+                Some((patch, format!("subrosa.toml `patch.{key}` – {edge}")))
+            });
+        // A member binding has no external record. Its validated lock evidence needs no index read.
+        let mut replacements = Vec::new();
+        for (patch, reason) in bindings {
+            if let Some(member) = request.patch_member(patch) {
+                whys.push(Why {
+                    file: file.clone(),
+                    identity: format!("{name} (member)"),
+                    version: member.version.clone().unwrap_or_else(|| Version::new(0, 0, 0)),
+                    paths: vec![vec![name.clone()]],
+                    required: Vec::new(),
+                    reasons: vec![reason],
+                });
+            } else {
+                replacements.push((&patch.source, reason));
+            }
+        }
+        if !external {
+            return Ok(whys);
+        }
         let selection = cx.get::<project::Selected>(root).await?;
         let release = match domain {
             0 => lock.build.as_ref().map(|build| &build.release),
@@ -68,13 +101,12 @@ impl Query for Explained {
                 kept.insert(source, held, package.version.clone());
             }
         }
-        let (mut metadata, now) = service(cx, root, &outline.packages, &outline.settings.registries);
+        let (mut metadata, now) = service(cx, root, &outline.members(*domain), &outline.settings.registries);
         let (outcome, ..) = solve(cx, &mut metadata, &default, Arc::new(pinned), now).await?;
         let solution = outcome.map_err(|_| {
             let message = format!("internal error: `{file}` does not solve with its own versions");
             vec![Diagnostic::error("SR9001", message)]
         })?;
-        let mut whys = Vec::new();
         for (record, selected) in solution.records().iter().enumerate() {
             let candidate = selected.candidate();
             if cx.names().read().text(candidate.name) != name {
@@ -82,6 +114,12 @@ impl Query for Explained {
             }
             let mut why = graph(&default, &cx.names().read(), &solution, record);
             why.file.clone_from(&file);
+            why.reasons.extend(
+                replacements
+                    .iter()
+                    .filter(|(source, _)| **source == candidate.source)
+                    .map(|(_, reason)| reason.clone()),
+            );
             let versions = selected.versions();
             let bucket = candidate.version.compat_bucket();
             let filtered = default.filter(&cx.names().read(), versions, now, &Prefer::default());

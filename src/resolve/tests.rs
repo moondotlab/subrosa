@@ -674,7 +674,7 @@ fn a_duplicate_names_each_bucket_once() {
         package("syn", "2.0.1", registry) + &format!("checksum = \"{}\"\n", "2".repeat(64)),
     ]
     .join("\n");
-    let translated = super::translate(lock.as_bytes(), []).unwrap();
+    let translated = super::translate(lock.as_bytes(), [], [], &[]).unwrap();
     assert_eq!(
         super::duplicates(&translated),
         [
@@ -721,7 +721,7 @@ fn a_translation_keeps_each_edge_of_cargo() {
         package("helper", "1.0.0", None, &["base 2.0.0"]),
         package("helper", "0.1.0", None, &[]),
         package("narrow", "0.3.1", Some(registry), &["base 2.0.0"]),
-        // `wide 1.0.0` is in two registries, so only its source names one package. The other registry gives no record.
+        // `wide 1.0.0` is in two registries, so only its source names one package. Both identities must survive.
         package("wide", "1.0.0", Some(registry), &["narrow"]),
         package("wide", "1.0.0", Some(other), &[]),
     ]
@@ -729,6 +729,8 @@ fn a_translation_keeps_each_edge_of_cargo() {
     let translated = super::translate(
         lock.as_bytes(),
         [("app", &Version::new(0, 1, 0)), ("helper", &Version::new(0, 1, 0))],
+        [],
+        &[("corp".into(), "https://other.test/index".into())],
     )
     .unwrap();
     let edges = |deps: &[String]| deps.join(", ");
@@ -752,6 +754,7 @@ fn a_translation_keeps_each_edge_of_cargo() {
                 ("base 2", ""),
                 ("narrow 0.3", "base 2"),
                 ("wide 1", "narrow 0.3"),
+                ("wide 1 (registry corp)", ""),
             ]),
             pairs(&[("app", "base 1, narrow 0.3, wide 1"), ("helper", "")]),
         )
@@ -3358,6 +3361,9 @@ fn a_conflict_explains_each_step_and_proves_each_fix() {
         version: Some(Version::parse("1.5.0").unwrap()),
     });
     request.patches.push(project::Patch {
+        alias: None,
+        domain: None,
+        from: None,
         name: "alpha".to_owned(),
         source: Source::Path("alpha".to_owned()),
         version: None,
@@ -3650,7 +3656,7 @@ fn a_cargo_lock_translates_into_the_records_of_crates_io_and_git() {
         ),
     ]
     .concat();
-    let translated = super::translate(lock.as_bytes(), [("app", &Version::new(1, 0, 0))]).unwrap();
+    let translated = super::translate(lock.as_bytes(), [("app", &Version::new(1, 0, 0))], [], &[]).unwrap();
     let records: Vec<(&str, Option<&str>)> = (translated.packages.iter())
         .map(|package| (package.identity.as_str(), package.revision.as_deref()))
         .collect();

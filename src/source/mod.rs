@@ -381,6 +381,25 @@ enum Configured<'e> {
 /// streams before it opens another connection. Queued reads keep their class order.
 const REQUESTS: usize = 128;
 
+/// Keep successful reads from a native solve until its Cargo projection. A path can have
+/// different member dependencies in each workspace. Never share answers across domains.
+#[derive(Default)]
+pub(crate) struct ImportReads(FastMap<usize, FastMap<Key, Answer>>);
+
+impl ImportReads {
+    pub(crate) fn keep(&mut self, domain: usize, metadata: &mut Metadata<'_>) {
+        let mut reads = std::mem::take(&mut metadata.answered);
+        reads.retain(|key, answer| answer.is_ok() && !metadata.guessed.contains(key));
+        self.0.insert(domain, reads);
+    }
+
+    pub(crate) fn reuse(&mut self, domain: usize, metadata: &mut Metadata<'_>) {
+        if let Some(reads) = self.0.remove(&domain) {
+            metadata.answered = reads;
+        }
+    }
+}
+
 /// The root side of operation metadata, shared by its solves. Holds read locations, previous answers,
 /// and guesses.
 pub(crate) struct Metadata<'e> {

@@ -9,6 +9,7 @@ license = "Apache-2.0"
 publish = []
 
 [domains.fuzz]
+root = "fuzz"
 members = ["fuzz"]
 
 [policy.supply-chain]

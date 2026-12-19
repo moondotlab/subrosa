@@ -6,7 +6,7 @@ use crate::{
     diagnostic::Diagnostic,
     digest::B3,
     engine::{
-        Cx, Failure, Query,
+        Cx, Engine, Failure, Query,
         inputs::{FileDigest, PathKind},
     },
     format::state::{Decoder, Persist, Writer},
@@ -50,26 +50,23 @@ pub async fn export(runtime: &rt::Context, request: &Request<'_>) -> Answer<Expo
     .await
 }
 
-/// Renders the export of the project that holds `request.start`, then gives it to `write` in the session of the render.
-/// `sr import` writes it so over the Cargo files that it read, while each input of the render holds.
-pub(super) async fn render<T>(
-    runtime: &rt::Context,
-    request: &Request<'_>,
-    write: impl AsyncFnOnce(&mut Session, form::Export) -> Result<T, Vec<Diagnostic>>,
-) -> Answer<T> {
-    Session::found(runtime, request, async |session, root| {
-        session.lend_resolves(request.locked);
-        match rendered(session, runtime, root, PolicyAction::Import).await {
-            Ok(export) => write(session, export).await,
-            Err(errors) => Err(errors),
-        }
-    })
-    .await
-}
-
 /// The run of [`export`] for the project at `root`, in `session`.
 async fn written(session: &mut Session, runtime: &rt::Context, root: &Root) -> Result<Exported, Vec<Diagnostic>> {
-    let export = rendered(session, runtime, root, PolicyAction::Write).await?;
+    let outline = session.engine.get::<Load>(runtime, root).await?;
+    let policies = project::import::export_policy(
+        &mut crate::engine::At {
+            runtime,
+            engine: &mut session.engine,
+        },
+        root,
+        &outline.settings,
+        PolicyAction::Write,
+    )
+    .await?;
+    if !policies.is_empty() {
+        check_reviews(session, runtime, root, &outline.settings, PolicyAction::Write).await?;
+    }
+    let export = rendered(&mut session.engine, runtime, root, policies).await?;
     let (mut edits, mut files) = (Vec::new(), Vec::new());
     for (path, text) in export.files {
         let at = root.dir.join(&path);
@@ -127,44 +124,32 @@ pub(super) async fn confined(runtime: &rt::Context, dir: &Path, paths: Vec<Strin
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
-/// The export of the project at `root`, in `session`: each file and the lines. The view holds the trees
+/// Render each file and diagnostic at `root` with the existing engine. The view holds the trees
 /// of the store, for the lines of SR3015, and no toolchain: the export takes the locked release. It reads the root
 /// `Cargo.lock` that the project holds, for the packages that only the lock rule of Cargo needs.
 ///
 /// # Errors
 ///
 /// The errors of an input that the export reads, and SR3014 for an item with no Cargo form.
-async fn rendered(
-    session: &mut Session,
+pub(super) async fn rendered(
+    engine: &mut Engine,
     runtime: &rt::Context,
     root: &Root,
-    action: PolicyAction,
+    policies: Vec<(String, String)>,
 ) -> Result<form::Export, Vec<Diagnostic>> {
-    let outline = session.engine.get::<Load>(runtime, root).await?;
-    let policies = project::import::export_policy(
-        &mut crate::engine::At {
-            runtime,
-            engine: &mut session.engine,
-        },
-        root,
-        &outline.settings,
-        action,
-    )
-    .await?;
-    if action == PolicyAction::Write && !policies.is_empty() {
-        check_reviews(session, runtime, root, &outline.settings, action).await?;
-    }
-    let test = session.engine.get::<TestTable>(runtime, root).await?;
+    let outline = engine.get::<Load>(runtime, root).await?;
+    let test = engine.get::<TestTable>(runtime, root).await?;
     let mut locks = Vec::with_capacity(outline.domains.len());
     for domain in 0..outline.domains.len() {
-        locks.push(session.engine.get::<Replayed>(runtime, &(root.clone(), domain)).await?);
+        locks.push(engine.get::<Replayed>(runtime, &(root.clone(), domain)).await?);
     }
-    let sourced = session.engine.get::<view::Sourced>(runtime, root).await?;
+    crate::resolve::global_patches(&outline.settings, locks.iter().map(|lock| &**lock))?;
+    let sourced = engine.get::<view::Sourced>(runtime, root).await?;
     let view = view::read::read(&sourced).ok_or_else(view::read::unread)?;
-    let profiles = profiles(session.engine.names(), &outline.settings).map_err(crate::engine::resource)?;
-    let held = session.engine.read(runtime, &root.dir.join("Cargo.lock")).await?;
+    let profiles = profiles(engine.names(), &outline.settings).map_err(crate::engine::resource)?;
+    let held = engine.read(runtime, &root.dir.join("Cargo.lock")).await?;
     let held = held.map_or_else(view::cargo::HeldLock::default, |bytes| view::cargo::held(&bytes));
-    let names = session.engine.names().read();
+    let names = engine.names().read();
     let inputs = Inputs::of(
         &names,
         &outline,

@@ -69,7 +69,7 @@ pub(crate) struct Package {
     pub(crate) metadata: Option<String>,
     /// Whether it is first-party: it has a domain.
     pub(crate) member: bool,
-    /// The import kept this cargo-fuzz workspace in its own domain.
+    /// The package belongs to an independent workspace.
     pub(crate) separate: bool,
     pub(crate) version: Option<String>,
     /// `None` means each registry.
@@ -378,14 +378,13 @@ fn package(reader: &mut Reader<'_>, line: &str, deep: bool) -> Option<Package> {
     let mut package = Package::default();
     object(reader, |reader, key| {
         match key {
-            key if !deep && !matches!(key, "name" | "dir" | "domain" | "tree") => reader.skip_value().ok()?,
+            key if !deep && !matches!(key, "name" | "dir" | "domain" | "separate" | "tree") => {
+                reader.skip_value().ok()?
+            }
             "name" => package.name = reader.next_string()?,
             "dir" => package.dir = reader.next_string()?,
-            "domain" => {
-                let domain = reader.next_nullable::<Cow<'_, str>>()?;
-                package.member = domain.is_some();
-                package.separate = domain.is_some_and(|name| name != "default");
-            }
+            "domain" => package.member = reader.next_nullable::<Cow<'_, str>>()?.is_some(),
+            "separate" => package.separate = boolean(reader)?,
             "version" => package.version = reader.next_nullable()?,
             "publish" => package.publish = reader.next_nullable_strings()?,
             "edition" => package.edition = reader.next_string()?,
@@ -465,7 +464,6 @@ fn package(reader: &mut Reader<'_>, line: &str, deep: bool) -> Option<Package> {
         }
         Some(())
     })?;
-    package.separate = package.separate && cargo_fuzz(package.metadata.as_deref());
     Some(package)
 }
 

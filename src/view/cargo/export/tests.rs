@@ -568,6 +568,9 @@ fn the_export_keeps_a_short_git_rev_of_the_cargo_lock() {
     // A root `[patch]` of the same source takes the same form as the dependency.
     let settings = Settings {
         patches: vec![Patch {
+            alias: None,
+            domain: None,
+            from: None,
             name: "pet".to_owned(),
             source: Source::Git {
                 url: url.to_owned(),
@@ -599,25 +602,21 @@ fn the_export_keeps_a_short_git_rev_of_the_cargo_lock() {
     );
 }
 
-/// Contract (promise 11.22): the export gives back the Cargo layout that the import read, by the provenance of each
-/// member. The import takes the package of cargo-fuzz (`cargo-fuzz = true`) that is the root of its own `[workspace]` as
-/// a domain of its own, so the export leaves that package to its own Cargo files: no member, no `Cargo.toml` of the
-/// export, and no package of it in the root `Cargo.lock`, also beside crates of other kinds. A member of such a domain
-/// with no `cargo-fuzz` stays a member. Catches the export of rscrypto (2026-12-02), whose fuzz package with a test
-/// crate became a member of the root, so the root `Cargo.lock` gained 67 lines, and an exclusion keyed on the name of
-/// the domain. Oracle: the Cargo layout of a cargo-fuzz package with its own `[workspace]`, by hand.
+/// Export leaves an independent workspace to its own Cargo files, even when it has ordinary tests.
+/// A shared domain named `fuzz` still belongs to the root. Inferring membership from the name
+/// or the crate kinds put 67 extra lines in the root lock of rscrypto.
 #[test]
 fn the_export_leaves_a_cargo_fuzz_workspace_to_its_own_files() {
     let lines = [
         r#"{"type":"view","root":"/r","store":"/s"}"#,
         r#"{"type":"workspace","members":["fuzz","tools"]}"#,
         r#"{"type":"package","name":"root","dir":"","domain":"default","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"root","kind":"lib","path":"src/lib.rs","edition":"2021"}]}"#,
-        r#"{"type":"package","name":"fz","dir":"fuzz","domain":"fuzz","version":"0.0.0","publish":[],"edition":"2021","metadata":{"cargo-fuzz":true},"crates":[{"name":"smoke","kind":"test","path":"tests/smoke.rs","edition":"2021"},{"name":"parse","kind":"fuzz","path":"fuzz_targets/parse.rs","edition":"2021"}],"deps":[{"name":"libfuzzer-sys","class":"normal","target":{"external":{"name":"libfuzzer-sys","version":"^0.4","source":{"registry":"crates-io"}}}}]}"#,
+        r#"{"type":"package","name":"fz","dir":"fuzz","domain":"isolated","separate":true,"version":"0.0.0","publish":[],"edition":"2021","metadata":{"cargo-fuzz":true},"crates":[{"name":"smoke","kind":"test","path":"tests/smoke.rs","edition":"2021"},{"name":"parse","kind":"fuzz","path":"fuzz_targets/parse.rs","edition":"2021"}],"deps":[{"name":"libfuzzer-sys","class":"normal","target":{"external":{"name":"libfuzzer-sys","version":"^0.4","source":{"registry":"crates-io"}}}}]}"#,
         r#"{"type":"package","name":"tools","dir":"tools","domain":"fuzz","version":"0.1.0","publish":[],"edition":"2021","crates":[{"name":"tools","kind":"lib","path":"src/lib.rs","edition":"2021"}]}"#,
         r#"{"type":"member","domain":"default","name":"root","deps":[]}"#,
-        r#"{"type":"member","domain":"fuzz","name":"fz","deps":["libfuzzer-sys 0.4"]}"#,
+        r#"{"type":"member","domain":"isolated","name":"fz","deps":["libfuzzer-sys 0.4"]}"#,
         r#"{"type":"member","domain":"fuzz","name":"tools","deps":[]}"#,
-        r#"{"type":"record","domain":"fuzz","id":"libfuzzer-sys 0.4","name":"libfuzzer-sys","version":"0.4.13","source":{"registry":"crates-io"},"checksum":null,"deps":[]}"#,
+        r#"{"type":"record","domain":"isolated","id":"libfuzzer-sys 0.4","name":"libfuzzer-sys","version":"0.4.13","source":{"registry":"crates-io"},"checksum":null,"deps":[]}"#,
     ];
     let view = read(&(lines.join("\n") + "\n")).unwrap();
     let (names, settings, held) = (names(), Settings::default(), HeldLock::default());
@@ -626,7 +625,7 @@ fn the_export_leaves_a_cargo_fuzz_workspace_to_its_own_files() {
         settings: &settings,
         test: &TestSettings::default(),
         profiles: &[],
-        domains: 2,
+        domains: 3,
         solutions: false,
         release: None,
         held: &held,

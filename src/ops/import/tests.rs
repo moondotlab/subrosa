@@ -45,6 +45,122 @@ fn import_at(root: &Path) -> Result<super::Imported, Vec<Diagnostic>> {
     })
 }
 
+/// Translation fixtures can use an unavailable registry. Inspect the proposed bytes before validation.
+type Files = std::collections::BTreeMap<String, String>;
+
+fn proposed(root: &Path) -> (super::Imported, Files) {
+    proposals(
+        root,
+        &Default::default(),
+        &[("index".into(), String::new()), ("dist".into(), String::new())],
+    )
+    .unwrap()
+}
+
+fn proposals(
+    root: &Path,
+    env: &super::Variables,
+    set: &[(String, String)],
+) -> Result<(super::Imported, Files), Vec<Diagnostic>> {
+    Runtime::new().unwrap().run(async |runtime| {
+        let mut engine = super::Engine::new(runtime, env.clone());
+        let plan = super::plan(runtime, &mut engine, root, (env, set)).await?;
+        let mut files: Files = plan
+            .translation
+            .files
+            .iter()
+            .map(|(dir, text)| (super::project::display(Path::new(dir), crate::MANIFEST), text.clone()))
+            .collect();
+        if let Some(lock) = &plan.translation.locks.independent {
+            files.insert("subrosa.fuzz.lock".to_owned(), super::lock::write(lock));
+        }
+        let dest = plan.root.clone();
+        let (mut imported, lines) = super::write(runtime, engine, plan, (&dest, env, set), None).await?;
+        imported.report = super::import::ordered(lines);
+        Ok((imported, files))
+    })
+}
+
+/// Independent Cargo workspaces can patch the same package. Each lock must keep the source and version of its own root.
+/// A failure in the second domain must leave the first domain and both Cargo manifests intact.
+#[test]
+fn independent_patch_sources_survive_import() {
+    let cargo = "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[dependencies]\nitoa = \"1\"\n\
+                 [patch.crates-io]\nitoa = { path = \"vendor\" }\n";
+    let fuzz = "[package]\nname = \"runner\"\nversion = \"0.0.0\"\n[package.metadata]\ncargo-fuzz = true\n\
+                [workspace]\nmembers = [\".\"]\n";
+    for (requirement, expected) in [
+        ("", None),
+        ("itoa = \"1\"\n", Some("1.0.98")),
+        ("missing = \"1\"\n", None),
+    ] {
+        let root = crate::scratch::Scratch::new("patch-domains").unwrap();
+        let patch = if expected.is_some() {
+            "[patch.crates-io]\nitoa = { path = \"local\" }\n"
+        } else {
+            ""
+        };
+        let other = format!("{fuzz}[dependencies]\n{requirement}{patch}");
+        write_files(
+            &root,
+            &[
+                ("Cargo.toml", cargo),
+                ("src/lib.rs", ""),
+                (
+                    "vendor/Cargo.toml",
+                    "[package]\nname = \"itoa\"\nversion = \"1.0.99\"\n",
+                ),
+                ("vendor/src/lib.rs", ""),
+                ("fuzz/Cargo.toml", &other),
+                ("fuzz/src/lib.rs", ""),
+                (
+                    "fuzz/local/Cargo.toml",
+                    "[package]\nname = \"itoa\"\nversion = \"1.0.98\"\n",
+                ),
+                ("fuzz/local/src/lib.rs", ""),
+            ],
+        );
+        let locked = |version: &str| format!("version = 4\n[[package]]\nname='itoa'\nversion='{version}'\n");
+        fs::write(root.join("Cargo.lock"), locked("1.0.99")).unwrap();
+        if let Some(version) = expected {
+            fs::write(root.join("fuzz/Cargo.lock"), locked(version)).unwrap();
+        }
+        let imported = import_at(&root).unwrap();
+        let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
+        let errors: Vec<_> = imported
+            .report
+            .iter()
+            .filter(|line| line.severity == crate::diagnostic::Severity::Error)
+            .collect();
+        if requirement.starts_with("missing") {
+            assert_eq!(
+                errors.iter().map(|line| line.code).collect::<Vec<_>>(),
+                ["SR6006"],
+                "{imported:?}"
+            );
+            for file in ["subrosa.toml", "fuzz/subrosa.toml", "subrosa.lock", "subrosa.fuzz.lock"] {
+                assert!(!root.join(file).exists(), "{file}");
+            }
+            assert_eq!((read("Cargo.toml"), read("fuzz/Cargo.toml")), (cargo.to_owned(), other));
+            assert_eq!(read("Cargo.lock"), locked("1.0.99"));
+        } else {
+            assert!(errors.is_empty(), "{errors:?}");
+            assert!(read("subrosa.lock").contains("[package.\"itoa 1 (path vendor)\"]\nversion = \"1.0.99\""));
+            let lock = read("subrosa.fuzz.lock");
+            if let Some(version) = expected {
+                assert!(
+                    lock.contains(&format!(
+                        "[package.\"itoa 1 (path fuzz/local)\"]\nversion = \"{version}\""
+                    )),
+                    "{lock}"
+                );
+            } else {
+                assert!(!lock.contains("itoa"), "{lock}");
+            }
+        }
+    }
+}
+
 /// Cargo can give a library the same name as an external dependency. Without the registry, xml-rs import fails with SR1007.
 #[test]
 fn an_import_keeps_a_registry_dependency_with_the_name_of_its_library() {
@@ -59,8 +175,8 @@ fn an_import_keeps_a_registry_dependency_with_the_name_of_its_library() {
             ("src/lib.rs", "pub use xml1::*;\n"),
         ],
     );
-    import_at(&root).unwrap();
-    let manifest = fs::read_to_string(root.join("subrosa.toml")).unwrap();
+    let (_, files) = proposed(&root);
+    let manifest = &files["subrosa.toml"];
     assert_eq!(
         manifest.lines().find(|line| line.starts_with("xml1 = ")),
         Some("xml1 = { version = \"1\", registry = \"crates-io\", package = \"xml\" }"),
@@ -167,8 +283,8 @@ fn cargo_workspace(root: &Path) {
 fn a_cargo_workspace_imports_with_a_complete_report() {
     let root = crate::scratch::Scratch::new("cargo-import").unwrap();
     cargo_workspace(&root);
-    let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
-    let imported = import_at(&root.join("crates/app")).unwrap();
+    let (imported, files) = proposed(&root.join("crates/app"));
+    let read = |path: &str| files[path].clone();
     let machine: Vec<&str> = (report(&imported, &root).into_iter())
         .filter(|line| line.code == "SR3006")
         .flat_map(|line| line.notes.iter().map(String::as_str))
@@ -241,7 +357,7 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
          [profile.test]\nopt-level = \"s\"\nlto = \"off\"\nstrip = false\noverflow-checks = false\ndebug = \"none\"\n\n\
          [profile.test.deps]\nopt-level = \"s\"\ndebug = \"none\"\n\n\
          [profile.bench]\nopt-level = 3\ncodegen-units = 16\npanic = \"abort\"\nstrip = true\ndebug = \"full\"\nlto = false\n\n\
-         [profile.fast]\ninherits = \"dev\"\nopt-level = 2\n\n[profile.fast.deps]\nopt-level = 2\ndebug = \"line-tables\"\n\n[patch]\ncore = { path = \"crates/core\" }\n\n\
+         [profile.fast]\ninherits = \"dev\"\nopt-level = 2\n\n[profile.fast.deps]\nopt-level = 2\ndebug = \"line-tables\"\n\n[patch]\ncore = { path = \"crates/core\", from = \"crates-io\", domain = \"default\" }\n\n\
          [toolchain]\nchannel = \"1.90.0\"\ncomponents = [\"clippy\"]\nstd = [\"wasm32-unknown-unknown\"]\n\n\
          [registries]\ncorp = { index = \"sparse+https://corp.example/index/\" }\n\n[policy]\nunify-exempt = [\"*\"]\nmin-publish-age = \"31 days\"\n\n[[policy.allow.publish-age]]\nregistry = \"corp\"\n\
          reason = \"imported\"\n\
@@ -284,7 +400,6 @@ fn a_cargo_workspace_imports_with_a_complete_report() {
 fn cargo_test_layout_and_failed_imports_keep_existing_manifests() {
     let root = crate::scratch::Scratch::new("cargo-import").unwrap();
     cargo_workspace(&root);
-    let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
     let app = "[package]\nname = \"app\"\n\n[dependencies]\n\
                fork = { git = \"https://example.com/fork\", tag = \"v1\", package = \"core\" }\n\
                third = { version = \"0.1\", registry = \"third\", package = \"core\" }\n\
@@ -293,7 +408,8 @@ fn cargo_test_layout_and_failed_imports_keep_existing_manifests() {
     // A second test crate where Cargo discovers it keeps the test layout of Cargo, the legacy form.
     fs::write(root.join("crates/app/tests/other.rs"), "").unwrap();
     let dirs = ["", "crates/app", "crates/core"];
-    let imported = import_at(&root.join("crates/app")).unwrap();
+    let (imported, files) = proposed(&root.join("crates/app"));
+    let read = |path: &str| files[path].clone();
     assert_eq!(
         read("crates/app/subrosa.toml"),
         "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2015\"\ntest-layout = \"cargo\"\n\n[deps]\n\
@@ -318,7 +434,9 @@ fn cargo_test_layout_and_failed_imports_keep_existing_manifests() {
     // of `app` goes.
     let app = "[package]\nname = \"app\"\n\n[dependencies]\n_x = \"0.1\"\n";
     fs::write(root.join("crates/app/Cargo.toml"), app).unwrap();
-    fs::remove_file(root.join("crates/app/subrosa.toml")).unwrap();
+    for file in ["subrosa.toml", "crates/core/subrosa.toml"] {
+        fs::write(root.join(file), &files[file]).unwrap();
+    }
     assert_eq!(import_at(&root.join("crates/app")).unwrap_err()[0].code, "SR1005");
     assert_eq!(
         dirs.map(|dir| root.join(dir).join("subrosa.toml").exists()),
@@ -332,7 +450,6 @@ fn cargo_test_layout_and_failed_imports_keep_existing_manifests() {
 #[test]
 fn cargo_workspace_members_inherit_their_root_settings() {
     let root = crate::scratch::Scratch::new("cargo-import").unwrap();
-    let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
     // A second workspace publishes, has no lints, and excludes `vendor/` but not its explicit member. Cargo tests of
     // `vendored` receive feature `a` from `p`. Reports name that feature and `p`, excluding `keep`, which enables no
     // feature (tokio-util). A path dependency inside the root adds a member, but an unused shared path does not. The
@@ -374,7 +491,8 @@ fn cargo_workspace_members_inherit_their_root_settings() {
             ("vendored/tests/it.rs", ""),
         ],
     );
-    let imported = import_at(&root).unwrap();
+    let (imported, files) = proposed(&root);
+    let read = |path: &str| files[path].clone();
     assert_eq!(
         report_lines(&imported, &root),
         [
@@ -479,7 +597,6 @@ fn importing_an_excluded_package_preserves_the_parent_workspace() {
 #[test]
 fn cargo_import_preserves_lone_package_targets_and_dependencies() {
     let root = crate::scratch::Scratch::new("cargo-import").unwrap();
-    let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
     // A lone package keeps its path dependency outside the workspace. Its test, example, and bench keep their names.
     // A dependency on the package itself needs its library.
     write_files(
@@ -508,10 +625,12 @@ fn cargo_import_preserves_lone_package_targets_and_dependencies() {
             ("benches/deep/describe.rs", ""),
         ],
     );
+    let (imported, files) = proposed(&root);
+    assert!(!root.join("subrosa.toml").exists());
     assert_eq!(
         (
-            report_lines(&import_at(&root).unwrap(), &root),
-            read("subrosa.toml"),
+            report_lines(&imported, &root),
+            files["subrosa.toml"].clone(),
             root.join("inner/subrosa.toml").exists()
         ),
         (
@@ -636,15 +755,12 @@ fn each_entry_of_a_dependency_keeps_its_requirement() {
                     [target.'cfg(target_os = \"aix\")'.dependencies]\nlibc = { version = \"0.3\", features = [\"std\"] }\n\n\
                     [build-dependencies]\ncc = \"1.2\"\n\n[target.'cfg(windows)'.build-dependencies]\ncc = \"1.2.30\"\n";
     write_files(&root, &[("Cargo.toml", manifest), ("src/lib.rs", "")]);
-    let imported = Runtime::new().unwrap().run(async |runtime| {
-        let set = [("index".to_owned(), String::new()), ("dist".to_owned(), String::new())];
-        super::import(runtime, &root, &Default::default(), &set).await
-    });
-    let lines: Vec<(&str, String)> = (report(&imported.unwrap(), &root).into_iter())
+    let (imported, files) = proposed(&root);
+    let lines: Vec<(&str, String)> = (report(&imported, &root).into_iter())
         .filter(|line| line.code != "SR6006")
         .map(|line| (line.code, line.message.clone()))
         .collect();
-    let native = fs::read_to_string(root.join("subrosa.toml")).unwrap();
+    let native = &files["subrosa.toml"];
     fs::remove_dir_all(&root).unwrap_or_default();
     assert_eq!(lines, []);
     let libc = "[deps]\nlibc = [{ version = \"0.2.191\", when = \"cfg(unix)\" }, \
@@ -1645,10 +1761,7 @@ fn the_import_gives_each_item_its_disposition() {
         }
         let set =
             [("index", ""), ("dist", ""), ("offline", "true")].map(|(key, value)| (key.to_owned(), value.to_owned()));
-        let imported = Runtime::new()
-            .unwrap()
-            .run(async |runtime| super::import(runtime, &root, &env, &set).await);
-        let imported = match imported {
+        let (imported, files) = match proposals(&root, &env, &set) {
             Ok(imported) => imported,
             Err(errors) => {
                 return (
@@ -1669,7 +1782,7 @@ fn the_import_gives_each_item_its_disposition() {
             .filter(|line| crate::project::import::Class::of(line.code).is_some() && !exported(&line.message))
             .map(|line| format!("{} {}", line.code, line.message))
             .collect();
-        (lines, fs::read_to_string(root.join("subrosa.toml")).unwrap_or_default())
+        (lines, files["subrosa.toml"].clone())
     };
     let (plain, _) = import("", "");
     let fixture = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cargo/table.txt")).unwrap();
@@ -2009,15 +2122,12 @@ fn the_root_configuration_writes_its_profiles_and_patches() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("../b", root.join("p/linked")).unwrap();
     let set = [("index", ""), ("dist", "")].map(|(key, value)| (key.to_owned(), value.to_owned()));
-    let imported = Runtime::new()
-        .unwrap()
-        .run(async |runtime| super::import(runtime, &root, &Default::default(), &set).await)
-        .unwrap();
+    let (imported, files) = proposals(&root, &Default::default(), &set).unwrap();
     let lines: Vec<(&str, String, String)> = (report(&imported, &outer).into_iter())
         .filter(|line| crate::project::import::Class::of(line.code).is_some())
         .map(|line| (line.code, line.message.clone(), line.notes.join("\n")))
         .collect();
-    let written = fs::read_to_string(root.join("subrosa.toml")).unwrap();
+    let written = files["subrosa.toml"].clone();
     let above = outer.join(".cargo").join("config.toml").display().to_string();
     fs::remove_dir_all(&outer).unwrap_or_default();
     let line = |code, file: &str, what: &str, note: &str| {
@@ -2051,7 +2161,7 @@ fn the_root_configuration_writes_its_profiles_and_patches() {
         format!(
             "\n[profile.release]\nlto = \"fat\"\nopt-level = 2\nsplit-debuginfo = \"packed\"\n\n[profile.release.host]\nopt-level = 0\n{DEPS}\n\
              [profile.bench]\nlto = \"fat\"\nopt-level = 2\nsplit-debuginfo = \"packed\"\n\n[profile.bench.host]\nopt-level = 0\n\n\
-             [patch]\nb = {{ path = \"b\" }}\np-pkg = {{ path = \"p\" }}\np-away = {{ path = \"away\" }}\n\
+             [patch]\nb = {{ path = \"b\", from = \"crates-io\", domain = \"default\" }}\np-pkg = {{ path = \"p\" }}\np-away = {{ path = \"away\" }}\n\
              p-named = {{ path = \"p/.named\" }}\np-leaf = {{ path = \"p/group/leaf\" }}\np-inner = {{ path = \"p/inner\" }}\n{POLICY}\n\
              [package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = []\n"
         )
@@ -2120,7 +2230,9 @@ fn a_patch_of_the_configuration_names_the_package_that_cargo_builds() {
         [
             format!(
                 "[workspace]\nmembers = [\"a\", \"alpha\", \"b\", \"c\"]\nversion = \"3.0.0\"\n{DEPS}\n[patch]\n\
-                 alpha = {{ path = \"alpha\" }}\nb = {{ path = \"b\" }}\nc = {{ path = \"vendor/c\" }}\n{POLICY}"
+                 alpha = {{ path = \"alpha\", from = \"crates-io\", domain = \"default\" }}\n\
+                 b = {{ path = \"b\", from = \"crates-io\", domain = \"default\" }}\n\
+                 c = {{ path = \"vendor/c\", from = \"crates-io\", domain = \"default\" }}\n{POLICY}"
             ),
             "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = true\n\n[deps]\nalpha = { version = \"2\", registry = \"crates-io\" }\nb = { member = \"b\", version = \"3\" }\n\
              c = { version = \"0.1\", registry = \"crates-io\" }\n"
@@ -2246,13 +2358,10 @@ fn the_env_of_cargo_imports_into_the_root_env() {
     );
 }
 
-/// Contract: named sparse-registry patches become root patches with SR3004.
-/// Configuration entries take precedence. Renamed entries retain their package name. Distinct sources cannot share
-/// one native patch name. Catches dropped named patches, aliases used as package names, and silent source collisions.
-/// Oracle: Cargo's `Workspace::root_patch` precedence and the registry-scope change of the Cargo table, with native
-/// text by hand.
+/// Cargo configuration overrides the matching registry and key. A crates.io patch of the same package stays distinct.
+/// The unused Git replacement must stop publication without dropping the supported entries from the plan.
 #[test]
-fn named_registry_patches_report_their_changed_scope() {
+fn named_registry_patches_keep_their_scope() {
     let root = crate::scratch::Scratch::new("import-registry-patch").unwrap();
     let manifest = "[workspace]\nmembers = [\"a\", \"core\"]\nresolver = \"2\"\n\n\
                     [patch.corp]\nrenamed = { package = \"core\", path = \"old\" }\n\
@@ -2285,50 +2394,40 @@ fn named_registry_patches_report_their_changed_scope() {
             manifest.to_owned()
         };
         fs::write(root.join("Cargo.toml"), text).unwrap();
-        let imported = Runtime::new()
-            .unwrap()
-            .run(async |runtime| super::import(runtime, &root, &Default::default(), &set).await)
-            .unwrap();
+        let (imported, files) = proposals(&root, &Default::default(), &set).unwrap();
         let lines: Vec<_> = report(&imported, &root)
             .into_iter()
             .filter(|line| line.message.contains("patch.") || line.code == "SR3005")
             .map(|line| (line.code, line.message.as_str(), line.notes.join("\n")))
             .collect();
-        let changed = "a native patch replaces the package in each registry";
-        let mut expected = vec![
-            (
-                "SR3004",
-                ".cargo/config.toml: `patch.corp.renamed` is not imported as written",
-                changed.to_owned(),
-            ),
-            (
-                "SR3004",
-                "Cargo.toml: `patch.corp.unused` is not imported as written",
-                changed.to_owned(),
-            ),
-        ];
-        if collision {
-            expected.insert(
-                0,
-                (
-                    "SR3002",
-                    "Cargo.toml: `patch.crates-io.core` is not imported as written",
-                    "native `[patch]` already replaces `core` from `corp`".to_owned(),
-                ),
-            );
-        }
-        assert_eq!(lines, expected, "collision: {collision}");
-        let native = fs::read_to_string(root.join("subrosa.toml")).unwrap();
-        let patch = native.split("[patch]\n").nth(1).unwrap().split("\n[").next().unwrap();
+        assert!(lines.is_empty(), "{lines:?}");
+        assert!(
+            imported
+                .report
+                .iter()
+                .any(|line| line.code == "SR6013" && line.message.contains("`unused`"))
+        );
+        assert!(!root.join("subrosa.toml").exists());
+        let patch = files["subrosa.toml"]
+            .split("[patch]\n")
+            .nth(1)
+            .unwrap()
+            .split("\n[")
+            .next()
+            .unwrap();
+        let extra = if collision {
+            "core = { path = \"core\", from = \"crates-io\", domain = \"default\" }\n"
+        } else {
+            ""
+        };
         assert_eq!(
             patch,
-            "core = { path = \"core\" }\nunused = { git = \"https://example.com/unused\", rev = \"0123456789012345678901234567890123456789\" }\n"
+            format!(
+                "renamed = {{ path = \"core\", package = \"core\", from = \"corp\", domain = \"default\" }}\n\
+             unused = {{ git = \"https://example.com/unused\", rev = \"0123456789012345678901234567890123456789\", from = \"corp\", domain = \"default\" }}\n{extra}"
+            )
         );
-        assert!(
-            fs::read_to_string(root.join("a/subrosa.toml"))
-                .unwrap()
-                .contains("core = { member = \"core\", version = \"0.1\" }")
-        );
+        assert!(files["a/subrosa.toml"].contains("core = { member = \"core\", version = \"0.1\" }"));
     }
 }
 
@@ -2383,10 +2482,7 @@ fn legacy_replacements_keep_their_selected_package() {
         fs::write(root.join(name).join("src/lib.rs"), "").unwrap();
     }
     let set = [("index", ""), ("dist", ""), ("offline", "true")].map(|(key, value)| (key.to_owned(), value.to_owned()));
-    let imported = Runtime::new()
-        .unwrap()
-        .run(async |runtime| super::import(runtime, &root, &Default::default(), &set).await)
-        .unwrap();
+    let (imported, files) = proposals(&root, &Default::default(), &set).unwrap();
     let lines: Vec<_> = report(&imported, &root)
         .into_iter()
         .filter(|line| line.message.contains("`replace`") || line.code == "SR3005")
@@ -2394,13 +2490,13 @@ fn legacy_replacements_keep_their_selected_package() {
         .collect();
     assert_eq!(lines, [("SR3004", "Cargo.toml: `replace` is not imported as written",
         "a root `[patch]` participates in resolution. A legacy replacement only changes the source of one selected version".to_owned())]);
-    let native = fs::read_to_string(root.join("subrosa.toml")).unwrap();
+    let native = files["subrosa.toml"].clone();
     let patches = native.split("[patch]\n").nth(1).unwrap().split("\n[").next().unwrap();
     assert_eq!(
         patches,
         "b = { path = \"b\" }\nc = { path = \"c\" }\nd = { path = \"d\" }\ne = { path = \"e\" }\nf = { path = \"f\" }\ng = { path = \"g\" }\n"
     );
-    let member = fs::read_to_string(root.join("a/subrosa.toml")).unwrap();
+    let member = &files["a/subrosa.toml"];
     assert_eq!(
         member.split("[deps]\n").nth(1).unwrap(),
         "b = { member = \"b\", version = \"1\" }\nc = { member = \"c\", version = \"2\" }\nd = { member = \"d\", version = \"3\" }\ne = { version = \"2\", registry = \"crates-io\" }\nf = { version = \"1\", git = \"https://example.com/f\", tag = \"v1\" }\ng = { version = \"1\", registry = \"corp\" }\n"
@@ -2624,10 +2720,7 @@ fn the_import_writes_a_ui_crate_for_each_trybuild_test_that_it_reads() {
         fs::write(root.join(path), text).unwrap();
     }
     let set = [("index", ""), ("dist", "")].map(|(key, value)| (key.to_owned(), value.to_owned()));
-    let imported = Runtime::new()
-        .unwrap()
-        .run(async |runtime| super::import(runtime, &root, &Default::default(), &set).await)
-        .unwrap();
+    let (imported, files) = proposals(&root, &Default::default(), &set).unwrap();
     // Each line but that of the lock, which needs the index: its code, its message, and its notes.
     let lines: Vec<String> = (imported.report.iter())
         .filter(|line| line.code != "SR6006")
@@ -2639,8 +2732,7 @@ fn the_import_writes_a_ui_crate_for_each_trybuild_test_that_it_reads() {
                 .join(" | ")
         })
         .collect();
-    let [a, b, d] =
-        ["a", "b", "d"].map(|member| fs::read_to_string(root.join(member).join("subrosa.toml")).unwrap_or_default());
+    let [a, b, d] = ["a", "b", "d"].map(|member| files[&format!("{member}/subrosa.toml")].clone());
     fs::remove_dir_all(&root).unwrap_or_default();
     let tail = "is not imported as written";
     let converted = |file: &str, test: &str, set: &str| {
@@ -2874,7 +2966,7 @@ fn the_import_keeps_a_trybuild_test_whose_condition_only_a_build_script_sets() {
             ("tests/ui/a.rs", "fn main() {}\n"),
         ],
     );
-    let imported = import_at(&root).unwrap();
+    let (imported, files) = proposed(&root);
     let kept = imported
         .report
         .iter()
@@ -2888,11 +2980,7 @@ fn the_import_keeps_a_trybuild_test_whose_condition_only_a_build_script_sets() {
         kept.notes,
         ["tests/ui.rs:3: the plan cannot determine cfg `skip_ui_tests` before it selects the cases"]
     );
-    assert!(
-        !fs::read_to_string(root.join("subrosa.toml"))
-            .unwrap()
-            .contains("kind = \"ui\"")
-    );
+    assert!(!files["subrosa.toml"].contains("kind = \"ui\""));
 }
 
 /// Cargo skips a target with a missing required feature. Import must keep its other discovered targets.
@@ -3167,9 +3255,19 @@ fn an_import_rolls_back_the_export_set_that_a_kill_cut_short() {
         root.join("a/Cargo.toml.4242.0").exists(),
     );
     assert_eq!(
-        (held, left, fs::read_to_string(root.join("subrosa.toml")).unwrap()),
-        (exports.clone(), (0, false), manifest)
+        (&held, left, &fs::read_to_string(root.join("subrosa.toml")).unwrap()),
+        (&exports, (0, false), &manifest)
     );
+    // A different grant with the same syntax belongs to the user.
+    write_files(&root, &team);
+    let edited = manifest.replace("package = \"alpha\"", "package = \"other\"");
+    fs::write(root.join("subrosa.toml"), &edited).unwrap();
+    let refused = import().unwrap();
+    assert!(refused.report.iter().any(|line| line.code == "SR3001"));
+    assert_eq!(fs::read_to_string(root.join("subrosa.toml")).unwrap(), edited);
+    assert_eq!(fs::read_to_string(root.join("Cargo.toml")).unwrap(), team[0].1);
+    fs::write(root.join("subrosa.toml"), &manifest).unwrap();
+    fs::write(root.join("Cargo.toml"), &exports[0]).unwrap();
     // An edit of a native file after the kill: the import writes nothing, and its errors name the recovery too.
     kill();
     fs::write(root.join("a/subrosa.toml"), "[package]\nname = \"a\"\n").unwrap();
@@ -3420,7 +3518,7 @@ fn an_import_gives_each_member_the_lints_that_cargo_gives_it() {
 /// becomes `subrosa.fuzz.lock`, and the git records of that lock give the full revision of a short `rev`. It inherits
 /// from its own `[workspace]`, and each other root table of it gives a line. It takes the lints that Cargo gives it:
 /// those of its own `[workspace]`, and no lint of the root. So it holds `[lints] workspace = false` beside a root with
-/// lints. Each entry of the root `[patch]`, which Cargo does not apply to the package, gives a line. A member that
+/// lints. The patch entries of each workspace stay in its own domain. A member that
 /// inherits the workspace lints takes no copy of them, because the root package holds them.
 ///
 /// The `[profile.release]` of the workspace of the package gives `[profile.fuzz]` each setting that `cargo fuzz build`
@@ -3431,7 +3529,7 @@ fn an_import_gives_each_member_the_lints_that_cargo_gives_it() {
 /// Catches a `[[bin]]` imported as a binary, a reported key of a `[[bin]]`, and a package of its own workspace that the
 /// import leaves out or puts in the default domain. Also catches a lost lock of the domain, a short `rev` that a resolve
 /// fetches, and a kept `!fuzz` entry. Also catches an inheritance from the root workspace, a root table that goes with
-/// no line, a root lint that reaches the package, a root `[patch]` that reaches it with no line, a copy of the lints of
+/// no line, a root lint that reaches the package, a root `[patch]` that reaches it, a copy of the lints of
 /// the root in a member, and a setting that cargo-fuzz sets in `[profile.fuzz]`.
 ///
 /// Oracle: the files that `cargo fuzz init`, `cargo fuzz init --fuzzing-workspace=true`, and `cargo fuzz add second` of
@@ -3479,15 +3577,12 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         ];
         write_files(&dir, &files);
         let set = [("index", ""), ("dist", "")].map(|(key, value)| (key.to_owned(), value.to_owned()));
-        let imported = Runtime::new()
-            .unwrap()
-            .run(async |runtime| super::import(runtime, &dir, &Default::default(), &set).await)
-            .unwrap();
+        let (imported, files) = proposals(&dir, &Default::default(), &set).unwrap();
         let lines: Vec<String> = (report(&imported, &dir).into_iter())
             .filter(|line| line.code != "SR6006")
             .map(|line| format!("{} {} {}", line.code, line.message, line.notes.join(" ")))
             .collect();
-        let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap_or_default();
+        let read = |path: &str| files.get(path).cloned().unwrap_or_default();
         let written = [
             read("subrosa.toml"),
             read("fuzz/subrosa.toml"),
@@ -3504,19 +3599,19 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
              the corpus can be on this machine only"
         )
     };
-    // The import takes no root table of the package of cargo-fuzz but `[workspace]` and `[profile.release]`.
+    // Import scopes the patches and release profile of the independent workspace.
     let apart = |what: &str| {
         format!(
             "SR3002 fuzz/Cargo.toml: {what} is not imported as written the import takes the `[workspace]` of the package \
-             of cargo-fuzz as the domain `fuzz`, and its `[profile.release]` as `[profile.fuzz]`, and no other root table"
+             of cargo-fuzz as the domain `fuzz`, and its `[profile.release]` as `[profile.fuzz]`, and scopes its patches to that domain"
         )
     };
     let member = "[package]\nname = \"parser-fuzz\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = []\n\n\
                   [package.metadata]\ncargo-fuzz = true\n\n[deps]\nlibfuzzer-sys = \"0.4\"\nparser = { member = \"parser\", version = \"*\" }\n\n\
                   [crates.fuzz_target_1]\nkind = \"fuzz\"\npath = \"fuzz_targets/fuzz_target_1.rs\"\n\n\
                   [crates.second]\nkind = \"fuzz\"\npath = \"fuzz_targets/second.rs\"\n";
-    let domain =
-        "[workspace]\nmembers = [\"fuzz\"]\ndefault-members = [\"parser\"]\n\n[domains.fuzz]\nmembers = [\"fuzz\"]\n";
+    let local = member.replace("member = \"parser\", version = \"*\"", "path = \"..\"");
+    let domain = "[workspace]\nmembers = [\"fuzz\"]\ndefault-members = [\"parser\"]\n\n[domains.fuzz]\nroot = \"fuzz\"\nmembers = [\"fuzz\"]\n";
     let package = "\n[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = true\n";
     let record = format!("[package.\"libfuzzer-sys 0.4\"]\nversion = \"0.4.13\"\nsha256 = \"{checksum}\"\n");
 
@@ -3551,7 +3646,7 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         (
             lines.to_vec(),
             format!("{domain}{DEPS}{fuzz_profile}{POLICY}{package}\n[lints]\nmissing_docs = \"deny\"\n"),
-            format!("{member}\n[lints]\nworkspace = false\n")
+            format!("{local}\n[lints]\nworkspace = false\n")
         )
     );
     assert!(locked.contains(&record), "{locked}");
@@ -3600,7 +3695,7 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
     // The comment of `[workspace]` stays in the member, whose `[workspace]` is a domain of the root now. It
     // comes before the lints that the member inherits from that `[workspace]`.
     let lints = "\n# Cargo.toml: workspace\n# Use independent workspace for fuzzers\n\n[lints]\nworkspace = false\nunsafe_code = \"forbid\"\n";
-    let inherited = member.replace("version = \"0.0.0\"", "version = \"0.1.0\"").replace(
+    let inherited = local.replace("version = \"0.0.0\"", "version = \"0.1.0\"").replace(
         "libfuzzer-sys = \"0.4\"",
         &format!(
             "libfuzzer-sys = {{ version = \"0.4\", registry = \"crates-io\" }}\n\
@@ -3608,8 +3703,8 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         ),
     ) + lints;
     let lines = [
-        apart("`patch.crates-io.libfuzzer-sys`"),
         rev,
+        "SR3004 fuzz/Cargo.toml: git patch `libfuzzer-sys` is not imported as written native needs one reference, so the import pins `branch = \"HEAD\"`".to_owned(),
         named("fuzz_target_1"),
         named("second"),
     ];
@@ -3621,32 +3716,31 @@ fn cargo_fuzz_init_imports_as_fuzz_crates() {
         (found, root, written, lexer),
         (
             lines.to_vec(),
-            format!("{members}\n[lints]\nmissing_docs = \"deny\"\n{DEPS}{POLICY}{package}"),
+            format!(
+                "{members}\n[lints]\nmissing_docs = \"deny\"\n{DEPS}\n[patch]\nfuzz-libfuzzer-sys = {{ git = \"https://example.invalid/libfuzzer\", branch = \"HEAD\", package = \"libfuzzer-sys\", from = \"crates-io\", domain = \"fuzz\" }}\n{POLICY}{package}"
+            ),
             inherited,
             lexer_text.to_owned()
         )
     );
     assert!(locked.contains(&record), "{locked}");
 
-    // `cargo fuzz init` beside a root workspace that excludes it, with no `[workspace]` of its own. The `[patch]` of the
-    // root manifest gives a line: native applies it to the domain `fuzz` too, and Cargo only to the workspace of the root.
-    let git = "log = { git = \"https://example.invalid/log\", branch = \"main\" }\n";
-    let excluded = format!("{parser}\n[workspace]\nexclude = [\"fuzz\"]\n\n[patch.crates-io]\n{git}");
+    // The excluded workspace does not inherit an unused patch from the parent workspace.
+    let excluded =
+        format!("{parser}\n[workspace]\nexclude = [\"fuzz\"]\n\n[patch.crates-io]\nlog = {{ path = \"log\" }}\n");
     let (found, [root, written, locked, _], _) =
         import("fuzz-excluded", [&excluded, &fuzz.replace("<workspace>", ""), &lock]);
-    let patched = "SR3004 Cargo.toml: `patch.crates-io.log` is not imported as written a native patch replaces the package \
-                   in each domain, also in the domain `fuzz`";
-    // No package of either domain is `log`. The line has no note.
-    let unmatched = "SR6013 the `[patch]` entry `log` matches nothing in the resolved graph ";
-    let lines = [patched, &named("fuzz_target_1"), &named("second"), unmatched];
+    assert_eq!(found, [
+        named("fuzz_target_1"), named("second"),
+        "SR6013 the `[patch]` entry `log` matches nothing in the resolved graph subrosa.toml, domain `default`, package `log`, replacement { domain = \"default\", from = \"crates-io\", path = \"log\" } no selected dependency requires this replacement in this domain".to_owned(),
+    ]);
     assert_eq!(
-        (found, root, written),
-        (
-            lines.map(str::to_owned).to_vec(),
-            format!("{domain}{DEPS}\n[patch]\n{git}{POLICY}{package}"),
-            member.to_owned()
+        root,
+        format!(
+            "{domain}{DEPS}\n[patch]\nlog = {{ path = \"log\", from = \"crates-io\", domain = \"default\" }}\n{POLICY}{package}"
         )
     );
+    assert_eq!(written, local);
     assert!(locked.contains(&record), "{locked}");
 
     // `cargo fuzz init` in a root workspace that lists it: the package is in the default domain.

@@ -649,8 +649,7 @@ fn lint_tables(prefix: &str, lints: &[Entry<'_>], cfgs: &[(String, Vec<String>)]
     text
 }
 
-/// The `[patch.<source>]` tables of the root `[patch]`: each entry in `[patch.crates-io]`, and in the table of each
-/// registry of `[registries]` that a dependency of its name names.
+/// The root Cargo workspace takes the patches of the default domain. Independent workspaces keep their manifests.
 fn patches(view: &View, settings: &Settings, held: &HeldLock) -> String {
     let mut tables: Vec<(&str, String)> = vec![("crates-io", String::new())];
     tables.extend(
@@ -659,14 +658,18 @@ fn patches(view: &View, settings: &Settings, held: &HeldLock) -> String {
             .iter()
             .map(|(name, _)| (name.as_str(), String::new())),
     );
-    for patch in &settings.patches {
+    for patch in settings.patches.iter().filter(|patch| patch.covers("default")) {
         // Cargo checks the version of a path or a git patch against the package of its source.
         let version = (patch.version.as_ref()).map_or_else(String::new, |version| {
             format!("version = {}, ", toml::quote(&version.to_string()))
         });
+        let alias = patch
+            .alias
+            .as_ref()
+            .map_or_else(String::new, |_| format!("package = {}, ", toml::quote(&patch.name)));
         let value = match &patch.source {
             Source::Path(dir) => format!(
-                "{{ {version}path = {} }}",
+                "{{ {alias}{version}path = {} }}",
                 toml::quote(&between("", &normal(Path::new(dir))))
             ),
             Source::Git { url, reference } => {
@@ -679,7 +682,7 @@ fn patches(view: &View, settings: &Settings, held: &HeldLock) -> String {
                     .map_or_else(String::new, |(kind, value)| {
                         format!(", {kind} = {}", toml::quote(value))
                     });
-                format!("{{ {version}git = {}{reference} }}", toml::quote(url))
+                format!("{{ {alias}{version}git = {}{reference} }}", toml::quote(url))
             }
             Source::Registry(registry) => {
                 let version = patch
@@ -688,7 +691,7 @@ fn patches(view: &View, settings: &Settings, held: &HeldLock) -> String {
                     .map(ToString::to_string)
                     .unwrap_or_else(|| "*".to_owned());
                 format!(
-                    "{{ version = {}, registry = {} }}",
+                    "{{ {alias}version = {}, registry = {} }}",
                     toml::quote(&version),
                     toml::quote(registry)
                 )
@@ -706,8 +709,12 @@ fn patches(view: &View, settings: &Settings, held: &HeldLock) -> String {
             })
         };
         for (registry, text) in &mut tables {
-            if *registry == "crates-io" || names(registry) {
-                writeln!(text, "{} = {value}", toml::key(&patch.name)).unwrap_or_default();
+            if patch
+                .from
+                .as_deref()
+                .map_or_else(|| *registry == "crates-io" || names(registry), |from| from == *registry)
+            {
+                writeln!(text, "{} = {value}", toml::key(patch.key())).unwrap_or_default();
             }
         }
     }

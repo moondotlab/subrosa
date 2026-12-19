@@ -131,6 +131,8 @@ CI and agents must pass the flag to apply the edits. Review any remaining comman
    wrote subrosa.fuzz.lock
    ```
 
+   Import checks the manifests, all domain locks and Cargo exports together.
+   If a check fails or a file changes during import, the project keeps its original files and any concurrent edit.
    The native files become the project inputs. The report also names each Cargo file that the export rewrites.
    Review the changes in Git before you commit them.
 
@@ -226,9 +228,10 @@ Use the same nightly, target, and features as the Cargo build.
 
 Run `cargo metadata --locked --format-version 1` in each workspace that keeps Cargo files.
 Compare its package sources and dependency edges with the original Cargo result.
-A root patch can supply a local member for a registry dependency. A separate workspace can still need the published crate.
-Keep the original version and set `registry = "crates-io"` on that native dependency. Keep the root patch.
-Run `sr export` and check both workspaces again.
+Import limits each registry patch to its original workspace.
+A separate workspace can select the published crate or supply its own replacement.
+Check `[patch]` and `[patch-use]` in each lock. Use `sr why package <name>` to check a transitive replacement.
+The default build can omit a member that contributes dependencies to the lock.
 
 ## Example from Bun
 

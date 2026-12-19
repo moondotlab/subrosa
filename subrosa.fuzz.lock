@@ -10,11 +10,16 @@ requires.deps = [
  { key = "deps.cargo-platform", version = "=0.3.3" },
  { key = "deps.libfuzzer-sys", version = "=0.4.13" },
  { key = "deps.semver", version = "=1.0.28" },
+ { key = "deps.subrosa", path = ".", features = ["toolchain"] },
 ]
 
 [package."arbitrary 1"]
 version = "1.5.0"
 sha256 = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+
+[package."bytes 1"]
+version = "1.12.1"
+sha256 = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [package."cargo-platform 0.3"]
 version = "0.3.3"
@@ -37,6 +42,14 @@ deps = [
 [package."cfg-if 1"]
 version = "1.0.5"
 sha256 = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[package."errno 0.3"]
+version = "0.3.14"
+sha256 = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
+deps = [
+ "libc",
+ "windows-sys",
+]
 
 [package."find-msvc-tools 0.1"]
 version = "0.1.15"
@@ -71,6 +84,19 @@ deps = [
  "cc",
 ]
 
+[package."mio 1"]
+version = "1.2.4"
+sha256 = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
+deps = [
+ "libc",
+ "wasi",
+ "windows-sys",
+]
+
+[package."pin-project-lite 0.2"]
+version = "0.2.19"
+sha256 = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+
 [package."proc-macro2 1"]
 version = "1.0.107"
 sha256 = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
@@ -88,6 +114,104 @@ deps = [
 [package."r-efi 6"]
 version = "6.0.0"
 sha256 = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[package."rsasync 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
+version = "0.1.0-alpha.2"
+revision = "sha1:599333c5da63aba49ece74b5940565b0513c884b"
+deps = [
+ "rsnetwork-udp",
+ "rstypes",
+]
+
+[package."rsc-analysis 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
+version = "0.1.0"
+revision = "sha1:950b85dec5c55e3f63b3d0766348242d0b79cc8c"
+dir = "crates/rsc-analysis"
+deps = [
+ "rsc-syntax",
+]
+
+[package."rsc-fmt 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
+version = "0.1.0"
+revision = "sha1:950b85dec5c55e3f63b3d0766348242d0b79cc8c"
+dir = "crates/rsc-fmt"
+deps = [
+ "rsc-syntax",
+]
+
+[package."rsc-lint 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
+version = "0.1.0"
+revision = "sha1:950b85dec5c55e3f63b3d0766348242d0b79cc8c"
+dir = "crates/rsc-lint"
+deps = [
+ "rsc-analysis",
+ "rsc-resolve",
+ "rsc-syntax",
+]
+
+[package."rsc-resolve 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
+version = "0.1.0"
+revision = "sha1:950b85dec5c55e3f63b3d0766348242d0b79cc8c"
+dir = "crates/rsc-resolve"
+deps = [
+ "rsc-syntax",
+]
+
+[package."rsc-syntax 0.1 (git https://github.com/rebasedinc/rsc branch main)"]
+version = "0.1.0"
+revision = "sha1:950b85dec5c55e3f63b3d0766348242d0b79cc8c"
+dir = "crates/rsc-syntax"
+
+[package."rscrypto 0.15 (git https://github.com/loadingalias/rscrypto branch main)"]
+version = "0.15.0"
+revision = "sha1:c6fda5cac6e4d90c07344e46325493dfeffe3555"
+
+[package."rscrypto-rustls 0.3 (git https://github.com/loadingalias/rscrypto branch main)"]
+version = "0.3.0"
+revision = "sha1:c6fda5cac6e4d90c07344e46325493dfeffe3555"
+dir = "rscrypto-rustls"
+deps = [
+ "rscrypto",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "zeroize",
+]
+
+[package."rsnetwork-udp 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
+version = "0.1.0-alpha.2"
+revision = "sha1:599333c5da63aba49ece74b5940565b0513c884b"
+dir = "rsnetwork-udp"
+
+[package."rstypes 0.1 (git https://github.com/loadingalias/rsasync branch main)"]
+version = "0.1.0-alpha.2"
+revision = "sha1:599333c5da63aba49ece74b5940565b0513c884b"
+dir = "rstypes"
+
+[package."rustls 0.24"]
+version = "0.24.0-dev.3"
+sha256 = "e7378b5d914866a2f4314e852d1d54293aea3f5781f1191841821c63f7ef6af7"
+deps = [
+ "rustls-pki-types",
+ "rustls-webpki",
+ "subtle",
+ "zeroize",
+]
+
+[package."rustls-pki-types 1"]
+version = "1.16.0"
+sha256 = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
+deps = [
+ "zeroize",
+]
+
+[package."rustls-webpki 0.104"]
+version = "0.104.0-alpha.8"
+sha256 = "e4f05eb03bb89c8b88908947d1add6fbe564e58db7b686dbda59691aaec0e450"
+deps = [
+ "rustls-pki-types",
+ "untrusted",
+]
 
 [package."semver 1"]
 version = "1.0.28"
@@ -120,6 +244,49 @@ deps = [
 version = "2.0.1"
 sha256 = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
+[package."signal-hook-registry 1"]
+version = "1.4.8"
+sha256 = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
+deps = [
+ "errno",
+ "libc",
+]
+
+[package."subrosa 0.3 (path .)"]
+version = "0.3.0"
+requires = [
+ { key = "deps.libc", version = "=0.2.191", when = "cfg(unix)" },
+ { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false },
+ { key = "deps.rsc-analysis", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
+ { key = "deps.rsc-fmt", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
+ { key = "deps.rsc-lint", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
+ { key = "deps.rsc-syntax", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
+ { key = "deps.rscrypto", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["std", "blake3", "sha2", "rapidhash", "xxh32", "crc32", "adler32", "ed25519", "hmac", "siphash"], default-features = false },
+ { key = "deps.rscrypto-rustls", git = "https://github.com/loadingalias/rscrypto", branch = "main", features = ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"], default-features = false },
+ { key = "deps.rustls", version = "=0.24.0-dev.3", features = ["std", "webpki"], default-features = false },
+ { key = "deps.signal-hook-registry", version = "=1.4.8", when = "cfg(unix)" },
+ { key = "deps.tokio", version = "=1.54.1", features = ["process", "rt", "signal", "sync", "time"], default-features = false },
+ { key = "deps.windows-sys", version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], default-features = false, when = "cfg(windows)" },
+]
+deps = [
+ "libc",
+ "rsasync",
+ "rsc-analysis",
+ "rsc-fmt",
+ "rsc-lint",
+ "rsc-syntax",
+ "rscrypto",
+ "rscrypto-rustls",
+ "rustls",
+ "signal-hook-registry",
+ "tokio",
+ "windows-sys",
+]
+
+[package."subtle 2"]
+version = "2.6.1"
+sha256 = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
 [package."syn 2"]
 version = "2.0.119"
 sha256 = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
@@ -129,6 +296,41 @@ deps = [
  "unicode-ident",
 ]
 
+[package."tokio 1"]
+version = "1.54.1"
+sha256 = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+deps = [
+ "bytes",
+ "libc",
+ "mio",
+ "pin-project-lite",
+ "signal-hook-registry",
+ "windows-sys",
+]
+
 [package."unicode-ident 1"]
 version = "1.0.27"
 sha256 = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[package."untrusted 0.9"]
+version = "0.9.0"
+sha256 = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[package."wasi 0.11"]
+version = "0.11.1+wasi-snapshot-preview1"
+sha256 = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
+
+[package."windows-link 0.2"]
+version = "0.2.1"
+sha256 = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[package."windows-sys 0.61"]
+version = "0.61.2"
+sha256 = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+deps = [
+ "windows-link",
+]
+
+[package."zeroize 1"]
+version = "1.9.1"
+sha256 = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"

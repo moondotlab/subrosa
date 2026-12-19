@@ -97,7 +97,7 @@ impl Declaration {
 pub(super) async fn solve_tool<'e>(
     cx: &mut Cx<'e>,
     metadata: &mut Metadata<'e>,
-    location: (&Root, &str),
+    location: (&Root, &str, &mut Lock),
     request: &ResolveRequest,
     declaration: &Declaration,
     old: Option<&Read>,
@@ -112,6 +112,7 @@ pub(super) async fn solve_tool<'e>(
     Failure,
 > {
     let (update, now) = settings;
+    let (location, new) = ((location.0, location.1), location.2);
     let scope = |lock: &Lock| Lock {
         packages: lock
             .tools
@@ -127,6 +128,7 @@ pub(super) async fn solve_tool<'e>(
     });
     let mut prefer = Arc::new(preferences(previous.as_ref(), cx.names(), update, Some(request)).map_err(resource)?);
     let (solution, said, more) = solve_default(cx, metadata, location, request, &mut prefer, Settle::Lock, now).await?;
+    new.patch_use.extend_from_slice(&solution.patches);
     let Some(candidate) = solution
         .requirements()
         .first()
@@ -243,7 +245,7 @@ impl Query for ToolSolution {
             let (tool, _, _, entering) = solve_tool(
                 cx,
                 &mut metadata,
-                (root, "subrosa.lock"),
+                (root, "subrosa.lock", &mut Lock::default()),
                 &request,
                 &declaration,
                 None,

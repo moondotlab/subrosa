@@ -2045,12 +2045,8 @@ fn sr_ci_runs_each_required_check_and_reuses_each_validated_result() {
         .output()
         .unwrap();
     let stderr = String::from_utf8(github.stderr).unwrap();
-    let lines: Vec<&str> = stderr.lines().collect();
-    let labels = ["check", "features", "msrv", "fmt", "ci"];
-    assert_eq!((github.status.code(), lines.len()), (Some(0), labels.len()), "{stderr}");
-    for (line, check) in lines.iter().zip(labels) {
-        assert!(line.starts_with(&format!("{check:<12} passed ")), "{stderr}");
-    }
+    assert_eq!(github.status.code(), Some(0), "{stderr}");
+    let lines = github_results(&stderr, ["check", "features", "msrv", "fmt", "ci"]);
     assert!(lines[0].ends_with("2 units reused"), "{stderr}");
     assert!(lines[4].ends_with("4 checks"), "{stderr}");
     let loads = fs::read_to_string(&trace).unwrap().matches("\"state read\"").count();
@@ -2443,7 +2439,7 @@ fn full_lock_reuses_facts_but_checks_current_yanks() {
 
 /// Full-lock CI reports a banned, yanked registry version that no build selects. A plan-only check stays clean.
 /// A local edit or a refresh replaces the yank decision. A warm audit sends no request even without an ETag.
-/// Moving the only affected record into the separate cargo-fuzz workspace must keep the refusal.
+/// Moving the only affected record into an independent workspace must keep the refusal without cargo-fuzz metadata.
 /// Another checkout can lose the decoded history. It must keep the withdrawal while the source evidence matches.
 #[test]
 fn full_lock_checks_an_unlinked_registry_version() {
@@ -2451,11 +2447,11 @@ fn full_lock_checks_an_unlinked_registry_version() {
     let scratch = locked_archive("supply-full-lock", &index);
     scratch.write(
         "harness/subrosa.toml",
-        "[package]\nname='fuzz-harness'\nversion='0.1.0'\nlicense='MIT'\n[package.metadata]\ncargo-fuzz=true\n",
+        "[package]\nname='fuzz-harness'\nversion='0.1.0'\nlicense='MIT'\n",
     );
     scratch.write("harness/src/lib.rs", "");
     let check = |scope| {
-        scratch.root(&["util","harness"],&format!("[domains.fuzz]\nmembers=['harness']\n[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='{scope}'\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\ndeny=[{{package='cfg-if',reason='disallowed by the team'}}]\n"));
+        scratch.root(&["util","harness"],&format!("[domains.fuzz]\nroot='harness'\nmembers=['harness']\n[policy]\nrequired=['supply-chain']\n[policy.supply-chain]\nscope='{scope}'\nsnapshot={{source='snapshot.gz',sha256='653a1fbe972c470ab548843fe86a77eff5af5ddfa4630e4ef7dd8e2ceeb5503f'}}\ndeny=[{{package='cfg-if',reason='disallowed by the team'}}]\n"));
         let index = format!("index={}", scratch.0.join("registry").display());
         let out = scratch.sr(&["ci", "--set", &index, "--format", "json"]);
         let text = String::from_utf8(out.stdout).unwrap();
@@ -2489,6 +2485,19 @@ fn full_lock_checks_an_unlinked_registry_version() {
     assert_eq!(
         check("full-lock"),
         (Some(1), vec!["package `cfg-if 1.0.4` violates `denied-package`".into()])
+    );
+    // The inventory of the independent workspace must also retain this unlinked package and name its lock.
+    let captured = scratch.sr(&["query", "inventory", "cyclonedx", "--lock", "subrosa.fuzz.lock"]);
+    let inventory = String::from_utf8(captured.stdout).unwrap();
+    assert_eq!(
+        captured.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&captured.stderr)
+    );
+    assert!(
+        inventory.contains("pkg:cargo/cfg-if@1.0.4") && inventory.contains("harness/Cargo.lock"),
+        "{inventory}"
     );
     let registry = scratch.0.join("registry");
     let (url, log) =
@@ -3003,6 +3012,20 @@ fn each_build_names_one_file_below_the_root_in_its_annotations() {
     }
 }
 
+/// A slow check can report progress before its result. Require one result per check in order.
+/// A progress line for any other check, an extra result or any other output fails the comparison.
+fn github_results<'a, const N: usize>(stderr: &'a str, checks: [&str; N]) -> [&'a str; N] {
+    let mut lines = stderr.lines();
+    let results = checks.map(|check| {
+        let running = format!("{check:<12} running ");
+        let result = lines.find(|line| !line.starts_with(&running)).unwrap_or_default();
+        assert!(result.starts_with(&format!("{check:<12} passed ")), "{stderr}");
+        result
+    });
+    assert_eq!(lines.next(), None, "{stderr}");
+    results
+}
+
 /// A slow check in GitHub Actions reports completed actions while it runs. Its result ends the plain log.
 /// Reuse the script compile so the five-second checkpoint does not depend on compiler speed.
 /// The script waits six seconds after an input change. Both crates wait for the script.
@@ -3037,8 +3060,8 @@ fn machine_lease_a_slow_ci_check_prints_a_plain_checkpoint() {
     assert!(!stderr.contains('\x1b'), "{stderr}");
 }
 
-/// Contract (the GitHub output of `sr ci`): a passing `sr ci` prints one line for each required check and one final
-/// line. A failing one shows each failure once in the log, once as an annotation at its location, and once as a row of
+/// In GitHub Actions, `sr ci` prints one result per required check and one final result, even after progress lines.
+/// A failing run shows each failure once in the log, once as an annotation at its location, and once as a row of
 /// the step summary. A failed test gives the command that runs it again, and a failed compile the command that compiles
 /// the check again. Catches a diagnostic that the log shows twice, as text and as its command, or in the build of the
 /// check and in the build of the test, a failed test with no location, a failure with a second row, a line of the
@@ -3063,11 +3086,8 @@ fn sr_ci_in_github_actions_shows_each_failure_once() {
         )
     };
     let (code, stderr, _) = github();
-    let lines: Vec<&str> = stderr.lines().collect();
-    assert_eq!((code, lines.len()), (Some(0), 3), "{stderr}");
-    for (line, check) in lines.iter().zip(["check", "test", "ci"]) {
-        assert!(line.starts_with(&format!("{check:<12} passed ")), "{stderr}");
-    }
+    assert_eq!(code, Some(0), "{stderr}");
+    let lines = github_results(&stderr, ["check", "test", "ci"]);
     assert!(lines[2].ends_with("2 checks"), "{stderr}");
 
     let lib = "pub fn greet() -> &'static str {\n    \"hi\"\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    \

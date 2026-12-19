@@ -506,6 +506,8 @@ pub struct Engine {
     pub(crate) candidate: Option<Arc<inputs::Candidate>>,
     /// File contents read this run, so a file is read once. Each key is the path that its read took.
     files: FastMap<Value<PathBuf>, inputs::FileBytes>,
+    /// Private inputs of one import. Only a fresh, unsaved engine sees these files.
+    proposed: Option<Box<FastMap<PathBuf, Arc<rt::Bytes>>>>,
     /// Files read ahead on worker threads, for `FileDigest` to take.
     ahead_files: FastMap<Value<PathBuf>, inputs::FileRead>,
     /// Directories listed ahead on worker threads, for `DirEntries` to take.
@@ -971,6 +973,7 @@ impl Engine {
             scratch: Vec::new(),
             env,
             files: FastMap::default(),
+            proposed: None,
             ahead_files: FastMap::default(),
             ahead_dirs: FastMap::default(),
             ahead: Vec::new(),

@@ -1548,6 +1548,19 @@ fn an_alternative_registry_resolves_from_its_own_index() {
         origin::taken(&log),
         ["/al/ph/alpha 200", "/be/ta/beta 200", "/config.json 200"]
     );
+    // A transitive package of the same name in a different registry cannot use this patch.
+    manifest(
+        beta,
+        &format!("corp = {{ index = \"sparse+{url}/\" }}\n[patch]\nalpha = {{ from = 'crates-io', path = 'local' }}\n"),
+    );
+    let refused = scratch.sr("", &["lock", "--set", "index="]);
+    let error = text(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{error}");
+    assert!(
+        error.contains("SR6013") && error.contains("different registry `corp`"),
+        "{error}"
+    );
+    assert_eq!(scratch.read("project/subrosa.lock"), expected);
     // An index line identifies a third registry by index URL, as Cargo does. Resolution selects `[registries]` entry
     // `side` at that URL. A URL that `[registries]` does not hold is SR6006.
     let line = |name: &str, deps: &str, digit: char| {
@@ -1563,6 +1576,23 @@ fn an_alternative_registry_resolves_from_its_own_index() {
     scratch.write("registry/de/lt/delta", &line("delta", &edge, '8'));
     scratch.write("registry/side/config.json", &scratch.read("registry/config.json"));
     scratch.write("registry/side/om/eg/omega", &line("omega", "", '9'));
+    // A registry replacement must also satisfy the patch version. The later corp release must not win.
+    scratch.write("registry/side/al/ph/alpha", &line("alpha", "", '1'));
+    manifest(
+        "alpha = { registry = 'side', version = '1' }\n",
+        &format!(
+            "corp = {{ index = 'sparse+{url}/' }}\nside = {{ index = '{url}/side' }}\n\
+         [patch]\nalpha = {{ from = 'side', registry = 'corp', version = '=1.0.0' }}\n"
+        ),
+    );
+    let limited = scratch.sr("", &["lock", "--set", "index="]);
+    assert_eq!(limited.status.code(), Some(0), "{}", text(&limited.stderr));
+    let patched = scratch.read("project/subrosa.lock");
+    assert!(
+        patched.contains("[package.\"alpha 1 (registry corp)\"]\nversion = \"1.0.0\""),
+        "{patched}"
+    );
+    scratch.write("project/subrosa.lock", &expected);
     let deps = format!("{beta}delta = {{ registry = \"corp\", version = \"1\" }}\n");
     let corp = format!("corp = {{ index = \"sparse+{url}/\" }}\n");
     manifest(&deps, &format!("{corp}side = {{ index = \"{url}/side\" }}\n"));
@@ -2821,13 +2851,10 @@ fn an_import_keeps_the_versions_of_cargo_lock() {
         (Some(1), true),
         "{stderr}"
     );
-    let again = scratch.sr("registry", &["lock"]);
-    assert_eq!(
-        (again.status.code(), text(&again.stderr).starts_with(message)),
-        (Some(1), true),
-        "{}",
-        text(&again.stderr)
-    );
+    assert_eq!(scratch.read("project/Cargo.lock"), differs);
+    for file in ["subrosa.toml", "subrosa.lock"] {
+        assert!(!scratch.0.join("project").join(file).exists(), "{file}");
+    }
 
     // Format 1, with a version of `alpha` that `beta` does not take.
     let one = format!(
@@ -4237,6 +4264,139 @@ fn a_conflict_reports_its_proof_at_its_key() {
     assert!(!scratch.0.join("project/subrosa.lock").exists());
 }
 
+/// A transitive patch belongs to the domain and registry of its incoming edge.
+/// A package with the same name in another domain keeps its registry lock through edits and locked replay.
+#[test]
+fn a_domain_patch_tracks_only_the_edges_that_select_it() {
+    let scratch = Scratch::new("patch-edges", "");
+    let manifest = |scope: &str| {
+        scratch.write(
+            "project/subrosa.toml",
+            &format!(
+                "[workspace]\nmembers = ['app', 'tools']\n[domains.tools]\nmembers = ['tools']\n\
+             [patch]\nlocal = {{ package = 'alpha', path = '../vendor', {scope} }}\n"
+            ),
+        );
+    };
+    let vendor = |version: &str| {
+        scratch.write(
+            "vendor/Cargo.toml",
+            &format!("[package]\nname='alpha'\nversion='{version}'\n"),
+        )
+    };
+    vendor("1.9.0");
+    scratch.write("vendor/src/lib.rs", "");
+    scratch.write(
+        "project/app/subrosa.toml",
+        "[package]\nname='app'\n[deps]\nrenamed={package='beta',version='0.3'}\n",
+    );
+    scratch.write(
+        "project/tools/subrosa.toml",
+        "[package]\nname='tools'\n[deps]\nalpha='1'\n",
+    );
+    manifest("from='crates-io', domain='default'");
+    let run = |args: &[&str]| {
+        let result = scratch.sr("registry", args);
+        assert_eq!(result.status.code(), Some(0), "{}", text(&result.stderr));
+        text(&result.stdout)
+    };
+    run(&["lock"]);
+    let other = "project/subrosa.tools.lock";
+    let held = scratch.read(other);
+    assert!(
+        held.contains("[package.\"alpha 1\"]\nversion = \"1.1.0\"") && !held.contains("vendor"),
+        "{held}"
+    );
+    let modified = || fs::metadata(scratch.0.join(other)).unwrap().modified().unwrap();
+    let before = modified();
+    for args in [&["why", "lock"][..], &["why", "package", "alpha"]] {
+        let why = run(args);
+        assert!(
+            why.contains("patch.local") && why.contains("beta") && why.contains("1.9.0"),
+            "{why}"
+        );
+    }
+    // The patch can stop matching without a member edit. The transitive edge still identifies the reason.
+    vendor("2.0.0");
+    let unused = scratch.sr("registry", &["lock"]);
+    let error = text(&unused.stderr);
+    assert_eq!(unused.status.code(), Some(1), "{error}");
+    assert!(
+        error.contains("SR6013")
+            && error.contains("`beta` requires `alpha ^1`")
+            && error.contains("the version requirement excludes"),
+        "{error}"
+    );
+    vendor("1.9.1");
+    run(&["lock"]);
+    assert!(
+        scratch
+            .read("project/subrosa.lock")
+            .contains("[package.\"alpha 1 (path ../vendor)\"]\nversion = \"1.9.1\"")
+    );
+    run(&["lock", "--locked"]);
+    assert_eq!((scratch.read(other), modified()), (held, before));
+    // A global entry can be used in only the default domain. A direct path in either domain is not a use.
+    scratch.write("project/tools/subrosa.toml", "[package]\nname='tools'\n");
+    manifest("version='1'");
+    run(&["lock"]);
+    scratch.write(
+        "project/app/subrosa.toml",
+        "[package]\nname='app'\n[deps]\nalpha={path='../../vendor'}\n",
+    );
+    let refused = scratch.sr("registry", &["lock"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(text(&refused.stderr).contains("SR6013"), "{}", text(&refused.stderr));
+}
+
+/// A partial build cannot disprove global use. A later feature edit can activate a previously absent patch edge.
+/// The full lock must reject an inactive replacement and preserve both existing locks.
+#[test]
+fn an_optional_patch_joins_the_lock_only_after_activation() {
+    let scratch = Scratch::new("optional-patch", "");
+    scratch.write(
+        "project/subrosa.toml",
+        "[workspace]\nmembers=['app','tools']\n[domains.tools]\nmembers=['tools']\n[patch]\nalpha={path='../alpha'}\n",
+    );
+    scratch.write("project/app/subrosa.toml", "[package]\nname='app'\n");
+    scratch.write("project/app/src/lib.rs", "");
+    scratch.write("alpha/Cargo.toml", "[package]\nname='alpha'\nversion='1.8.0'\n");
+    scratch.write("alpha/src/lib.rs", "");
+    scratch.write("beta/Cargo.toml","[package]\nname='beta'\nversion='0.3.1'\n[dependencies]\nalpha={version='1',optional=true}\n[features]\nextra=['dep:alpha']\n");
+    scratch.write("beta/src/lib.rs", "");
+    let tools = |extra: &str| {
+        scratch.write(
+            "project/tools/subrosa.toml",
+            &format!("[package]\nname='tools'\n[deps]\nbeta={{path='../../beta'{extra}}}\n"),
+        )
+    };
+    tools("");
+    let stable = format!("toolchains.stable={}", pinned::sysroot());
+    let partial = scratch.sr("absent", &["--set", &stable, "build", "--plan", "-p", "app"]);
+    assert_eq!(partial.status.code(), Some(0), "{}", text(&partial.stderr));
+    assert!(!scratch.0.join("project/subrosa.tools.lock").exists());
+    let root = scratch.read("project/subrosa.lock");
+    let unused = scratch.sr("absent", &["lock"]);
+    assert_eq!(unused.status.code(), Some(1));
+    assert!(text(&unused.stderr).contains("SR6013"), "{}", text(&unused.stderr));
+    assert!(!scratch.0.join("project/subrosa.tools.lock").exists());
+    tools(",features=['extra']");
+    let selected = scratch.sr("absent", &["lock"]);
+    assert_eq!(selected.status.code(), Some(0), "{}", text(&selected.stderr));
+    let other = scratch.read("project/subrosa.tools.lock");
+    assert!(
+        other.contains("[package.\"alpha 1 (path ../alpha)\"]\nversion = \"1.8.0\"")
+            && other.contains("`beta` requires `alpha ^1`"),
+        "{other}"
+    );
+    tools("");
+    let unused = scratch.sr("absent", &["lock"]);
+    assert_eq!(unused.status.code(), Some(1));
+    assert!(text(&unused.stderr).contains("SR6013"), "{}", text(&unused.stderr));
+    assert_eq!(scratch.read("project/subrosa.lock"), root);
+    assert_eq!(scratch.read("project/subrosa.tools.lock"), other);
+}
+
 /// Contract: unused root patches cause SR6013. `[policy.allow] duplicates` entries
 /// naming absent solution buckets cause SR6005. Each fails the resolve, and no lock is written. Replacement entries
 /// set required-package records' sources. Matching duplicate allowances suppress warnings. The lock holds each
@@ -4782,6 +4942,15 @@ fn a_patch_to_a_member_binds_the_member() {
         (Some(0), expected.to_owned()),
         "{}",
         text(&why.stderr)
+    );
+    let why = scratch.sr("absent", &["why", "package", "alpha"]);
+    let explanation = text(&why.stdout);
+    assert_eq!(why.status.code(), Some(0), "{}", text(&why.stderr));
+    assert!(
+        explanation.contains("alpha (member): 1.5.0")
+            && explanation.contains("patch.alpha")
+            && explanation.contains("selects `alpha 1.5.0 (path alpha)`"),
+        "{explanation}"
     );
     let app = scratch
         .read("project/app/subrosa.toml")
@@ -5643,7 +5812,9 @@ fn an_import_keeps_the_git_revisions_of_cargo_lock() {
     let manifest = scratch.read("project/subrosa.toml");
     for entry in [
         format!("side-git = {{ git = \"{side}\", rev = \"{revision}\" }}\n"),
-        format!("[patch]\nalpha = {{ version = \"1\", git = \"{up}\", branch = \"HEAD\" }}\n"),
+        format!(
+            "[patch]\nalpha = {{ version = \"1\", git = \"{up}\", branch = \"HEAD\", from = \"crates-io\", domain = \"default\" }}\n"
+        ),
     ] {
         assert!(manifest.contains(&entry), "{entry}\n{manifest}");
     }
@@ -5723,6 +5894,15 @@ fn an_import_keeps_the_git_revisions_of_cargo_lock() {
     }
     scratch.write("project/Cargo.toml", &team);
     let store = format!("store={}", scratch.0.join("store-fresh").display());
+    // With no lock, the registry offers 1.1.0. A Git overlay at 1.0.0 loses until the edge excludes 1.1.0.
+    let unused = scratch.sr("registry", &["--set", &store, "import"]);
+    assert_eq!(unused.status.code(), Some(1));
+    assert!(text(&unused.stderr).contains("SR6013"), "{}", text(&unused.stderr));
+    assert!(!scratch.0.join("project/subrosa.toml").exists());
+    scratch.write(
+        "project/Cargo.toml",
+        &team.replace("alpha = \"1\"", "alpha = \"=1.0.0\""),
+    );
     let output = scratch.sr("registry", &["--set", &store, "import"]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let manifest = scratch.read("project/subrosa.toml");

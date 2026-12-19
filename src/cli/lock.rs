@@ -402,10 +402,25 @@ pub(super) async fn draft(
                 w.string(&drafted.file);
                 w.key("changed");
                 w.strings(&drafted.changed);
+                if !drafted.patches.is_empty() {
+                    w.key("patches");
+                    w.array_start();
+                    for (key, edge) in &drafted.patches {
+                        w.string(&format!("patch.{key} – {edge}"));
+                    }
+                    w.array_end();
+                }
             }),
         };
         if written.is_err() {
             return Ok(());
+        }
+        if format == Format::Human {
+            for (key, edge) in &drafted.patches {
+                if writeln!(stdout, "  patch.{key} – {edge}").is_err() {
+                    return Ok(());
+                }
+            }
         }
         report(
             std::slice::from_ref(drafted),

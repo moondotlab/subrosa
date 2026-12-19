@@ -58,7 +58,7 @@ pub struct Report {
     pub resolved: Vec<Resolved>,
 }
 
-/// The edits of a multi-domain update. The session publishes them together after the last solve.
+/// Hold domain lock edits until the caller validates the complete publication.
 #[derive(Default)]
 pub(crate) struct UpdateEdits(pub(crate) Vec<Edit>);
 
@@ -76,6 +76,8 @@ pub struct Resolved {
     /// Each input of the lock that differs from the request, which made the resolve run. Empty for a
     /// draft of a lock that replays.
     pub changed: Vec<String>,
+    /// The patch bindings of this lock.
+    pub patches: Vec<(String, String)>,
 }
 
 /// A record of a lock that a resolve changed: added, removed, or moved to another version.
@@ -156,7 +158,9 @@ impl Query for Replayed {
     type Value = Lock;
 
     async fn compute(cx: &mut Cx<'_>, (root, domain): &(Root, usize)) -> Result<Lock, Failure> {
-        settle(cx, root, *domain, Settle::Plan).await
+        // Import validates even a previously unseen lock. Its export reads the same solution.
+        let how = if cx.proposing() { Settle::Lock } else { Settle::Plan };
+        settle(cx, root, *domain, how).await
     }
 }
 
@@ -448,6 +452,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         Settle::Add(_) => (relaxed.as_ref(), true),
     };
     let outline = cx.get::<project::Load>(root).await?;
+    let members = outline.members(domain);
     let file = file(domain, &outline.domains[domain].name);
     let path = root.native().join(&file);
     let requested = cx.get::<Request>(&(root.clone(), domain)).await?;
@@ -457,7 +462,11 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     };
     // A lock carries the selected versions. A local proof also depends on each active solver constraint.
     let logs = cx.lent::<Origins>().is_some_and(|origins| !origins.logs.is_empty());
-    let policy = if !logs && request.policy.denied.is_empty() && request.policy.features.is_empty() {
+    let policy = if !logs
+        && request.patches.is_empty()
+        && request.policy.denied.is_empty()
+        && request.policy.features.is_empty()
+    {
         None
     } else {
         let now = cx.lent::<Report>().map_or_else(instant, |report| report.now);
@@ -469,6 +478,15 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
             .chain(request.policy.features.iter().map(|(_, after)| *after));
         let mut key = Encoder::new(Domain::Fingerprint);
         key.digest(&cx.fingerprint::<Request>(&(root.clone(), domain)).await?);
+        // An excluded path version can become eligible without an edit to the requirement.
+        for patch in &request.patches {
+            if let Source::Path(dir) = &patch.source
+                && request.patch_member(patch).is_none()
+            {
+                let manifest = root.dir.join(dir).join("Cargo.toml");
+                key.digest(&cx.fingerprint::<crate::engine::inputs::FileDigest>(&manifest).await?);
+            }
+        }
         if let Some(origins) = cx.lent::<Origins>() {
             for (registry, log) in &origins.logs {
                 key.str("signed package identity");
@@ -526,7 +544,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
                 && tools.len() == lock.tools.len()
                 && tools.iter().zip(&lock.tools).all(|(decl, held)| decl.matches(held)) =>
         {
-            path_inputs(cx, root, Some(&outline.packages), lock, policy).await?
+            path_inputs(cx, root, Some(&members), lock, policy).await?
         }
         _ => (false, None),
     };
@@ -543,7 +561,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
             forbidden = self::forbidden(&file, lock, &request, cx.names(), now).map_err(resource)?;
         }
         if checked || (proof.is_none() && planned && forbidden.is_empty()) {
-            replays(cx, draft, &file);
+            replays(cx, draft, &file, lock);
             return Ok(std::mem::take(lock));
         }
     }
@@ -565,7 +583,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     let mut prefer = preferences(read.as_ref(), cx.names(), update, Some(&default)).map_err(resource)?;
     prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
     let mut prefer = Arc::new(prefer);
-    let (mut metadata, now) = service(cx, root, &outline.packages, &outline.settings.registries);
+    let (mut metadata, now) = service(cx, root, &members, &outline.settings.registries);
     let completion = if matches!(how, Settle::Lock | Settle::Plan)
         && tools.is_empty()
         && outline.domains.len() == 1
@@ -622,6 +640,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
                             warnings,
                             stats: Stats::default(),
                             changed,
+                            patches: Vec::new(),
                         });
                     }
                     return Ok(lock);
@@ -631,7 +650,6 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     }
     let (solution, mut warnings, mut stats) =
         solve_default(cx, &mut metadata, (root, &file), &default, &mut prefer, how, now).await?;
-    unused_patches(cx, (root, &outline.packages), &default, &solution).await?;
     let mut new = solved(inputs, &default, &solution, &cx.names().read(), &prefer);
     checksums(cx, read.as_ref(), &file, &new.packages)?;
     let moving = cx.lent::<Report>().and_then(|report| report.update.clone());
@@ -648,7 +666,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         let (tool, more, said, entries) = tools::solve_tool(
             cx,
             &mut metadata,
-            (root, &file),
+            (root, &file, &mut new),
             &tool_request,
             &declaration,
             read.as_ref(),
@@ -672,6 +690,14 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         (&mut new, &mut entering),
     )
     .await?;
+    new.patch_use.sort_by(|a, b| a.0.cmp(&b.0));
+    new.patch_use.dedup_by(|a, b| a.0 == b.0);
+    check_patches(
+        (&outline, domain, &reached),
+        (&default, &solution),
+        &mut new,
+        &cx.names().read(),
+    )?;
     precise_update(update, &file, &new)?;
     stats += more;
     warnings.extend(said);
@@ -688,7 +714,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
                 store.check(&proof_key(seen, proof));
             }
             metadata.end(runtime, solution).await;
-            replays(cx, draft, &file);
+            replays(cx, draft, &file, lock);
             return Ok(std::mem::take(lock));
         }
         if locked {
@@ -734,6 +760,11 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         (file, warnings, stats, changed),
     )
     .await?;
+    if outline.domains[domain].root.is_none()
+        && let Some(reads) = cx.lent::<crate::source::ImportReads>()
+    {
+        reads.keep(domain, &mut metadata);
+    }
     metadata.end(runtime, solution).await;
     Ok(new)
 }
@@ -1033,7 +1064,17 @@ async fn write<'e>(
 ) -> Result<(), Failure> {
     let runtime = cx.runtime();
     let text = lock::write(&unbound(new, request, &cx.names().read())?);
+    let digest = B3::of(text.as_bytes());
+    let (_, proof) = path_inputs(cx, root, None, new, policy).await?;
+    let note = store.cloned().zip(completed);
+    // The proof certifies these bytes and their inputs, even if the caller later declines publication.
     if let Some(edits) = cx.lent::<UpdateEdits>() {
+        if let Some(store) = store {
+            store.check(&proof_key(digest, proof));
+        }
+        if let Some((store, (completion, indexes, warnings))) = note {
+            completion.save(&store, indexes, text.as_bytes(), warnings);
+        }
         edits.0.push(Edit {
             path,
             base: seen,
@@ -1041,7 +1082,6 @@ async fn write<'e>(
         });
         return Ok(());
     }
-    let digest = B3::of(text.as_bytes());
     let state = cx
         .store()
         .map(|store| store.join("state").join(crate::store::workspace(&root.dir)));
@@ -1052,8 +1092,6 @@ async fn write<'e>(
         .transpose()
         .map_err(|error| vec![unwritten(file, &error)])?
         .flatten();
-    let (_, proof) = path_inputs(cx, root, None, new, policy).await?;
-    let note = store.cloned().zip(completed);
     let written = runtime.blocking(usize::MAX, move || {
         if let Some((store, (completion, indexes, warnings))) = note {
             completion.save(&store, indexes, text.as_bytes(), warnings);
@@ -1093,6 +1131,7 @@ async fn report<'e>(
             warnings,
             stats,
             changed,
+            patches: new.patch_use.clone(),
         });
     }
     Ok(())
@@ -1111,6 +1150,9 @@ async fn proofs<'e>(
     (new, entering): (&mut Lock, &mut Vec<(Source, Arc<super::LogEntry>)>),
 ) -> Result<(Stats, Vec<Diagnostic>), Failure> {
     let (mut stats, mut warnings) = (Stats::default(), Vec::new());
+    if reached.bounds.is_empty() {
+        return Ok((stats, warnings));
+    }
     let crossing: Vec<usize> = (0..outline.domains.len())
         .filter(|&other| other != domain && reached.crosses(other))
         .collect();
@@ -1139,14 +1181,14 @@ async fn proofs<'e>(
                 let (proved, _, more) = solve(cx, metadata, &msrv, Arc::clone(prefer), now).await?;
                 stats += more;
                 if let Ok(solution) = &proved {
-                    joined.extend(reached.joined(*other, (&msrv, solution), &cx.names().read()));
+                    joined.extend(reached.joined(*other, solution));
                 }
             }
             let msrv = reached.request((domain, request), bound, &members);
             let (proved, _, more) = solve(cx, metadata, &msrv, Arc::clone(&prefer), now).await?;
             stats += more;
             if let Ok(solution) = &proved {
-                joined.extend(reached.joined(domain, (&msrv, solution), &cx.names().read()));
+                joined.extend(reached.joined(domain, solution));
             }
             joined.retain(|member| !members.contains(member));
             if joined.is_empty() {
@@ -1172,6 +1214,7 @@ async fn proofs<'e>(
         match proved {
             Ok(solution) => {
                 entering.extend(self::entering(&solution));
+                new.patch_use.extend_from_slice(&solution.patches);
                 let roots = Lock {
                     members: new.members.clone(),
                     ..Lock::default()
@@ -1227,7 +1270,6 @@ fn entering(solution: &Solution) -> Vec<(Source, Arc<super::LogEntry>)> {
 /// a requirement takes. A root `[patch]` entry can give the package another source or a member, so a requirement on a
 /// patched package decides nothing. A lock file lists only the other bindings.
 fn decided<'l>(request: &ResolveRequest, records: &'l [Package], names: &Interner) -> Vec<FastSet<&'l str>> {
-    let patched: FastSet<&str> = request.patches.iter().map(|patch| patch.name.as_str()).collect();
     let index = Records::of(records);
     let mut decided = vec![FastSet::default(); request.roots.len()];
     for requirement in &request.requirements {
@@ -1235,7 +1277,7 @@ fn decided<'l>(request: &ResolveRequest, records: &'l [Package], names: &Interne
             continue;
         };
         let name = names.text(written.name);
-        if patched.contains(name) {
+        if request.patch(names, &written.source, written.name).is_some() {
             continue;
         }
         let mut taken = (index.named(records, name)).filter(|&(at, ..)| takes(written.version.as_ref(), &records[at]));
@@ -1479,16 +1521,28 @@ fn binding<'p>(
         }
         _ => written,
     };
-    let wanted = (&written.source, written.name, written.version.as_ref());
-    if request.bound_member(names, wanted).is_some() {
-        return Bound::Member;
-    }
     let name = names.text(written.name);
     let patch = request.patch(names, &written.source, written.name);
-    let versions = &mut (patch.iter())
-        .flat_map(|patch| (records.named(packages, name)).filter(|&(.., from)| *from == patch.source))
-        .map(|(at, ..)| &packages[at].version);
-    let source = request.patched(names, wanted, versions);
+    if let Some(patch) = patch
+        && let Some(member) = request.patch_member(patch)
+        && member.name == written.name
+        && patch.accepts(written.version.as_ref(), member.version.as_ref())
+    {
+        return Bound::Member;
+    }
+    let source = patch
+        .filter(|patch| {
+            bindings.iter().filter(|id| lock::name_of(id) == name).any(|id| {
+                let Some(at) = records.find(packages, id) else {
+                    return false;
+                };
+                records.parsed[at]
+                    .as_ref()
+                    .is_some_and(|(_, from)| *from == patch.source)
+                    && patch.accepts(written.version.as_ref(), Some(&packages[at].version))
+            })
+        })
+        .map_or_else(|| request.indexed(&written.source), |patch| &patch.source);
     let held = |identity: &str| {
         let at = records.find(packages, identity)?;
         let (record, Some((_, from))) = (&packages[at], &records.parsed[at]) else {
@@ -1516,7 +1570,7 @@ fn binding<'p>(
 }
 
 /// The requirement of an entry as `binds` writes it, `*` for none.
-fn requirement_text(requirement: Option<&VersionReq>) -> String {
+pub(super) fn requirement_text(requirement: Option<&VersionReq>) -> String {
     requirement.map_or_else(|| "*".to_owned(), ToString::to_string)
 }
 
@@ -1537,7 +1591,7 @@ fn bound(mut lock: Lock, request: &ResolveRequest, names: &Interner) -> Lock {
 
 /// `lock` with no binding that a requirement of `request` decides, as the file holds it. SR9001 when a binding that a
 /// requirement decides is not a binding of its member, which a read would give it.
-fn unbound(lock: &Lock, request: &ResolveRequest, names: &Interner) -> Result<Lock, Failure> {
+pub(crate) fn unbound(lock: &Lock, request: &ResolveRequest, names: &Interner) -> Result<Lock, Failure> {
     let mut written = lock.clone();
     let (decided, roots) = (decided(request, &lock.packages, names), roots(request, names));
     for member in &mut written.members {
@@ -1560,7 +1614,7 @@ fn unbound(lock: &Lock, request: &ResolveRequest, names: &Interner) -> Result<Lo
 }
 
 /// Says that the lock `file` replays, when the run is a draft.
-fn replays(cx: &mut Cx<'_>, draft: bool, file: &str) {
+fn replays(cx: &mut Cx<'_>, draft: bool, file: &str, lock: &Lock) {
     if draft && let Some(report) = cx.lent::<Report>() {
         report.resolved.push(Resolved {
             file: file.to_owned(),
@@ -1568,12 +1622,14 @@ fn replays(cx: &mut Cx<'_>, draft: bool, file: &str) {
             warnings: Vec::new(),
             stats: Stats::default(),
             changed: Vec::new(),
+            patches: lock.patch_use.clone(),
         });
     }
 }
 
 fn same_records(lock: &Lock, new: &Lock) -> bool {
-    lock.packages == new.packages
+    lock.patch_use == new.patch_use
+        && lock.packages == new.packages
         && lock.tools == new.tools
         && lock.solutions == new.solutions
         && lock.bindings == new.bindings
@@ -1905,14 +1961,15 @@ impl Query for CargoLock {
     type Value = Lock;
 
     async fn compute(cx: &mut Cx<'_>, key: &Self::Key) -> Result<Lock, Failure> {
-        let (root, _) = key;
+        let (root, domain) = key;
         let native = cx.get::<Replayed>(key).await?;
         let outline = cx.get::<project::Load>(root).await?;
         let request = cx.get::<Request>(key).await?;
         let request = bounded(&request, native.build.as_ref().map(|pin| &pin.release));
-        let prior = cx.read(&root.dir.join("Cargo.lock")).await?;
+        let file = outline.domains[*domain].cargo_lock();
+        let prior = cx.read(&root.dir.join(&file)).await?;
         let previous = match prior.as_deref() {
-            Some(bytes) => lock::cargo::read(bytes).map_err(|error| vec![unreadable("Cargo.lock", bytes, &error)])?,
+            Some(bytes) => lock::cargo::read(bytes).map_err(|error| vec![unreadable(&file, bytes, &error)])?,
             None => Vec::new(),
         };
         let read = Read::One((*native).clone());
@@ -1927,14 +1984,7 @@ impl Query for CargoLock {
             }
         }
         for record in &previous {
-            let source = cargo_source(record).map(|(source, _)| source).or_else(|| {
-                let url = record.source.as_deref()?.strip_prefix("sparse+")?.trim_end_matches('/');
-                request
-                    .indexes
-                    .iter()
-                    .find(|(index, _)| index.trim_end_matches('/') == url)
-                    .map(|(_, source)| source.clone())
-            });
+            let source = cargo_source(record, &request.registries).map(|(source, _)| source);
             if let Some(source) = source {
                 prefer.insert(source, cx.intern(&record.name)?, record.version.clone());
             }
@@ -1944,7 +1994,7 @@ impl Query for CargoLock {
         // those of the native lock.
         let natives: FastSet<&str> = native.packages.iter().map(|record| record.identity.as_str()).collect();
         let package = |held: &lock::cargo::Locked| {
-            let (source, _) = cargo_source(held)?;
+            let (source, _) = cargo_source(held, &request.registries)?;
             let bucket = held.version.compat_bucket();
             Some((identity(&source, &held.name, bucket), source, bucket))
         };
@@ -1965,7 +2015,10 @@ impl Query for CargoLock {
             }
         }
         let prefer = Arc::new(prefer);
-        let (mut metadata, now) = service(cx, root, &outline.packages, &outline.settings.registries);
+        let (mut metadata, now) = service(cx, root, &outline.members(*domain), &outline.settings.registries);
+        if let Some(reads) = cx.lent::<crate::source::ImportReads>() {
+            reads.reuse(*domain, &mut metadata);
+        }
         let (outcome, warnings, _) =
             solve_for(cx, &mut metadata, &request, Arc::clone(&prefer), now, Some(fixed)).await?;
         if warnings.iter().any(|warning| warning.severity == Severity::Error) {
@@ -2286,26 +2339,18 @@ impl Reach {
         msrv
     }
 
-    /// The members that join a bound after `solution`, the solve of `request` of `domain`: each member that a root
-    /// `[patch]` gives and that an edge of a record of the solution names, with each member that it reaches, also in
-    /// another domain, sorted.
-    fn joined(
-        &self,
-        domain: usize,
-        (request, solution): (&ResolveRequest, &Solution),
-        names: &Interner,
-    ) -> Vec<(usize, u32)> {
-        let named = (solution.records().iter())
-            .flat_map(|record| &record.candidate().deps)
-            .filter(|dep| dep.class != DepClass::Test)
-            .filter_map(|dep| match &dep.target {
-                Target::External(written) => {
-                    request.bound_member(names, (&written.source, written.name, written.version.as_ref()))
-                }
-                Target::Member(_) | Target::Crate(_) => None,
-            })
-            .filter_map(|member| (0..).zip(&request.roots).find(|(_, root)| root.name == member.name))
-            .map(|(at, _)| (domain, at));
+    /// Only a validated member edge extends an MSRV promise. An inactive optional dependency cannot extend it.
+    fn joined(&self, domain: usize, solution: &Solution) -> Vec<(usize, u32)> {
+        let named = solution
+            .records()
+            .iter()
+            .flat_map(|record| record.members())
+            .filter_map(|name| {
+                let member = self.patched[domain]
+                    .iter()
+                    .find(|&&at| self.packages[domain][at as usize].name == *name)?;
+                Some((domain, *member))
+            });
         self.closure(named)
     }
 }
@@ -2322,15 +2367,25 @@ fn built(package: &project::Package, dep: &Dep) -> bool {
 /// The [`Reach`] of the project at `root`, whose outline is `outline`. It reads each path package outside the workspace
 /// that a path edge of a member reaches, and none when no member states `rust-version`.
 async fn reach(cx: &mut Cx<'_>, root: &Root, outline: &project::Outline) -> Result<Reach, Failure> {
-    let (mut requests, mut packages) = (Vec::new(), Vec::new());
+    let mut reach = Reach {
+        bounds: Vec::new(),
+        packages: vec![Vec::new(); outline.domains.len()],
+        edges: FastMap::default(),
+        patched: vec![Vec::new(); outline.domains.len()],
+    };
+    // A project without an MSRV has no cross-domain obligations. Do not request another domain's policy.
+    let mut bounded = false;
+    for (dir, &domain) in outline.packages.iter().zip(&outline.package_domains) {
+        let package = cx.get::<project::Resolve>(&(root.clone(), dir.to_path_buf())).await?;
+        bounded |= package.rust_version.is_some();
+        reach.packages[domain].push(package);
+    }
+    if !bounded {
+        return Ok(reach);
+    }
+    let mut requests = Vec::with_capacity(outline.domains.len());
     for domain in 0..outline.domains.len() {
-        let request = cx.get::<Request>(&(root.clone(), domain)).await?;
-        let mut members = Vec::with_capacity(request.roots.len());
-        for member in &request.roots {
-            members.push(cx.get::<project::Resolve>(&(root.clone(), member.dir.clone())).await?);
-        }
-        requests.push(request);
-        packages.push(members);
+        requests.push(cx.get::<Request>(&(root.clone(), domain)).await?);
     }
     let (mut named, mut placed) = (FastMap::default(), FastMap::default());
     for (domain, request) in requests.iter().enumerate() {
@@ -2339,28 +2394,20 @@ async fn reach(cx: &mut Cx<'_>, root: &Root, outline: &project::Outline) -> Resu
             placed.insert(at.dir.clone(), (domain, member));
         }
     }
-    let patched = (requests.iter())
-        .map(|request| {
-            (request.patches.iter())
+    for (domain, request) in requests.iter().enumerate() {
+        reach.patched[domain].extend(
+            request
+                .patches
+                .iter()
                 .filter_map(|patch| request.patch_member(patch))
-                .filter_map(|member| named.get(&member.name).map(|&(_, at)| at))
-                .collect()
-        })
-        .collect();
-    let mut reach = Reach {
-        bounds: Vec::new(),
-        packages,
-        edges: FastMap::default(),
-        patched,
-    };
+                .filter_map(|member| named.get(&member.name).map(|&(_, at)| at)),
+        );
+    }
     let mut bounds: Vec<&Version> = (requests.iter().flat_map(|request| &request.roots))
         .filter_map(|member| member.rust_version.as_ref())
         .collect();
     bounds.sort();
     bounds.dedup();
-    if bounds.is_empty() {
-        return Ok(reach);
-    }
     for &(domain, member) in named.values() {
         let (mut to, mut paths) = (Vec::new(), FastSet::default());
         let mut queue = vec![Value::clone(&reach.packages[domain][member as usize])];
@@ -2386,7 +2433,10 @@ async fn reach(cx: &mut Cx<'_>, root: &Root, outline: &project::Outline) -> Resu
                 for (dep, dir) in package.deps.iter().zip(dirs).filter(|(dep, _)| built(&package, dep)) {
                     match (&dep.target, dir) {
                         (Target::Member(name), _) => to.extend(named.get(name).copied()),
-                        (Target::External(_), Some(dir)) => match placed.get(&dir) {
+                        (Target::External(_), Some(dir)) => match placed
+                            .get(&dir)
+                            .filter(|(of, _)| outline.workspace(*of) == outline.workspace(domain))
+                        {
                             Some(&at) => to.push(at),
                             None if paths.insert(dir.clone()) => next.push(dir),
                             None => {}
@@ -2460,7 +2510,10 @@ pub(crate) fn duplicates(lock: &Lock) -> Vec<(String, Vec<Bucket>)> {
 }
 
 /// The native source and pinned Git revision of a Cargo lock record.
-pub(crate) fn cargo_source(package: &lock::cargo::Locked) -> Option<(Source, Option<String>)> {
+pub(crate) fn cargo_source(
+    package: &lock::cargo::Locked,
+    registries: &[(String, String)],
+) -> Option<(Source, Option<String>)> {
     let crates_io = |source: &str| {
         source == "registry+https://github.com/rust-lang/crates.io-index" || source == "sparse+https://index.crates.io/"
     };
@@ -2480,7 +2533,17 @@ pub(crate) fn cargo_source(package: &lock::cargo::Locked) -> Option<(Source, Opt
             Some((Source::Git { url, reference }, Some(revision.to_string())))
         }
         None if package.source.as_deref().is_some_and(crates_io) => Some((Source::Registry(CRATES_IO.into()), None)),
-        None => None,
+        None => {
+            let source = package.source.as_deref()?;
+            let url = source
+                .strip_prefix("sparse+")
+                .or_else(|| source.strip_prefix("registry+"))?
+                .trim_end_matches('/');
+            let (name, _) = registries
+                .iter()
+                .find(|(_, index)| index.trim_start_matches("sparse+").trim_end_matches('/') == url)?;
+            Some((Source::Registry(name.as_str().into()), None))
+        }
     }
 }
 
@@ -2522,7 +2585,7 @@ pub(crate) fn cargo_edges(locked: &[lock::cargo::Locked]) -> Vec<Vec<usize>> {
 }
 
 /// The translation of the `Cargo.lock` `bytes`: a lock without inputs, which `sr import` writes as `subrosa.lock`.
-/// Keep Cargo's registry and Git records and the edges of each workspace member.
+/// Keep the registry, Git and patched path records of Cargo and the edges of each workspace member.
 /// A path dependency has no source either. Only the declared name and version identify a member.
 /// The next resolve prefers its versions, keeps its
 /// edges, and retains the revision of each git source. A git source without a reference uses `branch = "HEAD"`. A short
@@ -2531,10 +2594,24 @@ pub(crate) fn cargo_edges(locked: &[lock::cargo::Locked]) -> Vec<Vec<usize>> {
 pub(crate) fn translate<'a>(
     bytes: &[u8],
     declared: impl IntoIterator<Item = (&'a str, &'a Version)>,
+    paths: impl IntoIterator<Item = (&'a str, String)>,
+    registries: &[(String, String)],
 ) -> Result<Lock, Diagnostic> {
     let workspace: FastMap<_, _> = declared.into_iter().collect();
     let locked = lock::cargo::read(bytes).map_err(|error| unreadable("Cargo.lock", bytes, &error))?;
-    let records: Vec<_> = locked.iter().map(cargo_source).collect();
+    let paths: FastMap<_, _> = paths.into_iter().collect();
+    let records: Vec<_> = locked
+        .iter()
+        .map(|package| {
+            if package.source.is_none()
+                && !workspace.contains_key(package.name.as_str())
+                && let Some(path) = paths.get(package.name.as_str())
+            {
+                return Some((Source::Path(path.clone()), None));
+            }
+            cargo_source(package, registries)
+        })
+        .collect();
     let identities: Vec<Option<String>> = (locked.iter().zip(&records))
         .map(|(package, record)| {
             let (source, _) = record.as_ref()?;
@@ -2698,52 +2775,146 @@ fn delisted(
     }
 }
 
-/// SR6013 for each root `[patch]` entry that no record of `solution` comes from.
-async fn unused_patches(
-    cx: &mut Cx<'_>,
-    (root, members): (&Root, &Paths),
-    request: &ResolveRequest,
-    solution: &Solution,
+/// A member declaration also states that the named member provides this package, even without an incoming edge.
+/// A partial request cannot decide whether another domain uses a global patch.
+fn check_patches(
+    (outline, domain, reach): (&project::Outline, usize, &Reach),
+    (request, solution): (&ResolveRequest, &Solution),
+    lock: &mut Lock,
+    names: &Interner,
 ) -> Result<(), Failure> {
-    let unused: Vec<&Patch> = {
-        let names = cx.names().read();
-        let used = |patch: &Patch| {
-            (solution.records().iter()).any(|record| {
-                let candidate = record.candidate();
-                names.text(candidate.name) == patch.name && candidate.source == patch.source
-            })
-        };
-        request.patches.iter().filter(|patch| !used(patch)).collect()
-    };
-    let mut errors = Vec::new();
-    for patch in unused {
-        // A patch that names a member says that the member is its package, so it is never stale. The member
-        // can be of another domain.
-        if project::names_member(cx, &root.dir, members, &patch.source).await? {
+    if request.patches.is_empty() {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    let mut members = Vec::new();
+    for patch in &request.patches {
+        if lock
+            .patch_use
+            .binary_search_by(|(key, _)| key.as_str().cmp(patch.key()))
+            .is_ok()
+        {
             continue;
         }
-        let message = format!(
-            "the `[patch]` entry `{}` matches nothing in the resolved graph",
-            patch.name
-        );
-        errors.push(
-            Diagnostic::error("SR6013", message).help("remove the entry, or require the package that it replaces"),
-        );
+        if let Some(member) = request.patch_member(patch)
+            && names.text(member.name) == patch.name
+            && patch.accepts(None, member.version.as_ref())
+        {
+            members.push((
+                patch.key().to_owned(),
+                format!("workspace member `{}` provides `{}`", member.dir.display(), patch.name),
+            ));
+        } else if patch.domain.is_some() || outline.domains.len() == 1 {
+            missing.push(patch);
+        }
     }
-    match errors.is_empty() {
-        true => Ok(()),
-        false => Err(errors),
+    if !members.is_empty() {
+        lock.patch_use.extend(members);
+        lock.patch_use.sort_unstable();
     }
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    // Explain a wrong registry or workspace only on failure. Do not open any other lock or index.
+    let mut edges = FastMap::default();
+    let selected = solution.records().iter().flat_map(|record| {
+        record
+            .edges()
+            .iter()
+            .map(move |&(at, _)| &record.candidate().deps[at as usize])
+    });
+    for dep in request
+        .requirements
+        .iter()
+        .map(|requirement| &requirement.dep)
+        .chain(selected)
+    {
+        if let Target::External(written) = &dep.target {
+            edges.entry(names.text(written.name)).or_insert(written);
+        }
+    }
+    let mut elsewhere = FastMap::default();
+    for (other, members) in reach.packages.iter().enumerate().filter(|(other, _)| *other != domain) {
+        for dep in members.iter().flat_map(|member| &member.deps) {
+            if let Target::External(written) = &dep.target {
+                elsewhere
+                    .entry(names.text(written.name))
+                    .or_insert(&outline.domains[other].name);
+            }
+        }
+    }
+    Err(missing
+        .into_iter()
+        .map(|patch| {
+            let reason = if let Some(reason) = solution.rejected.get(patch.key()) {
+                reason.clone()
+            } else if let Some(dep) = edges.get(patch.name.as_str()) {
+                let reason = match request.indexed(&dep.source) {
+                    Source::Registry(registry) => format!("the dependency uses a different registry `{registry}`"),
+                    _ => "the dependency already names an explicit source".to_owned(),
+                };
+                format!(
+                    "`{} {}`{} – {reason}",
+                    patch.name,
+                    requirement_text(dep.version.as_ref()),
+                    source_suffix(&dep.source)
+                )
+            } else if let Some(other) = elsewhere.get(patch.name.as_str()) {
+                format!("a dependency on `{}` belongs to domain `{other}`", patch.name)
+            } else {
+                "no selected dependency requires this replacement in this domain".to_owned()
+            };
+            unused(patch, &outline.domains[domain].name).note(reason)
+        })
+        .collect())
+}
+
+fn unused(patch: &Patch, domain: &str) -> Diagnostic {
+    let message = format!(
+        "the `[patch]` entry `{}` matches nothing in the resolved graph",
+        patch.key()
+    );
+    Diagnostic::error("SR6013", message)
+        .note(format!(
+            "subrosa.toml, domain `{domain}`, package `{}`, replacement {}",
+            patch.name,
+            patched(patch)
+        ))
+        .help("remove the entry, or require the package that it replaces")
+}
+
+/// Only a complete collection of validated domain locks can disprove a global replacement.
+pub(crate) fn global_patches<'a>(
+    settings: &project::Settings,
+    locks: impl Iterator<Item = &'a Lock>,
+) -> Result<(), Failure> {
+    if !settings.patches.iter().any(|patch| patch.domain.is_none()) {
+        return Ok(());
+    }
+    let used: FastSet<_> = locks
+        .flat_map(|lock| lock.patch_use.iter().map(|(key, _)| key.as_str()))
+        .collect();
+    let errors: Vec<_> = settings
+        .patches
+        .iter()
+        .filter(|patch| patch.domain.is_none() && !used.contains(patch.key()))
+        .map(|patch| unused(patch, "all"))
+        .collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 /// The bytes of the lock file at `path`, `None` when it does not exist. Its stat is an input without a stamp. Thus, a
 /// written lock retains no racy stamp, and the next run reads nothing.
-async fn read_lock(cx: &mut Cx<'_>, path: &Path) -> Result<Option<crate::sys::rt::Bytes>, Failure> {
+async fn read_lock(cx: &mut Cx<'_>, path: &Path) -> Result<Option<Arc<crate::sys::rt::Bytes>>, Failure> {
+    if let Some(bytes) = cx.proposed(path) {
+        return Ok(Some(bytes));
+    }
     cx.get::<Written>(&path.to_path_buf()).await?;
     let runtime = cx.runtime();
     let (owned, budget) = (path.to_path_buf(), runtime.buffers().clone());
     match runtime.blocking(0, move || crate::sys::fs::read(&owned, &budget)).await {
-        Ok((_, bytes)) => Ok(bytes),
+        Ok((_, bytes)) => Ok(bytes.map(Arc::new)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(crate::engine::inputs::unreadable(path, &error)),
     }
@@ -2762,7 +2933,7 @@ pub(crate) async fn pinned(
     let read = read_lock(cx, &root.native().join(&file))
         .await?
         .as_deref()
-        .map(lock::read);
+        .map(|bytes| lock::read(bytes));
     // `Locked` reports a lock that does not read.
     let sides = sides(read.as_ref().and_then(|read| read.as_ref().ok()));
     match role.held(&sides) {
@@ -3041,7 +3212,7 @@ fn inputs(request: &ResolveRequest, names: &Interner, order: &Order) -> Lock {
         registries: request.registries.clone(),
     };
     let patch = (request.patches.iter())
-        .map(|patch| (patch.name.clone(), patched(patch)))
+        .map(|patch| (patch.key().to_owned(), patched(patch)))
         .collect();
     let mut members: Vec<Member> = (request.roots.iter())
         .map(|member| Member {
@@ -3209,6 +3380,7 @@ async fn path_inputs(
 /// The lock of `solution`: `inputs`, with the records of the solution and the bindings of each member. A prerelease
 /// that `prefer` pins is `pinned`.
 fn solved(mut inputs: Lock, request: &ResolveRequest, solution: &Solution, names: &Interner, prefer: &Prefer) -> Lock {
+    inputs.patch_use.clone_from(&solution.patches);
     let identities: Vec<String> = (solution.records().iter())
         .map(|record| {
             let candidate = record.candidate();
@@ -3635,7 +3807,7 @@ pub(crate) fn source_suffix(source: &Source) -> String {
     match source {
         Source::Registry(registry) if &**registry == CRATES_IO => String::new(),
         Source::Registry(registry) => format!(" (registry {registry})"),
-        Source::Path(dir) => format!(" (path {dir})"),
+        Source::Path(dir) => format!(" (path {})", if dir.is_empty() { "." } else { dir }),
         Source::Git { url, reference } => {
             let (kind, value) = match reference {
                 GitRef::Rev(value) => ("rev", value),
@@ -3660,6 +3832,7 @@ pub(crate) fn identity_of(text: &str) -> Option<(String, Bucket, Source)> {
         None => Source::Registry(CRATES_IO.into()),
         Some(source) => match source.split_once(' ')? {
             ("registry", registry) => Source::Registry(registry.into()),
+            ("path", ".") => Source::Path(String::new()),
             ("path", dir) => Source::Path(dir.to_owned()),
             ("git", rest) => {
                 let (url, reference) = rest.split_once(' ')?;
@@ -3768,7 +3941,10 @@ fn source_parts(source: &Source, parts: &mut Vec<String>) {
     match source {
         Source::Registry(registry) if &**registry == CRATES_IO => {}
         Source::Registry(registry) => parts.push(format!("registry = {}", toml::quote(registry))),
-        Source::Path(dir) => parts.push(format!("path = {}", toml::quote(dir))),
+        Source::Path(dir) => parts.push(format!(
+            "path = {}",
+            toml::quote(if dir.is_empty() { "." } else { dir })
+        )),
         Source::Git { url, reference } => {
             parts.push(format!("git = {}", toml::quote(url)));
             parts.push(match reference {
@@ -3783,6 +3959,15 @@ fn source_parts(source: &Source, parts: &mut Vec<String>) {
 /// The inline table of a root patch.
 fn patched(patch: &Patch) -> String {
     let mut parts = Vec::new();
+    for (field, value) in [
+        ("domain", patch.domain.as_ref()),
+        ("from", patch.from.as_ref()),
+        ("package", patch.alias.as_ref().map(|_| &patch.name)),
+    ] {
+        if let Some(value) = value {
+            parts.push(format!("{field} = {}", toml::quote(value)));
+        }
+    }
     if let Some(version) = &patch.version {
         parts.push(format!("version = {}", toml::quote(&version.to_string())));
     }
@@ -3796,7 +3981,7 @@ fn patched(patch: &Patch) -> String {
 }
 
 /// The inline table of a `[policy.allow]` entry, without its reason, which changes no answer.
-fn allowance(entry: &Allowance) -> String {
+pub(crate) fn allowance(entry: &Allowance) -> String {
     let mut parts = vec![format!("rule = {}", toml::quote(entry.rule))];
     parts.push(match &entry.scope {
         Scope::Package(name) => format!("package = {}", toml::quote(name)),
@@ -3978,6 +4163,7 @@ fn unwritten(file: &str, error: &io::Error) -> Diagnostic {
 persist!(Lock {
     options,
     patch,
+    patch_use,
     build,
     nightly,
     msrv,

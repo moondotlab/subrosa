@@ -34,7 +34,7 @@ impl Query for Settings {
             let (config, flags) = import::lint_flags(cx, &root.dir).await?;
             let members = cx.get::<CargoMembership>(&root.dir.to_path_buf()).await?;
             let workspace = cargo::load(cx, &root.dir, here).await?;
-            for member in &members.0 {
+            for member in &members.members {
                 let dir = Path::new(&member.dir);
                 let manifest = cargo::load(cx, &root.dir, dir).await?;
                 let local = import::apart(&workspace, &member.dir, &manifest);
