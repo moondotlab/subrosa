@@ -943,7 +943,7 @@ fn a_saved_syntax_error_appears_one_time() {
 /// function body keeps each answer outside that body, at its place in the edited bytes (D1).
 /// Catches a place in a wrong file or range, a column in the wrong encoding, a line or column that counts the bytes of rustc's
 /// normalized text and not those on disk, a reference in another member or in a `use` item that the answer loses, a
-/// `Self` that names no type, a hover with no signature, parent or documentation above a plain comment, a symbol that the lib and the
+/// `Self` that names no type, a field of a `Self` literal with no definition, a parameter of an `async fn` with no use, a hover with no signature, parent or documentation above a plain comment, a symbol that the lib and the
 /// test compile give two times, an agent answer that differs from the editor answer, an answer that starts a compile, and an answer for bytes
 /// that are not saved, a place that an edit of a body does not move, and an answer for an edit outside a body.
 /// Oracle: the line and column of each name, counted by hand in the two sources, and the definition that each name
@@ -954,7 +954,7 @@ fn a_saved_check_answers_navigation_and_hover() {
     let util = "pub struct Point {\n    pub x: u8,\n}\n\nimpl Point {\n    pub fn double(&self) -> u8 {\n        self.x * 2\n    }\n\n\
                 \x20   pub fn next(&self) -> Self {\n        Self { x: self.x + 1 }\n    }\n}\n\n\
                 /// Makes a point.\n// A plain comment.\npub fn make(x: u8) -> Point {\n    Point { x: x + 1 }\n}\n\
-                /* é😀 */ pub fn wide() {}\n"
+                /* é😀 */ pub fn wide() {}\npub async fn wait(n: u8) -> u8 {\n    n\n}\n"
         .replace('\n', "\r\n");
     let util = util.as_str();
     let app = "use util::make;\n\nfn main() {\n    let point = make(1);\n    println!(\"{}\", point.double());\n    util::wide();\n}\n";
@@ -1093,6 +1093,16 @@ fn a_saved_check_answers_navigation_and_hover() {
             "query starts {compiler}"
         );
     }
+    // The field of a `Self` literal names its field.
+    let field = server.call("textDocument/definition", &at(&lib, 10, 15));
+    assert_eq!(
+        field.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 1, (8, 9))))
+    );
+    // An `async fn` binds each parameter again in its body. The use names the parameter.
+    let uses = server.call("textDocument/references", &named(&lib, 20, 18, true));
+    let expected = format!("[{},{}]", place(&lib, 20, (18, 19)), place(&lib, 21, (4, 5)));
+    assert_eq!(uses.get("result"), &Json::parse(&expected));
     // An edit inside the body of `double` adds one line. Each place after that body moves one line down.
     let edited = util.replacen("self.x * 2", "let y = self.x;\r\n        y * 2", 1);
     let edited = (edited.replace('"', "\\\"")).replace('\n', "\\n").replace('\r', "\\r");

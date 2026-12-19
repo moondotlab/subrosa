@@ -95,6 +95,7 @@ fn analysis(tcx: TyCtxt<'_>, (): ()) {
         calls: HashSet::new(),
         bindings: Vec::new(),
         binding: HashMap::new(),
+        placed: HashMap::new(),
         full: false,
     };
     for id in tcx.hir_crate_items(()).definitions() {
@@ -129,6 +130,9 @@ struct Facts<'tcx> {
     calls: HashSet<Place>,
     bindings: Vec<(Place, String)>,
     binding: HashMap<HirId, u32>,
+    /// The binding at each place. An `async fn` binds each parameter again in its body, at the place of the
+    /// parameter, and the uses name that second binding. Both are one binding of the facts.
+    placed: HashMap<Place, u32>,
     /// The crate has more facts than [`LIMIT`].
     full: bool,
 }
@@ -371,8 +375,12 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
             && !self.binding.contains_key(&id)
             && let Some(place) = self.place(ident, true)
         {
-            self.binding.insert(id, self.bindings.len() as u32);
-            self.bindings.push((place, with_forced_trimmed_paths!(ty.to_string())));
+            let next = self.bindings.len() as u32;
+            let index = *self.placed.entry(place).or_insert(next);
+            if index == next {
+                self.bindings.push((place, with_forced_trimmed_paths!(ty.to_string())));
+            }
+            self.binding.insert(id, index);
         }
         intravisit::walk_pat(self, pat);
     }
@@ -412,13 +420,17 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
                 }
             }
             hir::ExprKind::Struct(qpath, fields, _) => {
-                // `variant_of_res` stops the compiler for another resolution. A literal of a type alias gives no field.
+                // A struct or a union has one variant, also through `Self` or a type alias. `variant_of_res` stops the
+                // compiler for a resolution other than a variant.
                 let res = self.typeck.map(|typeck| typeck.qpath_res(qpath, expr.hir_id));
                 if let Some(typeck) = self.typeck
-                    && let Some(res @ Res::Def(DefKind::Struct | DefKind::Union | DefKind::Variant, _)) = res
                     && let ty::Adt(adt, _) = typeck.expr_ty(expr).kind()
+                    && let Some(variant) = match res {
+                        _ if adt.is_struct() || adt.is_union() => Some(adt.non_enum_variant()),
+                        Some(res @ Res::Def(DefKind::Variant, _)) => Some(adt.variant_of_res(res)),
+                        _ => None,
+                    }
                 {
-                    let variant = adt.variant_of_res(res);
                     for field in fields.iter().filter(|field| !field.is_shorthand) {
                         if let Some(index) = typeck.opt_field_index(field.hir_id)
                             && let Some(def) = variant.fields.get(index)
