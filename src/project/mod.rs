@@ -12,6 +12,8 @@ mod cargo;
 pub(crate) use cargo::{CargoId, Dependency, DependencyWorkspace, Unread, check_cfg, package_paths, published, stored};
 pub mod config;
 mod discover;
+#[cfg(feature = "toolchain")]
+pub(crate) mod fmt;
 pub(crate) mod import;
 #[cfg(feature = "toolchain")]
 pub(crate) mod lint;

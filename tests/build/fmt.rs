@@ -324,6 +324,81 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
     assert!(!dir.join("child/untitled.rs").exists());
 }
 
+/// Contract: with `SUBROSA_FORMATTER=rsc`, `sr fmt --check` formats each crate root and each module that it declares,
+/// also one that only an inactive cfg reaches, with the nearest rustfmt configuration, and starts no rustfmt. It prints
+/// the diff of `rustfmt --check` and fails with SR5018. `sr fmt` publishes the files that drift as one edit set, and the
+/// next check passes. An unsupported setting is SR8202 and writes nothing. Catches a missed module, a setting that does
+/// not reach its member, a diff in another form, a rustfmt run, and a partial write. Oracle: pinned rustfmt gives each
+/// target, and the call stays on one row only at 120 columns.
+#[cfg(feature = "toolchain")]
+#[test]
+fn sr_fmt_formats_each_module_natively() {
+    let scratch = Scratch::new("fmt-native");
+    scratch.write(
+        "util/src/lib.rs",
+        "mod inner;\n#[cfg(any())]\nmod off;\n\npub fn greet() -> &'static str {\n    \"hi\"\n}\n",
+    );
+    scratch.write("util/src/inner/mod.rs", "pub fn x() {}\n");
+    scratch.write("util/src/off.rs", "pub fn   off() {}\n");
+    let flat =
+        "fn main() {\n    let value = compute(first_argument_value, second_argument_value, third_argument_value);\n}\n";
+    scratch.write("app/src/main.rs", flat);
+    scratch.write("app/rustfmt.toml", "max_width = 120\n");
+    let span = format!(
+        "\"name\":\"rustfmt{}\",\"cat\":\"process\"",
+        std::env::consts::EXE_SUFFIX
+    );
+    let run = |args: &[&str]| {
+        let trace = scratch.0.join("trace.json");
+        let mut command = scratch.command(&[&["--trace", trace.to_str().unwrap()], args].concat());
+        let output = command.env("SUBROSA_FORMATTER", "rsc").output().unwrap();
+        let ran = fs::read_to_string(&trace).unwrap_or_default().matches(&span).count();
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+        (output.status.code(), text(output.stdout), text(output.stderr), ran)
+    };
+    // Hunks that share or keep their context lines give the diff of `rustfmt --check` itself.
+    let hunks =
+        "pub fn a( ) {}\n\npub fn b() {}\n\npub fn c() {}\npub fn d( ) {}\n\n\n\n\n\n\n\npub fn e() {}\nfn f(){}\n";
+    scratch.write("util/src/inner/mod.rs", hunks);
+    let reference = scratch.command(&["fmt", "--check"]).output().unwrap();
+    let (code, stdout, stderr, ran) = run(&["fmt", "--check"]);
+    assert_eq!((code, ran), (Some(1), 0), "{stderr}");
+    assert_eq!(stdout, String::from_utf8(reference.stdout).unwrap());
+    scratch.write("util/src/inner/mod.rs", "pub fn x() {}\n");
+    let (code, stdout, stderr, ran) = run(&["fmt", "--check"]);
+    assert_eq!((code, ran), (Some(1), 0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "Diff in util/src/off.rs:1:\n-pub fn   off() {}\n+pub fn off() {}\n \n"
+    );
+    assert!(
+        stderr.contains("error[SR5018]: format drift · 1 of 2 crate roots drift\n"),
+        "{stderr}"
+    );
+    let (code, _, stderr, ran) = run(&["fmt"]);
+    assert_eq!((code, ran), (Some(0), 0), "{stderr}");
+    assert!(stderr.contains("1 rewritten, 1 unchanged"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("util/src/off.rs")).unwrap(),
+        "pub fn off() {}\n"
+    );
+    assert_eq!(fs::read_to_string(scratch.0.join("app/src/main.rs")).unwrap(), flat);
+    let (code, stdout, stderr, _) = run(&["fmt", "--check"]);
+    assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
+    scratch.write("util/src/inner/mod.rs", "pub fn   x() {}\n");
+    scratch.write("util/rustfmt.toml", "hard_tabs = true\n");
+    let (code, _, stderr, _) = run(&["fmt"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("SR8202") && stderr.contains("hard_tabs") && stderr.contains("rustfmt.toml"),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("util/src/inner/mod.rs")).unwrap(),
+        "pub fn   x() {}\n"
+    );
+}
+
 /// Contract: `max_width`, `use_small_heuristics` and `newline_style` select the native layout of a buffer. Pinned
 /// rustfmt gives each expected text. Rustfmt reads value names without regard to case. An unsupported value names its key.
 #[cfg(feature = "toolchain")]

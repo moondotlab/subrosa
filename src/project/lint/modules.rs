@@ -72,7 +72,7 @@ fn location<'a>(item: SyntaxNode<'a>, source: &[u8], file: &Path) -> Result<Opti
     Ok(path)
 }
 
-pub(super) fn module_dir(file: &Path, crate_root: bool) -> PathBuf {
+pub(crate) fn module_dir(file: &Path, crate_root: bool) -> PathBuf {
     if crate_root || file.ends_with("mod.rs") {
         file.parent().unwrap_or_else(|| Path::new("")).to_owned()
     } else {
@@ -105,7 +105,7 @@ pub(super) fn module_name(item: SyntaxNode<'_>) -> Option<&str> {
 }
 
 /// Declaration offset, source path and the directory for its ordinary children.
-type Children = Vec<(usize, PathBuf, PathBuf)>;
+pub(crate) type Children = Vec<(usize, PathBuf, PathBuf)>;
 
 /// In a flat module file, ordinary children use the module directory. A path attribute uses the file directory.
 /// Inside an inline module both use the directory selected by that module.
@@ -177,6 +177,23 @@ fn children(
         }
     }
     Ok(children)
+}
+
+/// Each child file that a `mod` declaration of `tree` can select among the sources `sources` of its package, with its
+/// declaration offset and the directory of its own children. `cargo fmt` formats each of them, also one behind `cfg`.
+pub(crate) fn declared(
+    tree: &SyntaxTree<'_>,
+    file: &Path,
+    base: PathBuf,
+    sources: &[(String, PathBuf)],
+) -> Result<Children, Failure> {
+    children(
+        tree,
+        file,
+        base,
+        &|path: &Path| contains(sources, path),
+        Resolution::Discover,
+    )
 }
 
 /// A path attribute can name a child anywhere in the package. Index possible owners once for all file selections.

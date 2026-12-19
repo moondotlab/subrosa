@@ -427,7 +427,7 @@ pub type Derive = fn(&Project, Option<&str>) -> Result<Vec<crate::plan::Context>
 #[derive(Debug)]
 pub struct Fmt {
     /// The check of each crate root, after a rewrite when there was one.
-    pub formats: crate::engine::Value<crate::exec::Formats>,
+    pub formats: crate::exec::Formats,
     /// Each crate root that rustfmt rewrote, relative to the root.
     pub rewritten: Vec<String>,
     /// The diff that rustfmt printed for each crate root that drifts, from its blob in the store.
@@ -440,6 +440,18 @@ pub struct Fmt {
 /// rustfmt of its toolchain. Without `check`, it rewrites each crate root that drifts, then checks again. SR5001 when
 /// no store is configured.
 pub async fn fmt(runtime: &rt::Context, request: &Request<'_>, check: bool) -> Answer<Fmt> {
+    #[cfg(feature = "toolchain")]
+    if request
+        .env
+        .vars
+        .get(crate::project::fmt::SELECT)
+        .is_some_and(|value| value == "rsc")
+    {
+        return Session::found(runtime, request, async |session, root| {
+            session.fmt_native(runtime, request, root, check).await
+        })
+        .await;
+    }
     Session::stored(runtime, request, "format", async |session, root, store| {
         session.fmt(runtime, root, (&store, check)).await
     })

@@ -1262,7 +1262,7 @@ async fn publish(
 /// Writes `changes`, each edit with the bytes of its base, into the workspace at `root` under the conditional
 /// acceptance of `engine`, and gives their revision. SR5032 for an input that changed since
 /// the engine read it, and SR1027 for a write that fails: nothing is written then.
-async fn written(
+pub(in crate::ops) async fn written(
     runtime: &rt::Context,
     request: &Request<'_>,
     (engine, root): (&mut crate::engine::Engine, &Root),

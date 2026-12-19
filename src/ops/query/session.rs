@@ -483,9 +483,64 @@ impl Session {
             .map(|drift| std::fs::read(held.blob_path(&drift)).unwrap_or_default())
             .collect();
         Ok(Fmt {
-            formats,
+            formats: (*formats).clone(),
             rewritten,
             diffs,
+            warnings,
+        })
+    }
+
+    /// The native run of `sr fmt` for the project at `root`: the check, then without `check` one edit set of the files
+    /// that drift, published as each edit of the workspace is ([`written`](crate::ops::edit::written)): a file that
+    /// changed after the check read it refuses the whole set. Then the check of the next revision.
+    #[cfg(feature = "toolchain")]
+    pub(super) async fn fmt_native(
+        &mut self,
+        runtime: &rt::Context,
+        request: &Request<'_>,
+        root: &Root,
+        check: bool,
+    ) -> Result<Fmt, Vec<Diagnostic>> {
+        let mut native = self.engine.get::<crate::project::fmt::Natively>(runtime, root).await?;
+        let mut rewritten = Vec::new();
+        if !check && !native.files.is_empty() {
+            let files: Vec<_> = (native.files.iter())
+                .map(|(path, base, text)| (root.dir.join(path), *base, text.clone().into_bytes()))
+                .collect();
+            // Each edit keeps the bytes that it replaces, so a failed publication can restore them.
+            let changes = runtime
+                .blocking(0, move || {
+                    (files.into_iter())
+                        .map(|(path, base, bytes)| {
+                            let old = fs::read(&path).ok();
+                            (
+                                Edit {
+                                    path,
+                                    base: Some(base),
+                                    bytes: Some(bytes),
+                                },
+                                old,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let revision = crate::ops::edit::written(runtime, request, (&mut self.engine, root), changes, &[]).await?;
+            revision.settle(runtime).await.map_err(|error| vec![error])?;
+            rewritten = native.files.iter().map(|(path, ..)| path.clone()).collect();
+            self.engine.next_revision();
+            native = self.engine.get::<crate::project::fmt::Natively>(runtime, root).await?;
+        }
+        let warnings = (project::RUSTFMT.above(&root.dir).into_iter())
+            .map(|(_, warning)| warning)
+            .collect();
+        Ok(Fmt {
+            formats: crate::exec::Formats {
+                rustfmt: PathBuf::new(),
+                roots: native.roots.clone(),
+            },
+            rewritten,
+            diffs: native.diffs.iter().map(|diff| diff.clone().into_bytes()).collect(),
             warnings,
         })
     }
