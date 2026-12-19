@@ -35,9 +35,7 @@ fn last_reader_returns_syntax_and_answer_bytes() {
         );
         drop((held, first));
         second.update(draft).unwrap();
-        let format = Action::Format(rsc_fmt::Options {
-            style_edition: rsc_fmt::StyleEdition::E2024,
-        });
+        let format = Action::Format(rsc_fmt::Options::new(rsc_fmt::StyleEdition::E2024));
         let reply = second.request(format, deadline).await.unwrap();
         let mut engine = crate::engine::Engine::new(runtime, crate::engine::inputs::Variables::of_process());
         let mut inputs = super::Inputs::new(&mut engine, draft.project);

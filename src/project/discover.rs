@@ -1117,7 +1117,7 @@ pub(crate) async fn format_settings<'d>(
     } else {
         StyleEdition::E2024
     };
-    Ok((edition, rsc_fmt::Options { style_edition }))
+    Ok((edition, rsc_fmt::Options::new(style_edition)))
 }
 
 pub(crate) const CLIPPY: ToolConfig = ToolConfig {

@@ -23,9 +23,7 @@ const SAVED: &str = "/*🦀*/ fn f() {}\n";
 const DRAFT: &str = "/*🦀*/ #[allow(dead_code)] fn f() {}\n";
 const RULE: &str = "workspace::handwritten_allow";
 const POLICY: &str = "v1 workspace::handwritten_allow attribute allow => Explain the exception.\n";
-const OPTIONS: Options = Options {
-    style_edition: StyleEdition::E2024,
-};
+const OPTIONS: Options = Options::new(StyleEdition::E2024);
 
 fn snapshot(version: i32, bytes: &[u8]) -> Snapshot<'_> {
     Snapshot {
