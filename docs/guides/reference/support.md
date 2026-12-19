@@ -98,6 +98,10 @@ On Windows, .NET Framework build tools compile their managed assemblies as they 
 This lets Windows replace the native images of MSBuild and its dependencies during a build. MSBuild startup can take longer.
 To use installed native images, set `COMPlus_ZapDisable = "0"` in the root `[env]`.
 
+Subrosa sets `MSBUILD_TELEMETRY_OPTOUT = "1"` on Windows.
+This keeps MSBuild on .NET Framework from reading its shared telemetry queue during a build.
+To use the MSBuild telemetry policy of the machine, set `MSBUILD_TELEMETRY_OPTOUT = "0"` in the root `[env]`.
+
 On macOS, a build script's default C and C++ compilers search `/usr/local/include` with the implicit SDK.
 An explicit SDK or `-nostdinc` changes the search order as it does under Cargo. The compiler preserves `CPATH`.
 
