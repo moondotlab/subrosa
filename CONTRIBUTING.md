@@ -83,42 +83,35 @@ cargo xtask fix -p xtask --target x86_64-unknown-linux-gnu --target x86_64-pc-wi
 
 Review the automatic fixes before the local gate. A fix for one target can break another.
 
-Rehearse the release from the pushed commit under review. Set `BRANCH` to its branch and `CAND` to its full Git commit.
+### Release Subrosa
 
-```sh
-gh workflow run release.yml --repo rebasedinc/subrosa --ref "$BRANCH" -f sha="$CAND" -f dry_run=true
-```
+Use a clean checkout of the reviewed commit on `main`. Set the same version in both manifests.
+Keep the release key in the SSH agent on the signing Mac. Set Git's `user.signingkey` to its public key file.
 
-The rehearsal requires passing native CI and Linux self-hosting on the same commit.
-It builds six archives, verifies their checksums, and runs each executable on its native host.
-Download the verified archives and installers from its `release-bundle` artifact.
-Rehearse on `main` before a production release. Keep the final link inputs on the trusted signing host.
+1. Push the version tag. The [Release workflow](https://github.com/rebasedinc/subrosa/actions/workflows/release.yml) builds the six archives in parallel.
 
-1. Check each map for private paths before signing. A later link can change the executable.
-   Create [signed receipts](docs/guides/supply-chain/releases.md#check-the-final-link) for the archived executable and each embedded tracer.
-   Use the SHA-256 digest of the pinned toolchain's `lib/rustlib/multirust-channel-manifest.toml`.
-   Keep signing keys out of the rehearsal and verification jobs.
-2. Supply an Actions artifact named `release-links-<full commit>` from a successful signing run on the same commit in this repository.
-   Use one directory per target triple. Include `sr.note`, `tracer`, `tracer.note` and the map and inventory for each note.
-   Include a call export only when its receipt binds it.
-   Each Linux directory also needs `tracer-musl` and its receipt. Use the GNU triple for `tracer` on both Linux variants.
-3. Set `SUBROSA_LINK_RUN` to the signing run ID and `SUBROSA_LINK_VERIFIER` to the public verifier in the `release` environment.
-   Give consumers the public verifier and the pinned toolchain digest through a trusted channel.
-4. Run `gh workflow run release-receipts.yml --repo rebasedinc/subrosa --ref main` to check the receipts alone.
-   This workflow reads the successful rehearsal for the same commit. It checks six executables and ten embedded tracers without running them.
-   Inspect `subrosa-release-links.tar.gz` in the `verified-links-<attempt>` artifact. This workflow creates no tag or draft.
+   ```sh
+   tag=$(.github/release-tag)
+   git push origin "HEAD:refs/tags/$tag"
+   ```
 
-For publication, dispatch `release.yml` with `dry_run=false` and the same commit.
-The workflow checks the receipts before tagging and again before staging the draft.
-It checks the receipt bundle digest before upload. It attests the six archives and the receipt bundle.
-Sign all seven `.sha256` files with the release key and upload their signatures to the draft.
-Run `cargo xtask dist publish <tag>` from the clean tagged checkout.
-It verifies the installers, digests, signatures, and provenance before publication.
-It then dispatches the website update for both languages.
-Publication of the GitHub release starts the container image workflow.
-It verifies the provenance of both static Linux archives and publishes their executables under the release version on GHCR.
-The workflow signs a provenance attestation for the image index and prints its digest.
-The rehearsal builds a local OCI image from both verified static Linux archives.
+2. Approve the draft job for that commit in the `release` environment.
+   GitHub checks the archives, attests their checksums and creates a draft with both installers.
+   If a runner fails, rerun only its job. Keep the tag on the original commit.
+3. Review the draft notes. After CI passes, publish from the same checkout on the signing Mac.
+
+   ```sh
+   cargo xtask dist publish "$tag"
+   ```
+
+The command checks CI, the tag, installers, checksums and GitHub provenance.
+It signs missing checksums locally, verifies all six signatures and publishes the complete draft as the latest release.
+The private key stays on the Mac.
+
+Approve the container job for the same tag. It verifies the two static Linux archives and publishes the versioned image to GHCR.
+The workflow attests the image index and prints its digest.
+
+### Local checks
 
 The local gate and native CI lanes run these steps.
 
@@ -187,7 +180,7 @@ Pushes compare with the last main commit that passed CI. Pull requests compare w
 CI skips the native lanes and self-host when all changes affect only benchmark records in `benchmarks/`,
 the recorded terminal demo, or its replay guide. Changes to benchmark code in `benches/` or `xtask/` run all checks.
 CI also runs all checks when it has no comparison commit.
-Manual CI runs every lane and self-hosting. Release rehearsals require their passing results.
+Manual CI runs every lane and self-hosting. Publication requires their passing results on the tagged commit.
 The Linux self-host job uploads two snapshots of its log. Each checkpoint waits up to ten minutes or until the command exits.
 The job also uploads the final log.
 

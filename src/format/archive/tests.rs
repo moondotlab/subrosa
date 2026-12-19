@@ -9,6 +9,29 @@ fn stabilize(bytes: &mut [u8]) -> Result<(), String> {
     super::stabilize(&mut Cursor::new(bytes)).map_err(|error| error.to_string())
 }
 
+/// The Windows SDK pads odd members of synchronization.lib with NUL. A missing or corrupt pad must still fail.
+#[test]
+fn coff_libraries_can_pad_a_member_with_zero() {
+    let mut data = concat!(
+        "!<arch>\n",
+        "/               0           0     0     0       4         `\n\0\0\0\0",
+        "/               0           0     0     0       8         `\n\0\0\0\0\0\0\0\0",
+        "sync.obj/       0           0     0     100644  3         `\nabc\0",
+    )
+    .as_bytes()
+    .to_vec();
+    let original = data.clone();
+    assert_eq!(stabilize(&mut data), Ok(()));
+    assert_eq!(data, original);
+    let mut gnu = original;
+    gnu.drain(8..72);
+    assert_eq!(stabilize(&mut gnu), Err(INVALID.to_owned()));
+    *data.last_mut().unwrap() = 1;
+    assert_eq!(stabilize(&mut data), Err(INVALID.to_owned()));
+    data.pop();
+    assert_eq!(stabilize(&mut data), Err(INVALID.to_owned()));
+}
+
 /// Contract: archive names and link-metadata references change with Rust object debug names.
 /// Native members, regular metadata, indexes, code, and offsets stay byte-exact.
 /// Catches an unchanged reference, a changed native member, and an unchecked archive bound.

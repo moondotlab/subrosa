@@ -1,45 +1,29 @@
 #!/usr/bin/env python3
-"""Find a passing run on the reviewed branch that executed every required job."""
+"""Require the native CI jobs on the exact release commit."""
 
 import json
-import os
 import subprocess
 import sys
-from urllib.parse import urlencode
-
-workflow, branch, *required = sys.argv[1:]
-repo = os.environ["GITHUB_REPOSITORY"]
-sha = os.environ["GITHUB_SHA"]
 
 
 def api(path):
     return json.loads(
-        subprocess.check_output(["gh", "api", f"repos/{repo}/actions/{path}"])
+        subprocess.check_output(["gh", "api", f"repos/rebasedinc/subrosa/actions/{path}"], timeout=45)
     )
 
 
-# Select by revision and branch. A dry run and a tag request use the same release workflow.
-filters = {"head_sha": sha, "branch": branch, "per_page": 100}
-if workflow == "release.yml":
-    filters["status"] = "completed"
-query = urlencode(filters)
-for run in api(f"workflows/{workflow}/runs?{query}")["workflow_runs"]:
-    if (
-        run["event"] not in ("push", "workflow_dispatch")
-        or run["head_repository"]["full_name"] != repo
-    ):
-        continue
-    jobs = api(f"runs/{run['id']}/jobs?per_page=100")["jobs"]
-    results = {job["name"]: job["conclusion"] for job in jobs}
-    if workflow == "release.yml" and results.get(required[0]) == "skipped":
-        continue
-    if run["conclusion"] == "success" and all(
-        results.get(name) == "success" for name in required
-    ):
-        print(run["id"])
-        break
-    raise SystemExit(
-        f"{workflow} did not pass all required jobs on {sha}: {run['html_url']}"
-    )
-else:
-    raise SystemExit(f"Run {workflow} on {branch} at {sha} before continuing.")
+sha = sys.argv[1]
+runs = api(f"workflows/ci.yml/runs?head_sha={sha}&branch=main&per_page=1")["workflow_runs"]
+if not runs or runs[0]["conclusion"] != "success":
+    raise SystemExit(f"CI has not passed on main at {sha}")
+run = runs[0]
+jobs = api(f"runs/{run['id']}/jobs")["jobs"]
+passed = {job["name"] for job in jobs if job["conclusion"] == "success"}
+required = {"plan", "linux-x64-gnu", "linux-arm64-gnu", "windows-x64-msvc", "self-host"}
+if (
+    run["head_repository"]["full_name"] != "rebasedinc/subrosa"
+    or run["event"] not in ("push", "workflow_dispatch")
+    or not required <= passed
+):
+    raise SystemExit(f"Missing native CI results at {run['html_url']}")
+print(run["html_url"])

@@ -11,7 +11,7 @@ use crate::{
 const SIGNER: &[u8; 32] = include_bytes!("signer.ed25519");
 
 /// The SSHSIG namespace of a receipt: the repository, and the command that builds each archive.
-const NAMESPACE: &[u8] = b"loadingalias/subrosa:cargo-xtask-dist-build";
+pub const NAMESPACE: &str = "loadingalias/subrosa:cargo-xtask-dist-build";
 
 /// Whether the receipt `armored` is the signature of the release key over `checksum`, the line of a `.sha256` file.
 /// Checks the OpenSSH SSHSIG version 1 envelope with the fixed producer, key type, and hash algorithm.
@@ -24,7 +24,7 @@ pub fn verified(armored: &[u8], checksum: &str) -> bool {
     string(&mut key, b"ssh-ed25519");
     string(&mut key, SIGNER);
     let mut context = Vec::new();
-    string(&mut context, NAMESPACE);
+    string(&mut context, NAMESPACE.as_bytes());
     string(&mut context, b"");
     string(&mut context, b"sha256");
 

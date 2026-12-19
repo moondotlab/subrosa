@@ -4,7 +4,7 @@
 
 mod receipt;
 
-pub use receipt::verified;
+pub use receipt::{NAMESPACE, verified};
 
 use std::{
     fs,

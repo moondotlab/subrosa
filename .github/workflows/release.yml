@@ -1,73 +1,18 @@
 name: Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      sha:
-        description: Full commit of the reviewed subrosa version
-        type: string
-        required: true
-      dry_run:
-        description: Rehearse all checks and build six archives
-        type: boolean
-        default: true
+  push:
+    tags: ['subrosa-v*']
 
 permissions: {}
 
-concurrency:
-  group: subrosa-release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  candidate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      tag: ${{ steps.check.outputs.tag }}
-      rehearsal: ${{ steps.check.outputs.rehearsal }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - id: check
-        name: Verify the reviewed commit and its native CI results
-        env:
-          SHA: ${{ inputs.sha }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          PRIVATE: ${{ github.event.repository.private }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$GITHUB_SHA" = "$SHA"
-          tag=$(.github/release-tag)
-          git check-ref-format "refs/tags/$tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if [[ "$DRY_RUN" == true ]]; then
-            test "$GITHUB_REF_TYPE" = branch
-            branch=$GITHUB_REF_NAME
-          else
-            [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == "refs/tags/$tag" ]]
-            if [[ "$PRIVATE" == true ]]; then
-              echo "::error::Public provenance requires a public repository for the production release."
-              exit 1
-            fi
-            branch=main
-            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SHA"
-          fi
-          .github/verified-run ci.yml "$branch" plan linux-x64-gnu linux-arm64-gnu windows-x64-msvc self-host
-          if [[ "$DRY_RUN" == false ]]; then
-            rehearsal=$(.github/verified-run release.yml main 'Verify the six archives and installers')
-            echo "rehearsal=$rehearsal" >> "$GITHUB_OUTPUT"
-          fi
-
   build:
     name: build ${{ matrix.target }}
-    if: inputs.dry_run
-    needs: candidate
+    if: github.repository == 'rebasedinc/subrosa' && !github.event.deleted
     strategy:
-      fail-fast: true
+      # Keep the evidence from each platform even if another archive fails.
+      fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
@@ -77,8 +22,8 @@ jobs:
           - target: x86_64-pc-windows-msvc
             runner: subrosa-windows-x64-msvc
           - target: aarch64-apple-darwin
-            runner: macos-15
-    runs-on: ${{ matrix.runner == 'macos-15' && matrix.runner || format('runs-on={0}/runner={1}/env=rebased-ci', github.run_id, matrix.runner) }}
+            runner: macos-latest
+    runs-on: ${{ matrix.runner == 'macos-latest' && matrix.runner || format('runs-on={0}/runner={1}/env=rebased-ci', github.run_id, matrix.runner) }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -86,6 +31,12 @@ jobs:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check the tag against both manifests
+        shell: bash
+        run: |
+          tag=$(.github/release-tag)
+          test "$GITHUB_REF_NAME" = "${tag%$'\r'}"
 
       - uses: ./.github/actions/rust
         with:
@@ -96,7 +47,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          cargo xtask dist build
+          cargo xtask dist build "$TARGET"
           if [[ "$TARGET" == *-linux-gnu ]]; then
             musl=${TARGET%-gnu}-musl
             rustup target add "$musl"
@@ -150,14 +101,17 @@ jobs:
           path: target/dist/release/subrosa-*.*
           if-no-files-found: error
 
-  bundle:
-    name: Verify the six archives and installers
+  draft:
+    name: Stage draft
     needs: build
+    environment: release
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       actions: read
-      contents: read
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
@@ -189,93 +143,12 @@ jobs:
           (cd publish && cat -- *.sha256 > sha256.sum && sha256sum --check --strict sha256.sum && cat sha256.sum)
           cp installer/install.sh installer/install.ps1 publish/
 
-      - name: Build the release image without publishing
-        run: |
-          docker buildx create --driver docker-container --use
-          .github/release-image publish "type=oci,dest=$RUNNER_TEMP/subrosa-image.tar"
-
-      - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
-        with:
-          name: release-bundle
-          path: publish/*
-          if-no-files-found: error
-
-  tag:
-    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
-    needs: [candidate, links]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    environment: release
-    permissions:
-      contents: write
-      actions: write
-    steps:
-      - name: Tag the checked main commit
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.candidate.outputs.tag }}
-        run: |
-          repo="repos/$GITHUB_REPOSITORY"
-          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          refs=$(gh api "$repo/git/matching-refs/tags/$TAG" --paginate \
-            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | [.object.type, .object.sha] | join(\" \")")
-          if [[ -z "$refs" ]]; then
-            gh api --method POST "$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
-          else
-            test "$refs" = "commit $GITHUB_SHA"
-          fi
-
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f sha="$GITHUB_SHA" -f dry_run=false
-
-  links:
-    if: ${{ !inputs.dry_run }}
-    needs: candidate
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/release-receipts.yml
-    with:
-      rehearsal: ${{ needs.candidate.outputs.rehearsal }}
-
-  publish:
-    name: Stage draft
-    if: ${{ !inputs.dry_run && github.ref_type == 'tag' }}
-    needs: [candidate, links]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: release
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-      attestations: write
-    steps:
-      - name: Download the verified bundle
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MANIFEST: ${{ needs.links.outputs.manifest }}
-          RECEIPTS: ${{ needs.links.outputs.receipts }}
-          ARTIFACT: ${{ needs.links.outputs.artifact }}
-          REHEARSAL: ${{ needs.candidate.outputs.rehearsal }}
-        run: |
-          gh run download "$REHEARSAL" --repo "$GITHUB_REPOSITORY" --name release-bundle --dir publish
-          echo "$MANIFEST  publish/sha256.sum" | sha256sum --check --strict
-          (cd publish && sha256sum --check --strict sha256.sum)
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir verified
-          name=subrosa-release-links.tar.gz
-          echo "$RECEIPTS  verified/$name" | sha256sum --check --strict
-          mv "verified/$name" publish/
-          echo "$RECEIPTS  $name" > "publish/$name.sha256"
-          (cd publish && LC_ALL=C sort -k2 -o sha256.sum -- sha256.sum "$name.sha256" && sha256sum --strict --check sha256.sum)
-
       - id: provenance
         uses: "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8" # v4.2.2
         with:
           subject-checksums: publish/sha256.sum
 
-      - name: Verify provenance for the six archives and the receipt bundle
+      - name: Verify provenance for the six archives
         shell: bash
         working-directory: publish
         env:

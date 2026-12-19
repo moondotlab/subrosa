@@ -125,6 +125,7 @@ pub(crate) fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, 
     }
     let (mut members, mut long, mut table) = (Vec::new(), Vec::new(), None);
     let mut at = 8;
+    let mut indexes = 0;
     while at < len {
         let header = take(&mut reader, 60)?;
         if header[58..] != *b"`\n" {
@@ -138,7 +139,11 @@ pub(crate) fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, 
             .ok_or_else(invalid)?;
         let mut body = start..end;
         let name = match header[..16].trim_ascii_end() {
-            b"/" | b"/SYM64/" => None,
+            b"/" => {
+                indexes += 1;
+                None
+            }
+            b"/SYM64/" => None,
             b"//" if table.is_none() => {
                 table = Some((start, take(&mut reader, length)?));
                 body.start = end;
@@ -163,8 +168,12 @@ pub(crate) fn members<F: Read + Seek>(file: &mut F) -> io::Result<(Vec<Member>, 
         };
         let head = take(&mut reader, if name.is_some() { body.len().min(8) } else { 0 })?;
         reader.seek_relative(i64::try_from(body.len() - head.len()).map_err(io::Error::other)?)?;
-        if length & 1 == 1 && take(&mut reader, 1)? != b"\n" {
-            return Err(invalid());
+        if length & 1 == 1 {
+            // COFF has two linker indexes. Some Windows SDK libraries use a NUL pad.
+            let pad = take(&mut reader, 1)?[0];
+            if pad != b'\n' && !(indexes == 2 && pad == 0) {
+                return Err(invalid());
+            }
         }
         if let Some((name, at)) = name {
             members.push(Member { name, at, body, head });

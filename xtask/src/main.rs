@@ -46,10 +46,10 @@ Commands
                       Update every lockfile. --workspace keeps compatible locked dependencies after manifest edits.
   update PACKAGE --precise VERSION
                       Move one native package and its required dependencies. Keep standalone Cargo locks.
-  dist build          Build the signed release inputs for this host
+  dist build [TARGET] Build the release archive for the host or its static Linux target
   dist check OLD_DIR NEW_DIR
                       Install, update, check, roll back, and remove two signed builds
-  dist publish TAG    Publish the draft release of TAG when each receipt authenticates its archive
+  dist publish TAG    Verify, sign and publish the six archives of TAG
   self-host [--store <dir>]
                       subrosa formats, checks, builds, and tests this repository, then Cargo does, each step timed
   fuzz <target>...    Fuzz with libFuzzer and ASan (--all, --seconds N | --runs N|push --seed S)

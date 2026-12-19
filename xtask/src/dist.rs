@@ -15,7 +15,7 @@ use crate::run::{Sr, named, probe, read, root, step, write};
 const USAGE: &str =
     "usage: cargo xtask dist build [target] | cargo xtask dist check <old-dir> <dir> | cargo xtask dist publish <tag>";
 
-/// Runs `build` or `check`.
+/// Build, check or publish a release.
 pub(crate) fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
     let host = release::HOST.ok_or("this host has no release")?;
     let out = root().join("target/dist/release");
@@ -214,8 +214,7 @@ fn check(host: &str, old: &Path, next: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Publishes the draft release of `tag` as the latest release, when the receipt of each archive authenticates that
-/// archive with the release key. So the latest release never lacks a receipt, which each install requires.
+/// Verify each archive before asking the local SSH agent to sign its checksum. Publish only a complete draft.
 fn publish(tag: &str) -> Result<(), String> {
     if tag != format!("subrosa-v{}", subrosa::VERSION) {
         return Err(format!("the product version does not match {tag}"));
@@ -233,6 +232,12 @@ fn publish(tag: &str) -> Result<(), String> {
     if revision != remote || !probe("git", &["status", "--porcelain"])?.is_empty() {
         return Err("publication requires a clean checkout of the tagged commit".into());
     }
+    step(
+        "check the tagged commit's CI results",
+        Command::new("python3")
+            .arg(root().join(".github/verified-run"))
+            .arg(&revision),
+    )?;
     let dir = crate::scratch::Scratch::new("dist-publish").map_err(|error| error.to_string())?;
     let gh = |verb: &str| {
         let mut command = Command::new("gh");
@@ -257,13 +262,11 @@ fn publish(tag: &str) -> Result<(), String> {
         }
     }
     let mut checksums = Vec::new();
-    let archives = release::TARGETS.map(release::archive);
-    for name in archives.into_iter().chain(["subrosa-release-links.tar.gz".to_owned()]) {
+    for target in release::TARGETS {
+        let name = release::archive(target);
         let checksum = release::checksum(&name, &Sha256::of(&file(&name)?));
-        if file(&format!("{name}.sha256"))? != checksum.as_bytes()
-            || !release::verified(&file(&format!("{name}.sha256.sig"))?, &checksum)
-        {
-            return Err(format!("the receipt of `{name}` does not authenticate it"));
+        if file(&format!("{name}.sha256"))? != checksum.as_bytes() {
+            return Err(format!("the checksum of `{name}` differs from its archive"));
         }
         step(
             "verify the archive provenance",
@@ -283,33 +286,49 @@ fn publish(tag: &str) -> Result<(), String> {
         )?;
         checksums.push((name, checksum));
     }
-    let expected_assets = 3 + 3 * checksums.len();
     checksums.sort_unstable();
-    let aggregate: String = checksums.into_iter().map(|(_, checksum)| checksum).collect();
+    let aggregate: String = checksums.iter().map(|(_, checksum)| checksum.as_str()).collect();
     if file("sha256.sum")? != aggregate.as_bytes() {
         return Err("sha256.sum differs from the signed archive checksums".into());
     }
-    if fs::read_dir(&*dir).map_err(named(&*dir))?.count() != expected_assets {
+    let mut unsigned = Vec::new();
+    for (name, _) in &checksums {
+        let path = dir.join(format!("{name}.sha256"));
+        if !path.with_added_extension("sig").try_exists().map_err(named(&path))? {
+            unsigned.push(path);
+        }
+    }
+    if !unsigned.is_empty() {
+        let key = probe("git", &["config", "--path", "user.signingkey"])?;
+        step(
+            "sign the verified checksums",
+            Command::new("ssh-keygen")
+                .args([
+                    "-Y",
+                    "sign",
+                    "-f",
+                    &key,
+                    "-n",
+                    release::NAMESPACE,
+                    "-O",
+                    "hashalg=sha256",
+                ])
+                .args(&unsigned),
+        )?;
+    }
+    for (name, checksum) in checksums {
+        if !release::verified(&file(&format!("{name}.sha256.sig"))?, &checksum) {
+            return Err(format!("the receipt of `{name}` does not authenticate it"));
+        }
+    }
+    if fs::read_dir(&*dir).map_err(named(&*dir))?.count() != 3 + 3 * release::TARGETS.len() {
         return Err("the release draft contains unexpected assets".into());
     }
-    step("publish the release", gh("edit").args(["--draft=false", "--latest"]))?;
-    step(
-        "update the release website",
-        Command::new("gh").args([
-            "workflow",
-            "run",
-            "publish.yml",
-            "--repo",
-            "rebasedinc/subrosa-web",
-            "--ref",
-            "main",
-            "-f",
-            &format!("tag={tag}"),
-        ]),
-    )
-    .map_err(|error| {
-        format!("{tag} is public. Run gh workflow run publish.yml --repo rebasedinc/subrosa-web --ref main -f tag={tag}. {error}")
-    })
+    if !unsigned.is_empty() {
+        let signatures = unsigned.iter().map(|path| path.with_added_extension("sig"));
+        step("upload the verified signatures", gh("upload").args(signatures))?;
+    }
+    step("publish the release", gh("edit").args(["--draft=false", "--latest"]))
 }
 
 /// The command `program` with only the variables that a new user of this host has: the home `home`, and a `PATH` of the

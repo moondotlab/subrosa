@@ -7,6 +7,8 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+/// A release map includes all symbol lines. LLD can emit more than 32 MiB for a single Windows executable.
+pub const MAP_LIMIT: usize = 128 << 20;
 pub(crate) const LIMIT: usize = 32 << 20;
 pub(crate) const ROWS: usize = 65_536;
 
@@ -227,7 +229,7 @@ impl<'a> Calls<'a> {
 /// Refuse a truncated map, an unknown input, a gap in the object table or an unsupported architecture.
 pub fn apple_map<'a>(map: &'a [u8], triple: &str) -> Result<BTreeMap<Sha256, &'a str>, Broken> {
     let invalid = Broken("expected a complete Apple link map for the release architecture");
-    if map.len() > LIMIT || !map.ends_with(b"\n") {
+    if map.len() > MAP_LIMIT || !map.ends_with(b"\n") {
         return Err(invalid);
     }
     // Apple writes unescaped literal bytes in the symbol column of a Rust link map.
@@ -388,7 +390,7 @@ pub fn architectures(
 /// Reject unknown layouts, empty maps, malformed rows and excess inputs.
 pub fn lld_map(map: &str, windows: bool) -> Result<BTreeMap<Sha256, &str>, Broken> {
     let invalid = Broken("expected a complete LLD section map for this release");
-    if map.len() > LIMIT || !map.ends_with('\n') {
+    if map.len() > MAP_LIMIT || !map.ends_with('\n') {
         return Err(invalid);
     }
     let mut lines = map.lines();

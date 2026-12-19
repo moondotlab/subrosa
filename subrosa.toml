@@ -14,8 +14,20 @@ members = ["fuzz"]
 
 [policy.supply-chain]
 scope = "full-lock"
-# The macOS link uses Apple SDK stubs. The Rust compiler runtime includes code under the LLVM exception.
-licenses = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "LicenseRef-Apple-Xcode-SDK"]
+licenses = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "LicenseRef-Apple-Xcode-SDK",
+  # The GNU executables link glibc 2.17 startup objects, libc_nonshared.a and the GCC 13 runtime.
+  "LGPL-2.1-or-later",
+  "LGPL-2.1-or-later WITH GCC-exception-2.0",
+  "LGPL-2.1-or-later WITH GCC-exception-2.0-note",
+  "GPL-3.0-or-later WITH GCC-exception-3.1",
+  # The Windows executable links libucrt.lib from the SDK and libcmt.lib and libvcruntime.lib from MSVC.
+  "LicenseRef-Microsoft-Windows-SDK",
+  "LicenseRef-Microsoft-Visual-Studio",
+]
 registry-advisories-only = true
 git = ["https://github.com/loadingalias/rscrypto", "https://github.com/loadingalias/rsasync", "https://github.com/rebasedinc/rsc"]
 exceptions = [
