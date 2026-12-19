@@ -416,6 +416,61 @@ fn sr_fmt_formats_each_module_natively() {
     );
 }
 
+/// Contract (spec, "Incremental"): a warm native `sr fmt --check` with no change reads no file and formats nothing
+/// again. After an edit of one module it formats that file alone, and gives the diff of a clean run. A change
+/// of a setting reads and formats the files of its crate root again, and no other. Catches a check that keeps no state,
+/// a check that reads each file again for one edit, and a record that a setting does not key. Oracle: the files of the
+/// fixture, by hand, and the trace, which has a span for each file that a run reads and for each query that it computes.
+#[test]
+fn a_warm_native_check_reads_only_the_changed_files() {
+    let scratch = Scratch::new("fmt-warm");
+    scratch.write(
+        "util/src/lib.rs",
+        "mod inner;\npub fn greet() -> &'static str {\n    \"hi\"\n}\n",
+    );
+    scratch.write("util/src/inner.rs", "pub fn   x() {}\n");
+    scratch.write("util/rustfmt.toml", "max_width = 100\n");
+    age(&scratch.0);
+    // An edit keeps the stat of each other file, and is older than the run, so the run trusts its stat.
+    let edit = |file: &str, text: &str| {
+        scratch.write(file, text);
+        age(&scratch.0.join(file));
+    };
+    // The files that a run read, and whether it computed the check of the project.
+    let run = || {
+        let trace = scratch.0.join("trace.json");
+        let mut command = scratch.command(&["--trace", trace.to_str().unwrap(), "fmt", "--check"]);
+        let output = command.output().unwrap();
+        let text = fs::read_to_string(&trace).unwrap();
+        fs::remove_file(&trace).unwrap();
+        let read = text.matches("\"name\":\"read\"").count();
+        let computed = text.contains("\"name\":\"NativeFormatted\"");
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            read,
+            computed,
+        )
+    };
+    let (code, cold, _, computed) = run();
+    assert_eq!((code, computed), (Some(1), true), "{cold}");
+    // The reads of discovery come before the state, so they are the same in each run.
+    let (code, warm, found, computed) = run();
+    assert_eq!((code, warm, computed), (Some(1), cold, false));
+    edit("util/src/inner.rs", "pub fn   y() {}\n");
+    // The edited file, and the configuration of its crate root, which the settings of each crate root read again.
+    let (code, edited, read, computed) = run();
+    assert_eq!((code, read - found, computed), (Some(1), 2, true));
+    assert_eq!(
+        edited,
+        "Diff in util/src/inner.rs:1:\n-pub fn   y() {}\n+pub fn y() {}\n \n"
+    );
+    // The configuration and both files of `util`, not the binary of `app`.
+    edit("util/rustfmt.toml", "max_width = 120\n");
+    let (code, _, read, computed) = run();
+    assert_eq!((code, read - found, computed), (Some(1), 3, true));
+}
+
 /// Contract: `max_width`, `use_small_heuristics` and `newline_style` select the native layout of a buffer. Pinned
 /// rustfmt gives each expected text. Rustfmt reads value names without regard to case. An unsupported value names its key.
 #[test]

@@ -76,7 +76,9 @@ impl Query for Configured {
         let selection = cx.get::<Selected>(root).await?;
         let toolchain = project::toolchain(cx, root).await?;
         let rustfmt = crate::toolchain::rustfmt(cx, &selection, &toolchain).await?;
-        let mut roots = project::fmt::crate_roots(cx, root).await?;
+        let mut roots: Vec<_> = (project::fmt::crate_roots(cx, root).await?.into_iter())
+            .map(|(.., format)| format)
+            .collect();
         for format in &mut roots {
             let dir = Path::new(&format.path).parent().unwrap_or_else(|| Path::new(""));
             let nearest = match project::RUSTFMT.nearest(cx, &real, dir).await? {

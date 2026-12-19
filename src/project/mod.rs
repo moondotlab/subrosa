@@ -1790,6 +1790,8 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<CommandDefaults>(),
     Kind::of::<TestTable>(),
     Kind::of::<SelectsRustfmt>(),
+    Kind::of::<fmt::Natively>(),
+    Kind::of::<fmt::Checked>(),
     Kind::of::<ProjectTools>(),
     Kind::of::<crate::resolve::ToolSolution>(),
     Kind::of::<crate::resolve::ToolBindings>(),
