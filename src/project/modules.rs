@@ -175,18 +175,61 @@ pub(super) fn children(
 }
 
 /// Each child file that a `mod` declaration of `tree` can select among the sources `sources` of its package, with its
-/// declaration offset and the directory of its own children. `cargo fmt` formats each of them, also one behind `cfg`.
+/// declaration offset and the directory of its own children. `cargo fmt` formats each of them, also one behind `cfg`,
+/// but none inside a module that rustfmt skips.
 pub(super) fn declared(
     tree: &SyntaxTree<'_>,
     file: &Path,
     base: PathBuf,
     sources: &[(String, PathBuf)],
 ) -> Result<Children, Failure> {
-    children(
+    let skipped: Vec<_> = (tree.root().descendants())
+        .filter(|&item| item.kind() == NodeKind::Item && module_name(item).is_some() && skipped(item))
+        .map(|item| item.range())
+        .collect();
+    let mut found = children(
         tree,
         file,
         base,
         &|path: &Path| contains(sources, path),
         Resolution::Discover,
-    )
+    )?;
+    found.retain(|(at, ..)| !skipped.iter().any(|range| range.contains(at)));
+    Ok(found)
+}
+
+/// Whether rustfmt skips the module `item` with its files (`contains_skip`): `#[rustfmt::skip]`, `#[rustfmt_skip]`, or
+/// either as the second and last argument of `cfg_attr`.
+fn skipped(item: SyntaxNode<'_>) -> bool {
+    let source = item.source();
+    item.child_nodes()
+        .filter(|node| node.kind() == NodeKind::Attribute)
+        .any(|attr| {
+            let words: Vec<&[u8]> = (attr.tokens())
+                .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+                .map(|(_, range)| &source[range])
+                .collect();
+            let skip = |path: &[&[u8]]| matches!(path, [b"rustfmt", b":", b":", b"skip"] | [b"rustfmt_skip"]);
+            match words.as_slice() {
+                [b"#", b"[", path @ .., b"]"] if skip(path) => true,
+                [b"#", b"[", b"cfg_attr", b"(", inner @ .., b")", b"]"] => {
+                    let inner = inner.strip_suffix(&[b",".as_slice()]).unwrap_or(inner);
+                    // Nested groups in the predicate hold their own commas.
+                    let mut depth = 0usize;
+                    let commas: Vec<usize> = (inner.iter().enumerate())
+                        .filter_map(|(at, word)| {
+                            match *word {
+                                b"(" | b"[" | b"{" => depth += 1,
+                                b")" | b"]" | b"}" => depth = depth.saturating_sub(1),
+                                b"," if depth == 0 => return Some(at),
+                                _ => {}
+                            }
+                            None
+                        })
+                        .collect();
+                    matches!(commas.as_slice(), [at] if skip(&inner[at + 1..]))
+                }
+                _ => false,
+            }
+        })
 }

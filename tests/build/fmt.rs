@@ -334,17 +334,22 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
 /// publishes the files that drift as one edit set, and the next check passes. `sr fmt --stdin` gives a file of the
 /// project the bytes of `sr fmt`, with the settings of its crate root. An unsupported setting is SR8202 and writes
 /// nothing. Catches a missed module, a setting that does not reach its member or its buffer, a diff in another form, an
-/// engine that the key does not select, a rustfmt run, and a partial write. Oracle: pinned rustfmt gives each target,
-/// and the call stays on one row only at 120 columns.
+/// engine that the key does not select, a rustfmt run, and a partial write. A module that rustfmt skips keeps its files,
+/// in both forms of the attribute. Oracle: pinned rustfmt gives each target, and the call stays on one row only at 120
+/// columns.
 #[test]
 fn sr_fmt_formats_each_module_natively() {
     let scratch = Scratch::new("fmt-native");
     scratch.write(
         "util/src/lib.rs",
-        "mod inner;\n#[cfg(any())]\nmod off;\n\npub fn greet() -> &'static str {\n    \"hi\"\n}\n",
+        "mod inner;\n#[cfg(any())]\nmod off;\n#[rustfmt::skip]\nmod kept;\n#[cfg_attr(rustfmt, rustfmt::skip)]\nmod held;\n\n\
+         pub fn greet() -> &'static str {\n    \"hi\"\n}\n",
     );
     scratch.write("util/src/inner/mod.rs", "pub fn x() {}\n");
     scratch.write("util/src/off.rs", "pub fn   off() {}\n");
+    scratch.write("util/src/kept.rs", "pub fn   kept() {}\n");
+    scratch.write("util/src/held.rs", "mod   below;\n");
+    scratch.write("util/src/held/below.rs", "pub fn   below() {}\n");
     let flat =
         "fn main() {\n    let value = compute(first_argument_value, second_argument_value, third_argument_value);\n}\n";
     scratch.write("app/src/main.rs", flat);
@@ -390,6 +395,8 @@ fn sr_fmt_formats_each_module_natively() {
     for (file, text) in [
         ("util/src/off.rs", "pub fn off() {}\n"),
         ("util/src/inner/mod.rs", "pub fn x() {}\n"),
+        ("util/src/kept.rs", "pub fn   kept() {}\n"),
+        ("util/src/held/below.rs", "pub fn   below() {}\n"),
     ] {
         assert_eq!(fs::read_to_string(scratch.0.join(file)).unwrap(), text);
     }
