@@ -16,6 +16,43 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+/// A successful check proves which dependencies its compiler used, even after an untracked build script.
+/// A later query cannot use that proof. A source edit must replace it.
+#[test]
+fn a_check_keeps_its_own_evidence_after_an_untracked_script() {
+    let scratch = Scratch::new("current-evidence");
+    scratch.root(&["subject", "util"], "");
+    scratch.write("util/build.rs", super::UNTRACKED);
+    scratch.write("util/value.txt", "one");
+    scratch.write(
+        "subject/subrosa.toml",
+        "[package]\nname = \"subject\"\n\n[deps]\nutil = true\n",
+    );
+    scratch.write(
+        "subject/src/main.rs",
+        "fn main() { println!(\"{}\", util::greet()); }\n",
+    );
+    assert_eq!(unused_findings(&scratch, &[]), (Some(0), vec![]));
+    assert_eq!(
+        Json::parse(&invariants(&scratch, &[])).get("result").text(),
+        "unverified"
+    );
+    scratch.write("subject/src/main.rs", "fn main() {}\n");
+    let (status, findings) = unused_findings(&scratch, &[]);
+    assert_eq!(status, Some(1));
+    let found: Vec<_> = findings
+        .iter()
+        .map(|[code, message, ..]| (code.as_str(), message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "SR4017 error",
+            "dependency `util` of package `subject` is unused in every required context"
+        )]
+    );
+}
+
 /// Contract: a refused nested build gives a copyable artifact declaration and its variable.
 /// Manifest paths retain spaces. Warnings retain their structure and replay from the store. Changed package facts
 /// change the help. A second workspace takes the artifact and each compile from the store, and runs the build script

@@ -683,7 +683,7 @@ impl Store {
         Ok(self.read_with_owner(key)?.map(|(_, record)| record))
     }
 
-    fn read_with_owner(&self, key: &B3) -> io::Result<Option<(B3, Recorded)>> {
+    pub(crate) fn read_with_owner(&self, key: &B3) -> io::Result<Option<(B3, Recorded)>> {
         let Some((owner, recorded)) = self.result_record(key)? else {
             return Ok(None);
         };

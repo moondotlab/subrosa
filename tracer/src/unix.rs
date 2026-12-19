@@ -1886,6 +1886,7 @@ impl Start {
                 + 5 * PATH
                 + 2 * TOKEN
                 + arguments
+                + if cfg!(target_os = "macos") { 513 } else { 0 }
                 + route
                 + 64
                 + preload.map_or(0, |(_, value)| value.len());
@@ -1983,7 +1984,18 @@ impl Start {
             count.as_bytes(),
         ];
         let fields: usize = head.iter().map(|field| field.len() + 1).sum();
-        let len = 1 + fields + self.arguments;
+        #[cfg(target_os = "macos")]
+        let mut line = [0; 512];
+        #[cfg(target_os = "macos")]
+        let interpreter = {
+            let saved = errno();
+            let path = interpreter(&self.program, &mut line);
+            set_errno(saved);
+            path
+        };
+        #[cfg(not(target_os = "macos"))]
+        let interpreter: Option<&[u8]> = None;
+        let len = 1 + fields + self.arguments + interpreter.map_or(0, |path| path.len() + 1);
         let Some(start) = self.scratch.take(len) else {
             return &[];
         };
@@ -1998,10 +2010,43 @@ impl Start {
                 at = at.add(1);
             };
             head.into_iter().for_each(&mut put);
-            strings(argv).for_each(put);
+            strings(argv).for_each(&mut put);
+            if let Some(path) = interpreter {
+                put(path);
+            }
             core::slice::from_raw_parts(start, len)
         }
     }
+}
+
+/// A script can disappear before the parent exits. Keep only its interpreter for the explanation.
+/// The kernel can run a different image after this read. This name never proves what ran.
+#[cfg(target_os = "macos")]
+fn interpreter<'a>(program: &Text<PATH>, line: &'a mut [u8; 512]) -> Option<&'a [u8]> {
+    let path = program.as_bytes();
+    if path.is_empty() || path.starts_with(b"/bin/") || path.starts_with(b"/usr/bin/") {
+        return None;
+    }
+    // Darwin has the file type in the mode at byte four. Avoid opening devices and pipes.
+    let mut stat = [0u64; 32];
+    if lookup(Call::Stat, program.as_ptr(), stat.as_mut_ptr().cast()) != 0 || (stat[0] >> 32) & 0o170000 != 0o100000 {
+        return None;
+    }
+    // SAFETY: the path ends in NUL. O_NONBLOCK (4) also covers a replacement pipe.
+    let fd = unsafe { real::open(program.as_ptr(), O_CLOEXEC | 4, 0) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: read fills at most the size of the array. This call owns the descriptor until close.
+    let size = unsafe { read(fd, line.as_mut_ptr().cast(), line.len()) };
+    // SAFETY: the descriptor is still open.
+    if unsafe { real::close(fd) } != 0 || size <= 0 {
+        return None;
+    }
+    let script = line[..size.cast_unsigned()].strip_prefix(b"#!")?;
+    let first = &script[..script.iter().position(|&byte| byte == b'\n')?];
+    let name = first.trim_ascii_start().split(u8::is_ascii_whitespace).next()?;
+    (name.starts_with(b"/") && !name.contains(&0)).then_some(name)
 }
 
 /// Whether the trace leaves out the path `path` of an event that a nested subrosa gives ([`record::sr_observe`]).

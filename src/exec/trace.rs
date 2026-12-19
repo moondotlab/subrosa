@@ -855,7 +855,7 @@ pub(super) fn read(
             seen.missed(format!("the record of `{program}` misses an event"));
         }
         seen.unsampled |= record.unsampled;
-        let parent = start.as_ref().map(|(parent, ..)| parent.as_str());
+        let parent = start.as_ref().map(|start: &Started| start.parent.as_str());
         let clock = record.clock && !linker(&record, parent, tracer.entered.as_deref());
         (seen.clock, seen.entropy) = (seen.clock || clock, seen.entropy || record.entropy);
         seen.asked = seen.asked.and(Asked::of(&record));
@@ -1069,12 +1069,13 @@ pub(super) fn read(
                     let parent = program.clone();
                     pending.push((
                         start.token.to_vec(),
-                        Some((
+                        Some(Started {
                             parent,
-                            start.dir.to_vec(),
-                            start.program.to_vec(),
-                            start.args.iter().map(|arg| arg.to_vec()).collect(),
-                        )),
+                            dir: start.dir.to_vec(),
+                            program: start.program.to_vec(),
+                            args: start.args.iter().map(|arg| arg.to_vec()).collect(),
+                            interpreter: start.interpreter.map(<[u8]>::to_vec),
+                        }),
                     ));
                 }
                 Event::Took(name) => pending.push((name.to_vec(), None)),
@@ -1247,8 +1248,14 @@ fn record(path: &Path, budget: &rt::Budget) -> io::Result<rt::Bytes> {
     Ok(bytes)
 }
 
-/// Start information for a missing record: the parent program, start directory, child program, and arguments.
-type Started = (String, Vec<u8>, Vec<u8>, Vec<Vec<u8>>);
+/// What the parent saw before a child could remove its script.
+struct Started {
+    parent: String,
+    dir: Vec<u8>,
+    program: Vec<u8>,
+    args: Vec<Vec<u8>>,
+    interpreter: Option<Vec<u8>>,
+}
 
 /// A state of a path that a run saw ([`fs::seen`]), and whether it holds an entry ([`fs::entry`]).
 type Viewed = (B3, bool);
@@ -1258,6 +1265,8 @@ type Viewed = (B3, bool);
 struct Seen {
     process: Option<u32>,
     missing_child: bool,
+    /// Up to eight distinct child starts without records. One more entry marks omissions.
+    gaps: BTreeSet<String>,
     external_socket: bool,
     /// Each event of a path, by its tag and its bytes. The processes of a run observe the same paths many times: each
     /// compile of a C build script looks for each header in each directory. A repeat costs one lookup.
@@ -1537,7 +1546,14 @@ impl Seen {
     /// script asks about the SDK of macOS leaves no gap: the key of the run holds its answer ([`Tracer::sdk`]).
     fn no_record(&mut self, token: &[u8], start: Option<Started>, tracer: &Tracer, scope: &Scope<'_>) {
         self.unsampled = true;
-        let Some((parent, dir, program, args)) = start else {
+        let Some(Started {
+            parent,
+            dir,
+            program,
+            args,
+            interpreter,
+        }) = start
+        else {
             return self.missed("its first process wrote no record".to_owned());
         };
         self.missing_child = true;
@@ -1551,11 +1567,18 @@ impl Seen {
         let name = program.file_name().unwrap_or_default().to_string_lossy();
         let own = token.starts_with(b"p");
         let asked = tracer.sdk && program == Path::new(XCRUN) && args.get(1..).is_some_and(asks_sdk);
-        if !own && (tracer.entered.as_deref()).is_some_and(|entered| program.starts_with(entered)) {
-            self.missed(format!("`{name}` of the developer directory wrote no record"));
-        } else if !own && asked && matches!(scope, Scope::Action) {
+        let developer = !own
+            && tracer
+                .entered
+                .as_deref()
+                .is_some_and(|entered| program.starts_with(entered));
+        if !developer && !own && asked && matches!(scope, Scope::Action) {
             self.sdk = true;
             self.untraced.push((dir, program, args));
+        } else if cfg!(target_os = "macos") && matches!(scope, Scope::Action) {
+            self.gap(&parent, &program, interpreter.as_deref(), developer);
+        } else if developer {
+            self.missed(format!("`{name}` of the developer directory wrote no record"));
         } else if own
             || matches!(scope, Scope::Action | Scope::Test)
             || program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("git"))
@@ -1563,6 +1586,45 @@ impl Seen {
             self.missed(format!("`{name}` wrote no record"));
         } else {
             self.untraced.push((dir, program, args));
+        }
+    }
+
+    /// A missing image hides its descendants too. Report starts, never arguments or environment values.
+    fn gap(&mut self, parent: &str, program: &Path, interpreter: Option<&[u8]>, developer: bool) {
+        if self.gaps.is_empty() {
+            let reason = match self.impure.take() {
+                Some(first) => format!("missing process records and {first}"),
+                None => "missing process records".to_owned(),
+            };
+            self.missed(reason);
+        }
+        if self.gaps.len() > 8 {
+            return;
+        }
+        let mut start = format!(
+            "`{}` started `{}`",
+            parent.escape_debug(),
+            program.to_string_lossy().escape_debug()
+        );
+        if developer {
+            start.push_str(" in the developer directory");
+        } else if matches!(
+            program.to_str(),
+            Some(
+                "/usr/bin/ar" | "/usr/bin/cc" | "/usr/bin/clang" | "/usr/bin/make" | "/usr/bin/nm" | "/usr/bin/ranlib"
+            )
+        ) {
+            start.push_str(" (Apple tool launcher)");
+        }
+        if let Some(path) = interpreter {
+            start.push_str(" with interpreter `");
+            start.extend(String::from_utf8_lossy(path).escape_debug());
+            start.push('`');
+        }
+        if start.len() > 2048 || (self.gaps.len() == 8 && !self.gaps.contains(&start)) {
+            self.gaps.insert("more starts omitted".to_owned());
+        } else {
+            self.gaps.insert(start);
         }
     }
 
@@ -1882,6 +1944,17 @@ impl Seen {
                 Diagnostic::error("SR5038", "the editor check has an incomplete trace")
                     .note(reason)
                     .help("save the document and check the workspace"),
+            );
+        }
+        if let Some(reason) = &mut self.impure
+            && !self.gaps.is_empty()
+        {
+            for gap in &self.gaps {
+                reason.push_str(". ");
+                reason.push_str(gap);
+            }
+            reason.push_str(
+                ". macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes",
             );
         }
         let purity = match (self.impure, self.local, bound) {

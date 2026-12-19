@@ -12,7 +12,7 @@ use crate::{
     model::Interner,
     plan::{Lowered, Plan, Request, Units},
     project::Root,
-    store::Store,
+    store::{self, Recorded, Store},
     toolchain::{Basis, Lowering, Mode, Toolchain},
 };
 
@@ -141,7 +141,66 @@ fn bind(
     }
 }
 
+/// The result that the check actually consumed. A replacement under the same key cannot supply its facts.
+fn checked_result(store: &Store, workspace: &str, done: &super::Done) -> Option<(B3, Recorded)> {
+    if done.run || done.rejected || done.impure.is_some() || done.dir.is_empty() {
+        return None;
+    }
+    let key = store::key(&done.invocation, &done.observed);
+    let (action, (owner, result)) = match store.read_with_owner(&key).ok()? {
+        Some(result) => (key, result),
+        None => {
+            let local = store::local(&key, workspace);
+            (local, store.read_with_owner(&local).ok()??)
+        }
+    };
+    if owner != done.invocation
+        || result.publication_key(&owner, workspace) != Some(action)
+        || result.dir != done.dir
+        || result.artifacts != done.artifacts
+        || result.diagnostics.iter().any(rustc::Reported::is_error)
+    {
+        return None;
+    }
+    Some((action, result))
+}
+
 impl Retained {
+    /// A completed check already validated its compilers. Read each member result directly.
+    /// An untracked prerequisite has no record of its own. Its actual output entered the compiler invocation.
+    /// Keep this evidence out of the query graph. Another command must validate the whole chain.
+    pub(crate) fn checked(
+        store: &Store,
+        workspace: &str,
+        outcome: &super::Outcome,
+        (units, names): (&Units, &Interner),
+        compiler: (&Toolchain, &Lowering),
+    ) -> Vec<Known> {
+        records(units, names)
+            .into_iter()
+            .enumerate()
+            .map(|(unit, mut record)| {
+                let mut facts = Vec::new();
+                if units.units[unit].member()
+                    && let Some(Some(done)) = outcome.actions.get(unit)
+                    && done.unit == record.unit
+                    && let Some((action, result)) = checked_result(store, workspace, done)
+                {
+                    bind(
+                        &mut record,
+                        (units, names, unit),
+                        compiler,
+                        (action, done.observed, result.tree),
+                    );
+                    if record.producer.is_some() {
+                        facts = rustc::facts(&result.diagnostics);
+                    }
+                }
+                Known { record, facts }
+            })
+            .collect()
+    }
+
     /// The facts of each record, from the result of its producer. A result that is gone or holds another output tree
     /// makes its producer missing work. A result of `held` with the same output tree gives its decoded facts again.
     pub(crate) fn facts(store: &Store, records: Vec<Record>, held: &[Known]) -> Vec<Known> {

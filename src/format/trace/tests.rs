@@ -53,7 +53,7 @@ fn a_record_reads_each_event_of_the_table() {
         b"Ninet\0",
         b"Qcc\0",
         b"P0.1.0\0/w\0/bin/ld\x002\0ld\0-o\0",
-        b"X0.1.1\0/w\0/bin/as\x000\0",
+        b"X0.1.1\0/w\0/tmp/script\x000\0/bin/sh\0",
         b"F0.1.1\0",
         b"C0.1~7\0",
         b"G/t/7-\0",
@@ -61,12 +61,13 @@ fn a_record_reads_each_event_of_the_table() {
         b"-\0",
         b"Z",
     ];
-    let start = |token, program, args: &[&'static [u8]], replaced| {
+    let start = |token, program, args: &[&'static [u8]], interpreter, replaced| {
         Event::Start(Start {
             token,
             dir: b"/w",
             program,
             args: args.to_vec(),
+            interpreter,
             replaced,
         })
     };
@@ -102,8 +103,8 @@ fn a_record_reads_each_event_of_the_table() {
                 Event::Variable(b"PATH"),
                 Event::Socket(b"inet"),
                 Event::Searched(b"cc"),
-                start(b"0.1.0", b"/bin/ld", &[b"ld", b"-o"], false),
-                start(b"0.1.1", b"/bin/as", &[], true),
+                start(b"0.1.0", b"/bin/ld", &[b"ld", b"-o"], None, false),
+                start(b"0.1.1", b"/tmp/script", &[], Some(&b"/bin/sh"[..]), true),
                 Event::Failed(b"0.1.1"),
                 Event::Took(b"0.1~7"),
                 Event::Foreign(b"/t/7-"),
@@ -341,6 +342,10 @@ fn a_record_that_the_tracer_does_not_write_does_not_read() {
         (
             "fewer arguments than the count",
             record(0, &[header, b"P0.0\0/w\0/bin/cc\x002\0cc\0"]),
+        ),
+        (
+            "a relative interpreter",
+            record(0, &[header, b"P0.0\0/w\0/tmp/a\x000\0sh\0"]),
         ),
         ("a short socket", record(0, &[header, b"I\x05\0\0\0\0\0\0"])),
         ("a long socket", record(0, &[header, b"Y\x05\0\0\0\0\0\0\0\0"])),

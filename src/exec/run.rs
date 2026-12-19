@@ -188,7 +188,7 @@ impl Exec<'_> {
         })?;
         let mut said = self.said(index, miss, directives)?;
         let commands = refused(miss, index);
-        let declared = self.undeclared(cx, miss, &said.declared).await?;
+        let declared = self.undeclared(cx, index, miss, &said.declared).await?;
         let sources = miss.metadata.is_none() && commands.iter().any(Refused::needs_sources);
         if sources || !declared.is_empty() {
             return Ok(Err(Again { declared, sources }));
@@ -252,7 +252,7 @@ impl Exec<'_> {
                 _ => None,
             })
             .collect();
-        let declared = self.undeclared(cx, miss, &declared).await?;
+        let declared = self.undeclared(cx, index, miss, &declared).await?;
         let sources = miss.metadata.is_none() && refused(miss, index).iter().any(Refused::needs_sources);
         if sources || !declared.is_empty() {
             Ok(Again { declared, sources })
@@ -266,16 +266,21 @@ impl Exec<'_> {
     async fn undeclared(
         &self,
         cx: &mut Cx<'_>,
+        index: usize,
         miss: &Miss,
         declared: &[String],
     ) -> Result<Vec<(String, OsString)>, Failure> {
+        let tools = self.xcode_vars(index);
         let mut undeclared: Vec<(String, OsString)> = Vec::new();
         for name in declared {
             let got = sets(&miss.lines, name) || miss.declared.iter().any(|(known, _)| known == name);
             if got || self.given(name).is_some() || undeclared.iter().any(|(known, _)| known == name) {
                 continue;
             }
-            if let Some(value) = &*cx.get::<EnvOs>(name).await? {
+            // A tool setting can already carry this value, including the selected developer directory.
+            if let Some(value) = &*cx.get::<EnvOs>(name).await?
+                && super::link::xcode_var(&tools, name).flatten().as_ref() != Some(value)
+            {
                 undeclared.push((name.clone(), value.clone()));
             }
         }
@@ -383,6 +388,20 @@ impl Exec<'_> {
                     paths.push((name, Look::Sdk, digest));
                 }
                 let drifted = trace.drifted(&paths).map(|name| super::trace::path(&self.root, name));
+                if cfg!(target_os = "macos")
+                    && trace.missing_child
+                    && let Purity::Impure(reason) = &mut trace.purity
+                {
+                    let at = self.lowering.unit(index).0;
+                    let unit = &self.units.units[at];
+                    let names = self.names.read();
+                    reason.insert_str(0, &format!("package `{}` has ", names.text(unit.package)));
+                    if !unit.member() {
+                        reason.push_str(". Dependency path `");
+                        reason.push_str(&self.units.path(&names, at));
+                        reason.push('`');
+                    }
+                }
                 (bound(trace.purity), (drifted, trace.opens))
             }
         };

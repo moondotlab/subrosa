@@ -21,6 +21,8 @@ pub struct Contexts {
     pub contexts: Vec<crate::plan::Context>,
     /// The contexts of each member. An edge of another member can enable a feature of a selected package.
     every: Vec<crate::plan::Context>,
+    /// The successful full checks in this command. Each slot belongs to the context at the same index.
+    checked: Vec<Option<Value<crate::exec::Outcome>>>,
     /// The comparison of `--since`, which the first check takes and each later check keeps.
     compared: Option<crate::ops::since::Compared>,
 }
@@ -94,6 +96,7 @@ pub async fn contexts(
             Ok(Contexts {
                 session,
                 root,
+                checked: vec![None; contexts.len()],
                 contexts,
                 every,
                 compared: None,
@@ -154,6 +157,7 @@ impl Contexts {
         let (project, _) = project::load_in(runtime, &mut self.session.engine, &self.root).await?;
         let here = self.session.here(&self.root);
         (self.every, self.contexts) = selected_contexts(&project, wanted, crate::plan::contexts, here)?;
+        self.checked = vec![None; self.contexts.len()];
         Ok(())
     }
 
@@ -213,13 +217,19 @@ impl Contexts {
         (fail_fast, feed): (bool, Option<Arc<crate::exec::Feed>>),
     ) -> Result<Build, Vec<Diagnostic>> {
         let store = self.session.store("check")?;
-        let (plan, selection, warnings) = self.selected(runtime, (at, since), &store).await?;
+        self.checked[at] = None;
+        let (mut plan, selection, warnings) = self.selected(runtime, (at, since), &store).await?;
+        let full = plan == self.contexts[at].request;
+        self.execution(runtime, &mut plan).await?;
         let mode = crate::toolchain::Mode::Check;
         let options = (fail_fast, feed, None);
         let mut build = self
             .session
             .build(runtime, request, &self.root, (&plan, mode, store), options)
             .await?;
+        if full && build.passed() {
+            self.checked[at] = build.outcome.as_ref().ok().cloned();
+        }
         build.selection = selection;
         for warning in warnings {
             if !build.warnings.contains(&warning) {
@@ -227,6 +237,20 @@ impl Contexts {
             }
         }
         Ok(build)
+    }
+
+    /// Isolation changes only the feature floor of a domain. Without that floor, both contexts
+    /// request the same execution in this revision. Keep their labels and selections separate.
+    async fn execution(
+        &mut self,
+        runtime: &rt::Context,
+        plan: &mut crate::plan::Request,
+    ) -> Result<(), Vec<Diagnostic>> {
+        if plan.isolated && plan.msrv.is_none() {
+            let outline = self.session.engine.get::<project::Load>(runtime, &self.root).await?;
+            plan.isolated = outline.settings.domain_features();
+        }
+        Ok(())
     }
 
     /// The roots that this context can check, the causes of its selection, and the warnings for skipped nightly crates.
@@ -327,11 +351,15 @@ impl Contexts {
     async fn evidence(&mut self, runtime: &rt::Context) -> Result<Vec<Evidence>, Vec<Diagnostic>> {
         let store = self.session.store("read compiler evidence")?;
         let mut read = Vec::with_capacity(self.contexts.len());
-        for context in self.contexts.clone() {
+        for (at, context) in self.contexts.clone().into_iter().enumerate() {
             let key = crate::plan::Plan::key(&self.root, &context.request);
             let units = self.session.engine.get::<crate::plan::Plan>(runtime, &key).await?;
             let compiler = self.session.engine.get::<crate::plan::Compiler>(runtime, &key).await?;
-            read.push(self.read(runtime, &store, &context, (units, &compiler)).await?);
+            let checked = self.checked[at].clone();
+            read.push(
+                self.read(runtime, &store, &context, (units, &compiler), checked)
+                    .await?,
+            );
         }
         Ok(read)
     }
@@ -347,7 +375,8 @@ impl Contexts {
         runtime: &rt::Context,
         store: &Path,
         context: &crate::plan::Context,
-        (units, compiler): (Value<crate::plan::Units>, &Toolchain),
+        (units, compiler): (Value<crate::plan::Units>, &Value<Toolchain>),
+        checked: Option<Value<crate::exec::Outcome>>,
     ) -> Result<Evidence, Vec<Diagnostic>> {
         // The toolchain of the context decides whether its compiles keep a record of unused externs.
         let records = (compiler.capabilities.each()).any(|(name, has)| has && name == "unused-externs-silent");
@@ -372,16 +401,40 @@ impl Contexts {
                 None => Vec::new(),
             });
         }
-        let key = (
-            (*self.root).clone(),
-            context.request.clone(),
-            (crate::toolchain::Mode::Check, store.to_path_buf()),
-        );
-        let retained = (*self.session.engine.get::<crate::exec::Retained>(runtime, &key).await?).clone();
+        let mode = crate::toolchain::Mode::Check;
+        let mut plan = context.request.clone();
+        self.execution(runtime, &mut plan).await?;
+        let key = ((*self.root).clone(), plan, (mode, store.to_path_buf()));
         let held = crate::store::Store::new(store.to_path_buf());
-        let known = runtime
-            .blocking(0, move || crate::exec::Retained::facts(&held, retained, &[]))
-            .await;
+        let engine = &mut self.session.engine;
+        let known = if let Some(outcome) = checked
+            && engine
+                .current::<crate::exec::Built>(&key)
+                .is_some_and(|(value, _)| std::ptr::eq(value, outcome.as_ref()))
+        {
+            let lowering = engine
+                .get::<crate::plan::Lowered>(runtime, &(key.0, key.1, mode))
+                .await?;
+            let workspace = crate::store::workspace(&self.root.dir);
+            let names = Arc::clone(engine.names());
+            let (plan, compiler) = (units.clone(), compiler.clone());
+            runtime
+                .blocking(0, move || {
+                    crate::exec::Retained::checked(
+                        &held,
+                        &workspace,
+                        &outcome,
+                        (&plan, &names.read()),
+                        (&compiler, &lowering),
+                    )
+                })
+                .await
+        } else {
+            let retained = (*engine.get::<crate::exec::Retained>(runtime, &key).await?).clone();
+            runtime
+                .blocking(0, move || crate::exec::Retained::facts(&held, retained, &[]))
+                .await
+        };
         let nightly = compiler.nightly();
         let unstable = unstable(&mut self.session.engine, runtime, &self.root, (&units, nightly)).await?;
         Ok(Evidence {
@@ -702,7 +755,7 @@ impl Contexts {
                             }
                         };
                         let compiler = self.session.engine.get::<crate::plan::Compiler>(runtime, &key).await?;
-                        read.push(self.read(runtime, &store, context, (units, &compiler)).await?);
+                        read.push(self.read(runtime, &store, context, (units, &compiler), None).await?);
                     }
                 }
             }

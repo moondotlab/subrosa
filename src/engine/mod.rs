@@ -1603,7 +1603,7 @@ impl Engine {
     }
 
     /// The decoded value and its optional stamp when this revision verified `Q` at `key`. This records no dependency.
-    fn current<Q: Query>(&mut self, key: &Q::Key) -> Option<(&Q::Value, Option<Stamp>)> {
+    pub(crate) fn current<Q: Query>(&mut self, key: &Q::Key) -> Option<(&Q::Value, Option<Stamp>)> {
         let id = self.find::<Q>(key)?;
         let record = &self.records[id];
         match &record.value {

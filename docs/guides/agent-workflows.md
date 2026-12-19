@@ -141,7 +141,13 @@ For zero candidates, inspect `executed_by_reason` and the ignored, omitted and u
 Each `SR5076` diagnostic identifies a difference and gives the paths to both outputs.
 [How Subrosa checks a pass](concepts/reuse.md#when-a-test-can-reuse-a-pass)
 
-In a trial or a native workspace, run `sr why rebuild <crate>` to see which input caused an action to run.
+In a trial or a native workspace, run `sr --format json why rebuild <crate>`.
+First check `compiled` in the command's `build` record.
+A build that starts no action can leave the previous event log in place.
+Read `end` in each `rebuild` record to distinguish execution from reuse.
+For a build script, use `build-script-build` as the crate name.
+When `reason` is `impure`, read `input` for the observation that prevented reuse.
+Check the [Rust consumer separately](concepts/reuse.md#check-a-macos-build-script).
 Run `sr explain <code>` for a diagnostic such as `SR5018`.
 
 ## Report a bug in Subrosa

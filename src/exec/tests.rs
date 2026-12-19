@@ -3831,7 +3831,10 @@ fn a_macos_build_script_gets_the_tools_of_xcode() {
         format!("assert!(std::process::Command::new({notarytool:?}).arg(\"--version\").status().unwrap().success());");
     fs::write(root.join("build.rs"), script(&probe)).unwrap();
     assert_eq!(tools(&scratch).0, named);
-    let gap = Why::Impure("`notarytool` of the developer directory wrote no record".to_owned());
+    let gap = Why::Impure(format!(
+        "package `tools` has missing process records. `build_script_build` started `{}` in the developer directory. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes",
+        notarytool.display(),
+    ));
     assert_eq!(tools(&scratch), (named, vec![gap]));
 }
 
@@ -3863,7 +3866,7 @@ fn a_declared_tool_of_xcode_keeps_the_value_of_the_first_run() {
 /// selects the developer directory whose tools and SDK subrosa gives it. Catches a script with no `DEVELOPER_DIR`,
 /// whose `xcrun` answers for the default developer directory while `SDKROOT` names the SDK of the directory of the
 /// user. Oracle: the test sets the variable to the path that `xcode-select --print-path` gives, and the script
-/// reports the value that it got.
+/// reports the value that it got. Declaring that value must not start a second run.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_macos_build_script_gets_the_developer_directory_of_the_user() {
@@ -3876,6 +3879,7 @@ fn a_macos_build_script_gets_the_developer_directory_of_the_user() {
     let mut scratch = Scratch::new();
     scratch.env.vars.insert("DEVELOPER_DIR".to_owned(), selected.clone());
     let script = "fn main() {\n    let got = std::env::var(\"DEVELOPER_DIR\").unwrap_or_default();\n    \
+                  println!(\"cargo::rerun-if-env-changed=DEVELOPER_DIR\");\n    \
                   println!(\"cargo::rustc-env=DEVELOPER={got}\");\n}\n";
     let files = [
         ("subrosa.toml", "[package]\nname = \"selected\"\n"),
@@ -3884,7 +3888,8 @@ fn a_macos_build_script_gets_the_developer_directory_of_the_user() {
     ];
     let root = scratch.write("selected", &files);
     scratch.plan(&root);
-    let (build, _) = scratch.run(&root, Mode::Build);
+    let (build, processes) = scratch.run(&root, Mode::Build);
+    assert_eq!(processes, ["rustc", "build_script_build", "rustc"]);
     let outcome = build.outcome.as_ref().unwrap();
     let found = outcome.done().find(|done| done.run).unwrap().found.as_ref().unwrap();
     assert_eq!(
@@ -3943,7 +3948,7 @@ fn a_macos_build_script_that_asks_xcrun_for_the_sdk_keeps_its_result() {
     fs::write(root.join("build.rs"), script("ask(&[\"--find\", \"clang\"]);")).unwrap();
     scratch.run(&root, Mode::Build);
     let (fourth, _) = scratch.run(&root, Mode::Build);
-    let gap = Why::Impure("`xcrun` wrote no record".to_owned());
+    let gap = Why::Impure("package `asks` has missing process records. `build_script_build` started `/usr/bin/xcrun`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes".to_owned());
     assert_eq!(reasons(&fourth), [("build-script-build", gap)]);
 }
 
@@ -7124,7 +7129,11 @@ fn a_run_is_pure_only_when_its_trace_shows_each_effect() {
     assert_eq!(drift, ["`tool/../made` changed while the build script of `tool` ran"]);
     let (second, _) = scratch.build(&root);
     let store = scratch.store();
-    let gap = format!("`{}` wrote no record", program.file_name().unwrap().to_str().unwrap());
+    let gap = if cfg!(target_os = "macos") {
+        "package `tool` has missing process records. `build_script_build` started `/bin/sh`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes".to_owned()
+    } else {
+        "`static` wrote no record".to_owned()
+    };
     let runs = || second.done().filter(|done| done.run);
     assert_eq!(
         runs().filter_map(|done| done.impure.as_deref()).collect::<Vec<_>>(),
@@ -7545,15 +7554,21 @@ fn a_process_that_the_tree_kills_after_the_linger_keeps_the_run_tracked() {
 /// open waits until the kill.
 #[test]
 fn a_kill_inside_a_call_that_can_write_keeps_no_result() {
-    let scratch = Scratch::new();
+    let mut scratch = Scratch::new();
+    if cfg!(target_os = "macos") {
+        // The fixture creates the pipe with the protected system mkfifo.
+        scratch.env.vars.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
+    }
     let root = lingered(&scratch, "cut");
     let (first, _) = scratch.build(&root);
     let script = first.done().find(|done| done.run).unwrap();
     let program = format!("build_script_build{}", std::env::consts::EXE_SUFFIX);
-    assert_eq!(
-        script.impure,
-        Some(format!("the record of `{program}` misses an event"))
+    let reason = format!("the record of `{program}` misses an event");
+    #[cfg(target_os = "macos")]
+    let reason = format!(
+        "package `lingered` has missing process records and {reason}. `{program}` started `/usr/bin/mkfifo`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes"
     );
+    assert_eq!(script.impure, Some(reason));
 }
 
 /// Contract: a record with no end, of a process that the tree did not kill at the end of the
@@ -7802,7 +7817,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (498, "70807a9f7a62d0bc641d7005d651a0a70ba3653188af94155a87663d897679e1");
+    const PINNED: (u32, &str) = (499, "dde3658db3b6af9ab747adb03c042afff88de72a44ee9b2f5d84f0327d51b709");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

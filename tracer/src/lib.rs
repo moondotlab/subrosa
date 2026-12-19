@@ -34,8 +34,8 @@
 //! | `E` | name | It read the variable |
 //! | `N` | address | It made a socket that can reach past the tree (`socket`), used one with the address, or looked up a name |
 //! | `Q` | name | It searched `PATH` for the program `name` |
-//! | `P` | token, directory, program, count, arguments | It started the child `token` in `directory`. A fork has no program |
-//! | `X` | token, directory, program, count, arguments | It became another program, the image `token` |
+//! | `P` | token, directory, program, count, arguments, optional interpreter | It started the child `token` in `directory`. A fork has no program |
+//! | `X` | token, directory, program, count, arguments, optional interpreter | It became another program, the image `token` |
 //! | `F` | token | The start of the image `token` failed |
 //! | `C` | name | An image took the record `name` with the token of this image |
 //! | `G` | prefix | It started a child under the trace of another subrosa, whose records have the prefix |
@@ -57,7 +57,7 @@
 //! (`record.rs`). A `G` that no `O` closes keeps the result of the run of this trace.
 //!
 //! On Unix, a static program, a macOS SIP program, or a set-user-ID program can load no tracer.
-//! Such programs write no record. subrosa keys their identity instead. On Linux, subrosa starts in place of a static program or a
+//! Such programs write no record. An unobserved child stops reuse of a build script. On Linux, subrosa starts in place of a static program or a
 //! Go program, and writes its record (see `unix::supervised`). Windows fails the action if injection fails.
 
 // subrosa runs the tracer only as a library in other processes, so it has no unit test: its tests build through subrosa.

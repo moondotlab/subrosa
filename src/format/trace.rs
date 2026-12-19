@@ -17,7 +17,8 @@
 //!
 //! Each event is a tag byte, then fields that each end with a NUL byte. The first event is the header `H`: the name of
 //! the record, then the program of the image. A start (`P` or `X`) holds the count of its arguments in decimal, then
-//! each argument. The end `Z` has no field, and `-` is no event: a call that changed nothing. `V` is a write that the
+//! each argument. On macOS one optional NUL-terminated field gives the absolute interpreter path (at most 512 bytes).
+//! The end `Z` has no field, and `-` is no event: a call that changed nothing. `V` is a write that the
 //! host refused, which changed nothing either. `G` holds the prefix of the records of a child that started under the
 //! trace of another subrosa, and `O` the same prefix: the observations of that child, which that subrosa read from its
 //! records, come before `O` (`sr_observe` of the tracer).
@@ -95,7 +96,7 @@ pub use metadata::{Call, FileApi, FileQuery, LATER, Validation};
 /// that reads records into observed sets. It enters the invocation of each action, so a result that an older version
 /// recorded never answers a newer one. Raise it with each change that can add an input to an observed set. A test pins
 /// the digest of those sources to it (`exec::tests::the_observation_version_pins_its_sources`).
-pub const OBSERVATION: u32 = 498;
+pub const OBSERVATION: u32 = 499;
 
 /// Private CPU-delegation capability. It is never an observed project input.
 pub(crate) const JOBSERVER_VARIABLE: &str = "SUBROSA_JOBSERVER";
@@ -266,6 +267,8 @@ pub struct Start<'a> {
     pub program: &'a [u8],
     /// Its arguments, the first of which names it.
     pub args: Vec<&'a [u8]>,
+    /// The interpreter of a script at the start, for diagnostics only.
+    pub interpreter: Option<&'a [u8]>,
     /// Whether the image became the program (`X`), and started no child (`P`).
     pub replaced: bool,
 }
@@ -547,11 +550,21 @@ impl<'a> Fields<'a> {
                 let (token, dir, program) = (self.next()?, self.next()?, self.next()?);
                 let count: usize = std::str::from_utf8(self.next()?).ok()?.parse().ok()?;
                 let args = (0..count).map(|_| self.next()).collect::<Option<_>>()?;
+                let interpreter = if self.0.is_empty() {
+                    None
+                } else {
+                    let path = self.next()?;
+                    if !path.starts_with(b"/") || path.len() > 512 || path.iter().any(u8::is_ascii_whitespace) {
+                        return None;
+                    }
+                    Some(path)
+                };
                 Event::Start(Start {
                     token,
                     dir,
                     program,
                     args,
+                    interpreter,
                     replaced: tag == b'X',
                 })
             }

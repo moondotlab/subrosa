@@ -471,7 +471,14 @@ fn only_an_sdk_query_of_the_host_xcrun_leaves_no_gap_in_a_build_script() {
         (host, &version, false),
     ];
     for (program, args, sdk) in gaps {
-        assert_eq!(asked(program, args, sdk, Scope::Action), gap, "{program} {args:?}");
+        let reason = format!(
+            "missing process records. `build-script-build` started `{program}`. macOS System Integrity Protection (SIP) can remove DYLD_INSERT_LIBRARIES and hide child processes"
+        );
+        assert_eq!(
+            asked(program, args, sdk, Scope::Action),
+            (Purity::Impure(reason), false),
+            "{program} {args:?}"
+        );
     }
     assert_eq!(asked(host, &version, true, Scope::Test), gap);
 }

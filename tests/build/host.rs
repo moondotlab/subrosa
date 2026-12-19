@@ -472,6 +472,63 @@ fn a_traced_process_starts_sr_with_no_tracer_in_it() {
     );
 }
 
+/// A protected interpreter can outlive its temporary script. The parent must report that start
+/// together with the other gaps. Two identical contexts need one run, even when no later command can reuse it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_check_reports_the_missing_children_of_a_deleted_script() {
+    let scratch = super::Scratch::new("missing-children");
+    scratch.root(&["app", "util"], "[policy]\nunify-exempt = [\"*\"]\n");
+    scratch.write(
+        "app/subrosa.toml",
+        "[package]\nname = \"app\"\npublish = true\n\n[deps]\nutil = true\n",
+    );
+    scratch.write(
+        "util/build.rs",
+        r##"use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+fn main() {
+    let path = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("temporary");
+    fs::write(&path, "#!/bin/sh -e\nexit 0\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(Command::new(&path).status().unwrap().success());
+    fs::remove_file(path).unwrap();
+    for _ in 0..2 {
+        assert!(Command::new("/usr/bin/uname").output().unwrap().status.success());
+    }
+}"##,
+    );
+    for expected in [vec![Some(true), Some(true)], vec![Some(true)]] {
+        let out = scratch.sr(&["check", "--all-contexts", "-p", "app", "--format", "json"]);
+        assert_eq!(out.status.code(), Some(0));
+        let text = String::from_utf8(out.stdout).unwrap();
+        let mut labels = Vec::new();
+        let mut starts = Vec::new();
+        for line in text.lines() {
+            let row = super::json::Json::parse(line);
+            if row.get("type").text() == "context" {
+                labels.push(row.get("isolated") == &super::json::Json::Bool(true));
+            } else if row.get("type").text() == "event"
+                && row.get("event").text() == "start"
+                && row.get("crate").text() == "build-script-build"
+            {
+                starts.push(labels.last().copied());
+            }
+        }
+        assert_eq!(labels, [true, false]);
+        // The first command also compiles the script. Only its run starts in the second command.
+        assert_eq!(starts, expected);
+    }
+    let [reason]: [String; 1] = scratch.why_scripts_ran().try_into().unwrap();
+    assert!(reason.contains("package `util` has missing process records"));
+    assert!(reason.contains("/temporary` with interpreter `/bin/sh`"));
+    assert_eq!(
+        reason
+            .matches("`build_script_build` started `/usr/bin/uname`")
+            .collect::<Vec<_>>(),
+        ["`build_script_build` started `/usr/bin/uname`"]
+    );
+}
+
 /// The build script of the package `made` of [`a_build_reads_the_store_only_for_an_action_whose_inputs_changed`]. Its
 /// run is not tracked, so it runs in each build. It writes `$OUT_DIR/value.rs` from `value.txt`.
 pub(super) const UNTRACKED: &str = r#"fn main() {

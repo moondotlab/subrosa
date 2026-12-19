@@ -146,6 +146,7 @@ path of the store. For each dependency that you step into, map its name to that 
 | A workspace package whose proc macro can take the path of its worktree compiles once in each worktree. | | [Parallel work](../parallel-work.md#limits) |
 | A change of one environment variable runs each test case again. A process can read each variable with no lookup by name. | | |
 | The replay of a fuzz crate runs in each `sr test`, because libFuzzer reads the time of day in the target. | | |
+| A protected macOS program can prevent reuse of a build script. The explanation lists up to eight distinct missing starts of at most 2,048 bytes each. Subrosa marks omissions. | | [Check a macOS build script](../concepts/reuse.md#check-a-macos-build-script) |
 | A build script or proc macro can read native file metadata. Subrosa runs the action again when it cannot validate the reply. Windows examples include compressed file size and ANSI file attributes. Use `sr why rebuild <crate>` to see the reason. | | |
 | A versioned `sr editor check` accepts `--timeout-ms` from 1 through 900000. The default is 15 minutes. | SR0004, SR5004 | [Unsaved buffers](../editors.md#check-an-unsaved-buffer) |
 | The caller can wait up to the same limit again to report a timeout, with a maximum of 10 seconds. | SR5004 | [Unsaved buffers](../editors.md#check-an-unsaved-buffer) |
