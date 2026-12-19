@@ -1202,3 +1202,29 @@ fn a_saved_check_answers_navigation_and_hover() {
     );
     server.close();
 }
+
+/// Contract: two checks that start at one time on an empty store each build the fact collector, and the store then
+/// holds a collector that loads, so an agent gets the facts (task 14a, V3). Catches two builds that share the directory
+/// of their intermediate objects: each linker reads objects of the other compile and fails, and the store keeps that
+/// failure, so no later check collects facts.
+/// Oracle: the place of the name `greet` in `util/src/lib.rs`, counted by hand.
+#[test]
+fn checks_that_start_together_keep_the_compiler_facts() {
+    let root = Scratch::new("lsp-collector");
+    let mut checks: Vec<_> = (0..2)
+        .map(|_| Reaped(Some(root.command(&["check"]).stdout(Stdio::null()).spawn().unwrap())))
+        .collect();
+    for check in &mut checks {
+        assert!(check.0.take().unwrap().wait().unwrap().success());
+    }
+    let path = root.0.join("app/src/main.rs");
+    let args = ["query", "code", "--operation", "definition", "--position", "1,25"];
+    let output = root.sr(&[&args[..], &[path.to_str().unwrap()]].concat());
+    assert_eq!(output.status.code(), Some(0));
+    let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
+    let lib = uri(&root, "util/src/lib.rs");
+    let place = format!(
+        r#"[{{"uri":"{lib}","range":{{"start":{{"line":0,"character":7}},"end":{{"line":0,"character":12}}}}}}]"#
+    );
+    assert_eq!(agent.get("result"), &Json::parse(&place));
+}

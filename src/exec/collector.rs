@@ -27,7 +27,8 @@ const FAILED: &str = "failed";
 /// `None` when it does not build. The record of the failure stays beside the library, so no later check builds it again. Each check then
 /// collects no facts, and its other outputs stay the same.
 ///
-/// Two processes can build it at one time. Each one builds a private file and publishes it with one rename.
+/// Two builds can run at one time, also in one process. Each one builds in a private directory, because rustc writes
+/// its intermediate objects beside the output under names that only the crate name sets. One rename publishes it.
 pub(super) async fn library(
     runtime: &rt::Context,
     store: &Store,
@@ -54,16 +55,15 @@ pub(super) async fn library(
         (false, false) => {}
     }
     let dir = library.parent()?.to_path_buf();
-    let id = std::process::id();
-    let (source, built) = (
-        dir.join(format!("sr_facts.{id}.rs")),
-        dir.join(format!("sr_facts.{id}.tmp")),
-    );
+    let private = crate::sys::fs::unique(&dir.join("build"));
+    let (source, built) = (private.join("sr_facts.rs"), private.join("sr_facts.tmp"));
     let at = source.clone();
     runtime
-        .blocking(collected::SOURCE.len(), move || std::fs::write(&at, collected::SOURCE))
-        .await
-        .ok()?;
+        .blocking(collected::SOURCE.len(), move || {
+            std::fs::create_dir(at.parent()?).ok()?;
+            std::fs::write(&at, collected::SOURCE).ok()
+        })
+        .await?;
     let mut args: Vec<OsString> = [
         "--edition=2024",
         "--crate-name=sr_facts",
@@ -75,23 +75,21 @@ pub(super) async fn library(
     .into();
     let mut search = OsString::from("-L");
     search.push(sysroot.join("lib"));
-    args.extend([search, "-o".into(), built.clone().into(), source.clone().into()]);
+    args.extend([search, "-o".into(), built.clone().into(), source.into()]);
     let spec = ProcessSpec {
         stdout: false,
         deadline: Some(DEADLINE),
-        ..ProcessSpec::new(rustc.to_path_buf(), args, host.to_vec(), dir.clone())
+        ..ProcessSpec::new(rustc.to_path_buf(), args, host.to_vec(), private.clone())
     };
     let ran = match runtime.tokens().acquire().await {
         Ok(token) => process::run(runtime, &spec, &token, std::future::pending(), |_| {}).await,
         Err(error) => Err(error),
     };
     let publish = move || {
-        // The source is only an input of this build. A file that stays costs a few kilobytes until a sweep.
-        drop(std::fs::remove_file(&source));
-        match ran {
+        let published = match ran {
+            // A peer can publish first. Windows then refuses to replace the library while a compile maps it.
             Ok(result) if result.status == Status::Exited(0) => {
-                std::fs::rename(&built, &library).ok()?;
-                Some(library)
+                (std::fs::rename(&built, &library).is_ok() || library.exists()).then_some(library)
             }
             Ok(result) => {
                 use std::io::Read;
@@ -100,12 +98,14 @@ pub(super) async fn library(
                 drop((result.stderr.reader()).and_then(|errors| errors.take(64 << 10).read_to_end(&mut record)));
                 // Without the record, the next check builds it again, which costs only time.
                 drop(std::fs::write(dir.join(FAILED), record));
-                drop(std::fs::remove_file(&built));
                 None
             }
             // The process did not start or end, so a later check tries again.
             Err(_) => None,
-        }
+        };
+        // A directory that a kill leaves costs its objects until a sweep removes the key directory.
+        drop(std::fs::remove_dir_all(&private));
+        published
     };
     runtime.blocking(0, publish).await
 }
