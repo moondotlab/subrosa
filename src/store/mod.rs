@@ -663,7 +663,12 @@ impl Store {
     /// boot that did not end its flush validates only when the bytes of its directory still have its tree: no check of
     /// a size proves that a crash left the bytes whole.
     pub(crate) fn result(&self, key: &B3) -> Option<Recorded> {
-        let recorded = self.read_result(key).ok()?;
+        self.result_with_owner(key).map(|(_, record)| record)
+    }
+
+    /// The validated result together with its invocation, from the same read.
+    pub(crate) fn result_with_owner(&self, key: &B3) -> Option<(B3, Recorded)> {
+        let recorded = self.read_with_owner(key).ok()?;
         if recorded.is_none() {
             self.forget(key);
         }
@@ -673,24 +678,27 @@ impl Store {
     /// Reads and validates a result without removing an invalid record. It holds the record and each directory that it
     /// names against a sweep for the life of the operation.
     pub(crate) fn read_result(&self, key: &B3) -> io::Result<Option<Recorded>> {
-        let path = self.result_path(key);
-        self.hold(&path);
-        let bytes = fs::read(&path)?;
-        let recorded = decode_result(&bytes).and_then(|(named, _, recorded)| (named == *key).then_some(recorded));
-        let Some(recorded) = recorded else {
+        Ok(self.read_with_owner(key)?.map(|(_, record)| record))
+    }
+
+    fn read_with_owner(&self, key: &B3) -> io::Result<Option<(B3, Recorded)>> {
+        let Some((owner, recorded)) = self.result_record(key)? else {
             return Ok(None);
         };
         if recorded.dir.is_empty() {
-            return Ok(Some(recorded));
+            return Ok(Some((owner, recorded)));
         }
         self.hold_each(std::iter::once(&recorded.dir).chain(&recorded.runs).map(Path::new));
         let valid = self.trusted(&recorded.operation) || self.tree(&recorded.dir).ok() == Some(recorded.tree);
-        Ok(valid.then_some(recorded))
+        Ok(valid.then_some((owner, recorded)))
     }
 
-    pub(crate) fn invocation_of(&self, key: &B3) -> Option<B3> {
-        let bytes = fs::read(self.result_path(key)).ok()?;
-        decode_result(&bytes).and_then(|(named, invocation, _)| (named == *key).then_some(invocation))
+    /// Reads the invocation and result together. The caller must check any output directories.
+    fn result_record(&self, key: &B3) -> io::Result<Option<(B3, Recorded)>> {
+        let path = self.result_path(key);
+        self.hold(&path);
+        let bytes = fs::read(path)?;
+        Ok(decode_result(&bytes).and_then(|(named, owner, record)| (named == *key).then_some((owner, record))))
     }
 
     /// Removes the result record of `key`, so that the next record of the key takes its place.

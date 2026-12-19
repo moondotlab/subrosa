@@ -1637,8 +1637,8 @@ impl Exec<'_> {
     async fn group_of(&self, cx: &mut Cx<'_>, key: B3) -> Option<(PathBuf, Vec<String>)> {
         let store = self.store.clone();
         let read = cx.runtime().blocking(0, move || {
-            let recorded = store.result(&key)?;
-            let (lines, _) = store.invocation(&store.invocation_of(&key)?)?;
+            let (owner, recorded) = store.result_with_owner(&key)?;
+            let (lines, _) = store.invocation(&owner)?;
             Some((recorded, lines))
         });
         let (recorded, lines) = read.await?;
