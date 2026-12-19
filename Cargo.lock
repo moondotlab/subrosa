@@ -296,6 +296,7 @@ dependencies = [
  "libc",
  "loom",
  "rsasync",
+ "rsc-analysis",
  "rsc-fmt",
  "rsc-lint",
  "rsc-syntax",

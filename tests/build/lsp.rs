@@ -936,16 +936,36 @@ fn a_saved_syntax_error_appears_one_time() {
     server.close();
 }
 
+/// Sends `method` with `params`, and checks that the server declines it with `reason` (SR8302). The reply has an error
+/// code below zero, which the JSON value of the tests does not hold.
+fn refused(server: &mut Server, method: &str, params: String, reason: &str) {
+    server.send(&format!(
+        r#"{{"jsonrpc":"2.0","method":"{method}","id":"refused","params":{params}}}"#
+    ));
+    let body = loop {
+        let body = server.receive();
+        if body.contains(r#""id":"refused""#) {
+            break body;
+        }
+    };
+    let message = format!(r#""message":"SR8302: {reason}""#);
+    assert!(body.contains(r#""code":-32803"#) && body.contains(&message), "{body}");
+}
+
 /// Contract: after a save, the editor answers definition, references, hover and workspace symbols from the compiler
 /// facts of the saved check. `sr query code` gives the same answer with no compile, and a document with unsaved bytes
 /// gets a declined answer with its reason (task 14a, V4). A place has the line and the column of the negotiated
 /// encoding, also in a file with CRLF line ends and characters of two and four bytes (V4.1). An unsaved edit inside one
-/// function body keeps each answer outside that body, at its place in the edited bytes (D1).
+/// function body keeps each answer outside that body, at its place in the edited bytes (D1). In the edited function,
+/// rsc answers each local name, a path name after the changed bytes keeps its saved answer, and a field after them or
+/// a name in them declines (D1 step 2).
 /// Catches a place in a wrong file or range, a column in the wrong encoding, a line or column that counts the bytes of rustc's
 /// normalized text and not those on disk, a reference in another member or in a `use` item that the answer loses, a
 /// `Self` that names no type, a field of a `Self` literal with no definition, a parameter of an `async fn` with no use, a hover with no signature, parent or documentation above a plain comment, a symbol that the lib and the
 /// test compile give two times, an agent answer that differs from the editor answer, an answer that starts a compile, and an answer for bytes
-/// that are not saved, a place that an edit of a body does not move, and an answer for an edit outside a body.
+/// that are not saved, a place that an edit of a body does not move, an answer for an edit outside a body, a local of
+/// the buffer with no answer or a wrong one, a hover with a type that the edit can change, and a saved answer for a
+/// field whose receiver the edit can change.
 /// Oracle: the line and column of each name, counted by hand in the two sources, and the definition that each name
 /// resolves to under the rules of the language.
 #[test]
@@ -1093,6 +1113,10 @@ fn a_saved_check_answers_navigation_and_hover() {
             "query starts {compiler}"
         );
     }
+    let text = |text: &str| (text.replace('"', "\\\"")).replace('\n', "\\n").replace('\r', "\\r");
+    let change = |uri: &str, version: u8, text: &str| {
+        format!(r#"{{"textDocument":{{"uri":"{uri}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#)
+    };
     // The field of a `Self` literal names its field.
     let field = server.call("textDocument/definition", &at(&lib, 10, 15));
     assert_eq!(
@@ -1103,13 +1127,10 @@ fn a_saved_check_answers_navigation_and_hover() {
     let uses = server.call("textDocument/references", &named(&lib, 20, 18, true));
     let expected = format!("[{},{}]", place(&lib, 20, (18, 19)), place(&lib, 21, (4, 5)));
     assert_eq!(uses.get("result"), &Json::parse(&expected));
-    // An edit inside the body of `double` adds one line. Each place after that body moves one line down.
+    // An edit inside the body of `double` adds one line. Each place after that body moves one line down, and rsc
+    // resolves the locals of `double`: the new `y` and the parameter `self`, which the changed bytes name.
     let edited = util.replacen("self.x * 2", "let y = self.x;\r\n        y * 2", 1);
-    let edited = (edited.replace('"', "\\\"")).replace('\n', "\\n").replace('\r', "\\r");
-    server.notify(
-        "textDocument/didChange",
-        &format!(r#"{{"textDocument":{{"uri":"{lib}","version":2}},"contentChanges":[{{"text":"{edited}"}}]}}"#),
-    );
+    server.notify("textDocument/didChange", &change(&lib, 2, &text(&edited)));
     let points = server.call("textDocument/references", &named(&lib, 0, 12, false));
     let expected = [
         (4, (5, 10)),
@@ -1121,26 +1142,63 @@ fn a_saved_check_answers_navigation_and_hover() {
     .map(|(line, range)| place(&lib, line, range))
     .join(",");
     assert_eq!(points.get("result"), &Json::parse(&format!("[{expected}]")));
-    // An edit outside a function body declines.
-    server.notify(
-        "textDocument/didChange",
-        &format!(r#"{{"textDocument":{{"uri":"{main}","version":2}},"contentChanges":[{{"text":"\n"}}]}}"#),
+    let local = server.call("textDocument/definition", &at(&lib, 7, 8));
+    assert_eq!(
+        local.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 6, (12, 13))))
     );
-    server.send(&format!(
-        r#"{{"jsonrpc":"2.0","method":"textDocument/definition","id":"pull","params":{}}}"#,
-        at(&main, 1, 23)
-    ));
-    let declined = loop {
-        let body = server.receive();
-        if body.contains(r#""id":"pull""#) {
-            break body;
-        }
-    };
-    // The reply has an error code below zero, which the JSON value of the tests does not hold.
-    let reason = r#""message":"SR8302: the document differs from its saved file outside one function body""#;
-    assert!(
-        declined.contains(r#""code":-32803"#) && declined.contains(reason),
-        "{declined}"
+    let uses = server.call("textDocument/references", &named(&lib, 6, 12, true));
+    let expected = format!("[{},{}]", place(&lib, 6, (12, 13)), place(&lib, 7, (8, 9)));
+    assert_eq!(uses.get("result"), &Json::parse(&expected));
+    let parameter = server.call("textDocument/definition", &at(&lib, 6, 17));
+    assert_eq!(
+        parameter.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 5, (19, 23))))
+    );
+    refused(
+        &mut server,
+        "textDocument/hover",
+        at(&lib, 7, 8),
+        "the type of a local of an edited function needs a save",
+    );
+    refused(
+        &mut server,
+        "textDocument/definition",
+        at(&lib, 6, 21),
+        "this name is new since the save",
+    );
+    // A line before the body of `next`: its path names keep their saved answers, and the field after `self.` declines,
+    // because the type of its receiver can change.
+    let edited = util.replacen("        Self { x", "        let z = 1;\r\n        Self { x", 1);
+    server.notify("textDocument/didChange", &change(&lib, 3, &text(&edited)));
+    let named_type = server.call("textDocument/definition", &at(&lib, 11, 9));
+    assert_eq!(
+        named_type.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 0, (11, 16))))
+    );
+    let field = server.call("textDocument/definition", &at(&lib, 11, 15));
+    assert_eq!(
+        field.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 1, (8, 9))))
+    );
+    let parameter = server.call("textDocument/definition", &at(&lib, 11, 19));
+    assert_eq!(
+        parameter.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 9, (17, 21))))
+    );
+    refused(
+        &mut server,
+        "textDocument/definition",
+        at(&lib, 11, 23),
+        "the type of this receiver can change after the edit",
+    );
+    // An edit outside a function body declines.
+    server.notify("textDocument/didChange", &change(&main, 2, "\\n"));
+    refused(
+        &mut server,
+        "textDocument/definition",
+        at(&main, 1, 23),
+        "the document differs from its saved file outside one function body",
     );
     server.close();
 }

@@ -14,6 +14,7 @@ manifest = "sha256:251b48e5cd409d500cb30d6fccee1515b4f773c3dd45c88ecc8b17ea83bb1
 [member.subrosa]
 dir = ""
 requires.deps = [
+ { key = "deps.rsc-analysis", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsc-fmt", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsc-lint", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
  { key = "deps.rsc-syntax", git = "https://github.com/rebasedinc/rsc", branch = "main", optional = true },
