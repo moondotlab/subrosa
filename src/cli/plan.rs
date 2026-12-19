@@ -1462,7 +1462,11 @@ fn finished(
             if noun == "test" && reuse.executed > 0 {
                 writeln!(stderr, "{} executed", reuse.executed).unwrap_or_default();
                 for (reason, count) in &reuse.reasons {
-                    writeln!(stderr, "  {count:>5}  {}", reason.label()).unwrap_or_default();
+                    let label = match reason {
+                        crate::exec::reuse::Reason::Failure => "Previous run failed",
+                        _ => reason.label(),
+                    };
+                    writeln!(stderr, "  {count:>5}  {label}").unwrap_or_default();
                 }
             }
             if verifying {

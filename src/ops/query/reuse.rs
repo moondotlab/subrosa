@@ -50,7 +50,11 @@ impl Summary {
         if ran {
             let reason = match case.decision.execution {
                 Reason::Untraced => case.decision.previous,
-                Reason::History | Reason::NoResult if case.result() != Reason::Eligible => case.result(),
+                Reason::History | Reason::NoResult
+                    if case.outcome == Case::Passed && case.result() != Reason::Eligible =>
+                {
+                    case.result()
+                }
                 reason => reason,
             };
             *self.reasons.entry(reason).or_default() += 1;

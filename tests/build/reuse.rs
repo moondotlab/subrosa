@@ -1497,6 +1497,7 @@ fn tree() {
 
 /// A failed test cannot depend on another case when it runs alone.
 /// The first run writes the sentinel and fails. A second launch would pass and produce a false SR5072.
+/// The next command must identify the previous failure without reporting a new one.
 #[test]
 fn a_single_failure_never_starts_an_isolation_comparison() {
     let scratch = reuse_cases(
@@ -1516,6 +1517,15 @@ fn single() {
     assert_eq!(result.status.code(), Some(1), "{text}");
     assert_eq!(fs::read_to_string(scratch.0.join("util/attempts")).unwrap(), "single\n");
     assert!(!text.contains("SR5072"), "{text}");
+    let counts = Json::parse(records(&text, "tests")[0]);
+    assert_eq!(
+        counts.get("executed_by_reason").get("missing-history"),
+        &Json::Number(1)
+    );
+    let next = scratch.sr(&["test"]);
+    let summary = String::from_utf8(next.stderr).unwrap();
+    assert_eq!(next.status.code(), Some(0), "{summary}");
+    assert!(summary.contains("1  Previous run failed"), "{summary}");
 }
 
 /// The decision of one case in the last recorded selection.

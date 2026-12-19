@@ -125,6 +125,8 @@ Use the identifiers in the stream. Human descriptions can change.
 | `disabled`, `no-capture`, `coverage`, `draft`, `affected`, `execution-mode`, `verification` | Check the requested execution policy before you change the test. |
 
 The `tests` record reports `selected`, `reused`, `executed` and `executed_by_reason`.
+In `executed_by_reason`, `failed` counts cases that ran because the previous run failed.
+Use the top-level `failed` count for failures in this run.
 Run `sr --format json test --verify-reuse` to compare eligible passes with fresh executions.
 
 | Count | Meaning during verification |
