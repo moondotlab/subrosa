@@ -2715,11 +2715,15 @@ fn windows_import_and_fetch_release_the_store_before_exit() {
         let (code, _, stderr) = native(&scratch, args);
         assert_eq!(code, Some(0), "{args:?}: {stderr}");
         fs::rename(&store, &moved).unwrap();
-        let marks: Vec<_> = fs::read_dir(moved.join("tmp"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert!(marks.is_empty(), "{args:?}: {marks:?}");
+        // Import can resolve the index without starting a store operation or creating its directory.
+        let staging = moved.join("tmp");
+        if staging.try_exists().unwrap() {
+            let marks: Vec<_> = fs::read_dir(staging)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert!(marks.is_empty(), "{args:?}: {marks:?}");
+        }
         fs::rename(&moved, &store).unwrap();
     }
     assert!(
