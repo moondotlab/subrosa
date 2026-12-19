@@ -263,6 +263,9 @@ strip = false
 overflow-checks = true
 debug-assertions = true
 
+[profile.test.package."*"]
+opt-level = 1
+
 [profile.test.package.rscrypto]
 opt-level = 3
 
@@ -304,10 +307,8 @@ overflow-checks = true
 debug-assertions = true
 
 [profile.replay.package."*"]
+opt-level = 1
 debug = true
 
 [profile.replay.package.rscrypto]
 opt-level = 3
-
-[profile.replay.package.rsc-fmt]
-opt-level = 1

@@ -154,8 +154,9 @@ overflow-checks = true
 lto = "fat"
 codegen-units = 1
 
+# Keep the unwind table of the test binary below the 16 MiB limit of the macOS linker.
 [profile.test.deps]
-opt-level = 0
+opt-level = 1
 debug = "full"
 
 [profile.test.packages.rscrypto]
@@ -164,10 +165,6 @@ opt-level = 3
 [profile.replay]
 inherits = "test"
 debug = "line-tables"
-
-# Keep the unwind table of the toolchain test binary below the 16 MiB limit of the macOS linker.
-[profile.replay.packages.rsc-fmt]
-opt-level = 1
 
 [profile.bench]
 overflow-checks = true
