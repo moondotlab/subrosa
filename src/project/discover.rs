@@ -1066,9 +1066,11 @@ pub(crate) async fn format_settings<'d>(
     dirs: impl Iterator<Item = &'d Path>,
     default: Edition,
 ) -> Result<(Edition, rsc_fmt::Options), Failure> {
-    use rsc_fmt::StyleEdition;
+    use rsc_fmt::{Heuristics, NewlineStyle, StyleEdition, Width};
     let mut edition = None;
     let mut style = None;
+    let mut width = Width::DEFAULT;
+    let mut newline_style = NewlineStyle::Auto;
     for dir in dirs {
         let Some(path) = RUSTFMT.at_root(cx, dir).await? else {
             continue;
@@ -1079,6 +1081,8 @@ pub(crate) async fn format_settings<'d>(
         };
         let source = text(&file, &bytes)?;
         let doc = parse(&file, source).map_err(|error| vec![error])?;
+        // `max_width` and `use_small_heuristics` can come in either order. Each value is checked when it is read.
+        let (mut max_width, mut heuristics) = (width.max_width(), width.heuristics());
         for (key, node) in doc.entries(doc.root()) {
             let invalid = |span, reason: &str| {
                 vec![
@@ -1087,28 +1091,74 @@ pub(crate) async fn format_settings<'d>(
                         .label(span, reason),
                 ]
             };
-            let target = match key.name.as_ref() {
-                "edition" => &mut edition,
-                "style_edition" => &mut style,
-                _ => return Err(invalid(key.span.range(), "has no native formatter setting")),
-            };
-            let value = match &node.value {
-                toml::Value::String(value) => Edition::parse(value),
+            // Rustfmt reads the names of its values without regard to case.
+            let word = match &node.value {
+                toml::Value::String(value) => Some(value.to_ascii_lowercase()),
                 _ => None,
             };
-            *target = match value {
-                Some(Edition::E2015 | Edition::E2018) => {
-                    return Err(invalid(node.span.range(), "requires rustfmt for this edition"));
+            match key.name.as_ref() {
+                name @ ("edition" | "style_edition") => {
+                    let value = match &node.value {
+                        toml::Value::String(value) => Edition::parse(value),
+                        _ => None,
+                    };
+                    let value = match value {
+                        Some(Edition::E2015 | Edition::E2018) => {
+                            return Err(invalid(node.span.range(), "requires rustfmt for this edition"));
+                        }
+                        Some(value) => value,
+                        None => {
+                            return Err(invalid(
+                                node.span.range(),
+                                "must be an edition string such as `\"2024\"`",
+                            ));
+                        }
+                    };
+                    *if name == "edition" { &mut edition } else { &mut style } = Some(value);
                 }
-                Some(edition) => Some(edition),
-                None => {
-                    return Err(invalid(
-                        node.span.range(),
-                        "must be an edition string such as `\"2024\"`",
-                    ));
+                "max_width" => {
+                    max_width = match node.value {
+                        toml::Value::Integer(value) => {
+                            usize::try_from(value).ok().filter(|v| Width::SUPPORTED.contains(v))
+                        }
+                        _ => None,
+                    }
+                    .ok_or_else(|| invalid(node.span.range(), "must be a width from 10 through 250 columns"))?;
                 }
-            };
+                "use_small_heuristics" => {
+                    heuristics = match word.as_deref() {
+                        Some("default") => Heuristics::Default,
+                        Some("max") => Heuristics::Max,
+                        Some("off") => Heuristics::Off,
+                        _ => {
+                            return Err(invalid(
+                                node.span.range(),
+                                "must be `\"Default\"`, `\"Max\"` or `\"Off\"`",
+                            ));
+                        }
+                    };
+                }
+                "newline_style" => {
+                    newline_style = match word.as_deref() {
+                        Some("auto") => NewlineStyle::Auto,
+                        Some("native") if cfg!(windows) => NewlineStyle::Windows,
+                        Some("unix" | "native") => NewlineStyle::Unix,
+                        Some("windows") => NewlineStyle::Windows,
+                        _ => {
+                            return Err(invalid(
+                                node.span.range(),
+                                "must be `\"Auto\"`, `\"Native\"`, `\"Unix\"` or `\"Windows\"`",
+                            ));
+                        }
+                    };
+                }
+                // The native layout indents with four spaces, the rustfmt default.
+                "tab_spaces" if matches!(node.value, toml::Value::Integer(4)) => {}
+                "hard_tabs" if matches!(node.value, toml::Value::Boolean(false)) => {}
+                _ => return Err(invalid(key.span.range(), "has no native formatter setting")),
+            }
         }
+        width = Width::new(max_width, heuristics).expect("a width in the supported range");
         break;
     }
     let edition = edition.unwrap_or(default);
@@ -1117,7 +1167,14 @@ pub(crate) async fn format_settings<'d>(
     } else {
         StyleEdition::E2024
     };
-    Ok((edition, rsc_fmt::Options::new(style_edition)))
+    Ok((
+        edition,
+        rsc_fmt::Options {
+            style_edition,
+            width,
+            newline_style,
+        },
+    ))
 }
 
 pub(crate) const CLIPPY: ToolConfig = ToolConfig {

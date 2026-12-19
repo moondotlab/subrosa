@@ -324,6 +324,53 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
     assert!(!dir.join("child/untitled.rs").exists());
 }
 
+/// Contract: `max_width`, `use_small_heuristics` and `newline_style` select the native layout of a buffer. Pinned
+/// rustfmt gives each expected text. Rustfmt reads value names without regard to case. An unsupported value names its key.
+#[cfg(feature = "toolchain")]
+#[test]
+fn sr_fmt_stdin_reads_width_and_line_end_settings() {
+    let dir = super::scratch::Scratch::new("stdin-width").unwrap();
+    let run = |source: &str| {
+        let mut command = super::support::sr(&dir);
+        formatted(
+            command.args(["--offline", "fmt", "--stdin", "untitled.rs"]),
+            source.as_bytes(),
+        )
+    };
+    let flat =
+        "fn f() {\n    let value = compute(first_argument_value, second_argument_value, third_argument_value);\n}\n";
+    let vertical = "fn f() {\n    let value = compute(\n        first_argument_value,\n        second_argument_value,\n        third_argument_value,\n    );\n}\n";
+    let windows = flat.replace('\n', "\r\n");
+    let settings = dir.join("rustfmt.toml");
+    for (config, input, expected) in [
+        ("", flat, vertical),
+        ("max_width = 120", vertical, flat),
+        (
+            "use_small_heuristics = \"max\"\ntab_spaces = 4\nhard_tabs = false",
+            vertical,
+            flat,
+        ),
+        ("max_width = 120\nnewline_style = \"Unix\"", windows.as_str(), flat),
+    ] {
+        fs::write(&settings, config).unwrap();
+        let (code, text, error) = run(input);
+        assert_eq!((code, text.as_str()), (Some(0), expected), "{config}: {error}");
+    }
+    for (config, key, reason) in [
+        ("max_width = 300", "max_width", "from 10 through 250"),
+        ("use_small_heuristics = 'Big'", "use_small_heuristics", "`\"Max\"`"),
+        ("tab_spaces = 2", "tab_spaces", "no native formatter setting"),
+    ] {
+        fs::write(&settings, config).unwrap();
+        let (code, text, error) = run(flat);
+        assert_eq!((code, text.as_str()), (Some(1), ""), "{error}");
+        assert!(
+            error.contains("SR8202") && error.contains(reason) && error.contains(key),
+            "{error}"
+        );
+    }
+}
+
 /// Contract: where the root `[lints]` has a `clippy` table, also an empty one, `sr check` runs the
 /// `clippy-driver` of the toolchain for each compile of a member, and `sr build` runs none. A warm check runs no
 /// driver. A root `clippy.toml` checks again, also code that did not change, because the key holds the configuration. A
