@@ -23,6 +23,7 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `tools` | The host executables that the project locks independently. Only the root manifest takes it. |
 | `target` | The rustc flags and the test runner of each platform, by a condition such as `cfg(windows)`. Only the root manifest takes it. |
 | `toolchain` | The Rust toolchain of the project: its channel, its targets, and its components. Only the root manifest takes it. |
+| `format` | The formatter of `sr fmt`. Only the root manifest takes it. |
 | `patch` | Source replacements for direct and transitive registry dependencies. Only the root manifest takes it. |
 | `registries` | Each alternative registry, by name, with the URL of its sparse index. Only the root manifest takes it. |
 | `vendor` | The directory that holds the sources of each lock, which `sr vendor` writes and each build reads. Only the root manifest takes it. |
@@ -228,6 +229,12 @@ subrosa writes this page from the key tables of `subrosa.toml` (`sr debug refere
 | `targets` | Each target of the project. A list closes the target set of the resolution. |
 | `std` | Each target whose standard library the toolchain holds, beside the targets of a build. It changes no resolution. |
 | `components` | Each component that the toolchain holds, such as `rust-src`. |
+
+## `[format]`
+
+| Key | What it sets |
+| --- | --- |
+| `engine` | `native`, the formatter of subrosa, or `rustfmt`, the rustfmt of the toolchain. The default is `native`. |
 
 ## `[patch.<name>]`
 

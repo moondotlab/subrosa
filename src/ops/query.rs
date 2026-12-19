@@ -429,62 +429,55 @@ pub type Derive = fn(&Project, Option<&str>) -> Result<Vec<crate::plan::Context>
 pub struct Fmt {
     /// The check of each crate root, after a rewrite when there was one.
     pub formats: crate::exec::Formats,
-    /// Each crate root that rustfmt rewrote, relative to the root.
+    /// Each crate root with a file that the formatter rewrote, relative to the root.
     pub rewritten: Vec<String>,
-    /// The diff that rustfmt printed for each crate root that drifts, from its blob in the store.
+    /// The diff of each crate root that drifts, as `rustfmt --check` prints it.
     pub diffs: Vec<Vec<u8>>,
     /// SR1020 for each configuration of rustfmt above the root, which `cargo fmt` would read.
     pub warnings: Vec<Diagnostic>,
 }
 
-/// `sr fmt`: the format check of each crate root of the project containing `request.start`, with the
-/// rustfmt of its toolchain. Without `check`, it rewrites each crate root that drifts, then checks again. SR5001 when
-/// no store is configured.
+/// `sr fmt`: the format check of each crate root of the project containing `request.start`, with the formatter that
+/// `[format] engine` selects: the native one, or the rustfmt of its toolchain. Without `check`, it rewrites each file
+/// that drifts, then checks again. With rustfmt, SR5001 when no store is configured.
 pub async fn fmt(runtime: &rt::Context, request: &Request<'_>, check: bool) -> Answer<Fmt> {
-    #[cfg(feature = "toolchain")]
-    if request
-        .env
-        .vars
-        .get(crate::project::fmt::SELECT)
-        .is_some_and(|value| value == "rsc")
-    {
-        return Session::found(runtime, request, async |session, root| {
-            session.fmt_native(runtime, request, root, check).await
-        })
-        .await;
-    }
-    Session::stored(runtime, request, "format", async |session, root, store| {
+    Session::found(runtime, request, async |session, root| {
+        if !*session.engine.get::<project::SelectsRustfmt>(runtime, root).await? {
+            return session.fmt_native(runtime, request, root, check).await;
+        }
+        let store = session.store("format")?;
         session.fmt(runtime, root, (&store, check)).await
     })
     .await
 }
 
 /// `sr fmt --stdin`: `text` formatted as `sr fmt` formats the file `path` of the project containing `request.start`:
-/// with the rustfmt of its toolchain, and the edition and the configuration of the crate root that holds `path`, in the
-/// nearest directory above it. `path` is absolute and lexical, and a directory stands for a file in it. SR5001 when no
-/// store is configured, and SR4003 when no crate root holds `path`.
-/// With `toolchain`, a standalone buffer uses the native formatter and the nearest settings without a store.
+/// with the formatter of the project, and the edition and the configuration of the crate root that holds `path`, in the
+/// nearest directory above it. `path` is absolute and lexical, and a directory stands for a file in it. Outside a
+/// project, the native formatter takes the nearest settings, with no store. SR4003 when no crate root holds `path`, and
+/// with rustfmt SR5001 when no store is configured.
 pub async fn fmt_text(
     runtime: &rt::Context,
     request: &Request<'_>,
     (path, text): (&Path, Vec<u8>),
 ) -> Answer<crate::sys::rt::Bytes> {
-    #[cfg(feature = "toolchain")]
-    {
-        let mut engine = Engine::new(runtime, request.env.clone());
-        let mut cx = crate::engine::At {
-            runtime,
-            engine: &mut engine,
-        };
-        match project::buffer_settings(&mut cx, request.start).await {
-            Ok(Some(settings)) => {
-                return Answer::done(crate::exec::format_buffer(runtime, (path, text), settings).await);
-            }
-            Err(errors) => return Answer::failed(errors),
-            Ok(None) => {}
+    let mut engine = Engine::new(runtime, request.env.clone());
+    let mut cx = crate::engine::At {
+        runtime,
+        engine: &mut engine,
+    };
+    match project::buffer_settings(&mut cx, request.start).await {
+        Ok(Some(settings)) => {
+            return Answer::done(crate::project::fmt::format_buffer(runtime, (path, text), settings).await);
         }
+        Err(errors) => return Answer::failed(errors),
+        Ok(None) => {}
     }
-    Session::stored(runtime, request, "format", async |session, root, store| {
+    Session::found(runtime, request, async |session, root| {
+        if !*session.engine.get::<project::SelectsRustfmt>(runtime, root).await? {
+            return session.fmt_text_native(runtime, root, (path, text)).await;
+        }
+        let store = session.store("format")?;
         session.fmt_text(runtime, (root, &store), (path, text)).await
     })
     .await

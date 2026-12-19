@@ -12,13 +12,11 @@ mod cargo;
 pub(crate) use cargo::{CargoId, Dependency, DependencyWorkspace, Unread, check_cfg, package_paths, published, stored};
 pub mod config;
 mod discover;
-#[cfg(feature = "toolchain")]
 pub(crate) mod fmt;
 pub(crate) mod import;
 #[cfg(feature = "toolchain")]
 pub(crate) mod lint;
 mod manifest;
-#[cfg(feature = "toolchain")]
 mod modules;
 mod persist;
 mod read;
@@ -39,7 +37,6 @@ pub(crate) use discover::{
     cargo_project, display, inside, lexical, names_member, takes,
 };
 use discover::{Discover, Globbed, Members, Shape};
-#[cfg(feature = "toolchain")]
 pub(crate) use discover::{buffer_settings, format_settings};
 pub(crate) use manifest::{
     BUILTIN_PROFILES, DEBUG, DUPLICATES, LTO, ManifestKey, OPT_LEVEL, PANIC, REQUIRED, ROOT_ONLY, SPLIT_DEBUGINFO,
@@ -326,7 +323,6 @@ impl Edition {
     }
 }
 
-#[cfg(feature = "toolchain")]
 pub(crate) fn syntax(edition: Edition) -> rsc_syntax::Edition {
     match edition {
         Edition::E2015 => rsc_syntax::Edition::E2015,
@@ -336,7 +332,6 @@ pub(crate) fn syntax(edition: Edition) -> rsc_syntax::Edition {
     }
 }
 
-#[cfg(feature = "toolchain")]
 pub(crate) fn syntax_reason(reason: rsc_syntax::ParseError) -> String {
     use rsc_syntax::ParseError;
     match reason {
@@ -350,7 +345,6 @@ pub(crate) fn syntax_reason(reason: rsc_syntax::ParseError) -> String {
 }
 
 /// Format an existing tree. Keep the byte range of any refusal.
-#[cfg(feature = "toolchain")]
 pub(crate) fn format_tree<'a>(
     tree: &'a rsc_syntax::SyntaxTree<'_>,
     options: rsc_fmt::Options,
@@ -1795,6 +1789,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<Named>(),
     Kind::of::<CommandDefaults>(),
     Kind::of::<TestTable>(),
+    Kind::of::<SelectsRustfmt>(),
     Kind::of::<ProjectTools>(),
     Kind::of::<crate::resolve::ToolSolution>(),
     Kind::of::<crate::resolve::ToolBindings>(),
@@ -1946,6 +1941,23 @@ impl Query for TestTable {
         let key = (root.native(), PathBuf::new(), role(root, Path::new("")));
         let draft = cx.get::<Manifest>(&key).await?;
         Ok((*draft).as_ref().map(|draft| draft.test.clone()).unwrap_or_default())
+    }
+}
+
+/// Whether the root `[format] engine` selects rustfmt for `sr fmt`. A Cargo checkout and a root without the key use the
+/// native formatter.
+#[derive(Debug)]
+pub(crate) struct SelectsRustfmt;
+
+impl Query for SelectsRustfmt {
+    const NAME: &'static str = "SelectsRustfmt";
+    type Key = Root;
+    type Value = bool;
+
+    async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<bool, Failure> {
+        let key = (root.native(), PathBuf::new(), role(root, Path::new("")));
+        let draft = cx.get::<Manifest>(&key).await?;
+        Ok((*draft).as_ref().is_some_and(|draft| draft.rustfmt))
     }
 }
 

@@ -1045,7 +1045,6 @@ pub(crate) const RUSTFMT: ToolConfig = ToolConfig {
 };
 
 /// Return settings only for a file outside a project. A broken manifest still belongs to discovery.
-#[cfg(feature = "toolchain")]
 pub(crate) async fn buffer_settings(
     cx: &mut impl Reads,
     start: &Path,
@@ -1061,7 +1060,6 @@ pub(crate) async fn buffer_settings(
     format_settings(cx, start.ancestors(), Edition::E2024).await.map(Some)
 }
 
-#[cfg(feature = "toolchain")]
 pub(crate) async fn format_settings<'d>(
     cx: &mut impl Reads,
     dirs: impl Iterator<Item = &'d Path>,

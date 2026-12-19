@@ -83,7 +83,8 @@ pub(super) fn contains(sources: &[(String, PathBuf)], path: &Path) -> bool {
 pub(super) enum Resolution {
     /// Keep each possible child. An unrelated broken tree cannot block a file selection.
     Discover,
-    /// Require a unique captured source for every declaration in an active scope.
+    /// Require a unique captured source for every declaration in an active scope. Only native rules check.
+    #[cfg(feature = "toolchain")]
     Check,
 }
 

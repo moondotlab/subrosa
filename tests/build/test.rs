@@ -3548,6 +3548,7 @@ fn sr_test_runs_the_doctests_in_a_profile_that_aborts() {
 fn a_child_with_no_terminal_leads_its_own_session() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new("fmt-session");
+    scratch.root(&["util", "app"], super::RUSTFMT);
     let bare = scratch.0.join("bare");
     let rustc = format!("#!/bin/sh\nexec '{}/bin/rustc' \"$@\"\n", pinned::sysroot());
     scratch.write("bare/bin/rustc", &rustc);

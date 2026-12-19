@@ -938,6 +938,7 @@ persist!(Draft {
     workspace,
     settings,
     test,
+    rustfmt,
     tools,
     requirements
 });

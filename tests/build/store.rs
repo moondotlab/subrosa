@@ -926,6 +926,7 @@ fn a_request_that_no_run_reads_leaves_the_state() {
 #[test]
 fn sr_store_verify_finds_each_damaged_file() {
     let scratch = Scratch::new("verify");
+    scratch.root(&["util", "app"], super::RUSTFMT);
     let registry = scratch.0.join("registry");
     scratch.write("registry/config.json", "{\"dl\":\"crates/{crate}-{version}.crate\"}");
     scratch.write("registry/cf/g-/cfg-if", CFG_IF);

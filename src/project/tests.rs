@@ -540,6 +540,11 @@ fn rule_violations_are_coded() {
             "SR1002",
             "`[test]` is only allowed in the root manifest",
         ),
+        (
+            "[package]\nname = \"m\"\n\n[format]\nengine = \"rustfmt\"\n",
+            "SR1002",
+            "`[format]` is only allowed in the root manifest",
+        ),
     ];
     for (member, code, message) in cases {
         let scratch = Scratch::new(&[
@@ -552,6 +557,11 @@ fn rule_violations_are_coded() {
     }
     let roots: &[(&str, &str, &str)] = &[
         ("[test]\nretry = 1\n", "SR1002", "unknown key `retry` in [test]"),
+        (
+            "[format]\nengine = \"rsc\"\n",
+            "SR1003",
+            "`engine` must be one of `native`, `rustfmt`, found `rsc`",
+        ),
         (
             "[lints]\nworkspace = false\n",
             "SR1003",

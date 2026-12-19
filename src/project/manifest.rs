@@ -56,6 +56,8 @@ pub(super) struct Draft {
     pub(super) settings: Settings,
     /// `[test]`, apart from `settings`, because only the runs of `sr test` read it.
     pub(super) test: TestSettings,
+    /// Whether `[format] engine` selects rustfmt, apart from `settings`, because only `sr fmt` reads it.
+    pub(super) rustfmt: bool,
     /// Each root tool requirement and the optional library that supplies its exact version.
     pub(super) tools: Vec<(Requirement, Option<Sym>)>,
     /// The default domain's requirements: `[workspace.deps]`, or a lone
@@ -343,6 +345,7 @@ pub(crate) const TOP: &[ManifestKey] = &[
         "toolchain",
         "The Rust toolchain of the project: its channel, its targets, and its components.",
     ),
+    key("format", "The formatter of `sr fmt`."),
     key(
         "patch",
         "Source replacements for direct and transitive registry dependencies.",
@@ -384,6 +387,7 @@ pub(crate) const ROOT_ONLY: &[&str] = &[
     "vendor",
     "env",
     "test",
+    "format",
 ];
 const PACKAGE: &[ManifestKey] = &[
     key("name", "The name of the package, which `-p` takes."),
@@ -894,6 +898,12 @@ const TARGET: &[ManifestKey] = &[
     ),
 ];
 /// The keys of `[toolchain]`.
+const FORMAT: &[ManifestKey] = &[key(
+    "engine",
+    "`native`, the formatter of subrosa, or `rustfmt`, the rustfmt of the toolchain. The default is `native`.",
+)];
+/// The values of `[format] engine`.
+const ENGINES: &[&str] = &["native", "rustfmt"];
 const TOOLCHAIN: &[ManifestKey] = &[
     key(
         "channel",
@@ -961,6 +971,7 @@ pub(crate) const TABLES: &[(&str, &[ManifestKey])] = &[
     ("`[target.\"<platform>\"]`", TARGET),
     ("An entry of `[tools]`", TOOL_REQUIREMENT),
     ("`[toolchain]`", TOOLCHAIN),
+    ("`[format]`", FORMAT),
     ("`[patch.<name>]`", PATCH),
     ("`[registries.<name>]`", REGISTRY),
     ("`[vendor]`", VENDOR),
@@ -1195,6 +1206,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                 "vendor" => draft.settings.vendor = self.vendor(node),
                 "env" => draft.settings.env = self.env(node),
                 "test" => draft.test = self.test(node),
+                "format" => draft.rustfmt = self.format(node),
                 "tools" => draft.tools = self.tools(node),
                 _ => self.policy(node, &mut draft.settings, &mut parts),
             }
@@ -2918,6 +2930,15 @@ impl<'d, 'a> Cx<'d, 'a> {
         dir
     }
 
+    /// Whether `[format] engine` is `rustfmt`. SR1003 for a value other than `native` and `rustfmt`.
+    fn format(&mut self, node: &'d Node<'a>) -> bool {
+        let Some(table) = self.read.table(node, "format") else {
+            return false;
+        };
+        let engine = self.entries(table, FORMAT, "[format]").pop();
+        engine.is_some_and(|(_, node)| self.read.choice(node, "engine", ENGINES) == Some("rustfmt"))
+    }
+
     /// `[test]`: `timeout` and `slow`, each a whole number of seconds above 0, `retries`, a
     /// count, and `groups`. SR1003 for another value.
     fn test(&mut self, node: &'d Node<'a>) -> TestSettings {
@@ -3694,6 +3715,7 @@ pub(crate) fn schema() -> String {
         }),
         "target" => map(w, |w| object(w, TARGET, |_, _| false)),
         "toolchain" => object(w, TOOLCHAIN, |_, _| false),
+        "format" => object(w, FORMAT, |_, _| false),
         "registries" => map(w, |w| object(w, REGISTRY, |_, _| false)),
         "vendor" => object(w, VENDOR, |_, _| false),
         "policy" => object(w, POLICY, |w, key| match key {

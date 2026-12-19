@@ -51,6 +51,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsc-fmt"
+version = "0.1.0"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#803aec8c0e0a9cb7c142a3fc262a7cb7bb6a782b"
+dependencies = [
+ "rsc-syntax",
+]
+
+[[package]]
+name = "rsc-syntax"
+version = "0.1.0"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#803aec8c0e0a9cb7c142a3fc262a7cb7bb6a782b"
+
+[[package]]
 name = "rscrypto"
 version = "0.15.0"
 source = "git+https://github.com/loadingalias/rscrypto?branch=main#c6fda5cac6e4d90c07344e46325493dfeffe3555"
@@ -138,6 +151,8 @@ version = "0.3.0"
 dependencies = [
  "libc",
  "rsasync",
+ "rsc-fmt",
+ "rsc-syntax",
  "rscrypto",
  "rscrypto-rustls",
  "rustls",

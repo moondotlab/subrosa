@@ -1,5 +1,6 @@
 //! `sr fmt`, and the clippy run of `sr check`.
 
+use super::RUSTFMT;
 use super::Scratch;
 use super::age;
 use super::pinned;
@@ -8,7 +9,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 
-/// Contract: `sr fmt --check` runs the rustfmt of the toolchain on each crate root, with no plan, and rustfmt follows
+/// Contract: where `[format] engine` selects rustfmt, `sr fmt --check` runs the rustfmt of the toolchain on each crate
+/// root, with no plan, and rustfmt follows
 /// each module, also one that only an inactive cfg reaches. It prints the diff of rustfmt, with each file named from
 /// the root, and fails with SR5018. Each check keys the files that its traced run read, so a warm check runs no
 /// rustfmt, nor does a second worktree of the same files on the store, and an edit runs the check of its crate root
@@ -28,6 +30,7 @@ use std::process::Stdio;
 #[test]
 fn sr_fmt_checks_each_crate_root_once_for_its_files() {
     let scratch = Scratch::new("fmt");
+    scratch.root(&["util", "app"], RUSTFMT);
     scratch.write(
         "util/src/lib.rs",
         "mod inner;\n#[cfg(any())]\nmod off;\n\npub fn greet() -> &'static str {\n    \"hi\"\n}\n",
@@ -180,14 +183,15 @@ fn sr_fmt_checks_each_crate_root_once_for_its_files() {
     }
 }
 
-/// Contract: a command has one store operation, which the close of its session ends. So a cold `sr fmt` checks,
-/// rewrites each crate root that drifts, and checks again in that one operation. Catches a check that ends the
+/// Contract: a command has one store operation, which the close of its session ends. So a cold `sr fmt` with rustfmt
+/// checks, rewrites each crate root that drifts, and checks again in that one operation. Catches a check that ends the
 /// operation of the command: the rewrite then begins the operation again with the same ID while the mark of the first
 /// end waits for its flush, and `sr fmt` fails with SR5002. Oracle: the first check of a cold store runs rustfmt and
 /// writes its records, so an end there leaves a mark. rustfmt gives the rewritten text.
 #[test]
 fn a_cold_sr_fmt_rewrites_in_the_one_operation_of_its_command() {
     let scratch = Scratch::new("cold-fmt");
+    scratch.root(&["util", "app"], RUSTFMT);
     scratch.write("util/src/lib.rs", "pub fn greet()->&'static str{\"hi\"}\n");
     let rewrite = scratch.sr(&["fmt"]);
     let stderr = String::from_utf8_lossy(&rewrite.stderr);
@@ -212,8 +216,8 @@ fn formatted(command: &mut std::process::Command, text: &[u8]) -> (Option<i32>, 
     (output.status.code(), String::from_utf8(output.stdout).unwrap(), stderr)
 }
 
-/// Contract: `sr fmt --stdin <path>` prints standard input as `sr fmt` writes the file `path`: with the rustfmt of the
-/// toolchain, the edition of its crate, and the configuration of its crate root, the nearest one from the directory of
+/// Contract: where `[format] engine` selects rustfmt, `sr fmt --stdin <path>` prints standard input as `sr fmt` writes
+/// the file `path`: with the rustfmt of the toolchain, the edition of its crate, and the configuration of its crate root, the nearest one from the directory of
 /// the crate root up to the root, else none. A directory stands for a file in it, as
 /// `rust-analyzer.rustfmt.overrideCommand` runs `sr fmt --stdin .` in the directory of the file. With `--format json`,
 /// the text is a `formatted` record. A text that does not parse is SR5019 with no text, and `--check` is SR0005.
@@ -225,6 +229,7 @@ fn formatted(command: &mut std::process::Command, text: &[u8]) -> (Option<i32>, 
 #[test]
 fn sr_fmt_stdin_prints_a_text_as_sr_fmt_writes_its_file() {
     let scratch = Scratch::new("fmt-stdin");
+    scratch.root(&["util", "app"], RUSTFMT);
     scratch.write("util/src/lib.rs", "mod inner;\n");
     scratch.write("util/rustfmt.toml", "hard_tabs = true\n");
     scratch.write("util/src/inner/rustfmt.toml", "hard_tabs = false\n");
@@ -262,7 +267,6 @@ fn sr_fmt_stdin_prints_a_text_as_sr_fmt_writes_its_file() {
 
 /// An unsaved file outside a project takes only its buffer and nearest settings. No toolchain or store is available.
 /// Rust 2021 permits `gen`. Only the 2024 style sorts a9 before a10. Errors must leave the editor with no replacement.
-#[cfg(feature = "toolchain")]
 #[test]
 fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
     let dir = super::scratch::Scratch::new("standalone-stdin").unwrap();
@@ -324,13 +328,14 @@ fn sr_fmt_stdin_formats_a_standalone_buffer_offline() {
     assert!(!dir.join("child/untitled.rs").exists());
 }
 
-/// Contract: with `SUBROSA_FORMATTER=rsc`, `sr fmt --check` formats each crate root and each module that it declares,
-/// also one that only an inactive cfg reaches, with the nearest rustfmt configuration, and starts no rustfmt. It prints
-/// the diff of `rustfmt --check` and fails with SR5018. `sr fmt` publishes the files that drift as one edit set, and the
-/// next check passes. An unsupported setting is SR8202 and writes nothing. Catches a missed module, a setting that does
-/// not reach its member, a diff in another form, a rustfmt run, and a partial write. Oracle: pinned rustfmt gives each
-/// target, and the call stays on one row only at 120 columns.
-#[cfg(feature = "toolchain")]
+/// Contract: with no `[format] engine`, or with `native`, `sr fmt --check` formats each crate root and each module that
+/// it declares, also one that only an inactive cfg reaches, with the nearest rustfmt configuration, and starts no
+/// rustfmt. It prints the diff of `rustfmt --check`, which `engine = "rustfmt"` prints, and fails with SR5018. `sr fmt`
+/// publishes the files that drift as one edit set, and the next check passes. `sr fmt --stdin` gives a file of the
+/// project the bytes of `sr fmt`, with the settings of its crate root. An unsupported setting is SR8202 and writes
+/// nothing. Catches a missed module, a setting that does not reach its member or its buffer, a diff in another form, an
+/// engine that the key does not select, a rustfmt run, and a partial write. Oracle: pinned rustfmt gives each target,
+/// and the call stays on one row only at 120 columns.
 #[test]
 fn sr_fmt_formats_each_module_natively() {
     let scratch = Scratch::new("fmt-native");
@@ -351,7 +356,7 @@ fn sr_fmt_formats_each_module_natively() {
     let run = |args: &[&str]| {
         let trace = scratch.0.join("trace.json");
         let mut command = scratch.command(&[&["--trace", trace.to_str().unwrap()], args].concat());
-        let output = command.env("SUBROSA_FORMATTER", "rsc").output().unwrap();
+        let output = command.output().unwrap();
         let ran = fs::read_to_string(&trace).unwrap_or_default().matches(&span).count();
         let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
         (output.status.code(), text(output.stdout), text(output.stderr), ran)
@@ -360,10 +365,12 @@ fn sr_fmt_formats_each_module_natively() {
     let hunks =
         "pub fn a( ) {}\n\npub fn b() {}\n\npub fn c() {}\npub fn d( ) {}\n\n\n\n\n\n\n\npub fn e() {}\nfn f(){}\n";
     scratch.write("util/src/inner/mod.rs", hunks);
-    let reference = scratch.command(&["fmt", "--check"]).output().unwrap();
     let (code, stdout, stderr, ran) = run(&["fmt", "--check"]);
     assert_eq!((code, ran), (Some(1), 0), "{stderr}");
-    assert_eq!(stdout, String::from_utf8(reference.stdout).unwrap());
+    scratch.root(&["util", "app"], RUSTFMT);
+    let (_, reference, stderr, ran) = run(&["fmt", "--check"]);
+    assert_eq!((stdout, ran), (reference, 2), "{stderr}");
+    scratch.root(&["util", "app"], "\n[format]\nengine = \"native\"\n");
     scratch.write("util/src/inner/mod.rs", "pub fn x() {}\n");
     let (code, stdout, stderr, ran) = run(&["fmt", "--check"]);
     assert_eq!((code, ran), (Some(1), 0), "{stderr}");
@@ -375,16 +382,26 @@ fn sr_fmt_formats_each_module_natively() {
         stderr.contains("error[SR5018]: format drift · 1 of 2 crate roots drift\n"),
         "{stderr}"
     );
+    // Two files of one crate root drift: the summary counts crate roots.
+    scratch.write("util/src/inner/mod.rs", "pub fn   x() {}\n");
     let (code, _, stderr, ran) = run(&["fmt"]);
     assert_eq!((code, ran), (Some(0), 0), "{stderr}");
     assert!(stderr.contains("1 rewritten, 1 unchanged"), "{stderr}");
-    assert_eq!(
-        fs::read_to_string(scratch.0.join("util/src/off.rs")).unwrap(),
-        "pub fn off() {}\n"
-    );
+    for (file, text) in [
+        ("util/src/off.rs", "pub fn off() {}\n"),
+        ("util/src/inner/mod.rs", "pub fn x() {}\n"),
+    ] {
+        assert_eq!(fs::read_to_string(scratch.0.join(file)).unwrap(), text);
+    }
     assert_eq!(fs::read_to_string(scratch.0.join("app/src/main.rs")).unwrap(), flat);
     let (code, stdout, stderr, _) = run(&["fmt", "--check"]);
     assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
+    let vertical = "fn main() {\n    let value = compute(\n        first_argument_value,\n        second_argument_value,\n        \
+                    third_argument_value,\n    );\n}\n";
+    for (at, input, output) in [("app/src/main.rs", vertical, flat), ("util/src/inner", flat, vertical)] {
+        let (code, text, stderr) = formatted(&mut scratch.command(&["fmt", "--stdin", at]), input.as_bytes());
+        assert_eq!((code, text.as_str()), (Some(0), output), "{stderr}");
+    }
     scratch.write("util/src/inner/mod.rs", "pub fn   x() {}\n");
     scratch.write("util/rustfmt.toml", "hard_tabs = true\n");
     let (code, _, stderr, _) = run(&["fmt"]);
@@ -401,7 +418,6 @@ fn sr_fmt_formats_each_module_natively() {
 
 /// Contract: `max_width`, `use_small_heuristics` and `newline_style` select the native layout of a buffer. Pinned
 /// rustfmt gives each expected text. Rustfmt reads value names without regard to case. An unsupported value names its key.
-#[cfg(feature = "toolchain")]
 #[test]
 fn sr_fmt_stdin_reads_width_and_line_end_settings() {
     let dir = super::scratch::Scratch::new("stdin-width").unwrap();

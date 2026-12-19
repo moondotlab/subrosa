@@ -88,7 +88,7 @@ A manifest or a configuration file is missing, unreadable, or not valid TOML: a 
 
 ## SR1002: key not allowed here
 
-The native grammar does not define this key at this place. Or a member has a table that only the root can have: `[workspace]`, `[domains]`, `[patch]`, `[profile]`, `[target]`, `[toolchain]`, `[registries]`, `[vendor]`, `[env]`, `[test]`, or root `[policy]` keys. Remove or move the key. The help suggests the closest known key.
+The native grammar does not define this key at this place. Or a member has a table that only the root can have: `[workspace]`, `[domains]`, `[patch]`, `[profile]`, `[target]`, `[toolchain]`, `[registries]`, `[vendor]`, `[env]`, `[test]`, `[format]`, or root `[policy]` keys. Remove or move the key. The help suggests the closest known key.
 
 ## SR1003: invalid manifest value
 
@@ -232,7 +232,7 @@ subrosa installs each component of a toolchain from its archive in the dist. The
 
 ## SR2005: a toolchain without a tool
 
-`sr fmt` runs the `rustfmt` of the toolchain of the project, and `sr check` runs its `clippy-driver` where the lints name Clippy. subrosa installs each with a toolchain that it installs, unless the channel manifest of the lock lacks it. A local toolchain, which a machine key names, can lack it: install its `rustfmt` or `clippy` component. So can the sysroot of rustup, whose minimal profile installs neither: run the `rustup component add` command of the help.
+`sr fmt` runs the `rustfmt` of the toolchain of the project where `[format] engine` selects it, and `sr check` runs its `clippy-driver` where the lints name Clippy. subrosa installs each with a toolchain that it installs, unless the channel manifest of the lock lacks it. A local toolchain, which a machine key names, can lack it: install its `rustfmt` or `clippy` component. So can the sysroot of rustup, whose minimal profile installs neither: run the `rustup component add` command of the help.
 
 ## SR2006: a minimum compiler of another release
 
@@ -500,7 +500,7 @@ A run of `sr test`, `sr bench`, or `sr fuzz` failed: a case failed, or the binar
 
 ## SR5018: format drift
 
-`sr fmt --check` found a crate root that rustfmt would rewrite. subrosa prints the diff of rustfmt first. A note names each crate root that drifts. Run `sr fmt` to rewrite them.
+`sr fmt --check` found a crate root that the formatter would rewrite. subrosa prints the diff first, as `rustfmt --check` prints it. A note names each crate root that drifts. Run `sr fmt` to rewrite them.
 
 ## SR5019: rustfmt failed
 
@@ -937,6 +937,14 @@ The tree of the revision of a git source holds no package of the name that a dep
 ## SR8008: git tree refused
 
 The tree of a git source breaks a rule of the store: an entry with a name that is not one name on each host, a component that names `.git` on some host, a link outside the tree, or a `.gitmodules` that does not read as git reads it. subrosa publishes no tree of it. Fix the named entry in the source repository. Pin a revision with a portable path and links inside the tree.
+
+## SR8201: the native formatter could not format a file
+
+The native formatter could not read or parse a file of `sr fmt`, or the text of `sr fmt --stdin`. The message names the file, and the byte range of a syntax error. The file stays unchanged. Fix the error, then run `sr fmt` again.
+
+## SR8202: a formatter setting without a native equivalent
+
+The native formatter reads `edition`, `style_edition`, `max_width`, `use_small_heuristics`, and `newline_style` from `rustfmt.toml` or `.rustfmt.toml`, and Rust 2021 and 2024. Remove the named setting, or select rustfmt with `[format] engine = "rustfmt"` in the root `subrosa.toml`.
 
 ## SR9001: internal error
 

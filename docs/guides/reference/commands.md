@@ -24,7 +24,7 @@ Build
   bench           Build the benches and run each one alone
   fuzz            Fuzz each fuzz crate
   doc             Document the project with rustdoc
-  fmt             Format each crate of the project with rustfmt
+  fmt             Format each crate of the project
   fix             Write each confirmed fix, then check again
   audit           Check locked dependencies without building
   ci              Run each required check
@@ -657,7 +657,10 @@ Everything is experimental in 0.x.
 ## `sr fmt`
 
 ```text
-sr fmt — Format each crate of the project with rustfmt
+sr fmt — Format each crate of the project
+
+The native formatter runs, unless `[format] engine` in the root `subrosa.toml`
+selects rustfmt.
 
 Usage: sr fmt [options]
 

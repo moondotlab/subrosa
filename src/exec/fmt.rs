@@ -20,7 +20,7 @@ use crate::{
         inputs::{Digest, Drift, EnvOs, PathKind},
     },
     format::state::persist,
-    project::{self, CrateKind, Load, Resolve, Root, Selected},
+    project::{self, CrateKind, Root, Selected},
     store::{self, Observed, PathSet, Store},
     sys::{
         fs::slashed,
@@ -76,7 +76,7 @@ impl Query for Configured {
         let selection = cx.get::<Selected>(root).await?;
         let toolchain = project::toolchain(cx, root).await?;
         let rustfmt = crate::toolchain::rustfmt(cx, &selection, &toolchain).await?;
-        let mut roots = crate_roots(cx, root).await?;
+        let mut roots = project::fmt::crate_roots(cx, root).await?;
         for format in &mut roots {
             let dir = Path::new(&format.path).parent().unwrap_or_else(|| Path::new(""));
             let nearest = match project::RUSTFMT.nearest(cx, &real, dir).await? {
@@ -448,11 +448,20 @@ pub(crate) async fn rewrite(
     Ok(rewritten)
 }
 
-/// The crate root of `roots` whose settings format the file or directory `path`, relative to the root, with `/`: the
-/// crate root at `path`, else one of those in the nearest directory that holds `path`, with the latest edition. So a
-/// module takes the configuration of its crate root, as `sr fmt` formats it from there. None when no directory of a
-/// crate root holds `path`.
-pub(crate) fn holder<'a>(roots: &'a [Format], path: &str) -> Option<&'a Format> {
+/// The crate root of `roots` whose settings format the file or directory `path` below the root `dir`: the crate root at
+/// `path`, else one of those in the nearest directory that holds `path`, with the latest edition. So a module takes the
+/// configuration of its crate root, as `sr fmt` formats it from there. SR4003 when no directory of a crate root holds
+/// `path`.
+pub(crate) fn holder<'a>(roots: &'a [Format], (dir, path): (&Path, &Path)) -> Result<&'a Format, Vec<Diagnostic>> {
+    let file = path.strip_prefix(dir).ok().map(slashed);
+    let held = file.and_then(|file| holding(roots, &file));
+    held.ok_or_else(|| {
+        let message = format!("no crate root of the project holds `{}`", path.display());
+        vec![Diagnostic::error("SR4003", message).help("format a file of a crate of a member")]
+    })
+}
+
+fn holding<'a>(roots: &'a [Format], path: &str) -> Option<&'a Format> {
     fn dir(format: &Format) -> &str {
         format.path.rsplit_once('/').map_or("", |(dir, _)| dir)
     }
@@ -464,26 +473,6 @@ pub(crate) fn holder<'a>(roots: &'a [Format], path: &str) -> Option<&'a Format> 
     };
     (roots.iter().find(|format| format.path == path)).or_else(|| {
         (roots.iter().filter(|format| holds(dir(format)))).max_by_key(|format| (dir(format).len(), &format.edition))
-    })
-}
-
-/// A standalone editor buffer needs only its text, language and style.
-#[cfg(feature = "toolchain")]
-pub(crate) async fn format_buffer(
-    runtime: &rt::Context,
-    (path, source): (&Path, Vec<u8>),
-    (edition, options): (project::Edition, rsc_fmt::Options),
-) -> Result<rt::Bytes, Failure> {
-    let budget = runtime.buffers().clone();
-    let format = move || {
-        let tree = rsc_syntax::parse(&source, project::syntax(edition));
-        let output = project::format_tree(&tree, options)?;
-        budget
-            .read(output.as_ref(), output.len() as u64)
-            .map_err(|error| (0..source.len(), error.to_string()))
-    };
-    runtime.compute(format).await.map_err(|(range, reason)| {
-        vec![Diagnostic::error("SR8201", format!("{} at {range:?} — {reason}", slashed(path))).label(range, reason)]
     })
 }
 
@@ -529,38 +518,6 @@ pub(crate) async fn text(
 /// SR5004: rustfmt cannot start.
 fn unstarted(rustfmt: &Path, error: &std::io::Error) -> Diagnostic {
     Diagnostic::error("SR5004", format!("cannot start `{}`: {error}", rustfmt.display()))
-}
-
-/// The root file of each crate of each member of the project at `root`, once for each file, with no drift.
-async fn crate_roots(cx: &mut Cx<'_>, root: &Root) -> Result<Vec<Format>, Failure> {
-    let outline = cx.get::<Load>(root).await?;
-    let mut roots: Vec<Format> = Vec::new();
-    for dir in outline.packages.iter() {
-        let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
-        let names = cx.names().read();
-        let dir = slashed(dir);
-        for krate in &package.crates {
-            let file = names.text(krate.path);
-            let path = if dir.is_empty() {
-                file.to_owned()
-            } else {
-                format!("{dir}/{file}")
-            };
-            if roots.iter().any(|known| known.path == path) {
-                continue;
-            }
-            roots.push(Format {
-                package: names.text(package.name).to_owned(),
-                krate: names.text(krate.name).to_owned(),
-                kind: krate.kind,
-                path,
-                edition: krate.edition.as_str().to_owned(),
-                config: None,
-                drift: None,
-            });
-        }
-    }
-    Ok(roots)
 }
 
 persist!(Formats { rustfmt, roots });

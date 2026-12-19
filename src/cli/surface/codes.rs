@@ -155,7 +155,7 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1002",
         summary: "key not allowed here",
-        explanation: "The native grammar does not define this key at this place. Or a member has a table that only the root can have: `[workspace]`, `[domains]`, `[patch]`, `[profile]`, `[target]`, `[toolchain]`, `[registries]`, `[vendor]`, `[env]`, `[test]`, or root `[policy]` keys. Remove or move the key. The help suggests the closest known key.",
+        explanation: "The native grammar does not define this key at this place. Or a member has a table that only the root can have: `[workspace]`, `[domains]`, `[patch]`, `[profile]`, `[target]`, `[toolchain]`, `[registries]`, `[vendor]`, `[env]`, `[test]`, `[format]`, or root `[policy]` keys. Remove or move the key. The help suggests the closest known key.",
     },
     Code {
         code: "SR1003",
@@ -444,8 +444,8 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR2005",
         summary: "a toolchain without a tool",
-        explanation: "`sr fmt` runs the `rustfmt` of the toolchain of the project, and `sr check` runs \
-                      its `clippy-driver` where the lints name Clippy. subrosa installs each with a \
+        explanation: "`sr fmt` runs the `rustfmt` of the toolchain of the project where `[format] engine` selects \
+                      it, and `sr check` runs its `clippy-driver` where the lints name Clippy. subrosa installs each with a \
                       toolchain that it installs, unless the channel manifest of the lock lacks it. A local \
                       toolchain, which a machine key names, can lack it: install its `rustfmt` or `clippy` \
                       component. So can the sysroot of rustup, whose minimal profile installs neither: run the \
@@ -1071,8 +1071,8 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR5018",
         summary: "format drift",
-        explanation: "`sr fmt --check` found a crate root that rustfmt would rewrite. subrosa prints the \
-                      diff of rustfmt first. A note names each crate root that drifts. Run `sr fmt` to rewrite \
+        explanation: "`sr fmt --check` found a crate root that the formatter would rewrite. subrosa prints the \
+                      diff first, as `rustfmt --check` prints it. A note names each crate root that drifts. Run `sr fmt` to rewrite \
                       them.",
     },
     Code {
@@ -1993,6 +1993,20 @@ pub(super) const CODES: &[Code] = &[
                       Fix the named entry in the source repository. Pin a revision with a portable path and links inside the tree.",
     },
     Code {
+        code: "SR8201",
+        summary: "the native formatter could not format a file",
+        explanation: "The native formatter could not read or parse a file of `sr fmt`, or the text of `sr fmt --stdin`. \
+                      The message names the file, and the byte range of a syntax error. The file stays unchanged. \
+                      Fix the error, then run `sr fmt` again.",
+    },
+    Code {
+        code: "SR8202",
+        summary: "a formatter setting without a native equivalent",
+        explanation: "The native formatter reads `edition`, `style_edition`, `max_width`, `use_small_heuristics`, and \
+                      `newline_style` from `rustfmt.toml` or `.rustfmt.toml`, and Rust 2021 and 2024. Remove the named \
+                      setting, or select rustfmt with `[format] engine = \"rustfmt\"` in the root `subrosa.toml`.",
+    },
+    Code {
         code: "SR9001",
         summary: "internal error",
         explanation: "subrosa reached a state its own checks rule out. This is a bug in subrosa, not a problem with \
@@ -2048,16 +2062,5 @@ pub(in crate::cli) const TOOLCHAIN_CODES: &[Code] = &[
         code: "SR8104",
         summary: "native lint example mismatch",
         explanation: "Name an enabled rule. Give its exact byte ranges in source order. Omit all ranges for a negative example.",
-    },
-    Code {
-        code: "SR8201",
-        summary: "native formatter could not format the buffer",
-        explanation: "Check the reported source range. Fix syntax errors. Keep the original text for unavailable layouts.",
-    },
-    Code {
-        code: "SR8202",
-        summary: "unsupported native formatter setting",
-        explanation: "Standalone buffers support edition and style_edition as strings. Use 2021 or 2024. \
-                      Use rustfmt directly for other configurations.",
     },
 ];

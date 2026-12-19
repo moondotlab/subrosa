@@ -1383,8 +1383,8 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         name: "fmt",
-        summary: "Format each crate of the project with rustfmt",
-        detail: "",
+        summary: "Format each crate of the project",
+        detail: "The native formatter runs, unless `[format] engine` in the root `subrosa.toml` selects rustfmt.",
         group: Group::Build,
         hidden: false,
         options: &[

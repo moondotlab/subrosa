@@ -112,8 +112,6 @@ pub(super) async fn stdin(
         false => named.parent().unwrap_or(&named),
     };
     // The read of the whole text comes first, so an editor that writes it meets no closed pipe.
-    #[cfg(not(feature = "toolchain"))]
-    super::native(runtime, start).await?;
     let request = Request {
         start,
         ..inputs.request()

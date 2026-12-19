@@ -1,23 +1,23 @@
 //! The native check of `sr fmt`: each crate root and each module file that it declares, formatted by rsc with the
-//! settings of the nearest rustfmt configuration up to the root. `SUBROSA_FORMATTER=rsc` selects it until release.
+//! settings of the nearest rustfmt configuration up to the root. It runs unless `[format] engine` selects rustfmt.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     diagnostic::Diagnostic,
     digest::B3,
-    engine::{Cx, Failure, Query},
+    engine::{Cx, Failure, Query, Reads},
     exec::Format,
     format::state::persist,
     project::{
         self, Edition, Load, Resolve, Root, RustSources,
         modules::{declared, module_dir},
     },
-    sys::fs::slashed,
+    sys::{fs::slashed, rt},
 };
-
-/// The variable that selects the native formatter for the files of a project, with the value `rsc`.
-pub(crate) const SELECT: &str = "SUBROSA_FORMATTER";
 
 /// The files of one project that one check reads at most.
 const FILES: usize = 100_000;
@@ -74,7 +74,7 @@ impl Query for Natively {
                 if native.roots.iter().any(|known| known.path == format.path) {
                     continue;
                 }
-                let options = settings(cx, root, (&package_dir, &file), (edition, &format.path)).await?;
+                let options = settings(cx, root, &format.path, edition).await?;
                 let mut diff = String::new();
                 let mut pending = vec![(file.clone(), module_dir(&file, true))];
                 while let Some((file, base)) = pending.pop() {
@@ -132,20 +132,37 @@ impl Query for Natively {
     }
 }
 
-/// The options of the crate root `file` of the package at `package_dir`: the nearest rustfmt configuration from its
+/// The edition and the options of the crate root that holds the file `path` of the project at `root`, as the native
+/// check formats that file. SR4003 when no crate root holds it.
+pub(crate) async fn held(
+    cx: &mut impl Reads,
+    root: &Root,
+    path: &Path,
+) -> Result<(Edition, rsc_fmt::Options), Failure> {
+    let roots = crate_roots(cx, root).await?;
+    let format = crate::exec::holder(&roots, (&root.dir, path))?;
+    let edition = Edition::parse(&format.edition).expect("the edition of a crate");
+    Ok((edition, settings(cx, root, &format.path, edition).await?))
+}
+
+/// The options of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its
 /// directory up to the root, as the editor reads it. SR8202 for an edition outside launch, or a configuration whose
 /// `edition` differs from that of the crate.
 async fn settings(
-    cx: &mut Cx<'_>,
+    cx: &mut impl Reads,
     root: &Root,
-    (package_dir, file): (&std::path::Path, &std::path::Path),
-    (edition, shown): (Edition, &str),
+    shown: &str,
+    edition: Edition,
 ) -> Result<rsc_fmt::Options, Failure> {
     if matches!(edition, Edition::E2015 | Edition::E2018) {
         let message = format!("`{shown}` uses Rust {}, which requires rustfmt", edition.as_str());
-        return Err(vec![Diagnostic::error("SR8202", message)]);
+        return Err(vec![
+            Diagnostic::error("SR8202", message).help("select rustfmt with `[format] engine = \"rustfmt\"`"),
+        ]);
     }
-    let dir = package_dir.join(file.parent().unwrap_or_else(|| std::path::Path::new("")));
+    let dir = root
+        .dir
+        .join(Path::new(shown).parent().unwrap_or_else(|| Path::new("")));
     let dirs = dir.ancestors().take_while(|parent| parent.starts_with(&root.dir));
     let (configured, options) = project::format_settings(cx, dirs, edition).await?;
     if configured != edition {
@@ -153,6 +170,58 @@ async fn settings(
         return Err(vec![Diagnostic::error("SR8202", message)]);
     }
     Ok(options)
+}
+
+/// The root file of each crate of each member of the project at `root`, once for each file, with no drift.
+pub(crate) async fn crate_roots(cx: &mut impl Reads, root: &Root) -> Result<Vec<Format>, Failure> {
+    let outline = cx.get::<Load>(root).await?;
+    let mut roots: Vec<Format> = Vec::new();
+    for dir in outline.packages.iter() {
+        let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
+        let names = cx.names().read();
+        let dir = slashed(dir);
+        for krate in &package.crates {
+            let file = names.text(krate.path);
+            let path = if dir.is_empty() {
+                file.to_owned()
+            } else {
+                format!("{dir}/{file}")
+            };
+            if roots.iter().any(|known| known.path == path) {
+                continue;
+            }
+            roots.push(Format {
+                package: names.text(package.name).to_owned(),
+                krate: names.text(krate.name).to_owned(),
+                kind: krate.kind,
+                path,
+                edition: krate.edition.as_str().to_owned(),
+                config: None,
+                drift: None,
+            });
+        }
+    }
+    Ok(roots)
+}
+
+/// The bytes of `source`, formatted with its Rust edition and `options` on the compute worker, with no store and no
+/// process. SR8201 with the range of a syntax error.
+pub(crate) async fn format_buffer(
+    runtime: &rt::Context,
+    (path, source): (&Path, Vec<u8>),
+    (edition, options): (project::Edition, rsc_fmt::Options),
+) -> Result<rt::Bytes, Failure> {
+    let budget = runtime.buffers().clone();
+    let format = move || {
+        let tree = rsc_syntax::parse(&source, project::syntax(edition));
+        let output = project::format_tree(&tree, options)?;
+        budget
+            .read(output.as_ref(), output.len() as u64)
+            .map_err(|error| (0..source.len(), error.to_string()))
+    };
+    runtime.compute(format).await.map_err(|(range, reason)| {
+        vec![Diagnostic::error("SR8201", format!("{} at {range:?} — {reason}", slashed(path))).label(range, reason)]
+    })
 }
 
 /// One line of a diff: unchanged, only in the original, or only in the formatted text.

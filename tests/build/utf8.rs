@@ -448,6 +448,7 @@ fn a_program_whose_path_is_not_utf8_links_each_binary() {
 #[test]
 fn sr_fmt_reads_the_configuration_below_a_root_whose_path_is_not_utf8() {
     let scratch = Scratch::new("fmt-bytes");
+    scratch.root(&["util", "app"], super::RUSTFMT);
     let above = scratch.0.join(not_utf8_name());
     if !made(fs::create_dir(&above)) {
         return;

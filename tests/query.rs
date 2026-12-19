@@ -1101,7 +1101,12 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
         (Some(1), true),
         "{stderr}"
     );
-    // A channel with no `rustfmt` is SR2005 for `sr fmt`.
+    // A channel with no `rustfmt` is SR2005 for `sr fmt` where `[format] engine` selects rustfmt.
+    {
+        let path = scratch.0.join("fetch/subrosa.toml");
+        let root = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{root}\n[format]\nengine = \"rustfmt\"\n")).unwrap();
+    }
     let unformatted = sr("fetch", "fetched", &url, &["fmt", "--check"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&unformatted.stderr);
     let lacks = "error[SR2005]: the toolchain `1.99.1` has no `rustfmt`\n  = help: install its `rustfmt` component\n\
@@ -1491,6 +1496,7 @@ fn sr_uses_the_sysroot_that_rustup_installed_for_the_locked_release() {
     assert!(found.starts_with(&head("local", "1.99.1", Some(&sysroot))), "{found}");
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(project.join("src/lib.rs"), "").unwrap();
+    write("1.99.1", "\n[format]\nengine = \"rustfmt\"\n");
     let store = format!("store={}", scratch.0.join("store").display());
     let fmt = crate::support::sr(&project)
         .args(["--set", &store, "--offline", "fmt", "--check"])

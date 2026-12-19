@@ -321,6 +321,21 @@ components = ["rust-src"]
 release at or above `rust-version`. `targets` names each target of the project. `std` adds the standard library of a
 target to the toolchain, and changes no resolution. `components` adds a component, such as `rust-src`.
 
+## Formatter
+
+`[format] engine` in the root selects the formatter of `sr fmt`, `sr fmt --check`, `sr fmt --stdin` and `sr ci`.
+
+```toml
+[format]
+engine = "rustfmt"
+```
+
+`native` is the default. It formats with the formatter of Subrosa, and it needs no toolchain and starts no process. It
+reads `edition`, `style_edition`, `max_width`, `use_small_heuristics` and `newline_style` from the nearest
+`rustfmt.toml` or `.rustfmt.toml`. Another setting, or Rust 2015 or 2018, stops the command with SR8202. `rustfmt` runs
+the rustfmt of the toolchain of the project, with each setting of rustfmt. Only the root sets the key. No variable or
+flag changes it, so each command and each editor gives a file the same bytes.
+
 ## Required checks
 
 `[policy] required` in the root names the checks that `sr ci` runs.

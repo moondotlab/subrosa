@@ -493,7 +493,6 @@ impl Session {
     /// The native run of `sr fmt` for the project at `root`: the check, then without `check` one edit set of the files
     /// that drift, published as each edit of the workspace is ([`written`](crate::ops::edit::written)): a file that
     /// changed after the check read it refuses the whole set. Then the check of the next revision.
-    #[cfg(feature = "toolchain")]
     pub(super) async fn fmt_native(
         &mut self,
         runtime: &rt::Context,
@@ -527,7 +526,11 @@ impl Session {
                 .await;
             let revision = crate::ops::edit::written(runtime, request, (&mut self.engine, root), changes, &[]).await?;
             revision.settle(runtime).await.map_err(|error| vec![error])?;
-            rewritten = native.files.iter().map(|(path, ..)| path.clone()).collect();
+            // A crate root counts once, also when several of its files drift.
+            rewritten = (native.roots.iter())
+                .filter(|format| format.drift.is_some())
+                .map(|format| format.path.clone())
+                .collect();
             self.engine.next_revision();
             native = self.engine.get::<crate::project::fmt::Natively>(runtime, root).await?;
         }
@@ -545,7 +548,23 @@ impl Session {
         })
     }
 
-    /// The text of [`fmt_text`](super::fmt_text) for the project at `root`, with the store at `store`.
+    /// The native text of [`fmt_text`](super::fmt_text) for the project at `root`: `text` formatted as the native check
+    /// formats the file `path`.
+    pub(super) async fn fmt_text_native(
+        &mut self,
+        runtime: &rt::Context,
+        root: &Root,
+        (path, text): (&Path, Vec<u8>),
+    ) -> Result<crate::sys::rt::Bytes, Vec<Diagnostic>> {
+        let mut cx = crate::engine::At {
+            runtime,
+            engine: &mut self.engine,
+        };
+        let settings = crate::project::fmt::held(&mut cx, root, path).await?;
+        crate::project::fmt::format_buffer(runtime, (path, text), settings).await
+    }
+
+    /// The text of [`fmt_text`](super::fmt_text) for the project at `root` with rustfmt, with the store at `store`.
     pub(super) async fn fmt_text(
         &mut self,
         runtime: &rt::Context,
@@ -556,13 +575,7 @@ impl Session {
             .traced_query::<crate::exec::Configured>(runtime, (root, store), root)
             .await
             .0?;
-        let file = path.strip_prefix(&root.dir).ok().map(crate::sys::fs::slashed);
-        let Some(format) = file.and_then(|file| crate::exec::holder(&formats.roots, &file)) else {
-            let message = format!("no crate root of the project holds `{}`", path.display());
-            return Err(vec![
-                Diagnostic::error("SR4003", message).help("format a file of a crate of a member"),
-            ]);
-        };
+        let format = crate::exec::holder(&formats.roots, (&root.dir, path))?;
         let shared = self.operation(&crate::store::Store::new(store.to_path_buf()));
         // rustfmt runs in the real path of the root, as the check runs it, and the configuration is below it.
         let manifest = (self.engine).get::<inputs::RealPath>(runtime, &root.anchor()).await?;
