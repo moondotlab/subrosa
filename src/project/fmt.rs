@@ -9,7 +9,10 @@ use crate::{
     engine::{Cx, Failure, Query},
     exec::Format,
     format::state::persist,
-    project::{self, Edition, Load, Resolve, Root, RustSources, lint},
+    project::{
+        self, Edition, Load, Resolve, Root, RustSources,
+        modules::{declared, module_dir},
+    },
     sys::fs::slashed,
 };
 
@@ -73,7 +76,7 @@ impl Query for Natively {
                 }
                 let options = settings(cx, root, (&package_dir, &file), (edition, &format.path)).await?;
                 let mut diff = String::new();
-                let mut pending = vec![(file.clone(), lint::module_dir(&file, true))];
+                let mut pending = vec![(file.clone(), module_dir(&file, true))];
                 while let Some((file, base)) = pending.pop() {
                     let shown = slashed(&dir.join(&file));
                     if !seen.insert(shown.clone()) {
@@ -108,7 +111,7 @@ impl Query for Natively {
                                 }
                                 false => None,
                             };
-                            Ok::<_, Failure>((formatted, lint::declared(&tree, &file, base, &sources)?))
+                            Ok::<_, Failure>((formatted, declared(&tree, &file, base, &sources)?))
                         })
                         .await?;
                     if let Some((text, file_diff)) = formatted {

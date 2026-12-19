@@ -18,6 +18,8 @@ pub(crate) mod import;
 #[cfg(feature = "toolchain")]
 pub(crate) mod lint;
 mod manifest;
+#[cfg(feature = "toolchain")]
+mod modules;
 mod persist;
 mod read;
 mod rustflags;

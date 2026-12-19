@@ -7,8 +7,6 @@ pub(crate) mod edits;
 mod modules;
 
 pub(super) use modules::ModuleScopes;
-#[cfg(feature = "toolchain")]
-pub(crate) use modules::{declared, module_dir};
 
 use std::{
     collections::BTreeMap,
