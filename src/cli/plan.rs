@@ -1459,6 +1459,28 @@ fn finished(
         // The output of a bench is its result, so it prints also when the bench passed. So does each output of
         // `--no-capture`.
         Format::Human => {
+            if noun == "test" && reuse.executed > 0 {
+                writeln!(stderr, "{} executed", reuse.executed).unwrap_or_default();
+                for (reason, count) in &reuse.reasons {
+                    writeln!(stderr, "  {count:>5}  {}", reason.label()).unwrap_or_default();
+                }
+            }
+            if verifying {
+                let (passes, differed) = (reuse.verified, reuse.differed);
+                writeln!(
+                    stderr,
+                    "{} selected · {} eligible · {} ran for verification · {} matched · {} excluded · {} unconfirmed",
+                    reuse.selected(),
+                    reuse.candidates,
+                    reuse.fresh,
+                    passes - differed,
+                    reuse.selected() - reuse.candidates,
+                    reuse.candidates - passes
+                )
+                .unwrap_or_default();
+                let noun = if passes == 1 { "pass" } else { "passes" };
+                writeln!(stderr, "Verified {passes} reused {noun} · {differed} differed").unwrap_or_default();
+            }
             if counts[Case::Omitted as usize] > 0 {
                 for tested in &ran_tests {
                     for (at, (_, case)) in tested.cases.iter().enumerate() {
@@ -1535,28 +1557,6 @@ fn finished(
         && let Some(merged) = merged.filter(|merged| !merged.reports.is_empty())
     {
         writeln!(stderr, "Coverage {}", covered_line(merged)).unwrap_or_default();
-    }
-    if format == Format::Human && noun == "test" && reuse.executed > 0 {
-        writeln!(stderr, "{} executed", reuse.executed).unwrap_or_default();
-        for (reason, count) in &reuse.reasons {
-            writeln!(stderr, "  {count:>5}  {}", reason.label()).unwrap_or_default();
-        }
-    }
-    if format == Format::Human && verifying {
-        let (passes, differed) = (reuse.verified, reuse.differed);
-        writeln!(
-            stderr,
-            "{} selected · {} eligible · {} ran for verification · {} matched · {} excluded · {} unconfirmed",
-            reuse.selected(),
-            reuse.candidates,
-            reuse.fresh,
-            passes - differed,
-            reuse.selected() - reuse.candidates,
-            reuse.candidates - passes
-        )
-        .unwrap_or_default();
-        let noun = if passes == 1 { "pass" } else { "passes" };
-        writeln!(stderr, "Verified {passes} reused {noun} · {differed} differed").unwrap_or_default();
     }
     // A crate that only a denied warning failed keeps its result, so the outcome is whole while the build fails. So
     // does a build whose input changed after its read. Its errors can come from either state, so its

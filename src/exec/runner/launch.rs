@@ -770,7 +770,7 @@ impl<'r> Launch<'r> {
         let missing = earlier.as_ref().err().copied().unwrap_or(Reason::History);
         let earlier = earlier.ok();
         let selection = self.selection(earlier.as_ref(), listed.listed, started)?;
-        let mut chosen = (self.choose(&mut slot, &listed, selection.as_deref(), started)).await?;
+        let mut chosen = (self.choose(&mut slot, (&listed, earlier.as_ref()), selection.as_deref(), started)).await?;
         let checked = (self.checked((&listed, earlier.as_ref(), missing), &mut chosen, started)).await?;
         // A run of one process of a libtest binary that chose some of its cases runs them by their exact names, and
         // its tree takes them in its key, so a pass of each case in one process stands for no run of fewer.
@@ -1088,7 +1088,7 @@ impl<'r> Launch<'r> {
     async fn choose(
         &mut self,
         slot: &mut TestSlot,
-        listed: &Listed,
+        (listed, earlier): (&Listed, Option<&History>),
         selection: Option<&[(String, Case)]>,
         started: Instant,
     ) -> Result<Chosen, Done> {
@@ -1146,6 +1146,16 @@ impl<'r> Launch<'r> {
         // each earlier outcome.
         if (alone || (self.selector.is_some() && listed.listed)) && chosen.is_empty() {
             self.tested.duration = rt::elapsed(started);
+            // An empty inventory records a known zero cost and no failures. A filtered run keeps the prior cases.
+            if self.tested.cases.is_empty() && earlier.is_none_or(|last| !last.cases.is_empty()) {
+                remember(
+                    self.runtime,
+                    (&self.store, self.history.take()),
+                    &mut self.tested,
+                    earlier,
+                )
+                .await;
+            }
             return Err(Done);
         }
         // rustdoc runs the doctests that the words take, by a word of each name, as `cargo test <word>` gives its word to
