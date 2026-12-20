@@ -80,3 +80,51 @@ fn a_waiting_place_grants_one_fitting_case_or_cancels() {
         });
     }
 }
+
+/// A disconnect can race dispatch. Dropping one client must release its slot and keep the other client's
+/// request with the same number. A leaked grant stalls the second client on a one-core machine.
+#[test]
+fn a_disconnect_preserves_another_clients_request() {
+    loom::model(|| {
+        let first = key(1);
+        let second = Key { client: 2, request: 1 };
+        let mut policy = Policy::new(1, Vec::new(), 1000);
+        for request in [first, second] {
+            policy.ask(request, demand(Class::Ordinary, 1, 0), Vec::new()).unwrap();
+        }
+        let shared = Arc::new(Mutex::new((policy, false)));
+        let worker = Arc::clone(&shared);
+        let disconnect = thread::spawn(move || {
+            let mut state = worker.lock().unwrap();
+            let (policy, gone) = &mut *state;
+            assert_eq!(policy.keys(first.client), [first]);
+            *gone = true;
+            policy.release(first)
+        });
+        let selected = {
+            let mut state = shared.lock().unwrap();
+            let (policy, gone) = &mut *state;
+            let grant = policy.next(&room(1000), false).unwrap();
+            assert_eq!(grant.key, if *gone { second } else { first });
+            assert_eq!(grant.slots, [0]);
+            policy.start(&grant);
+            assert!(policy.next(&room(1000), false).is_none());
+            grant.key
+        };
+        let returned = disconnect.join().unwrap();
+        let mut state = shared.lock().unwrap();
+        let policy = &mut state.0;
+        assert!(policy.keys(first.client).is_empty());
+        assert_eq!(policy.keys(second.client), [second]);
+        if selected == first {
+            assert_eq!(returned, [0]);
+            let grant = policy.next(&room(1000), false).unwrap();
+            assert_eq!(grant.key, second);
+            policy.start(&grant);
+        } else {
+            assert!(returned.is_empty());
+        }
+        assert_eq!(policy.release(second), [0]);
+        assert!(policy.next(&room(1000), false).is_none());
+    });
+}
