@@ -342,6 +342,9 @@ pub(super) async fn each(
                 decision.result = Reason::Flaky;
             } else if let Some(reason) = ran.reason {
                 decision.result = reason;
+                if ran.key.is_none() && ran.case == Case::Passed && matches!(ran.status, Ok(Status::Exited(0))) {
+                    decision.launch = lone.firsts[at];
+                }
             }
         }
         let settings = lone.of(at);
@@ -891,7 +894,7 @@ pub(super) async fn start(
     result
 }
 
-/// Save only evidence that the next execution can check. A missing observation requires a fresh trace.
+/// Only a result with complete input evidence can enter the result store.
 async fn keyed(
     (runtime, store, inputs): (&rt::Context, &Store, reuse::Inputs<'_>),
     (traced, first, prefix): (&reuse::Traced, B3, &Path),

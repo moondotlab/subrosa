@@ -16,6 +16,13 @@ Keep `package`, `kind`, `crate`, `name`, `scope` and `outcome`. Read `previous` 
 `execution` for what ran, `result` for future eligibility and `verification` for the comparison.
 The recorded reason (`recorded`) and input name (`input`) can be null.
 
+For `execution = untraced`, count an execution. Read `recorded` for the last cause.
+Subrosa skips tracing when a clock or host entropy exclusion still matches its inputs.
+It also skips tracing after two consecutive traced passes with no saved result for the same launch.
+The causes can differ. Observation and storage errors do not count.
+A seed, verification, affected selection or a changed launch requires tracing again.
+Neither rule supplies a pass.
+
 ## Environment changes
 
 For `variable-changed`, check `input`. For `environment-changed`, a process could read the whole environment.

@@ -3,7 +3,7 @@
 use super::{Case, Harness, Tested, units, unmarked};
 use crate::{
     digest::B3,
-    exec::reuse::Reason,
+    exec::reuse::{Decision, Key, Reason},
     model::{
         Interner,
         hash::{FastMap, FastSet},
@@ -47,7 +47,7 @@ pub struct History {
     pub(super) cpu: Option<u64>,
     /// The tokens of the grant of a run of one process.
     pub(super) grant: Option<u64>,
-    /// The last run of one process whose trace keyed its process tree.
+    /// The last shared process with a result or a reason that prevented one.
     pub(super) step: Option<Step>,
     /// The record of each case, in the order of the run.
     pub(super) cases: Vec<Recorded>,
@@ -57,8 +57,8 @@ pub struct History {
 /// harness, or a libtest binary of a group with `process = "shared"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Step {
-    /// The full key of its process tree.
-    key: B3,
+    /// The result or the launch of its process tree.
+    key: Key,
     /// The seed of the entropy of its last process.
     pub(super) seed: Option<u64>,
     /// Whether it failed: its last process did not exit with 0, or a case failed.
@@ -69,12 +69,18 @@ pub(super) struct Step {
 
 impl Step {
     /// A shared process needs one clean step and matching case records.
-    pub(super) fn candidate(self, seed: Option<u64>) -> Result<B3, Reason> {
+    pub(super) fn candidate(self, seed: Option<u64>) -> Result<Key, Reason> {
         candidate(Some(self.key), self.failed, self.flaky, self.seed, seed)
     }
 }
 
-fn candidate(key: Option<B3>, failed: bool, flaky: bool, saved: Option<u64>, seed: Option<u64>) -> Result<B3, Reason> {
+fn candidate(
+    key: Option<Key>,
+    failed: bool,
+    flaky: bool,
+    saved: Option<u64>,
+    seed: Option<u64>,
+) -> Result<Key, Reason> {
     if flaky {
         return Err(Reason::Flaky);
     }
@@ -82,7 +88,7 @@ fn candidate(key: Option<B3>, failed: bool, flaky: bool, saved: Option<u64>, see
         return Err(Reason::Failure);
     }
     let key = key.ok_or(Reason::NoResult)?;
-    if seed.is_some() && seed != saved {
+    if matches!(key, Key::Saved(_)) && seed.is_some() && seed != saved {
         return Err(Reason::Seed);
     }
     Ok(key)
@@ -100,10 +106,8 @@ pub(super) struct Recorded {
     micros: Option<u64>,
     /// The highest peak footprint in bytes of its processes, when the host observed it.
     peak: Option<u64>,
-    /// The full result key of its last run: the first key, then the digests of the observed inputs and the values
-    /// of the read variables. With the first key alone, a changed input that changes the outcome reads as two outcomes
-    /// for one key, which marks the case flaky.
-    key: Option<B3>,
+    /// Only a saved result binds observed inputs. A launch alone cannot establish flakiness or coverage.
+    key: Option<Key>,
     /// The seed of the entropy of its last run.
     pub(super) seed: Option<u64>,
     /// Whether it ran on the grant of its run (`true`) or on a grant of its group (`false`), when it ran in processes of
@@ -115,7 +119,7 @@ pub(super) struct Recorded {
 
 impl Recorded {
     /// A pass of one process cannot stand for a case that now runs alone, or the reverse.
-    pub(super) fn candidate(&self, seed: Option<u64>, alone: bool) -> Result<B3, Reason> {
+    pub(super) fn candidate(&self, seed: Option<u64>, alone: bool) -> Result<Key, Reason> {
         if alone != self.ran_alone() {
             return Err(Reason::Shared);
         }
@@ -139,32 +143,64 @@ impl Recorded {
 
     /// Only a completed pass with coverage can stand for a case.
     pub(super) fn covered_key(&self) -> Option<B3> {
-        self.key
-            .filter(|_| self.outcome == Case::Passed && !self.flaky && !self.shared)
+        match self.key? {
+            Key::Saved(key) if self.outcome == Case::Passed && !self.flaky && !self.shared => Some(key),
+            _ => None,
+        }
     }
 
     /// Records the coverage of this comparison and preserves a known flaky outcome for the same inputs.
     pub(super) fn with_coverage(key: Option<B3>, mut record: Self, earlier: Option<&Self>) -> Self {
-        record.key = key;
-        record.flaky = earlier.is_some_and(|case| key.is_some() && case.key == key && case.flaky);
+        record.key = key.map(Key::Saved);
+        record.flaky = earlier.is_some_and(|case| key.is_some() && case.key == record.key && case.flaky);
         record
     }
 }
 
+/// The order assigns the persisted reason codes 1 through 7. Observation and storage faults give no evidence.
+const UNSAVED: [Reason; 7] = [
+    Reason::Child,
+    Reason::Network,
+    Reason::Write,
+    Reason::Leak,
+    Reason::Incomplete,
+    Reason::Drift,
+    Reason::Recent,
+];
+
+/// Keep the last cause even when two consecutive traces failed to save a result for different reasons.
+fn evidence(key: Option<B3>, decision: &Decision, earlier: Option<Key>) -> Option<Key> {
+    if let Some(key) = key {
+        return Some(Key::Saved(key));
+    }
+    let first = decision.launch?;
+    let repeated = matches!(earlier, Some(Key::Launch { first: was, .. }) if was == first);
+    UNSAVED.contains(&decision.result).then_some(Key::Launch {
+        first,
+        reason: decision.result,
+        repeated,
+    })
+}
+
 impl History {
-    /// The note of the run `tested`, over the note `earlier` ([`History::cases`]). A case that ran in processes of its
-    /// own gives their time, their peak, its grant, and the full key and the seed of its run. A case of a run of
-    /// one process gives the full key and the seed of its process tree, and the run gives its step: that key, that
-    /// seed, and whether it failed. A case or a step is flaky when a case failed, then passed on a retry, or when its
-    /// key is that of its earlier record, and that record is flaky or holds another outcome: two outcomes for one key.
-    /// A reused case keeps its earlier line. Only a new comparison can mark a failure.
+    /// Update the earlier note with the cases that ran. A reused case keeps its earlier line.
+    /// A shared process gives its key and seed to each case and to its step.
+    /// Only a retry or different outcomes for one full result key can mark a case flaky.
+    /// An untraced pass keeps the evidence that justified the skip. A failure clears that evidence.
     pub(super) fn of(tested: &Tested, earlier: Option<&History>) -> Self {
         let each = tested.harness == Harness::Libtest && !tested.shared_process;
         let reports = tested
             .reports()
             .enumerate()
             .map(|(at, report)| (report.name, report.outcome, (at, report)));
-        let skipped_trace = |result: Case, execution: Reason| result == Case::Passed && execution == Reason::Untraced;
+        let previous = earlier.and_then(|history| history.step);
+        let tree = if each {
+            None
+        } else if !tested.failed() && tested.decision.execution == Reason::Untraced {
+            previous.map(|step| step.key)
+        } else {
+            evidence(tested.tree.0, &tested.decision, previous.map(|step| step.key))
+        };
         let cases = Self::cases(reports, earlier, |(at, report), recorded, before| {
             if let Some(before) = before.filter(|_| report.origin.is_some()) {
                 return Recorded {
@@ -173,21 +209,24 @@ impl History {
                 };
             }
             let alone = report.alone.filter(|_| each);
-            let (key, seed) = match each {
-                true => (
-                    alone.and_then(|alone| alone.key),
-                    alone.and_then(|alone| Some(alone.entropy?.seed)),
-                ),
-                false => (tested.tree.0, tested.tree.1.map(|entropy| entropy.seed)),
-            };
-            // Keep only the checked exclusion. The process supplied no new evidence.
-            let key = if skipped_trace(report.outcome, report.decision.execution) {
-                before.and_then(|line| line.key)
+            let old = before.filter(|line| line.ran_alone()).and_then(|line| line.key);
+            let key = if !each {
+                tree
+            } else if report.outcome == Case::Passed && report.decision.execution == Reason::Untraced {
+                old
             } else {
-                key
+                evidence(alone.and_then(|alone| alone.key), report.decision, old)
             };
+            let seed = if each {
+                alone.and_then(|alone| alone.entropy)
+            } else {
+                tested.tree.1
+            }
+            .map(|entropy| entropy.seed);
             let twice = before.is_some_and(|before| {
-                key.is_some() && before.key == key && (before.flaky || before.outcome != recorded.outcome)
+                matches!(key, Some(Key::Saved(_)))
+                    && before.key == key
+                    && (before.flaky || before.outcome != recorded.outcome)
             });
             Recorded {
                 flaky: twice || tested.flaky.iter().any(|(flaky, ..)| *flaky == recorded.name),
@@ -205,7 +244,7 @@ impl History {
         let last = earlier.filter(|_| !each && tested.granted == 0);
         let step = |key| {
             let failed = tested.failed();
-            let before = earlier.and_then(|earlier| earlier.step).filter(|step| step.key == key);
+            let before = previous.filter(|step| matches!(key, Key::Saved(_)) && step.key == key);
             Step {
                 key,
                 seed: tested.tree.1.map(|entropy| entropy.seed),
@@ -220,10 +259,8 @@ impl History {
             grant: last.map_or(tested.grant, |last| last.grant),
             step: match last {
                 Some(last) => last.step,
-                None if !each && !tested.failed() && tested.decision.execution == Reason::Untraced => {
-                    earlier.and_then(|earlier| earlier.step)
-                }
-                None => tested.tree.0.filter(|_| !each).map(step),
+                None if !each && !tested.failed() && tested.decision.execution == Reason::Untraced => previous,
+                None => tree.map(step),
             },
             cases,
         }
@@ -267,14 +304,17 @@ impl History {
             .collect()
     }
 
-    /// The payload of the note, version 4 of the area. Each integer is little-endian, and each field has one size. A
-    /// value that does not exist is zero bytes, and its flag is clear, so each note has one spelling. The header is 77
+    /// The payload of the note, version 5 of the area. Each integer is little-endian, and each field has one size. A
+    /// value that does not exist is zero bytes, and its flag is clear, so each note has one spelling. The header is 78
     /// bytes: the flags (`u8`: bit 0 a peak, 1 a CPU time, 2 a grant, 3 a step, 4 a seed of the step, 5 a failed
-    /// step, 6 a flaky step), the microseconds, the peak, the CPU, and the grant (`u64` each), the key of the step (32
-    /// bytes), its seed (`u64`), and the count of cases (`u32`). Each case is 62 bytes and its name: its outcome (`u8`:
+    /// step, 6 a flaky step), the microseconds, the peak, the CPU, and the grant (`u64` each), the key of the step (33
+    /// bytes), its seed (`u64`), and the count of cases (`u32`). Each case is 63 bytes and its name: its outcome (`u8`:
     /// 0 passed, 1 failed, 2 ignored), its flags (`u8`: bit 0 flaky, 1 a time, 2 a peak, 3 a key, 4 a seed, 5 a known
-    /// grant, 6 the grant of its run, 7 the mark of SR5072), its microseconds and its peak (`u64` each), its key (32
+    /// grant, 6 the grant of its run, 7 the mark of SR5072), its microseconds and its peak (`u64` each), its key (33
     /// bytes), its seed (`u64`), the length of its name (`u32`), then its name in UTF-8.
+    /// Each key has a tag (`u8`) and a 32-byte digest. Zero identifies a saved result or an absent key.
+    /// For a launch, bits 0 through 6 identify why the last pass saved no result.
+    /// Bit 7 marks two consecutive passes without results.
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
         let names = self.cases.iter().map(|case| CASE + case.name.len()).sum::<usize>();
@@ -293,7 +333,7 @@ impl History {
         for value in [Some(self.micros), self.peak, self.cpu, self.grant] {
             bytes.extend_from_slice(&value.unwrap_or(0).to_le_bytes());
         }
-        bytes.extend_from_slice(step.map_or(&[0; 32], |step| step.key.as_bytes()));
+        write_key(&mut bytes, step.map(|step| step.key));
         bytes.extend_from_slice(&step.and_then(|step| step.seed).unwrap_or(0).to_le_bytes());
         // A count past `u32` reads back as no note, so the note is not written.
         bytes.extend_from_slice(&u32::try_from(self.cases.len()).unwrap_or(u32::MAX).to_le_bytes());
@@ -321,7 +361,7 @@ impl History {
             for value in [case.micros, case.peak] {
                 bytes.extend_from_slice(&value.unwrap_or(0).to_le_bytes());
             }
-            bytes.extend_from_slice(case.key.as_ref().map_or(&[0; 32], |key| key.as_bytes()));
+            write_key(&mut bytes, case.key);
             bytes.extend_from_slice(&case.seed.unwrap_or(0).to_le_bytes());
             bytes.extend_from_slice(&u32::try_from(case.name.len()).unwrap_or(u32::MAX).to_le_bytes());
             bytes.extend_from_slice(case.name.as_bytes());
@@ -344,7 +384,10 @@ impl History {
         let peak = value(rest, flags & PEAK != 0)?;
         let cpu = value(rest, flags & CPU != 0)?;
         let grant = value(rest, flags & GRANT != 0)?;
-        let key = digest(rest, flags & STEP != 0)?;
+        let key = read_key(rest, flags & STEP != 0)?;
+        if matches!(key, Some(Key::Launch { .. })) && flags & (STEP_FAILED | STEP_FLAKY) != 0 {
+            return None;
+        }
         let seed = value(rest, flags & STEP_SEED != 0)?;
         let step = match key {
             Some(key) => Some(Step {
@@ -371,7 +414,10 @@ impl History {
             }
             let micros = value(rest, flags & MICROS != 0)?;
             let peak = value(rest, flags & CASE_PEAK != 0)?;
-            let key = digest(rest, flags & KEY != 0)?;
+            let key = read_key(rest, flags & KEY != 0)?;
+            if matches!(key, Some(Key::Launch { .. })) && (outcome == Case::Failed || flags & (FLAKY | SHARED) != 0) {
+                return None;
+            }
             let seed = value(rest, flags & SEED != 0)?;
             let length = usize::try_from(u32::from_le_bytes(field(rest)?)).ok()?;
             let (name, tail) = rest.split_at_checked(length)?;
@@ -416,8 +462,8 @@ impl History {
 }
 
 /// The bytes of the header of a note, and of a case before its name ([`History::bytes`]).
-const HEADER: usize = 77;
-const CASE: usize = 62;
+const HEADER: usize = 78;
+const CASE: usize = 63;
 
 /// The flags of the header of a note: which of its values exist, and the outcome of its step.
 const PEAK: u8 = 1;
@@ -461,11 +507,42 @@ fn value(rest: &mut &[u8], set: bool) -> Option<Option<u64>> {
     }
 }
 
-/// The digest of the next 32 bytes of `rest` when `set`. A digest whose flag is clear is 32 zero bytes: `Some(None)`.
-fn digest(rest: &mut &[u8], set: bool) -> Option<Option<B3>> {
+fn write_key(bytes: &mut Vec<u8>, key: Option<Key>) {
+    let (tag, digest) = match key {
+        None => return bytes.extend_from_slice(&[0; 33]),
+        Some(Key::Saved(key)) => (0, key),
+        Some(Key::Launch {
+            first,
+            reason,
+            repeated,
+        }) => {
+            let at = UNSAVED
+                .iter()
+                .position(|&cause| cause == reason)
+                .expect("an unsaved launch has a known cause");
+            let code = u8::try_from(at + 1).expect("the cause fits in seven bits");
+            (code | (u8::from(repeated) << 7), first)
+        }
+    };
+    bytes.push(tag);
+    bytes.extend_from_slice(digest.as_bytes());
+}
+
+fn read_key(rest: &mut &[u8], set: bool) -> Option<Option<Key>> {
+    let [tag] = field(rest)?;
     let bytes = field::<32>(rest)?;
-    match set {
-        true => Some(Some(B3::from_bytes(bytes))),
-        false => (bytes == [0; 32]).then_some(None),
+    if !set {
+        return (tag == 0 && bytes == [0; 32]).then_some(None);
     }
+    let first = B3::from_bytes(bytes);
+    Some(Some(if tag == 0 {
+        Key::Saved(first)
+    } else {
+        let reason = *UNSAVED.get(usize::from((tag & 127).checked_sub(1)?))?;
+        Key::Launch {
+            first,
+            reason,
+            repeated: tag & 128 != 0,
+        }
+    }))
 }

@@ -1,5 +1,5 @@
-//! A test checks the result named by history. Its invocation binds the launch, and its observations
-//! bind the runtime inputs. A clock or entropy exclusion can save a trace but cannot supply a pass.
+//! A test checks the result that history names. Its invocation binds the launch. Its observations bind runtime inputs.
+//! An exclusion or a repeated pass without a result can save a trace. Neither can supply a pass.
 //! Tests can change each other's fixtures, so their runtime samples never enter the build query graph.
 
 use std::{
@@ -147,6 +147,8 @@ pub(crate) type Changes = [Vec<String>; 3];
 /// What qualified before execution, why a process ran, and what the new outcome permits.
 #[derive(Clone, Debug)]
 pub(crate) struct Decision {
+    /// The launch of a traced pass that saved no result. This key cannot supply a pass.
+    pub(super) launch: Option<B3>,
     pub(crate) recorded: Option<Reason>,
     pub(crate) previous: Reason,
     pub(crate) execution: Reason,
@@ -158,6 +160,7 @@ pub(crate) struct Decision {
 impl Decision {
     pub(super) fn forced(reason: Reason) -> Self {
         Self {
+            launch: None,
             recorded: None,
             previous: Reason::Unchecked,
             execution: reason,
@@ -169,6 +172,7 @@ impl Decision {
 
     fn miss(reason: Reason, recorded: Option<Reason>, input: Option<Box<str>>) -> Self {
         Self {
+            launch: None,
             recorded,
             previous: reason,
             execution: reason,
@@ -185,10 +189,18 @@ impl From<Reason> for Decision {
     }
 }
 
-/// Only the exact result named by history can supply a pass or save a trace.
+/// History names either a full result or a launch that passed without a result.
+/// Only a full result can supply a pass or attest to any input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Key {
+    Saved(B3),
+    Launch { first: B3, reason: Reason, repeated: bool },
+}
+
+/// One lookup for a case, a shared process or a rustdoc list.
 pub(super) struct Check {
     pub(super) first: B3,
-    pub(super) history: Result<B3, Reason>,
+    pub(super) history: Result<Key, Reason>,
     pub(super) explain: bool,
     pub(super) timeout: Option<u32>,
 }
@@ -212,7 +224,7 @@ pub struct Origin {
     pub micros: u64,
 }
 
-/// Only complete traces can save the next observation. A leak takes precedence over a clock read.
+/// A leak takes precedence over a clock read. Only complete input evidence can enter the result store.
 pub(super) fn reason(trace: &trace::Trace, leaked: bool) -> Option<Reason> {
     if leaked {
         return Some(Reason::Leak);
@@ -547,9 +559,19 @@ impl Inputs<'_> {
         checks: Vec<Check>,
         (verify, affected, seeded): (bool, bool, bool),
     ) -> Vec<(Decision, Verdict)> {
+        let exclusion = |reason, repeated: bool| {
+            let mut decision = Decision::miss(reason, Some(reason), None);
+            if repeated && !seeded && !verify && !affected {
+                decision.execution = Reason::Untraced;
+            }
+            decision
+        };
         let keys = checks
             .iter()
-            .filter_map(|check| Some((check.history.ok()?, check.first, check.timeout)))
+            .filter_map(|check| match check.history {
+                Ok(Key::Saved(key)) => Some((key, check.first, check.timeout)),
+                _ => None,
+            })
             .collect();
         let held = store.clone();
         let workspace = Arc::clone(&self.environment.workspace);
@@ -562,7 +584,18 @@ impl Inputs<'_> {
             .into_iter()
             .enumerate()
             .map(|(at, check)| {
-                check.history?;
+                if let Key::Launch {
+                    first,
+                    reason,
+                    repeated,
+                } = check.history?
+                {
+                    return Err(if first == check.first {
+                        exclusion(reason, repeated)
+                    } else {
+                        Decision::miss(Reason::Context, Some(reason), None)
+                    });
+                }
                 let (origin, mut observed, reason) = records.next().expect("one read per history key")?;
                 if let [(name, old)] = observed.env.as_mut_slice()
                     && name == ENVIRONMENT
@@ -599,6 +632,7 @@ impl Inputs<'_> {
             .map(|record| {
                 let (origin, observed, reason) = match record {
                     Ok(record) => record,
+                    Err(miss) if miss.execution == Reason::Untraced => return (miss, Verdict::Run),
                     Err(miss) => return (miss, Verdict::Trace),
                 };
                 for (name, look, old) in &observed.paths {
@@ -621,12 +655,13 @@ impl Inputs<'_> {
                     );
                 }
                 if reason != Reason::Pass {
-                    let mut decision = Decision::miss(reason, Some(reason), None);
-                    if seeded || verify || affected {
-                        return (decision, Verdict::Trace);
-                    }
-                    decision.execution = Reason::Untraced;
-                    return (decision, Verdict::Run);
+                    let decision = exclusion(reason, true);
+                    let verdict = if decision.execution == Reason::Untraced {
+                        Verdict::Run
+                    } else {
+                        Verdict::Trace
+                    };
+                    return (decision, verdict);
                 }
                 let (execution, action) = if verify {
                     (Reason::Verify, Verdict::Verify(origin, observed))
@@ -642,6 +677,7 @@ impl Inputs<'_> {
                 };
                 (
                     Decision {
+                        launch: None,
                         recorded: Some(reason),
                         previous: Reason::Eligible,
                         execution,

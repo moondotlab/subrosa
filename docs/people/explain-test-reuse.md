@@ -9,6 +9,11 @@ Inspect the last recorded test run before another terminal replaces it.
 
 On Linux, tests can read the whole environment. A new SSH session can change it even when the code stays the same.
 
+An untraced test still runs. Subrosa can skip tracing after a clock or host entropy read if the inputs still match.
+It also skips tracing when two consecutive traced runs pass without a saved result for the same launch.
+The causes can differ. A new SSH session alone does not cancel this second rule.
+Use `sr test --verify-reuse` to trace these tests again.
+
 ## Keep a session change out of a test
 
 Remove a variable only if the test and its child processes can run without it.

@@ -3673,18 +3673,18 @@ fn a_run_of_doctests_asks_for_the_tokens_that_its_last_run_used() {
         threads
     };
     // Gives the note of the doctests the time `micros`, no peak, the CPU time `cpu`, and the grant `grant`. The note
-    // holds its key, its payload, then the BLAKE3 digest of both. The payload starts with a header of 77 bytes: its
+    // holds its key, its payload, then the BLAKE3 digest of both. The payload starts with a header of 78 bytes: its
     // flags (bit 0 a peak, bit 1 a CPU time, bit 2 a grant), then the time, the peak, the CPU time, and the grant as
-    // `u64` each, little-endian. The first case follows it, and its name starts 62 bytes after its start.
+    // `u64` each, little-endian. The first case follows it, and its name starts 63 bytes after its start.
     let forge = |micros: u64, cpu: u64, grant: u64| {
         let named = b"util/src/lib.rs - ";
-        let (note, at) = (fs::read_dir(scratch.0.join("store/history-v4")).unwrap().flatten())
+        let (note, at) = (fs::read_dir(scratch.0.join("store/history-v5")).unwrap().flatten())
             .find_map(|entry| {
                 let at = fs::read(entry.path())
                     .unwrap()
                     .windows(named.len())
                     .position(|bytes| bytes == named)?;
-                Some((entry.path(), at - 62 - 77))
+                Some((entry.path(), at - 63 - 78))
             })
             .unwrap();
         let mut bytes = fs::read(&note).unwrap();
@@ -3725,7 +3725,7 @@ fn machine_lease_a_run_that_waits_for_its_grant_records_the_time_of_its_processe
     let name = format!("util{0}src{0}lib.rs - a (line 1)", std::path::MAIN_SEPARATOR);
     let doctest = [&u32::try_from(name.len()).unwrap().to_le_bytes()[..], name.as_bytes()].concat();
     // The time of the record of the doctests, then the time of their note: the `u64` after the flags of the header of
-    // 77 bytes, little-endian. The header precedes the one case, whose name starts 62 bytes after its start.
+    // 78 bytes, little-endian. The header precedes the one case, whose name starts 63 bytes after its start.
     let test = || {
         let output = scratch.sr(&["--format", "json", "test", "--", "--test-threads=1"]);
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -3736,10 +3736,10 @@ fn machine_lease_a_run_that_waits_for_its_grant_records_the_time_of_its_processe
         let Json::Number(duration) = record.get("duration") else {
             panic!("{stdout}");
         };
-        let micros = (fs::read_dir(scratch.0.join("store/history-v4")).unwrap().flatten())
+        let micros = (fs::read_dir(scratch.0.join("store/history-v5")).unwrap().flatten())
             .find_map(|entry| {
                 let note = fs::read(entry.path()).unwrap();
-                let at = note.windows(doctest.len()).position(|bytes| bytes == doctest)? + 4 - 62 - 77;
+                let at = note.windows(doctest.len()).position(|bytes| bytes == doctest)? + 4 - 63 - 78;
                 Some(u64::from_le_bytes(note[at + 1..at + 9].try_into().unwrap()))
             })
             .unwrap();
@@ -3911,7 +3911,7 @@ fn an_affected_compile_fail_case_enters_the_runner_only_when_its_inputs_change()
             ]
         )
     );
-    fs::remove_dir_all(scratch.0.join("store/history-v4")).unwrap();
+    fs::remove_dir_all(scratch.0.join("store/history-v5")).unwrap();
     let (code, widened, _) = run(&["--since", "HEAD"]);
     assert_eq!((code, widened), (Some(1), full));
 }

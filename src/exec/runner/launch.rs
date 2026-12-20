@@ -922,7 +922,7 @@ impl<'r> Launch<'r> {
         let (key, names) = bytes.split_first_chunk::<32>()?;
         let check = Check {
             first,
-            history: Ok(B3::from_bytes(*key)),
+            history: Ok(reuse::Key::Saved(B3::from_bytes(*key))),
             explain: false,
             timeout: self.settings.timeout,
         };
@@ -1705,7 +1705,8 @@ impl<'r> Launch<'r> {
         // A run of one process is one start, of the recorded peak of its run.
         let peak = earlier.and_then(|earlier| earlier.peak);
         let memory = self.admission.room(&self.room, peak, (held.tokens.len(), self.jobs));
-        // A clock or entropy exclusion saves the trace. It must keep the same private environment.
+        // An untraced execution must keep the same private environment.
+        let launch = tree.as_ref().map(|(_, first, _)| *first);
         let mut tree = (tree.is_some() || self.tested.decision.execution == Reason::Untraced)
             .then(|| Tree::new(tree, self.tested.named()));
         let process_context = (self.runtime, self.stop, &held.tokens[0], memory);
@@ -1761,6 +1762,9 @@ impl<'r> Launch<'r> {
             );
             let (key, entropy, reason, observed) =
                 (tree.end((self.runtime, &self.store, self.inputs()), ran, finished.is_some())).await;
+            if passed && key.is_none() {
+                self.tested.decision.launch = launch;
+            }
             self.tested.decision.result = if !self.tested.flaky.is_empty() {
                 Reason::Flaky
             } else if !passed && reason == Reason::Eligible {

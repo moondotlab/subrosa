@@ -223,16 +223,16 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     assert_eq!(reused(&[], Some("set")), but(&clean));
     assert_eq!(reused(&[], Some("set")), but(&[]));
     // A line of the history that failed with the key of the pass of `reads_input`, as a run beside this one leaves it.
-    // The note holds its key, its payload, then the BLAKE3 of both. A case of the payload starts 62 bytes before its
+    // The note holds its key, its payload, then the BLAKE3 of both. A case of the payload starts 63 bytes before its
     // name with its outcome (0 passed, 1 failed), then its flags, whose bit 0 marks it flaky.
     let named = [&11_u32.to_le_bytes()[..], b"reads_input"].concat();
-    let (note, at) = (fs::read_dir(scratch.0.join("store/history-v4")).unwrap().flatten())
+    let (note, at) = (fs::read_dir(scratch.0.join("store/history-v5")).unwrap().flatten())
         .find_map(|entry| {
             let at = fs::read(entry.path())
                 .unwrap()
                 .windows(15)
                 .position(|bytes| bytes == named)?;
-            Some((entry.path(), at - 58))
+            Some((entry.path(), at - 59))
         })
         .unwrap();
     let mut forged = fs::read(&note).unwrap();
@@ -1431,6 +1431,64 @@ fn an_inherited_temporary_variable_can_turn_a_pass_into_a_failure() {
     }
 }
 
+/// Two traces without a result can skip the next trace across sessions and causes. The process must still run.
+/// A seed, verification or a new argument must restore tracing for both private and shared processes.
+#[test]
+fn two_unsaved_passes_skip_only_the_trace_of_the_same_launch() {
+    for shared in [false, true] {
+        let scratch = reuse_cases(
+            "unsaved-passes",
+            r#"
+#[test]
+fn changing() {
+    match std::env::var("SSH_CONNECTION").unwrap().as_str() {
+        "write" => std::fs::write("outside", "one").unwrap(),
+        "socket" => drop(std::net::UdpSocket::bind("127.0.0.1:0").unwrap()),
+        "clean" => (),
+        _ => panic!("the fresh process saw the new session"),
+    }
+}
+"#,
+        );
+        if shared {
+            scratch.root(
+                &["util"],
+                "[test.groups.cases]\ntests = [\"crate:cases\"]\nprocess = \"shared\"\n",
+            );
+        }
+        age(&scratch.0);
+        let run = |session: &str, args: &[&str], result: &str| {
+            let output = scratch
+                .command(&[&["--format", "json", "test"][..], args].concat())
+                .env("SSH_CONNECTION", session)
+                .output()
+                .unwrap();
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(i32::from(session == "fail")), "{text}");
+            let case = Json::parse(records(&text, "case")[0]);
+            let decision = case.get("reuse");
+            assert_eq!(*case.get("reused"), Json::Null, "{text}");
+            assert_eq!(decision.get("result").text(), result, "{text}");
+            if matches!(result, "untraced" | "failed") {
+                assert_eq!(decision.get("execution").text(), "untraced", "{text}");
+                assert_eq!(decision.get("recorded").text(), "external-socket", "{text}");
+            }
+        };
+        run("write", &[], "external-write");
+        run("socket", &[], "external-socket");
+        run("clean", &[], "untraced");
+        let why = explain(&scratch, "changing");
+        assert_eq!(why.get("previous").text(), "external-socket");
+        assert_eq!(why.get("execution").text(), "untraced");
+        run("socket", &["--seed", "42"], "external-socket");
+        run("socket", &["--verify-reuse"], "external-socket");
+        run("fail", &[], "failed");
+        run("write", &[], "external-write");
+        run("socket", &[], "external-socket");
+        run("clean", &["--", "--show-output"], "eligible");
+    }
+}
+
 /// A saved clock exclusion skips tracing. It must still give a shared process its private directory and empty wrapper.
 #[test]
 fn an_untraced_shared_test_keeps_its_private_environment() {
@@ -1929,7 +1987,7 @@ fn a_changed_fixture_restores_reuse_and_verification_without_a_new_binary() {
     assert_eq!(run(&[]), reused);
     // History stores the 32-byte result key 44 bytes before the case name.
     let path = scratch.0.join("store");
-    let files = fs::read_dir(path.join("history-v4")).unwrap();
+    let files = fs::read_dir(path.join("history-v5")).unwrap();
     let (history, note) = files
         .map(|entry| entry.unwrap().path())
         .map(|path| (path.clone(), fs::read(path).unwrap()))
@@ -2070,7 +2128,7 @@ fn a_clock_a_listener_and_a_child_have_independent_decisions() {
         explain(&scratch, "reads_clock").get("previous").text(),
         "realtime-clock"
     );
-    fs::remove_dir_all(scratch.0.join("store/history-v4")).unwrap();
+    fs::remove_dir_all(scratch.0.join("store/history-v5")).unwrap();
     assert_eq!(reuses(&scratch, &[]), [expected(false), expected(true)]);
 }
 
