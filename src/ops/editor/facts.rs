@@ -843,24 +843,7 @@ impl Facts {
         let holding =
             move || (holders.iter()).filter_map(move |&(unit, _)| Some(&**self.known.get(unit)?.collected()?));
         let mut missing = holders.is_empty();
-        let module = match holders {
-            [] => None,
-            _ => {
-                let (_, read) = runtime.read(file.to_owned()).await;
-                read.ok().and_then(|(_, bytes)| bytes).and_then(|saved| {
-                    // A byte in the changed bytes takes the first of them, which the same module holds.
-                    let (head, tail) = common(&saved, text.as_bytes());
-                    let at = if start <= head {
-                        start
-                    } else if start >= text.len() - tail {
-                        start + saved.len() - text.len()
-                    } else {
-                        head
-                    };
-                    self.module(holders, at)
-                })
-            }
-        };
+        let module = self.cursor(runtime, holders, (file, text), start).await;
         if let Some(module) = module {
             let names = (self.children(&module.id, &module.path).into_iter())
                 .map(|(name, definition)| named(name, definition.kind, &definition.path));
@@ -931,6 +914,33 @@ impl Facts {
                 .collect(),
             incomplete,
         )
+    }
+
+    /// The module of the crate that holds byte `at` of `file`, whose open text is `text`, in the saved file that the
+    /// results `holders` hold.
+    async fn cursor(
+        &self,
+        runtime: &rt::Context,
+        holders: &[(usize, u32)],
+        (file, text): (&Path, &str),
+        at: usize,
+    ) -> Option<&Definition> {
+        if holders.is_empty() {
+            return None;
+        }
+        let (_, read) = runtime.read(file.to_owned()).await;
+        read.ok().and_then(|(_, bytes)| bytes).and_then(|saved| {
+            // A byte in the changed bytes takes the first of them, which the same module holds.
+            let (head, tail) = common(&saved, text.as_bytes());
+            let at = if at <= head {
+                at
+            } else if at >= text.len() - tail {
+                at + saved.len() - text.len()
+            } else {
+                head
+            };
+            self.module(holders, at)
+        })
     }
 
     /// Whether the crate of the results `holders` has the `std` that rustc injects, and the root of that crate or of
