@@ -2651,11 +2651,11 @@ pub(in crate::cli) const LINT: Command = Command {
     subcommands: &[],
 };
 
-/// Private protocol adapters. Neither command enters the release surface.
-#[cfg(feature = "toolchain")]
+/// The protocol adapters of the editor preview. They stay out of the help list until the editor release.
+#[cfg(feature = "editor")]
 pub(in crate::cli) const LSP: Command = Command {
     name: "lsp",
-    summary: "Serve native Rust syntax over standard input and output",
+    summary: "Serve the native Rust editor over standard input and output (preview)",
     detail: "",
     group: Group::Inspect,
     hidden: true,
@@ -2664,7 +2664,7 @@ pub(in crate::cli) const LSP: Command = Command {
     subcommands: &[],
 };
 
-#[cfg(feature = "toolchain")]
+#[cfg(feature = "editor")]
 pub(in crate::cli) const CODE: Command = Command {
     name: "code",
     summary: "Read the compiler facts of saved code at one position",
@@ -2717,7 +2717,7 @@ pub(in crate::cli) const CODE: Command = Command {
     subcommands: &[],
 };
 
-#[cfg(feature = "toolchain")]
+#[cfg(feature = "editor")]
 pub(in crate::cli) const SYNTAX: Command = Command {
     name: "syntax",
     summary: "Read native Rust syntax for one saved file or draft",

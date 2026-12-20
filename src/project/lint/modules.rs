@@ -10,7 +10,10 @@ use rsc_lint::{Limits, ModuleError};
 use rsc_syntax::SyntaxTree;
 
 use super::{Edition, File, Policy, RustSources, syntax};
-pub(super) use crate::project::modules::{module_dir, module_name};
+pub(super) use crate::project::modules::module_dir;
+// The checked edits of the native linter read the name of a module declaration.
+#[cfg(feature = "toolchain")]
+pub(super) use crate::project::modules::module_name;
 use crate::{
     digest::B3,
     engine::{Cx, Failure, Query},

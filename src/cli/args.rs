@@ -84,8 +84,13 @@ pub(crate) fn find_command(
     word: &str,
 ) -> Result<&'static Command, Diagnostic> {
     #[cfg(feature = "toolchain")]
+    if let ([], "lint") = (parents, word) {
+        return Ok(&super::surface::LINT);
+    }
+    // The editor preview: `sr lsp`, with `sr editor lsp` as its earlier name.
+    #[cfg(feature = "editor")]
     match (parents, word) {
-        ([], "lint") => return Ok(&super::surface::LINT),
+        ([], "lsp") => return Ok(&super::surface::LSP),
         ([root], "lsp") if root.name == "editor" => return Ok(&super::surface::LSP),
         ([root], "syntax") if root.name == "query" => return Ok(&super::surface::SYNTAX),
         ([root], "code") if root.name == "query" => return Ok(&super::surface::CODE),
@@ -120,6 +125,10 @@ pub(crate) fn extension<'a>(surface: &Surface, args: &'a [OsString]) -> Option<&
     let name = args.first()?.to_str()?;
     #[cfg(feature = "toolchain")]
     if name == super::surface::LINT.name {
+        return None;
+    }
+    #[cfg(feature = "editor")]
+    if name == super::surface::LSP.name {
         return None;
     }
     (can_name(name) && !surface.commands.iter().any(|command| command.name == name)).then_some(name)

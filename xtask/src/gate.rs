@@ -45,6 +45,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let locks = lockfiles()?;
 
     lint(fix, &["--workspace", "--features", "subrosa/toolchain"])?;
+    // Each release archive builds the editor preview with no other native tool.
+    clippy(
+        fix,
+        "clippy (release features)",
+        &["-p", "subrosa", "--features", "subrosa/editor"],
+    )?;
     // The fuzz targets require the Unix sanitizer toolchain.
     let fuzz_host = cfg!(unix);
     let fuzz_here = fuzz_host && fuzz_runs > 0;

@@ -31,10 +31,15 @@ impl Server {
         Self::with(root, &[])
     }
 
-    /// The server of `sr <global> editor lsp`.
+    /// The server of `sr <global> lsp`, the public name of the editor preview.
     fn with(root: &Scratch, global: &[&str]) -> Self {
+        Self::spawned(root, &[global, &["lsp"]].concat())
+    }
+
+    /// The server of the arguments `args` of `sr`.
+    fn spawned(root: &Scratch, args: &[&str]) -> Self {
         let mut child = root
-            .command(&[global, &["editor", "lsp"]].concat())
+            .command(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -154,6 +159,8 @@ impl Server {
             &format!(r#"{{"processId":null,"rootUri":null,"capabilities":{capabilities}}}"#),
         );
         let caps = response.get("result").get("capabilities");
+        let info = format!(r#"{{"name":"sr","version":"{} preview"}}"#, subrosa::VERSION);
+        assert_eq!(response.get("result").get("serverInfo"), &Json::parse(&info));
         assert_eq!(caps.get("positionEncoding").text(), encoding);
         assert_eq!(caps.get("textDocumentSync").get("change"), &Json::Number(2));
         assert_eq!(
@@ -166,7 +173,7 @@ impl Server {
     fn close(mut self) {
         assert_eq!(self.call("shutdown", "null").get("result"), &Json::Null);
         self.notify("exit", "null");
-        assert_eq!(exit_of(self.child.0.take().unwrap(), "sr editor lsp").code(), Some(0));
+        assert_eq!(exit_of(self.child.0.take().unwrap(), "sr lsp").code(), Some(0));
     }
 }
 
@@ -179,6 +186,17 @@ fn uri(root: &Scratch, file: &str) -> String {
         .replace('\\', "/")
         .replace(' ', "%20");
     format!("file:///{}", path.trim_start_matches('/'))
+}
+
+/// Contract: `sr editor lsp`, the earlier name of `sr lsp`, serves the same editor preview (task 14a, decision 6). Catches
+/// an earlier name that a client still starts and that no longer serves, or that reports no preview.
+/// Oracle: the initialize reply that `Server::initialize` checks for `sr lsp`.
+#[test]
+fn the_earlier_command_name_serves_the_editor_preview() {
+    let root = Scratch::new("lsp-earlier-name");
+    let mut server = Server::spawned(&root, &["editor", "lsp"]);
+    server.initialize("utf-16");
+    server.close();
 }
 
 /// The crab takes four UTF-8 bytes and two UTF-16 units. A stale result must never clear or edit a newer draft.

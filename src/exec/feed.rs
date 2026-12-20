@@ -287,7 +287,7 @@ impl Feed {
 
     /// Waits until a diagnostic comes, with no blocked thread. Then moves each diagnostic into `into`. The end of the
     /// feed does not wake this reader: it stops with the future of its build.
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     pub(crate) async fn reported(&self, into: &mut Vec<Given>) {
         loop {
             self.diagnostics(into, Duration::ZERO);

@@ -167,8 +167,14 @@ fn initialize(encoding: Encoding) -> String {
     out.key("workspace");
     out.raw(r#"{"workspaceFolders":{"supported":true,"changeNotifications":false}}"#);
     out.object_end();
+    // The editor is a preview until its release checks pass (owner, 2026-12-20).
     out.key("serverInfo");
-    out.raw(r#"{"name":"sr"}"#);
+    out.object_start();
+    out.key("name");
+    out.string("sr");
+    out.key("version");
+    out.string(&format!("{} preview", crate::VERSION));
+    out.object_end();
     out.object_end();
     out.finish()
 }

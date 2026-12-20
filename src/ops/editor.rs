@@ -1,12 +1,12 @@
 //! `sr editor`: the plan request of the file that an editor opened, and `sr editor check`.
 
-#[cfg(feature = "toolchain")]
+#[cfg(feature = "editor")]
 mod api;
-#[cfg(feature = "toolchain")]
+#[cfg(feature = "editor")]
 pub(crate) mod facts;
-#[cfg(feature = "toolchain")]
+#[cfg(feature = "editor")]
 pub mod syntax;
-#[cfg(feature = "toolchain")]
+#[cfg(feature = "editor")]
 pub(crate) mod workspace;
 
 use std::{
@@ -49,7 +49,7 @@ pub async fn check(runtime: &rt::Context, request: &Request<'_>) -> Answer<(Path
 /// A directory outside the project adds no package. Gives the root also for a request that fails after its discovery.
 /// The root is empty before that. `early` gets the root at its discovery, and then each diagnostic of rustc when
 /// its action reports it. Only the answer holds the verdict.
-#[cfg(feature = "toolchain")]
+#[cfg(feature = "editor")]
 pub(crate) async fn saved(
     runtime: &rt::Context,
     request: &Request<'_>,

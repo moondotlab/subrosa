@@ -22,7 +22,7 @@ mod junit;
 mod lint;
 mod live;
 mod lock;
-#[cfg(feature = "toolchain")]
+#[cfg(feature = "editor")]
 mod lsp;
 mod package;
 mod plan;
@@ -675,11 +675,11 @@ async fn respond(
         }),
         #[cfg(feature = "toolchain")]
         ["lint"] => boxed!(lint::run, parsed),
-        #[cfg(feature = "toolchain")]
-        ["editor", "lsp"] => boxed!(lsp::serve, parsed),
-        #[cfg(feature = "toolchain")]
+        #[cfg(feature = "editor")]
+        ["lsp"] | ["editor", "lsp"] => boxed!(lsp::serve, parsed),
+        #[cfg(feature = "editor")]
         ["query", "syntax"] => boxed!(lsp::query, parsed),
-        #[cfg(feature = "toolchain")]
+        #[cfg(feature = "editor")]
         ["query", "code"] => boxed!(lsp::code, parsed),
         ["editor", "project"] => boxed!(editor::project, parsed),
         ["editor", "check"] => boxed!(editor::check, parsed),
@@ -766,7 +766,9 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
         | ["ci", "verify"]
         | ["editor", _] => Ok(()),
         #[cfg(feature = "toolchain")]
-        ["lint"] | ["query", "syntax" | "code"] => Ok(()),
+        ["lint"] => Ok(()),
+        #[cfg(feature = "editor")]
+        ["lsp"] | ["query", "syntax" | "code"] => Ok(()),
         ["toolchain", "update"] if parsed.flag("user") => Ok(()),
         ["install"] if !parsed.args.is_empty() => Ok(()),
         ["uninstall"] | ["tool", "list" | "update" | "rollback"] => Ok(()),

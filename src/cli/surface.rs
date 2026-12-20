@@ -15,9 +15,11 @@ mod env;
 mod keys;
 
 pub(super) use codes::TOOLCHAIN_CODES;
-pub(super) use commands::LOCKED;
 #[cfg(feature = "toolchain")]
-pub(super) use commands::{CODE, LINT, LSP, SYNTAX};
+pub(super) use commands::LINT;
+pub(super) use commands::LOCKED;
+#[cfg(feature = "editor")]
+pub(super) use commands::{CODE, LSP, SYNTAX};
 pub(crate) use commands::{COLOR, FORMAT, HELP, JOBS, OFFLINE, SET, TRACE, UNSTABLE, VERSION};
 
 use crate::diagnostic::Diagnostic;
@@ -205,7 +207,15 @@ impl Surface {
     pub(crate) fn code(&self, code: &str) -> Option<&'static Code> {
         self.codes
             .iter()
-            .chain(TOOLCHAIN_CODES.iter().filter(|_| cfg!(feature = "toolchain")))
+            // The editor codes are `SR83xx`. The others belong to the native linter.
+            .chain(
+                TOOLCHAIN_CODES
+                    .iter()
+                    .filter(|entry| match entry.code.starts_with("SR83") {
+                        true => cfg!(feature = "editor"),
+                        false => cfg!(feature = "toolchain"),
+                    }),
+            )
             .find(|entry| entry.code.eq_ignore_ascii_case(code))
     }
 }

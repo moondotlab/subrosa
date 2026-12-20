@@ -54,6 +54,9 @@ fn build(target: &str, out: &Path) -> Result<(), String> {
         "subrosa",
         "--kind",
         "bin",
+        // The editor preview ships in each archive (owner, 2026-12-20). The native linter has its own release.
+        "--features",
+        "subrosa/editor",
     ];
     let mut command = sr.command(&words);
     if target.ends_with("-linux-gnu") {
@@ -180,6 +183,15 @@ fn check(host: &str, old: &Path, next: &Path) -> Result<(), String> {
         return Err("the update must install different bytes and retain the previous executable".into());
     }
     step("run the candidate", &mut run(&["--version"]))?;
+    step("show the editor preview", &mut run(&["lsp", "--help"]))?;
+    if run(&["lint"])
+        .output()
+        .map_err(|error| error.to_string())?
+        .status
+        .success()
+    {
+        return Err("a release archive must not hold `sr lint`".into());
+    }
     step("initialize a new project", &mut run(&["init"]))?;
     let pin = crate::run::pinned_toolchain()?.channel;
     let sysroot = probe("rustc", &["--print", "sysroot"])?;

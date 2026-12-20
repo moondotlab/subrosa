@@ -85,7 +85,7 @@ pub struct File {
 
 impl File {
     /// The lines of `text`, as the collector gives them for a file with no name. `None` for more than `u32` bytes.
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     pub(crate) fn of(text: &str) -> Option<Self> {
         let mut lines = vec![if text.starts_with('\u{feff}') { 3 } else { 0 }];
         let (mut narrow, mut saved) = (Vec::new(), 0);
@@ -476,7 +476,7 @@ impl Collected {
     }
 
     /// The bytes that the decoded facts hold, which their reader charges to its budget.
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     pub(crate) fn bytes(&self) -> usize {
         let names = (self.definitions.iter()).flat_map(|definition| [&definition.name, &definition.path]);
         let types =
@@ -522,7 +522,7 @@ impl Collected {
 
     /// The name that holds byte `at` of the file `file`, and what it names: the target of a reference, else the binding
     /// or the local definition of that name. A name also holds the byte after it, where a cursor stops after a word.
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     pub(crate) fn at(&self, file: u32, at: u32) -> Option<(Place, Target)> {
         let holds = |place: &Place| place.file == file && place.start <= at && at <= place.end;
         let last = |count: usize| count.checked_sub(1);

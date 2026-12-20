@@ -37,7 +37,8 @@ name = "formats"
 path = "tests/formats.rs"
 
 [features]
-toolchain = ["dep:rsc-analysis", "dep:rsc-lint"]
+editor = ["dep:rsc-analysis", "dep:rsc-lint"]
+toolchain = ["editor"]
 
 [dependencies]
 rsasync = { git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false }

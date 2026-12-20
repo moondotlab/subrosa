@@ -14,7 +14,7 @@ pub mod config;
 mod discover;
 pub(crate) mod fmt;
 pub(crate) mod import;
-#[cfg(feature = "toolchain")]
+#[cfg(feature = "editor")]
 pub(crate) mod lint;
 mod manifest;
 mod modules;
@@ -1791,13 +1791,13 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<lint::compare::RootLevels>(),
     #[cfg(feature = "toolchain")]
     Kind::of::<lint::compare::WorkspaceFeatures>(),
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     Kind::of::<lint::Check>(),
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     Kind::of::<lint::CheckedSource>(),
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     Kind::of::<lint::ExpressionFiles>(),
-    #[cfg(feature = "toolchain")]
+    #[cfg(feature = "editor")]
     Kind::of::<lint::ModuleScopes>(),
     Kind::of::<Named>(),
     Kind::of::<CommandDefaults>(),
