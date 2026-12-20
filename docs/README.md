@@ -46,6 +46,18 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 - [Prepare an offline build](people/build-offline.md)
 - [Inspect disk use](people/disk-use.md)
 
+## Continuous integration
+
+- [Run the same checks locally and in CI](people/run-ci.md)
+- [Split a CI run across jobs](people/split-ci.md)
+- [Build tests once for another runner](people/test-bundle.md)
+- [Share library builds between jobs](people/share-builds.md)
+
+## Releases
+
+- [Inspect a crate before publishing](people/inspect-a-release.md)
+- [Publish a crate](people/publish-a-crate.md)
+
 ## For agents
 
 - [Install sr](agents/install.md)
@@ -100,3 +112,10 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 - [sr store stats](agents/store-stats.md)
 - [sr store verify](agents/store-verify.md)
 - [sr store gc](agents/store-gc.md)
+- [sr ci](agents/ci.md)
+- [sr ci verify](agents/ci-verify.md)
+- [sr store publish](agents/store-publish.md)
+- [sr query inventory](agents/query-inventory.md)
+- [sr package](agents/package.md)
+- [sr publish](agents/publish.md)
+- [sr yank](agents/yank.md)

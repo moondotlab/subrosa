@@ -35,14 +35,15 @@ Keep the same options for verification. Read [sr why reuse](why-reuse.md) before
    `SR5047` means no match. A build failure (`SR5003`) can follow a zero-case summary. Coverage remains unknown.
 5. For `--verify-reuse`, apply [the verification rules](verify-test-reuse.md).
 
-## Split a run
+## Split or bundle tests
 
-1. Save stdout from `sr --format json test --workspace --locked --plan --shards N` outside the Git worktree.
-   Omit selectors, `--failed`, `--since`, `--bless` and `--no-run`. Repeat `--weights RECORD` for prior shard records.
-2. Read `ci-plan.shards` and each `assignment.item` and `shard`. The limit defaults to 1. Recorded work can reduce the count.
-3. Keep source and scope fixed. Replace planning options with `--partition K/N --plan-file PLAN --record RECORD`.
-   Require `1 ≤ K ≤ N` and `N ≥ ci-plan.shards`. Use distinct record paths. Extra slots can exit 0 with `shard-end.items=0`.
-4. Match `shard.plan` to `ci-plan.digest`. Require one successful `item-end` per assignment across all records.
+Use [the shard procedure](ci.md) with `sr --format json test --workspace --locked` in place of `sr --format json ci --locked`.
+For plans, shards and bundles, omit selectors, `--failed`, `--since`, `--bless` and `--no-run`.
 
-`--bundle FILE` packages tests without running them. It excludes doctests and UI tests.
-`--run-bundle FILE` runs a trusted bundle without compiling.
+1. `--bundle FILE` builds a test archive and plan without running tests. Accepts `--shards N` and repeated `--weights RECORD`.
+   Omit `--plan`, `--partition`, `--plan-file` and `--record`. Neither bundle mode accepts `--coverage`, `--edits` or `--accept`.
+2. On `SR5055`, run `sr test --workspace --locked kind:doctest kind:ui` separately for the workspace.
+   `SR0018` means a test needs its build host. `SR5044` means the write failed.
+3. On the matching host, run `sr --format json test --run-bundle FILE` with the same release and trusted archive.
+   Omit build, selection and planning options. For shards, add `--partition K/N --record RECORD` and [verify the bundle](ci-verify.md).
+   Stop on corruption (`SR5054`) or a release mismatch (`SR5036`).

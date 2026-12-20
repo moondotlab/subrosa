@@ -1,0 +1,23 @@
+# sr ci
+
+Run `sr --format json ci --locked` at the trusted workspace root. Require current locks.
+
+- A [Cargo trial](cargo-trial.md) checks and tests all members. Native `[policy] required` accepts `check`, `test`, `fuzz`, `features`, `msrv`, `fmt` and `supply-chain`.
+  Absent or empty selects `check` and `test`. Native CI also checks [tracked Cargo exports](export.md).
+- `--since REV` selects affected work. `REV...` uses the merge base. Keep full scope for release checks.
+  `--verify-reuse` [compares eligible passes](verify-test-reuse.md) when testing.
+- Require exit 0 and `obligation.status=passed` for every required `name`. Inspect warnings and [case outcomes](test.md).
+  Stop on `failed`, `missing`, `SR5030` or incomplete output. A comparison job must match the original targets, cases, reports and artifacts.
+
+## Plan and run shards
+
+1. Save stdout from `sr --format json ci --locked --plan --shards N` outside the Git worktree.
+   Planning runs no checks. Omit `--since`. Planning and partitioning imply `--locked`.
+2. `N` is a positive maximum, default 1. Repeat `--weights RECORD` for prior shard records. The last usable weight per item wins.
+   `SR5043` warns about unusable input. Read `ci-plan.shards`. Keep each `assignment` by `item`, `obligation` and `shard`.
+3. Require exit 0 and `planned` for each required obligation. Replace planning options with `--partition K/N --plan-file PLAN --record RECORD`.
+   Use one distinct record per shard. Require `1 ≤ K ≤ N` and `N ≥ ci-plan.shards`.
+   Extra slots can exit 0 with `shard-end.items=0`.
+4. Keep the release, Git commit, local edits, toolchain and policy fixed.
+   Stop on unavailable Git source (`SR5034`), invalid plan (`SR5035`), changed inputs (`SR5036`) or record write failure (`SR5042`).
+   Require all jobs to pass and [verify the records](ci-verify.md).
