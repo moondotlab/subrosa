@@ -252,7 +252,8 @@ The [resource targets](../../../benches/README.md#resource-targets) exclude elap
 
 The Mac gate passed 297 corpus tests, 1,547 workspace tests and three registry tests.
 It also checked formatting, lints, exports, documentation, dependencies and lockfiles.
-The Windows first-edit CPU regression needs a process profile before release qualification. The Mac gate cannot establish a performance result.
+The [Windows follow-up](../2026-12-20-windows-cpu/README.md) rotates all six run orders and profiles the compiler and linker separately.
+The Mac gate cannot establish a performance result.
 
 We recalculated the [December 17](../2026-12-17/README.md) and [December 16](../2026-12-16/README.md) studies.
 The [geometric means and counts](history.csv) matched the earlier estimates with the inclusive 10% tie band. Twelve fresh-lock graph mismatches stayed excluded.

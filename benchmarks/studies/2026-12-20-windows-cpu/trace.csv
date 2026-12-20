@@ -1,0 +1,45 @@
+kind,trial,phase,arm,event,count,nested_us
+trace,18,tree-edit,base,admission register,1,1423.0
+trace,18,tree-edit,base,job compute,4,226.4
+trace,18,tree-edit,base,job digest,1,102.1
+trace,18,tree-edit,base,job native,29,323.5
+trace,18,tree-edit,base,job read,2,14875.4
+trace,18,tree-edit,base,job real path,3,208.1
+trace,18,tree-edit,base,job stat,216,5428.4
+trace,18,tree-edit,base,job state,45,100058.6
+trace,18,tree-edit,base,job state read,1,332.2
+trace,18,tree-edit,base,process rustc.exe,1,1001291.8
+trace,18,tree-edit,base,queries,36,1122636.0
+trace,18,tree-edit,next,admission register,1,1372.3
+trace,18,tree-edit,next,job compute,4,226.9
+trace,18,tree-edit,next,job digest,1,76.9
+trace,18,tree-edit,next,job native,29,307.4
+trace,18,tree-edit,next,job read,2,10874.7
+trace,18,tree-edit,next,job real path,3,175.3
+trace,18,tree-edit,next,job stat,202,5361.7
+trace,18,tree-edit,next,job state,45,91176.1
+trace,18,tree-edit,next,job state read,1,336.6
+trace,18,tree-edit,next,process rustc.exe,1,1001479.5
+trace,18,tree-edit,next,queries,36,1107606.3
+trace,18,tree-edit-again,base,admission register,1,1424.6
+trace,18,tree-edit-again,base,job compute,4,280.8
+trace,18,tree-edit-again,base,job digest,1,71.6
+trace,18,tree-edit-again,base,job native,27,320.8
+trace,18,tree-edit-again,base,job read,2,10584.1
+trace,18,tree-edit-again,base,job real path,3,173.5
+trace,18,tree-edit-again,base,job stat,188,5575.3
+trace,18,tree-edit-again,base,job state,45,94069.5
+trace,18,tree-edit-again,base,job state read,1,326.0
+trace,18,tree-edit-again,base,process rustc.exe,1,1000140.5
+trace,18,tree-edit-again,base,queries,36,1108561.0
+trace,18,tree-edit-again,next,admission register,1,1349.9
+trace,18,tree-edit-again,next,job compute,4,216.9
+trace,18,tree-edit-again,next,job digest,1,74.3
+trace,18,tree-edit-again,next,job native,27,284.4
+trace,18,tree-edit-again,next,job read,2,11095.0
+trace,18,tree-edit-again,next,job real path,3,187.5
+trace,18,tree-edit-again,next,job stat,209,5148.4
+trace,18,tree-edit-again,next,job state,45,95526.8
+trace,18,tree-edit-again,next,job state read,1,329.8
+trace,18,tree-edit-again,next,process rustc.exe,1,987381.5
+trace,18,tree-edit-again,next,queries,36,1096445.0

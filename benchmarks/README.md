@@ -4,7 +4,7 @@
 
 The [worktree study](studies/2026-12-20/README.md) times the first diagnostic, a verified test, later edits and concurrent builds.
 Subrosa kept its session advantage on Linux Arm64. The patch eliminated unchanged lock replacements in 30 tool updates.
-The first edit still took longer than Cargo on Linux x64. Windows CPU and transfer costs need more investigation.
+The first edit still took longer than Cargo on Linux x64. The [Windows CPU study](studies/2026-12-20-windows-cpu/README.md) checks the effect of run order.
 
 ## Three-project study of December 17, 2026
 

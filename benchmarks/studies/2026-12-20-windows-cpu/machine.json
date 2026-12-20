@@ -1,0 +1,89 @@
+{
+  "host": "windows-x64",
+  "driver": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+  "driver_sha256": "sha256:9cc614c7ca0518ae9a28e82c8231c781945bfe6b45d3215da9f9b77ae7f60094",
+  "jobs": 8,
+  "machine": {
+    "os": "windows",
+    "arch": "x86_64",
+    "kernel": "Microsoft Windows [Version 10.0.26100.33822]",
+    "cpu": "Intel64 Family 6 Model 173 Stepping 1, GenuineIntel",
+    "cores": "8",
+    "memory": "16379948 KiB",
+    "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+    "rustc": "rustc 1.102.0-nightly (61893d563 2026-12-04)\nbinary: rustc\ncommit-hash: 61893d56367670287cae0462cb6618d050a27b2f\ncommit-date: 2026-12-04\nhost: x86_64-pc-windows-msvc\nrelease: 1.102.0-nightly\nLLVM version: 23.1.7",
+    "cargo": "cargo 1.102.0-nightly (39eba940b 2026-11-27)"
+  },
+  "binaries": {
+    "base": {
+      "revision": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+      "archive": "subrosa-x86_64-pc-windows-msvc.zip",
+      "archive_sha256": "sha256:003f34c23f1cef49d9706612c55a069ae8cb0708c5653f35e0b0741f14662dbf",
+      "exe_sha256": "sha256:0600ffc3d51af4f86f9b37216f0dd650b97cb25f25da9588501a068d4cf52de5",
+      "version": "subrosa 0.4.0 (e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7)"
+    },
+    "next": {
+      "revision": "d54e994f2cbd122ceb8c2283f04989b8b96e27d1",
+      "archive": "subrosa-x86_64-pc-windows-msvc.zip",
+      "archive_sha256": "sha256:d790c93ef165dfd98df99482dc48e1ca421a6bc1aa06cdfc5a45a7f0891fe8a0",
+      "exe_sha256": "sha256:d7517c4f5e6259de8b088a6137c21c11eb6a496db22853376c15ecaae605e329",
+      "version": "subrosa 0.4.0 (d54e994f2cbd122ceb8c2283f04989b8b96e27d1)"
+    }
+  },
+  "scope": {
+    "project": "ripgrep",
+    "revision": "669cb4c755db20b26c3af3d923c042ae224c7496",
+    "lock": "sha256:c3820624f7e8529f472fe650727f198cc740b56a6198c9498f08855b6280baf2",
+    "compiler": "nightly-2026-12-05",
+    "features": "",
+    "packages": "ripgrep",
+    "product": "rg",
+    "leaf": "crates/core/main.rs",
+    "url": "https://github.com/BurntSushi/ripgrep.git"
+  },
+  "index": "sha256:bed85a8d491f1ebb7feeb426135413a599e981c0edd5d0a37cb61487cb1f0058",
+  "sources": [
+    "sha256:43baa8c1e851e262a9ea692a96bf8c9289d6df905010aa7a967e490b99d42b95",
+    "sha256:2bcec042774a40f263405e2e9d056176b9deac54e89e75a7627117f698c2a926",
+    "sha256:d2fde67f06f0e05bad06d781ba6f255a7e3fa9e46075962d25803bb599c9212c",
+    "sha256:d9bd11039685ef9e3734ccc917bdd10390c725fbe60924acbb588d6979b785bd"
+  ],
+  "compiler_digests": [
+    "sha256:a60a8b9c4e52044f68c5db5c53bcf5b8def08f57553ea58c179f4eadb778a888",
+    "sha256:db657559b5b5fc08672ae6b7cf16d4942222b15bdd1d89ef4b1895c5f4168000"
+  ],
+  "observer": {
+    "off": {
+      "wall_ns": 10805700,
+      "cpu_counter": "client-jobs",
+      "cpu_ns": 0,
+      "peak_bytes": null,
+      "memory": "unknown",
+      "client_ns": [
+        10805700
+      ],
+      "io_method": "job-transfer",
+      "read_bytes": null,
+      "write_bytes": null,
+      "status": [
+        "ok"
+      ]
+    },
+    "on": {
+      "wall_ns": 9745500,
+      "cpu_counter": "job-accounting",
+      "cpu_ns": 15625000,
+      "peak_bytes": 1581056,
+      "memory": "job-committed-kernel",
+      "client_ns": [
+        9745500
+      ],
+      "io_method": "job-transfer",
+      "read_bytes": 0,
+      "write_bytes": 57,
+      "status": [
+        "ok"
+      ]
+    }
+  }
+}
