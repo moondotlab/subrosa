@@ -1,0 +1,19 @@
+# sr import
+
+Import one Cargo workspace. Start with a trusted checkout, its Cargo build and named test results, and an explicit migration scope.
+
+| Command | Effect |
+| --- | --- |
+| `sr --format json import --check` | Import and build a private copy with the machine store. Build scripts run. No package selector. |
+| `sr --format json import --trial` | Measure a private copy with an empty store, including a leaf edit. Run only for an authorized measurement. |
+| `sr --format json import` | Write native manifests and locks. Can rewrite Cargo files. |
+| `sr --format json import --apply-fixes` | Also apply supported task and dependency schedule changes. Incompatible with previews. |
+
+1. Preview first. Allow disk for the copy and build. On `SR3016`, report the copy limit and offer an in-place Cargo trial.
+2. Read all JSON lines and stderr. Check `copy.files`, `bytes` and `wall`. Each `trial` reports `phase`, `wall` and `cpu` in microseconds.
+3. Require exit 0 and a `report`. Expect `written=false` for previews. Inspect `unsupported`, `boundary`, `facility` and associated diagnostics.
+4. Resolve differences before writing. Use a clean migration branch. Require explicit approval for optional fixes.
+5. Require `written=true` after import. Compare `import.file` records, `manifests`, `locks`, `cargo` and `exported` with the actual changes.
+6. Repeat the baseline scope with Subrosa. Compare artifacts and individual outcomes. Check the export with stock Cargo before accepting the migration.
+
+A successful preview establishes no test parity. Preserve the diff and stop on any unexplained change.

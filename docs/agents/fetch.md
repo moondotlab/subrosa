@@ -1,0 +1,11 @@
+# sr fetch
+
+Prepare local inputs with `sr --format json fetch --locked` in a native project.
+
+Check the [selected compiler](query-toolchain.md) and [store](query-config.md). Fetching can download locked sources and toolchain components.
+Without `--locked`, resolution can update locks.
+
+Require exit 0 and a `fetch` record. Keep `locks`, `sources` and `components` as counts.
+On `SR6008`, review the [lock](lock.md) before proceeding.
+Verify the intended [build](build.md) with `--locked --offline`. A successful fetch alone cannot establish offline readiness.
+Check required advisory data and external programs separately.

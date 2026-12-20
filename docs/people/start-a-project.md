@@ -1,0 +1,23 @@
+# Start a Rust project
+
+Create a binary and run it with the Rust compiler that Subrosa selects.
+
+You need a system linker. Use Xcode Command Line Tools on macOS, a C toolchain on Linux or Visual Studio Build Tools on Windows.
+The first build can download Rust release metadata and missing components.
+
+1. Start outside any workspace. Choose a directory name that does not exist.
+
+   ```sh
+   sr new hello
+   cd hello
+   sr run
+   ```
+
+2. Look for `Hello, world!`. Edit `src/main.rs` and run `sr run` again.
+
+`subrosa.toml` describes the package. The first build writes `subrosa.lock`.
+Keep both files in version control.
+
+For a library, use `sr new --lib hello`.
+For existing source without a manifest, use `sr init` in its directory.
+If you have a `Cargo.toml`, [try the Cargo project](try-cargo.md) first.

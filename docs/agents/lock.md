@@ -1,0 +1,22 @@
+# sr lock
+
+Resolve each native domain and write its lock with `sr --format json lock`. Use `--locked` to forbid changes.
+
+Start at a native root with `subrosa.toml`. Record the starting manifests and locks. Preserve unrelated edits.
+Resolution can fetch inputs. `--offline` requires local inputs. [Preview manual changes](why-lock.md) before accepting lock writes.
+
+Root `[policy] min-publish-age` defaults to seven days for new registry selections.
+Locked versions, staged versions, exact first-party requirements, exceptions and precise updates can bypass that filter.
+On `SR6001`, check the registry publication timestamps.
+
+## Read a resolution
+
+For `lock`, `add`, `remove` and `update`, read all JSON lines, stderr and exit status.
+
+- `resolve.file` identifies the lock. `move` gives `file`, `identity`, `from`, `to`, `held` and `cause`.
+  Null `from` means addition. Null `to` means removal. An unchanged lock can produce no output.
+- Require exit 0, no error diagnostics and the intended file changes. Review each affected domain and tool.
+- `SR6008` can mean the lock needs a change. Inspect the cause before writing. `SR6010` means the requirements have no solution.
+  Preserve policy and report the conflicting requirements.
+
+Verify the reviewed result with `sr --format json lock --locked`. A consistent lock alone does not establish [audit](audit.md) or build success.

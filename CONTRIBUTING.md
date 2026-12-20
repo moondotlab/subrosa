@@ -33,7 +33,7 @@ cargo xtask sha256 <file>...         # print SHA-256 digests through rscrypto
 cargo xtask update [--check]        # the only command that changes lockfiles
 cargo xtask update --workspace      # lock manifest changes and keep compatible dependency revisions
 cargo xtask update NAME --precise VERSION # select a native package version and keep standalone Cargo locks
-cargo xtask explore                 # check admission decisions under all schedules of the Loom test
+cargo xtask explore                 # explore admission, cancellation and client disconnects with Loom
 cargo xtask fuzz --all --runs push --seed 1 # the manual qualification budget
 cargo xtask oracle --corpus         # compare the builds and test outcomes of subrosa and Cargo on the pinned corpus
 cargo xtask mutants --since HEAD~1 --file 'src/store/**' # include changed fields and functions in the store
@@ -51,6 +51,10 @@ Each run checks for public library items that only tests use.
 Select the `build`, `cli`, or `formats` integration test binary with `--test`.
 The CLI and format suites use their module names as case prefixes.
 For example, `cargo xtask test -p subrosa --test cli -E 'test(/^lock::/)'` runs the lock suite.
+Nextest counts tests outside the filter as skipped. `cargo xtask explore` selects only the Loom models.
+
+Run the two ignored Windows tests only on a disposable host.
+One changes the certificate stores. The other needs a password logon for the credential vault.
 
 For a change to the private lint comparison, run the host checks in the `build` binary.
 
@@ -350,6 +354,10 @@ The mutation job uses `cargo xtask tools mutation`. It installs only Nextest and
 `sr` compiles no C or C++: `deny.toml` bans the crates that build or link it.
 
 ## Public documentation
+
+List each page once in [the documentation index](docs/README.md). Match the link text to the first heading.
+Put workflows in `docs/people/` and operation contracts in `docs/agents/`.
+The website takes both from the same release tag. The index sets the order of the guides.
 
 For a public change, check both the human workflow and the agent contract.
 Keep the human path short. Put optional details where readers can find them.

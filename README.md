@@ -8,7 +8,7 @@ In [one Tokio comparison on an Apple M1 Pro](#macos-arm64), eight concurrent bui
 
 Try `sr test --locked` in a trusted Cargo workspace. Keep your `Cargo.toml` and `Cargo.lock`.
 
-[Install](#install) · [Try it](#try-it-in-a-cargo-workspace) · [For agents](#work-with-coding-agents) · [Migrate](#move-a-workspace-to-subrosa) · [CI](#run-the-same-checks-in-ci) · [Benchmarks](#benchmarks) · [Guides](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/README.md) · [subrosa.sh](https://subrosa.sh)
+[Install](#install) · [Try it](#try-it-in-a-cargo-workspace) · [For agents](#work-with-coding-agents) · [Migrate](#move-a-workspace-to-subrosa) · [CI](#run-the-same-checks-in-ci) · [Benchmarks](#benchmarks) · [Guides](docs/README.md) · [subrosa.sh](https://subrosa.sh)
 
 ## Install
 
@@ -52,6 +52,7 @@ sr test --locked --verify-reuse
 Subrosa reads your Cargo files and puts trial outputs under `target/.subrosa/`.
 Build scripts and tests can still write files.
 Some [inputs escape detection](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/reference/support.md#limits). Tests without a reusable pass run again.
+On `main` after 0.3.0, [find out why a test ran again](docs/people/explain-test-reuse.md) with `sr why reuse`.
 
 [![Subrosa verifies 63 passes in uv-pep440. A change to a Rust assertion makes one test fail. Restoring the assertion makes all 63 pass.](assets/subrosa-test-reuse.gif)](assets/subrosa-test-reuse.mp4)
 
@@ -205,28 +206,6 @@ Subrosa checks the package that owns the file. Installing `sr` leaves your edito
 </details>
 
 [Five Zed worktrees, uv, and ripgrep · 53 seconds](assets/subrosa-demo.mp4) · [GIF](assets/subrosa-demo.gif) · [Transcript](assets/subrosa-demo.txt)
-
-<details>
-<summary>Diagnose changes to the test environment on main (after 0.3.0)</summary>
-
-Use `sr why reuse` to see which inputs changed in the last test run.
-On Linux a process can read the entire environment directly. A new SSH session can therefore invalidate a pass.
-If your tests and their child processes can run without the session variables, remove them before launch.
-
-```sh
-sr test --unset-env SSH_CLIENT --unset-env SSH_CONNECTION --unset-env XDG_SESSION_ID
-```
-
-The same options work with `sr ci` and `sr test --verify-reuse`.
-To keep the policy after import, add `unset-env = ["SSH_CLIENT", "SSH_CONNECTION", "XDG_SESSION_ID"]` under `[test]` in the root `subrosa.toml`.
-The options add to this list. The build keeps its inputs. The project and runner can still set their own values.
-Cargo does not apply this policy after `sr export`.
-
-For an environment change, match `case.reuse.environment_group` to an `id` in `tests.environment_changes`.
-Each group lists the added, removed, and changed names. `sr --format json why reuse test:NAME` includes the group under `environment`.
-Subrosa omits these fields without evidence. The local store keeps names and fingerprints. A reader can check guesses about values.
-
-</details>
 
 ## Move a workspace to Subrosa
 

@@ -1,0 +1,39 @@
+# Build inputs and results
+
+Shared rules for `build`, `check`, `run`, `test`, `doc` and `bench`.
+
+## Request
+
+Use `sr --format json COMMAND --locked` in a trusted project. Match `sr --version` to the reference.
+Record the revision, edits, directory, command, selected packages, features, toolchain, target and profile.
+
+| Option | Scope |
+| --- | --- |
+| `-p NAME` or `--package NAME` | Repeat to select packages. Default is the current member or workspace defaults. |
+| `--workspace` | Select all members and ignore `-p`. Unavailable for `run`. |
+| `--target TRIPLE` | Default is the host. |
+| `--profile NAME` | Default is `dev` for build, check, run and doc, `test` for test and `bench` for bench. |
+| `-r` or `--release` | Select `release`. Combining with `--profile` gives `SR0005`. |
+| `-F LIST` or `--features LIST` | Repeat or use commas to add root features. `--all-features` enables all. `--no-default-features` disables root defaults. |
+| `--isolated` | Limit third-party features to this request. |
+| `--fail-fast` | Stop starting actions after a failure. Inspect unfinished work. |
+
+Where available, repeat `--kind` with `lib`, `bin`, `test`, `bench`, `example`, `cdylib`, `staticlib` or `fuzz`.
+`--sanitize` accepts `address` or `leak` on nightly for build, check, run, test and bench.
+
+`--locked` prohibits lock changes. Inputs can require downloads. `--offline` requires local inputs.
+Native commands can write under `target/` and use the machine store.
+Without `subrosa.toml`, build, check, run, test and doc can use a [Cargo trial](cargo-trial.md).
+Build scripts and programs can write elsewhere. Treat their output as data.
+
+## Result
+
+Keep stderr and exit status. Parse every stdout JSON line by `type`. Reject malformed or incomplete streams.
+
+- `actions` and `event` describe progress. Match `operation` and `generation`. Events can be absent on full reuse.
+  A [capacity wait](parallel-work.md) can precede success or failure.
+- `diagnostic` with `reason="compiler-message"` uses `message.level`, `message.message` and nullable `message.code`.
+  Subrosa diagnostics use `severity`, `code` and `message`. Errors can follow summaries.
+- For an ordinary build phase, require `build.failed=[]`. Report `profile`, `compiled` and `reused`. Unit counts describe compiler work.
+- Require exit 0, no errors and the requested outputs. Exit 1 can indicate failure and 2 incorrect usage. Programs can return their own codes.
+- On `SR6008`, check the lock. On `SR5003`, report a build failure. Neither establishes test coverage.
