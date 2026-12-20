@@ -158,7 +158,7 @@ impl Server {
         assert_eq!(caps.get("textDocumentSync").get("change"), &Json::Number(2));
         assert_eq!(
             caps.get("completionProvider"),
-            &Json::parse(r#"{"triggerCharacters":[":"]}"#)
+            &Json::parse(r#"{"triggerCharacters":[":","."]}"#)
         );
         self.notify("initialized", "{}");
     }
@@ -1384,10 +1384,10 @@ fn completion_lists_the_public_names_of_a_path() {
 /// order: the locals, `Self` in an `impl`, the names that its module binds and the macros of its ancestors, the
 /// crates of the extern prelude, the prelude of the edition with the macros of `std`, the primitive types, then keywords (task 14a, V5 step
 /// 1). A name that matches the typed letters better comes first. The start of an item lists keywords and macros. A
-/// comment, a member after `.` and a new name list nothing.
+/// comment and a new name list nothing. A member after `.` lists the members of its receiver.
 /// Catches a missing local, generic parameter, `Self`, private import, glob import, local macro, extern crate, prelude name,
 /// `std` macro, primitive type or keyword, a name of another module, a name that two results list twice, a wrong
-/// kind or order, and a list in a comment, after `.` or for a new name.
+/// kind or order, a list in a comment or for a new name, and names in scope after `.`.
 /// Oracle: the scope rules of the Rust reference (names, preludes, `macro_rules!` scope) applied by hand to the
 /// fixture, `Vec` and `vec!` of the 2024 prelude, and the first names of each list by the typed letters.
 #[test]
@@ -1426,7 +1426,7 @@ fn completion_lists_the_names_in_scope() {
         (item, "tw", &[("twice!", 3)]),
         (held, "Se", &[("Self", 14), ("Send", 8)]),
         (body, "// hel", &[]),
-        (body, "map.le", &[]),
+        (body, "map.le", &[("len", 2)]),
         (body, "let to", &[]),
         (item, "fn he", &[]),
     ];
@@ -1465,6 +1465,97 @@ fn completion_lists_the_names_in_scope() {
         assert_eq!(
             (names, result.get("isIncomplete")),
             (expected, &Json::Bool(false)),
+            "{typed}"
+        );
+    }
+    server.close();
+}
+
+/// Contract: after a saved check, completion after one `.` lists the members of the receiver (task 14a, V5 step 2): the
+/// fields that the module of the cursor can see, then the methods of inherent impls, then the methods of each trait in
+/// scope that the type implements, through each `Deref` step. The type of the receiver comes from the saved facts of a
+/// local, a parameter or `self`, and from the signatures, fields and impls of the facts for a call, a field, a method of
+/// the standard library or of a dependency, and the value of a new local. A receiver with no type lists nothing and
+/// asks again, and a `.` in a comment lists nothing.
+/// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
+/// after a call or a field, a missing method of a primitive type or of a literal, a wrong group order, a new local with
+/// no type, and a list in a comment.
+/// Oracle: the visibility and method rules of the Rust reference applied by hand to the fixture, and the methods that
+/// the documentation of the standard library gives to `Vec`, `[T]`, `slice::Iter`, `String`, `str` and `u32`.
+#[test]
+fn completion_lists_the_members_of_a_receiver() {
+    let root = Scratch::new("lsp-members");
+    let app = "mod shapes {\n    pub struct Square {\n        pub side: u32,\n        hidden: u32,\n    }\n\n    \
+               impl Square {\n        pub fn new(side: u32) -> Self {\n            Square { side, hidden: side }\n        \
+               }\n\n        pub fn area(&self) -> u32 {\n            self.side * self.secret()\n        }\n\n        \
+               fn secret(&self) -> u32 {\n            self.hidden\n        }\n    }\n}\n\ntrait Describe {\n    \
+               fn describe(&self) -> String;\n}\n\nimpl Describe for shapes::Square {\n    fn describe(&self) -> String \
+               {\n        format!(\"{}\", self.area())\n    }\n}\n\nstruct Pair {\n    left: shapes::Square,\n    \
+               names: Vec<String>,\n}\n\nimpl Pair {\n    fn total(&self) -> u32 {\n        self.left.area() + \
+               self.names.len() as u32\n    }\n}\n\nfn main() {\n    let pair = Pair {\n        left: \
+               shapes::Square::new(2),\n        names: vec![String::from(\"a\")],\n    };\n    let text = \
+               String::from(\"x\");\n    println!(\"{} {} {}\", pair.total(), pair.left.describe(), text.len());\n}\n";
+    let (mut server, _) = saved_with_leaf(&root, app);
+    let main = uri(&root, "one/src/main.rs");
+    let body = "println!";
+    let total = "self.left.area() +";
+    // The text before which a receiver goes, the receiver and the typed letters, the first names of its list with
+    // their kinds, and whether the list misses names. An empty list asks for the whole list.
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, u64)], bool);
+    let cases: &[Case<'_>] = &[
+        (body, "pair.left.", &[("side", 5), ("area", 2), ("describe", 2)], false),
+        (total, "self.", &[("left", 5), ("names", 5), ("total", 2)], false),
+        (body, "pair.names.it", &[("iter", 2), ("iter_mut", 2)], false),
+        (
+            body,
+            "pair.names.iter().ma",
+            &[("map", 2), ("map_while", 2), ("max", 2)],
+            false,
+        ),
+        (body, "text.pu", &[("push", 2), ("push_str", 2)], false),
+        (body, "text.trim().to_up", &[("to_uppercase", 2)], false),
+        (body, "\"abc\".char", &[("char_indices", 2), ("chars", 2)], false),
+        (body, "pair.total().pow", &[("pow", 2)], false),
+        (body, "let fresh = String::new(); fresh.ca", &[("capacity", 2)], false),
+        (body, "leaf::inner::Thing::new().", &[("into", 2)], false),
+        (body, "missing.", &[], true),
+        (body, "// pair.", &[], false),
+    ];
+    for (version, &(anchor, typed, expected, incomplete)) in (2..).zip(cases) {
+        // The receiver goes on a new line before `anchor`, with its indent, which the saved check never saw.
+        let (before, after) = app.split_at(app.find(anchor).unwrap());
+        let indent = before.rsplit('\n').next().unwrap();
+        let line = before.matches('\n').count();
+        let text = format!("{before}{typed}\n{indent}{after}");
+        let text = text.replace('"', "\\\"").replace('\n', "\\n");
+        server.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{main}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#
+            ),
+        );
+        let column = indent.len() + typed.len();
+        let listed = server.call(
+            "textDocument/completion",
+            &format!(r#"{{"textDocument":{{"uri":"{main}"}},"position":{{"line":{line},"character":{column}}}}}"#),
+        );
+        let result = listed.get("result");
+        let items = result.get("items").items();
+        let count = if expected.is_empty() {
+            items.len()
+        } else {
+            expected.len()
+        };
+        let names: Vec<_> = (items.iter().take(count))
+            .map(|item| (item.get("label").text(), item.get("kind")))
+            .collect();
+        let kinds: Vec<_> = expected.iter().map(|&(_, kind)| Json::Number(kind)).collect();
+        let expected: Vec<_> = (expected.iter().zip(&kinds))
+            .map(|(&(name, _), kind)| (name, kind))
+            .collect();
+        assert_eq!(
+            (names, result.get("isIncomplete")),
+            (expected, &Json::Bool(incomplete)),
             "{typed}"
         );
     }

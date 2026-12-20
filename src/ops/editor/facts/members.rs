@@ -1,0 +1,1066 @@
+//! The members after `.` (task 14a, V5 step 2): the fields of the receiver that the module of the cursor can see, then
+//! the methods that a call with `.` can name. Those are the methods of its inherent impls, the methods of each trait in
+//! scope that it implements, and the methods of each trait that bounds it. Each `Deref` step adds its members, and a
+//! member of an earlier step hides a later member with its name, as rustc picks the first.
+//!
+//! The saved facts give the type of the receiver: the type of a local, a parameter or `self` that the saved file
+//! declares, or the type that a signature, a field or an impl of the facts gives to a call, a field, `?`, an index or
+//! `.await` on such a receiver. A new local takes the type of its value or of the items of its iterator. An impl applies
+//! when its self type matches, and a blanket impl when the receiver implements each trait that bounds it. No other bound
+//! of an impl is checked. This module solves no trait goal and infers no closure, so such a part of a type is unknown.
+
+use std::{ops::Range, path::Path};
+
+use rsc_analysis::Locals;
+use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
+
+use super::{Answer, COMPLETIONS, Completion, Facts, bodies, common, name_start, rank, root};
+use crate::{
+    evidence::collected::{Collected, Definition, Function, Target, Type},
+    model::hash::FastMap,
+    project,
+    sys::rt,
+};
+
+/// The `DefPathHash` of a definition, which names it in each crate.
+type Id = [u8; 16];
+
+/// The most `Deref` steps of a receiver, as a bound of the walk.
+const STEPS: usize = 8;
+/// The deepest projection or bound that a type takes, as a bound of the walk.
+const DEPTH: usize = 8;
+/// The most locals whose values give the type of a receiver in turn.
+const VALUES: usize = 4;
+/// The deepest type that the editor reads from the facts.
+const NESTED: usize = 16;
+
+/// A type, with each definition by its [`Id`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ty {
+    Unknown,
+    Param(u32),
+    Adt(Id, Vec<Ty>),
+    Ref(bool, Box<Ty>),
+    Ptr(bool, Box<Ty>),
+    Slice(Box<Ty>),
+    Array(Box<Ty>),
+    Str,
+    Primitive(&'static str),
+    Tuple(Vec<Ty>),
+    Projection(Box<Ty>, Id, String),
+    Bounds(Vec<Id>, Vec<(Id, String, Ty)>),
+}
+
+impl Ty {
+    /// Type `index` of `collected`.
+    fn of(collected: &Collected, index: u32, depth: usize) -> Self {
+        let Some(ty) = collected.types.get(index as usize).filter(|_| depth < NESTED) else {
+            return Self::Unknown;
+        };
+        let id = |def: &u32| Some(collected.definitions.get(*def as usize)?.id);
+        let inner = |index: &u32| Box::new(Self::of(collected, *index, depth + 1));
+        let all =
+            |types: &[u32]| -> Vec<Self> { (types.iter()).map(|ty| Self::of(collected, *ty, depth + 1)).collect() };
+        match ty {
+            Type::Unknown => Self::Unknown,
+            Type::Param(index) => Self::Param(*index),
+            Type::Adt(def, args) => id(def).map_or(Self::Unknown, |id| Self::Adt(id, all(args))),
+            Type::Ref(mutable, ty) => Self::Ref(*mutable, inner(ty)),
+            Type::Ptr(mutable, ty) => Self::Ptr(*mutable, inner(ty)),
+            Type::Slice(ty) => Self::Slice(inner(ty)),
+            Type::Array(ty) => Self::Array(inner(ty)),
+            Type::Str => Self::Str,
+            Type::Primitive(name) => Self::Primitive(name),
+            Type::Tuple(types) => Self::Tuple(all(types)),
+            Type::Projection(base, of, name) => {
+                id(of).map_or(Self::Unknown, |of| Self::Projection(inner(base), of, name.clone()))
+            }
+            Type::Bounds(traits, projections) => Self::Bounds(
+                traits.iter().filter_map(id).collect(),
+                (projections.iter())
+                    .filter_map(|(of, name, ty)| Some((id(of)?, name.clone(), Self::of(collected, *ty, depth + 1))))
+                    .collect(),
+            ),
+        }
+    }
+
+    fn head(&self) -> Head {
+        match self {
+            Self::Adt(id, _) => Head::Adt(*id),
+            Self::Str => Head::Str,
+            Self::Slice(_) => Head::Slice,
+            Self::Array(_) => Head::Array,
+            Self::Ref(..) => Head::Ref,
+            Self::Ptr(..) => Head::Ptr,
+            Self::Tuple(types) => Head::Tuple(types.len()),
+            Self::Primitive(name) => Head::Primitive(name),
+            Self::Bounds(traits, _) => Head::Bounds(traits.first().copied()),
+            Self::Param(_) => Head::Param,
+            Self::Unknown | Self::Projection(..) => Head::Unknown,
+        }
+    }
+
+    /// The type with each generic parameter that `binds` holds, and each other one unknown.
+    fn subst(&self, binds: &[Option<Self>]) -> Self {
+        let all = |types: &[Self]| -> Vec<Self> { types.iter().map(|ty| ty.subst(binds)).collect() };
+        match self {
+            Self::Param(index) => binds.get(*index as usize).cloned().flatten().unwrap_or(Self::Unknown),
+            Self::Adt(id, args) => Self::Adt(*id, all(args)),
+            Self::Ref(mutable, ty) => Self::Ref(*mutable, Box::new(ty.subst(binds))),
+            Self::Ptr(mutable, ty) => Self::Ptr(*mutable, Box::new(ty.subst(binds))),
+            Self::Slice(ty) => Self::Slice(Box::new(ty.subst(binds))),
+            Self::Array(ty) => Self::Array(Box::new(ty.subst(binds))),
+            Self::Tuple(types) => Self::Tuple(all(types)),
+            Self::Projection(base, of, name) => Self::Projection(Box::new(base.subst(binds)), *of, name.clone()),
+            Self::Bounds(traits, projections) => Self::Bounds(
+                traits.clone(),
+                (projections.iter())
+                    .map(|(of, name, ty)| (*of, name.clone(), ty.subst(binds)))
+                    .collect(),
+            ),
+            Self::Unknown | Self::Str | Self::Primitive(_) => self.clone(),
+        }
+    }
+}
+
+/// Binds each generic parameter of `pattern` so that it is `ty`, when it can be. An unknown part matches each type.
+fn bind(pattern: &Ty, ty: &Ty, binds: &mut Vec<Option<Ty>>) -> bool {
+    match (pattern, ty) {
+        (Ty::Param(index), _) => {
+            let index = *index as usize;
+            if binds.len() <= index {
+                binds.resize(index + 1, None);
+            }
+            if binds[index].is_none() {
+                binds[index] = Some(ty.clone());
+            }
+            true
+        }
+        (Ty::Unknown | Ty::Projection(..), _) | (_, Ty::Unknown) => true,
+        (Ty::Adt(a, x), Ty::Adt(b, y)) => a == b && x.iter().zip(y).all(|(x, y)| bind(x, y, binds)),
+        (Ty::Ref(m, a), Ty::Ref(n, b)) | (Ty::Ptr(m, a), Ty::Ptr(n, b)) => m == n && bind(a, b, binds),
+        (Ty::Slice(a), Ty::Slice(b)) | (Ty::Array(a), Ty::Array(b)) => bind(a, b, binds),
+        (Ty::Tuple(a), Ty::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| bind(x, y, binds)),
+        (Ty::Bounds(a, _), Ty::Bounds(b, _)) => a.first() == b.first(),
+        (Ty::Str, Ty::Str) => true,
+        (Ty::Primitive(a), Ty::Primitive(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The kind of a type that selects its impls.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Head {
+    Adt(Id),
+    Str,
+    Slice,
+    Array,
+    Ref,
+    Ptr,
+    Tuple(usize),
+    Primitive(&'static str),
+    /// A type known by its bounds, by its first trait.
+    Bounds(Option<Id>),
+    /// A generic parameter: the self type of a blanket impl.
+    Param,
+    Unknown,
+}
+
+/// The head of type `index` of `collected`.
+fn head(collected: &Collected, index: u32) -> Head {
+    let id = |def: &u32| collected.definitions.get(*def as usize).map(|definition| definition.id);
+    match collected.types.get(index as usize) {
+        Some(Type::Adt(def, _)) => id(def).map_or(Head::Unknown, Head::Adt),
+        Some(Type::Str) => Head::Str,
+        Some(Type::Slice(_)) => Head::Slice,
+        Some(Type::Array(_)) => Head::Array,
+        Some(Type::Ref(..)) => Head::Ref,
+        Some(Type::Ptr(..)) => Head::Ptr,
+        Some(Type::Tuple(types)) => Head::Tuple(types.len()),
+        Some(Type::Primitive(name)) => Head::Primitive(name),
+        Some(Type::Bounds(traits, _)) => Head::Bounds(traits.first().and_then(id)),
+        Some(Type::Param(_)) => Head::Param,
+        Some(Type::Unknown | Type::Projection(..)) | None => Head::Unknown,
+    }
+}
+
+/// The signature of definition `def` of `collected`.
+fn function(collected: &Collected, def: u32) -> Option<&Function> {
+    let index = (collected.functions)
+        .binary_search_by_key(&def, |function| function.def)
+        .ok()?;
+    collected.functions.get(index)
+}
+
+/// The definitions of the standard library that the walk names.
+#[derive(Default)]
+struct Known {
+    deref: Option<Id>,
+    into_iterator: Option<Id>,
+    index: Option<Id>,
+    future: Option<Id>,
+    into_future: Option<Id>,
+    option: Option<Id>,
+    result: Option<Id>,
+    string: Option<Id>,
+    vec: Option<Id>,
+}
+
+/// The facts of one request, with the impls by the head of their self type, the methods of each trait, the fields of
+/// each struct or union and the signature of each function, by the [`Id`] of their holder.
+struct Index<'f> {
+    sources: Vec<&'f Collected>,
+    impls: FastMap<Head, Vec<(usize, usize)>>,
+    methods: FastMap<Id, Vec<(usize, u32)>>,
+    fields: FastMap<Id, Vec<(usize, usize)>>,
+    functions: FastMap<Id, (usize, u32)>,
+    known: Known,
+}
+
+impl<'f> Index<'f> {
+    fn new(sources: Vec<&'f Collected>) -> Self {
+        let mut index = Self {
+            sources,
+            impls: FastMap::default(),
+            methods: FastMap::default(),
+            fields: FastMap::default(),
+            functions: FastMap::default(),
+            known: Known::default(),
+        };
+        for (source, collected) in index.sources.iter().enumerate() {
+            for (at, implementation) in collected.impls.iter().enumerate() {
+                let head = head(collected, implementation.this);
+                index.impls.entry(head).or_default().push((source, at));
+            }
+            for export in &collected.exports {
+                let parent = &collected.definitions[export.parent as usize];
+                if parent.kind == "trait" && collected.definitions[export.target as usize].kind == "method" {
+                    index
+                        .methods
+                        .entry(parent.id)
+                        .or_default()
+                        .push((source, export.target));
+                }
+            }
+            for (at, field) in collected.fields.iter().enumerate() {
+                let holder = collected.definitions[field.holder as usize].id;
+                index.fields.entry(holder).or_default().push((source, at));
+            }
+            for function in &collected.functions {
+                let id = collected.definitions[function.def as usize].id;
+                index.functions.entry(id).or_insert((source, function.def));
+            }
+            for definition in &collected.definitions {
+                let slot = match definition.path.as_str() {
+                    "core::ops::deref::Deref" => &mut index.known.deref,
+                    "core::iter::traits::collect::IntoIterator" => &mut index.known.into_iterator,
+                    "core::ops::index::Index" => &mut index.known.index,
+                    "core::future::future::Future" => &mut index.known.future,
+                    "core::future::into_future::IntoFuture" => &mut index.known.into_future,
+                    "core::option::Option" => &mut index.known.option,
+                    "core::result::Result" => &mut index.known.result,
+                    "alloc::string::String" => &mut index.known.string,
+                    "alloc::vec::Vec" => &mut index.known.vec,
+                    _ => continue,
+                };
+                slot.get_or_insert(definition.id);
+            }
+        }
+        index
+    }
+
+    /// Each impl whose self type has the head of `ty` and matches it, with the generic parameters that the match binds.
+    /// A blanket impl comes when `ty` implements each trait that bounds its self type.
+    fn applying(
+        &self,
+        ty: &Ty,
+        depth: usize,
+    ) -> Vec<(&'f Collected, &'f crate::evidence::collected::Impl, Vec<Option<Ty>>)> {
+        let mut found = Vec::new();
+        for head in [ty.head(), Head::Param] {
+            for &(source, at) in self.impls.get(&head).map_or(&[][..], Vec::as_slice) {
+                let collected = self.sources[source];
+                let implementation = &collected.impls[at];
+                let mut binds = Vec::new();
+                if !bind(&Ty::of(collected, implementation.this, 0), ty, &mut binds) {
+                    continue;
+                }
+                let bounded = head != Head::Param
+                    || (depth > 0
+                        && (implementation.bounds.iter()).all(|bound| {
+                            let bound = collected.definitions[*bound as usize].id;
+                            self.implements(ty, bound, depth - 1)
+                        }));
+                if bounded {
+                    found.push((collected, implementation, binds));
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether `ty` implements the trait `of`: a bound names it, or an impl of it applies. Only the impls of `of` are
+    /// read, so the walk of the bounds of blanket impls stays small.
+    fn implements(&self, ty: &Ty, of: Id, depth: usize) -> bool {
+        if let Ty::Bounds(traits, _) = ty {
+            return traits.contains(&of);
+        }
+        for head in [ty.head(), Head::Param] {
+            for &(source, at) in self.impls.get(&head).map_or(&[][..], Vec::as_slice) {
+                let collected = self.sources[source];
+                let implementation = &collected.impls[at];
+                let trait_id = implementation
+                    .of
+                    .map(|trait_def| collected.definitions[trait_def as usize].id);
+                if trait_id != Some(of) || !bind(&Ty::of(collected, implementation.this, 0), ty, &mut Vec::new()) {
+                    continue;
+                }
+                let bounded = || {
+                    (implementation.bounds.iter())
+                        .all(|bound| self.implements(ty, collected.definitions[*bound as usize].id, depth - 1))
+                };
+                if head != Head::Param || (depth > 0 && bounded()) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The type that the associated type `name` of the trait `of` takes for `base`: from a bound of `base`, else from
+    /// an impl of `of` that applies to it.
+    fn project(&self, base: &Ty, of: Id, name: &str, depth: usize) -> Ty {
+        if depth == 0 {
+            return Ty::Unknown;
+        }
+        let base = self.normalize(base, depth - 1);
+        if let Ty::Bounds(_, projections) = &base {
+            let bound = projections
+                .iter()
+                .find(|(trait_id, bound, _)| *trait_id == of && bound == name);
+            return bound.map_or(Ty::Unknown, |(_, _, ty)| self.normalize(ty, depth - 1));
+        }
+        for (collected, implementation, binds) in self.applying(&base, depth - 1) {
+            let Some(trait_def) = implementation.of else { continue };
+            if collected.definitions[trait_def as usize].id != of {
+                continue;
+            }
+            if let Some((_, ty)) = implementation.types.iter().find(|(assoc, _)| assoc == name) {
+                return self.normalize(&Ty::of(collected, *ty, 0).subst(&binds), depth - 1);
+            }
+        }
+        Ty::Unknown
+    }
+
+    /// `ty` with each projection that the facts resolve.
+    fn normalize(&self, ty: &Ty, depth: usize) -> Ty {
+        if depth == 0 {
+            return ty.clone();
+        }
+        let all = |types: &[Ty]| -> Vec<Ty> { types.iter().map(|ty| self.normalize(ty, depth - 1)).collect() };
+        match ty {
+            Ty::Projection(base, of, name) => self.project(base, *of, name, depth),
+            Ty::Adt(id, args) => Ty::Adt(*id, all(args)),
+            Ty::Ref(mutable, ty) => Ty::Ref(*mutable, Box::new(self.normalize(ty, depth - 1))),
+            Ty::Ptr(mutable, ty) => Ty::Ptr(*mutable, Box::new(self.normalize(ty, depth - 1))),
+            Ty::Slice(ty) => Ty::Slice(Box::new(self.normalize(ty, depth - 1))),
+            Ty::Array(ty) => Ty::Array(Box::new(self.normalize(ty, depth - 1))),
+            Ty::Tuple(types) => Ty::Tuple(all(types)),
+            _ => ty.clone(),
+        }
+    }
+
+    /// `ty`, then the target of each `Deref` step, then the slice of a last array.
+    fn steps(&self, ty: Ty) -> Vec<Ty> {
+        let mut steps: Vec<Ty> = Vec::new();
+        let mut next = Some(ty);
+        while let Some(ty) = next.take().filter(|_| steps.len() < STEPS) {
+            next = match &ty {
+                Ty::Ref(_, inner) => Some((**inner).clone()),
+                Ty::Unknown | Ty::Param(_) => None,
+                _ => (self.known.deref)
+                    .map(|deref| self.project(&ty, deref, "Target", DEPTH))
+                    .filter(|target| *target != Ty::Unknown),
+            };
+            steps.push(ty);
+        }
+        if let Some(Ty::Array(element)) = steps.last() {
+            let slice = Ty::Slice(element.clone());
+            steps.push(slice);
+        }
+        steps
+    }
+
+    /// The methods of the trait `of` that take `self`: the source and the definition of each.
+    fn trait_methods(&self, of: Id) -> impl Iterator<Item = (&'f Collected, u32)> + '_ {
+        (self.methods.get(&of).map_or(&[][..], Vec::as_slice).iter())
+            .map(|&(source, def)| (self.sources[source], def))
+            .filter(|&(collected, def)| function(collected, def).is_some_and(|function| function.method))
+    }
+
+    /// The members of `ty`, or the first one named `name`. A member of an earlier `Deref` step hides a later member with
+    /// its name. The list has the fields, then the methods of inherent impls, then the methods of traits, each group in
+    /// the order of the steps, and each part of a step in the order of the fields or by name.
+    fn members(&self, ty: Ty, scope: &Scope<'_>, name: Option<&str>) -> Vec<Member> {
+        let mut found: Vec<Member> = Vec::new();
+        let add = |found: &mut Vec<Member>, member: Member| {
+            let named = name.is_none_or(|name| name == member.name);
+            if named && found.iter().all(|other| other.name != member.name) {
+                found.push(member);
+            }
+        };
+        // A method of the referent of a reference comes before a method of the reference, as rustc first tries each
+        // method whose `self` type is the step.
+        let (mut steps, references): (Vec<Ty>, Vec<Ty>) = self
+            .steps(ty)
+            .into_iter()
+            .partition(|step| !matches!(step, Ty::Ref(..)));
+        steps.extend(references.into_iter().rev());
+        for step in steps {
+            // The fields first, in their order.
+            match &step {
+                Ty::Adt(id, args) => {
+                    let binds: Vec<Option<Ty>> = args.iter().cloned().map(Some).collect();
+                    for &(source, at) in self.fields.get(id).map_or(&[][..], Vec::as_slice) {
+                        let collected = self.sources[source];
+                        let field = &collected.fields[at];
+                        let definition = &collected.definitions[field.def as usize];
+                        if scope.sees(collected, field.visibility) {
+                            let ty = Ty::of(collected, field.ty, 0).subst(&binds);
+                            add(&mut found, Member::of(definition, "field", ty, true));
+                        }
+                    }
+                }
+                Ty::Tuple(types) => {
+                    for (at, ty) in types.iter().enumerate() {
+                        let member = Member {
+                            name: at.to_string(),
+                            kind: "field",
+                            detail: String::new(),
+                            ty: ty.clone(),
+                            inherent: true,
+                        };
+                        add(&mut found, member);
+                    }
+                }
+                _ => {}
+            }
+            // Then the methods of the inherent impls, then those of the traits, each group by name.
+            let (mut inherent, mut traits) = (Vec::new(), Vec::new());
+            let mut implemented = Vec::new();
+            for (collected, implementation, binds) in self.applying(&step, DEPTH) {
+                match implementation.of {
+                    None => {
+                        for &def in &implementation.methods {
+                            let Some(function) = function(collected, def) else {
+                                continue;
+                            };
+                            if function.method && scope.sees(collected, function.visibility) {
+                                let output = Ty::of(collected, function.output, 0).subst(&binds);
+                                inherent.push(Member::of(&collected.definitions[def as usize], "method", output, true));
+                            }
+                        }
+                    }
+                    Some(trait_def) => {
+                        let of = collected.definitions[trait_def as usize].id;
+                        if scope.traits.contains(&of) && !implemented.contains(&of) {
+                            implemented.push(of);
+                        }
+                    }
+                }
+            }
+            if let Ty::Bounds(bounds, _) = &step {
+                for of in bounds {
+                    if !implemented.contains(of) {
+                        implemented.push(*of);
+                    }
+                }
+            }
+            for of in implemented {
+                for (collected, def) in self.trait_methods(of) {
+                    let output = function(collected, def)
+                        .map_or(Ty::Unknown, |function| Ty::of(collected, function.output, 0))
+                        .subst(&[Some(step.clone())]);
+                    traits.push(Member::of(
+                        &collected.definitions[def as usize],
+                        "method",
+                        output,
+                        false,
+                    ));
+                }
+            }
+            inherent.sort_by(|a, b| a.name.cmp(&b.name));
+            traits.sort_by(|a, b| a.name.cmp(&b.name));
+            for member in inherent.into_iter().chain(traits) {
+                add(&mut found, member);
+            }
+            if name.is_some() && !found.is_empty() {
+                break;
+            }
+        }
+        // A stable sort keeps the order of the steps in each group.
+        found.sort_by_key(|member| match member.kind {
+            "field" => 0,
+            _ if member.inherent => 1,
+            _ => 2,
+        });
+        found
+    }
+
+    /// The type of member `name` of `ty`.
+    fn member(&self, ty: Ty, name: &str, scope: &Scope<'_>, method: bool) -> Ty {
+        let found = self.members(ty, scope, Some(name));
+        let member = found.into_iter().find(|member| (member.kind == "method") == method);
+        member.map_or(Ty::Unknown, |member| self.normalize(&member.ty, DEPTH))
+    }
+}
+
+/// A member of a receiver, with the type of its value or of the value that it returns.
+struct Member {
+    name: String,
+    kind: &'static str,
+    detail: String,
+    ty: Ty,
+    /// A field, or a method of an inherent impl.
+    inherent: bool,
+}
+
+impl Member {
+    fn of(definition: &Definition, kind: &'static str, ty: Ty, inherent: bool) -> Self {
+        Self {
+            name: definition.name.clone(),
+            kind,
+            detail: definition.path.clone(),
+            ty,
+            inherent,
+        }
+    }
+}
+
+/// What the cursor can see: the path of its module, and the traits in scope.
+struct Scope<'a> {
+    module: Option<&'a str>,
+    traits: Vec<Id>,
+}
+
+impl Scope<'_> {
+    /// Whether the cursor sees an item with `visibility` of `collected`: a public one, or one whose module holds the
+    /// module of the cursor.
+    fn sees(&self, collected: &Collected, visibility: u32) -> bool {
+        let Some(def) = visibility.checked_sub(1) else {
+            return true;
+        };
+        let (Some(module), Some(seen)) = (self.module, collected.definitions.get(def as usize)) else {
+            return true;
+        };
+        (module.strip_prefix(seen.path.as_str())).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    }
+}
+
+/// The part of a receiver before its links.
+enum Atom {
+    /// A name, such as a local or `self`.
+    Name(Range<usize>),
+    /// A call of the path of these names.
+    Call(Vec<Range<usize>>),
+    /// A call of the macro of this name.
+    Macro(Range<usize>),
+    Literal(Literal),
+}
+
+/// A link after the atom of a receiver.
+enum Link {
+    Field(Range<usize>),
+    Method(Range<usize>),
+    Try,
+    Index,
+    Await,
+}
+
+/// A receiver: an atom and its links in source order, and the first byte of the atom.
+struct Chain {
+    atom: Atom,
+    links: Vec<Link>,
+    start: usize,
+}
+
+/// The tokens of `tree` that end at or before byte `end`, without white space and comments.
+fn significant(tree: &SyntaxTree<'_>, end: usize) -> Vec<(Kind, Range<usize>)> {
+    (tree.root().tokens())
+        .take_while(|(_, range)| range.end <= end)
+        .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+        .collect()
+}
+
+/// Whether token `at` is one `.`, not a part of `..`.
+fn dot(tokens: &[(Kind, Range<usize>)], at: Option<usize>) -> bool {
+    let Some(at) = at else { return false };
+    let punct = |at: usize, byte: u8| tokens.get(at).is_some_and(|(kind, _)| *kind == Kind::Punct(byte));
+    punct(at, b'.') && !at.checked_sub(1).is_some_and(|before| punct(before, b'.'))
+}
+
+/// The index of the token that opens the group that token `close` closes.
+fn opening(tokens: &[(Kind, Range<usize>)], close: usize, (open, shut): (u8, u8)) -> Option<usize> {
+    let mut depth = 0_usize;
+    for at in (0..=close).rev() {
+        match tokens.get(at)?.0 {
+            Kind::Punct(byte) if byte == shut => depth += 1,
+            Kind::Punct(byte) if byte == open => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The receiver whose last token is token `last` of `tokens`, in `text`.
+fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Chain> {
+    let word = |at: usize| match tokens.get(at) {
+        Some((Kind::Ident | Kind::RawIdent, range)) => Some(range.clone()),
+        Some((Kind::Keyword, range))
+            if matches!(text.get(range.clone()), Some("self" | "Self" | "crate" | "super")) =>
+        {
+            Some(range.clone())
+        }
+        _ => None,
+    };
+    let punct = |at: usize, byte: u8| tokens.get(at).is_some_and(|(kind, _)| *kind == Kind::Punct(byte));
+    let mut links = Vec::new();
+    let mut at = last;
+    // The atom and the index of its first token.
+    let (atom, first) = loop {
+        let (kind, range) = tokens.get(at)?.clone();
+        match kind {
+            Kind::Punct(b')') => {
+                let mut callee = opening(tokens, at, (b'(', b')'))?.checked_sub(1)?;
+                // A turbofish, as in `collect::<Vec<_>>()`.
+                if punct(callee, b'>') {
+                    callee = opening(tokens, callee, (b'<', b'>'))?.checked_sub(3)?;
+                }
+                if punct(callee, b'!') {
+                    let name = callee.checked_sub(1)?;
+                    break (Atom::Macro(word(name)?), name);
+                }
+                let name = word(callee)?;
+                if dot(tokens, callee.checked_sub(1)) {
+                    links.push(Link::Method(name));
+                    at = callee.checked_sub(2)?;
+                    continue;
+                }
+                // The path of a call: names separated by `::`.
+                let mut names = vec![name];
+                let mut first = callee;
+                while first >= 3 && punct(first - 1, b':') && punct(first - 2, b':') {
+                    names.push(word(first - 3)?);
+                    first -= 3;
+                }
+                names.reverse();
+                break (Atom::Call(names), first);
+            }
+            Kind::Punct(b']') => {
+                let open = opening(tokens, at, (b'[', b']'))?;
+                if punct(open.checked_sub(1)?, b'!') {
+                    let name = open.checked_sub(2)?;
+                    break (Atom::Macro(word(name)?), name);
+                }
+                links.push(Link::Index);
+                at = open.checked_sub(1)?;
+            }
+            Kind::Punct(b'?') => {
+                links.push(Link::Try);
+                at = at.checked_sub(1)?;
+            }
+            Kind::Keyword if text.get(range.start..range.end) == Some("await") && dot(tokens, at.checked_sub(1)) => {
+                links.push(Link::Await);
+                at = at.checked_sub(2)?;
+            }
+            Kind::Literal(Literal::Integer(_)) if dot(tokens, at.checked_sub(1)) => {
+                links.push(Link::Field(range));
+                at = at.checked_sub(2)?;
+            }
+            Kind::Literal(literal) => break (Atom::Literal(literal), at),
+            _ => {
+                let name = word(at)?;
+                if dot(tokens, at.checked_sub(1)) {
+                    links.push(Link::Field(name));
+                    at = at.checked_sub(2)?;
+                    continue;
+                }
+                // A path to a constant or a static has no type in the facts.
+                if at.checked_sub(1).is_some_and(|before| punct(before, b':')) {
+                    return None;
+                }
+                break (Atom::Name(name), at);
+            }
+        }
+    };
+    links.reverse();
+    Some(Chain {
+        atom,
+        links,
+        start: tokens.get(first)?.1.start,
+    })
+}
+
+/// What a receiver of one request needs.
+struct Context<'r> {
+    text: &'r str,
+    tree: &'r SyntaxTree<'r>,
+    tokens: Vec<(Kind, Range<usize>)>,
+    /// The saved file, and the lengths of its equal start and equal end with `text`.
+    saved: Option<(usize, usize, usize)>,
+    /// The results that hold the file, with the index of the file in each.
+    holders: &'r [(usize, u32)],
+    scope: Scope<'r>,
+    module: Option<&'r Definition>,
+    prelude: Option<([u8; 16], String)>,
+}
+
+impl Context<'_> {
+    /// The byte of the saved file that byte `at` of the text names, outside the changed bytes.
+    fn saved(&self, at: usize) -> Option<usize> {
+        let (length, head, tail) = self.saved?;
+        if at < head {
+            Some(at)
+        } else if at >= self.text.len() - tail {
+            Some(at + length - self.text.len())
+        } else {
+            None
+        }
+    }
+}
+
+impl Facts {
+    /// The members of the receiver before the `.` before byte `at` of `file`, whose open text is `text`, in the order of
+    /// [`Index::members`], with a better match of the typed letters first. A receiver whose type the facts do not give
+    /// lists nothing, and the list misses names.
+    pub(super) async fn members(&self, runtime: &rt::Context, (file, text): (&Path, &str), at: usize) -> Answer {
+        let end = at.min(text.len());
+        let start = name_start(text.as_bytes(), end);
+        let prefix = text.get(start..end).unwrap_or_default().to_lowercase();
+        let edition = self.edition(file);
+        let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(edition));
+        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
+        let saved = match holders {
+            [] => None,
+            _ => {
+                let (_, read) = runtime.read(file.to_owned()).await;
+                read.ok().and_then(|(_, bytes)| bytes).map(|saved| {
+                    let (head, tail) = common(&saved, text.as_bytes());
+                    (saved.len(), head, tail)
+                })
+            }
+        };
+        let tokens = significant(&tree, start);
+        // A `.` in a comment or a literal, or the point of a number, has no receiver.
+        if !dot(&tokens, tokens.len().checked_sub(1)) {
+            return Answer::Completions(Vec::new(), false);
+        }
+        let Some(chain) = tokens.len().checked_sub(2).and_then(|last| chain(text, &tokens, last)) else {
+            return Answer::Completions(Vec::new(), true);
+        };
+        let sources = (self.api.values().map(|api| &**api)).chain(self.collected()).collect();
+        let index = Index::new(sources);
+        let mut context = Context {
+            text,
+            tree: &tree,
+            tokens,
+            saved,
+            holders,
+            scope: Scope {
+                module: None,
+                traits: Vec::new(),
+            },
+            module: None,
+            prelude: None,
+        };
+        let module = context.saved(chain.start).and_then(|at| self.module(holders, at));
+        let (_, prelude) = self.prelude(holders, edition);
+        let mut traits: Vec<Id> = Vec::new();
+        let prelude = prelude.and_then(|(_, module)| module);
+        for (id, path) in module
+            .map(|module| (&module.id, &module.path))
+            .into_iter()
+            .chain(prelude.as_ref().map(|(id, path)| (id, path)))
+        {
+            let named = self
+                .children(id, path)
+                .into_iter()
+                .filter(|(_, definition)| definition.kind == "trait");
+            traits.extend(named.map(|(_, definition)| definition.id));
+        }
+        traits.sort_unstable();
+        traits.dedup();
+        context.scope = Scope {
+            module: module.map(|module| module.path.as_str()),
+            traits,
+        };
+        context.module = module;
+        context.prelude = prelude;
+        let ty = self.receiver(&context, &index, &chain, VALUES);
+        if ty == Ty::Unknown {
+            return Answer::Completions(Vec::new(), true);
+        }
+        let mut found: Vec<(u8, Completion)> = (index.members(ty, &context.scope, None).into_iter())
+            .filter_map(|member| {
+                let completion = Completion {
+                    name: member.name,
+                    kind: member.kind,
+                    detail: member.detail,
+                };
+                Some((rank(&prefix, &completion.name)?, completion))
+            })
+            .collect();
+        // A stable sort keeps the order of the members for each rank.
+        found.sort_by_key(|&(rank, _)| rank);
+        let incomplete = found.len() > COMPLETIONS;
+        let found = found.into_iter().take(COMPLETIONS).map(|(_, completion)| completion);
+        Answer::Completions(found.collect(), incomplete)
+    }
+
+    /// The type of the receiver `chain`. A local takes the type of its value through at most `values` locals.
+    fn receiver(&self, context: &Context<'_>, index: &Index<'_>, chain: &Chain, values: usize) -> Ty {
+        let mut ty = match &chain.atom {
+            Atom::Name(range) => self.local_type(context, index, range, values),
+            Atom::Call(names) => self.call(context, index, names),
+            Atom::Macro(name) => match context.text.get(name.clone()) {
+                Some("format") => index
+                    .known
+                    .string
+                    .map_or(Ty::Unknown, |string| Ty::Adt(string, Vec::new())),
+                Some("vec") => {
+                    (index.known.vec).map_or(Ty::Unknown, |vec| Ty::Adt(vec, vec![Ty::Unknown, Ty::Unknown]))
+                }
+                _ => Ty::Unknown,
+            },
+            Atom::Literal(Literal::Str | Literal::RawStr) => Ty::Ref(false, Box::new(Ty::Str)),
+            Atom::Literal(Literal::Char) => Ty::Primitive("char"),
+            Atom::Literal(_) => Ty::Unknown,
+        };
+        for link in &chain.links {
+            ty = match link {
+                Link::Field(range) => {
+                    let name = context.text.get(range.clone()).unwrap_or_default();
+                    index.member(ty, name.trim_start_matches("r#"), &context.scope, false)
+                }
+                Link::Method(range) => {
+                    let name = context.text.get(range.clone()).unwrap_or_default();
+                    index.member(ty, name.trim_start_matches("r#"), &context.scope, true)
+                }
+                Link::Try => match index.normalize(&ty, DEPTH) {
+                    Ty::Adt(id, args) if Some(id) == index.known.option || Some(id) == index.known.result => {
+                        args.into_iter().next().unwrap_or(Ty::Unknown)
+                    }
+                    _ => Ty::Unknown,
+                },
+                Link::Index => {
+                    let steps = index.steps(ty);
+                    let element = steps.iter().find_map(|step| match step {
+                        Ty::Slice(element) | Ty::Array(element) => Some((**element).clone()),
+                        _ => None,
+                    });
+                    let output = || {
+                        let of = index.known.index?;
+                        (steps.iter())
+                            .map(|step| index.project(step, of, "Output", DEPTH))
+                            .find(|output| *output != Ty::Unknown)
+                    };
+                    element.or_else(output).unwrap_or(Ty::Unknown)
+                }
+                Link::Await => [index.known.future, index.known.into_future]
+                    .into_iter()
+                    .flatten()
+                    .map(|of| index.project(&ty, of, "Output", DEPTH))
+                    .find(|output| *output != Ty::Unknown)
+                    .unwrap_or(Ty::Unknown),
+            };
+            if ty == Ty::Unknown {
+                break;
+            }
+        }
+        ty
+    }
+
+    /// The type of the local named by the text `range`: the type of the binding of the saved file that declares it,
+    /// else the type of the value of a new `let`, or of the items of the iterator of a new `for` loop.
+    fn local_type(&self, context: &Context<'_>, index: &Index<'_>, range: &Range<usize>, values: usize) -> Ty {
+        let Some(name) = context.text.get(range.clone()) else {
+            return Ty::Unknown;
+        };
+        let function = bodies(context.tree)
+            .filter(|(_, block)| block.range().start < range.start && range.end <= block.range().end)
+            .max_by_key(|(_, block)| block.range().start);
+        let Some((item, _)) = function else { return Ty::Unknown };
+        let locals = Locals::scope(item, range.start);
+        let declared = (locals.visible().iter())
+            .filter_map(|&local| locals.get(local))
+            .find(|local| context.text.get(local.name.clone()) == Some(name));
+        let Some(local) = declared else { return Ty::Unknown };
+        if let Some(at) = context.saved(local.name.start).and_then(|at| u32::try_from(at).ok()) {
+            for &(unit, file) in context.holders {
+                let Some(collected) = self.known.get(unit).and_then(|known| known.collected()) else {
+                    continue;
+                };
+                if let Some((_, Target::Binding(binding))) = collected.at(file, at) {
+                    let ty = Ty::of(collected, collected.bindings[binding as usize].typed, 0);
+                    if ty != Ty::Unknown {
+                        return ty;
+                    }
+                }
+            }
+        }
+        let Some(values) = values.checked_sub(1) else {
+            return Ty::Unknown;
+        };
+        // The value or the iterator of a new local is a receiver that ends at its last byte.
+        let typed = |range: &Range<usize>| {
+            let last = context.tokens.iter().position(|(_, token)| token.end == range.end)?;
+            let chain = chain(context.text, &context.tokens, last).filter(|chain| chain.start == range.start)?;
+            Some(self.receiver(context, index, &chain, values))
+        };
+        if let Some(value) = &local.value {
+            return typed(value).unwrap_or(Ty::Unknown);
+        }
+        if let (Some(iterator), Some(into_iterator)) = (&local.iterator, index.known.into_iterator) {
+            let ty = typed(iterator).unwrap_or(Ty::Unknown);
+            return index.project(&ty, into_iterator, "Item", DEPTH);
+        }
+        Ty::Unknown
+    }
+
+    /// The type that a call of the path `names` returns: of a function, of an associated function of a type, of a
+    /// method of a trait in scope that the type implements, or the type of a struct or a variant.
+    fn call(&self, context: &Context<'_>, index: &Index<'_>, names: &[Range<usize>]) -> Ty {
+        let names: Vec<&str> = (names.iter())
+            .map(|name| context.text.get(name.clone()).unwrap_or_default())
+            .collect();
+        let Some((last, parents)) = names.split_last() else {
+            return Ty::Unknown;
+        };
+        let holder = match parents.split_first() {
+            None => None,
+            Some((first, rest)) => self.descend(self.named(context, first), rest),
+        };
+        let definition = match &holder {
+            None => self.named(context, last),
+            Some((id, path)) => self.descend(Some((*id, path.clone())), &[*last]),
+        };
+        let defined = |id: &Id| {
+            (index.sources.iter())
+                .find_map(|collected| (collected.definitions.iter()).find(|definition| definition.id == *id))
+        };
+        if let Some((id, _)) = definition {
+            if let Some(&(source, def)) = index.functions.get(&id) {
+                let collected = index.sources[source];
+                let output =
+                    function(collected, def).map_or(Ty::Unknown, |function| Ty::of(collected, function.output, 0));
+                return index.normalize(&output.subst(&[]), DEPTH);
+            }
+            return match defined(&id).map(|definition| definition.kind) {
+                Some("struct") => Ty::Adt(id, Vec::new()),
+                // A variant names its enum, which holds it.
+                Some("variant") => holder.map_or(Ty::Unknown, |(holder, _)| Ty::Adt(holder, Vec::new())),
+                _ => Ty::Unknown,
+            };
+        }
+        // A method of a trait in scope that the type implements, such as `String::from`.
+        let Some((holder, _)) = holder else { return Ty::Unknown };
+        if !matches!(
+            defined(&holder).map(|definition| definition.kind),
+            Some("struct" | "enum" | "union")
+        ) {
+            return Ty::Unknown;
+        }
+        let this = Ty::Adt(holder, Vec::new());
+        for of in context
+            .scope
+            .traits
+            .iter()
+            .filter(|of| index.implements(&this, **of, DEPTH))
+        {
+            let items = (index.methods.get(of).map_or(&[][..], Vec::as_slice).iter())
+                .map(|&(source, def)| (index.sources[source], def));
+            for (collected, def) in items {
+                if collected.definitions[def as usize].name == *last
+                    && let Some(function) = function(collected, def)
+                {
+                    let output = Ty::of(collected, function.output, 0).subst(&[Some(this.clone())]);
+                    return index.normalize(&output, DEPTH);
+                }
+            }
+        }
+        Ty::Unknown
+    }
+
+    /// The definition that the first name of a path names at the cursor: `crate`, `self`, `Self`, a name of its module,
+    /// a name of the prelude, or a crate that the file can name.
+    fn named(&self, context: &Context<'_>, name: &str) -> Option<(Id, String)> {
+        let local = (context.holders.first()).and_then(|&(unit, _)| self.known.get(unit)?.collected());
+        match name {
+            "crate" => {
+                let root = (local?.definitions.iter())
+                    .find(|definition| definition.local && !definition.path.contains("::"))?;
+                Some((root.id, root.path.clone()))
+            }
+            "self" => context.module.map(|module| (module.id, module.path.clone())),
+            "Self" => {
+                let name = implemented(context.tree, context.text, context.tokens.last()?.1.start)?;
+                self.named(context, &name)
+            }
+            name => {
+                let module = context.module.map(|module| (module.id, module.path.clone()));
+                let found = [module, context.prelude.clone()]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|(id, path)| {
+                        let (_, definition) = self
+                            .children(&id, &path)
+                            .into_iter()
+                            .find(|(child, _)| *child == name)?;
+                        Some((definition.id, definition.path.clone()))
+                    });
+                found.or_else(|| {
+                    let mut externs = (context.holders.iter())
+                        .filter_map(|&(unit, _)| self.externs.get(unit))
+                        .flatten();
+                    let (_, file) = externs.find(|(extern_name, _)| extern_name == name)?;
+                    let api = self.api.get(file)?;
+                    let root = root(api, name)?;
+                    Some((root.id, root.path.clone()))
+                })
+            }
+        }
+    }
+}
+
+/// The last name of the self type of the innermost `impl` of `tree` that holds byte `at` of `text`.
+fn implemented(tree: &SyntaxTree<'_>, text: &str, at: usize) -> Option<String> {
+    let item: SyntaxNode<'_> = (tree.root().descendants())
+        .filter(|node| node.kind() == NodeKind::Item && node.range().start < at && at < node.range().end)
+        .filter(|node| {
+            (node.children()).any(|child| {
+                matches!(child, Element::Token(Kind::Keyword, range) if text.get(range.clone()) == Some("impl"))
+            })
+        })
+        .max_by_key(|node| node.range().start)?;
+    // The names of the head of the impl before its body. After `for`, the self type starts again.
+    let mut name = None;
+    let mut depth = 0_usize;
+    for (kind, range) in item.tokens() {
+        let token = text.get(range).unwrap_or_default();
+        match kind {
+            Kind::Punct(b'{') if depth == 0 => break,
+            Kind::Punct(b'<') => depth += 1,
+            Kind::Punct(b'>') => depth = depth.saturating_sub(1),
+            Kind::Keyword if token == "for" && depth == 0 => name = None,
+            Kind::Keyword if token == "where" && depth == 0 => break,
+            Kind::Ident | Kind::RawIdent if depth == 0 => name = Some(token.to_owned()),
+            _ => {}
+        }
+    }
+    name
+}

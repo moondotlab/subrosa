@@ -15,6 +15,10 @@
 //! | references | count, then each reference |
 //! | bindings | count, then each binding |
 //! | exports | count, then each export |
+//! | types | count, then each type |
+//! | functions | count, then each function |
+//! | fields | count, then each field |
+//! | impls | count, then each impl |
 //!
 //! A file has the name that the JSON diagnostics give, then its lines and its characters of more than one byte. Its lines
 //! are a count, then the start of each line minus the start of the line before it. Its characters are a count, then the
@@ -26,14 +30,40 @@
 //! module file is that whole file. A place is `0`, or `1` and a file, a start and a length. The start and length count
 //! the bytes of the file on disk. A reference has the place of its name, its target, its owner
 //! and whether it calls the target. A target below the count of definitions names a definition. Another target names
-//! the binding at the target minus that count. A binding has the place of its name and its type, which is empty when
-//! the type holds an error. The references and the bindings come in the order of their places. An export is a name that
-//! a module, an enum, a trait or a type holds: the definition that holds it, its name and the definition that it names.
-//! A module of the crate gives each name that it binds, also a private item or import. Another holder gives each public
-//! name that another crate can use.
+//! the binding at the target minus that count. A binding has the place of its name, its type as rustc prints it, which is
+//! empty when the type holds an error, and the index of its type. The references and the bindings come in the order of
+//! their places. An export is a name that a module, an enum, a trait or a type holds: the definition that holds it, its
+//! name and the definition that it names. A module of the crate gives each name that it binds, also a private item or
+//! import. Another holder gives each public name that another crate can use.
+//!
+//! The types, functions, fields and impls let a reader list the members of a type (task 14a, V5 step 2). A type is a tag,
+//! then the parts of that kind of type. A part that is a type is the index of an earlier type.
+//!
+//! | Tag | Type | Parts |
+//! | --- | --- | --- |
+//! | 0 | unknown, such as a closure or an error | none |
+//! | 1 | a generic parameter of the item of a signature | its index in the generics of that item |
+//! | 2 | a struct, an enum or a union | the definition, a count, then each generic argument (unknown for a lifetime or a constant) |
+//! | 3, 4 | a reference, a raw pointer | `1` when mutable, else `0` (1 byte), then the type |
+//! | 5, 6 | a slice, an array | the element |
+//! | 7 | `str` | none |
+//! | 8 | another primitive type | its name, such as `u8` or `!` |
+//! | 9 | a tuple | a count, then each type |
+//! | 10 | an associated type of a trait | the type, the trait and the name |
+//! | 11 | a type known by its bounds: an `impl Trait`, a `dyn Trait`, or a generic parameter of a body | a count, then each trait with its supertraits; a count, then each associated type of a bound: the trait, the name and the type |
+//!
+//! A function has its definition, `1` when it takes `self` (1 byte), the type that it returns, and its visibility. The
+//! functions come in the order of their definitions. A field of a struct or a union has the definition that holds it, its
+//! definition, its type and its visibility. A visibility is `0` for public, else the definition of the module that can
+//! see the item, plus one. An impl has `0` or its trait plus one, its self type, a count and each associated type (its
+//! name and its type), a count and each trait that bounds its self type when that type is a generic parameter, then a
+//! count and each method of an inherent impl. The types of a signature, a field or an impl name the generic parameters
+//! of that item by index.
 //!
 //! With the variable [`API`], which names crates separated by `,`, the collector writes only the public names of each
 //! of them that an `extern crate` item of the compile names, from their metadata, with no references and no bindings.
+//! It also writes the signatures, public fields and impls of those crates, and the inherent impls of the primitive
+//! types that they hold.
 //! Their paths are canonical, not the paths through the `extern crate` item. Subrosa sets it on the compile of an empty
 //! crate (`ops::editor::api`), so the public names of a dependency or of the sysroot need no second check of their
 //! source.
@@ -61,7 +91,7 @@ use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig, traits::Codege
 use rustc_hir::{
     self as hir, HirId,
     def::{DefKind, MacroKinds, Res},
-    def_id::{DefId, LOCAL_CRATE},
+    def_id::{CrateNum, DefId, LOCAL_CRATE},
     intravisit::{self, Visitor},
 };
 use rustc_metadata::{EncodedMetadata, creader::MetadataLoaderDyn};
@@ -72,7 +102,8 @@ use rustc_middle::dep_graph::WorkProductMap;
 use rustc_middle::{
     hir::nested_filter,
     ty::{
-        self, TyCtxt, TypeVisitableExt, TypeckResults,
+        self, Clause, Ty, TyCtxt, TypeVisitableExt, TypeckResults,
+        fast_reject::SimplifiedType,
         print::{with_forced_trimmed_paths, with_no_trimmed_paths, with_no_visible_paths, with_resolve_crate_name},
     },
     util::Providers,
@@ -91,6 +122,9 @@ const LIMIT: usize = 1 << 22;
 
 /// The variable that selects the public names of the crates that the compile names (`exec::api`).
 const API: &str = "SR_FACTS_API";
+
+/// The deepest part of a type that the collector writes. A deeper part is unknown.
+const DEPTH: usize = 12;
 
 /// The required analysis of the compiler, which the collector runs first.
 static ANALYSIS: OnceLock<for<'tcx> fn(TyCtxt<'tcx>, ())> = OnceLock::new();
@@ -126,18 +160,30 @@ fn facts(tcx: TyCtxt<'_>) {
         exports: Vec::new(),
         exported: HashSet::new(),
         walked: HashSet::new(),
+        holders: Vec::new(),
         canonical: api.is_some(),
         full: false,
+        types: Vec::new(),
+        typed: HashMap::new(),
+        bounded: HashMap::new(),
+        functions: Vec::new(),
+        signed: HashSet::new(),
+        fields: Vec::new(),
+        impls: Vec::new(),
+        implemented: HashSet::new(),
     };
     let items = tcx.hir_crate_items(()).definitions();
     if let Some(api) = &api {
         // Each crate also names the `std` that rustc injects, which only the compile of the sysroot asks for.
         let named = items.filter(|&id| tcx.def_kind(id) == DefKind::ExternCrate);
+        let mut crates = Vec::new();
         for krate in named.filter_map(|id| tcx.extern_mod_stmt_cnum(id)) {
-            if api.split(',').any(|name| tcx.crate_name(krate).as_str() == name) {
+            if api.split(',').any(|name| tcx.crate_name(krate).as_str() == name) && !crates.contains(&krate) {
                 facts.walk(krate.as_def_id(), true);
+                crates.push(krate);
             }
         }
+        let _ = catch_fatal_errors(|| facts.public(&crates));
     } else {
         for id in items {
             if named(tcx.def_kind(id)).is_some() {
@@ -146,6 +192,13 @@ fn facts(tcx: TyCtxt<'_>) {
         }
         tcx.hir_visit_all_item_likes_in_crate(&mut facts);
         facts.walk(LOCAL_CRATE.as_def_id(), false);
+        // A crate with an error can raise a fatal error in a query that its check did not reach, such as the trait of
+        // an impl that names no trait. The members then stop there, and the other facts stay.
+        let _ = catch_fatal_errors(|| {
+            for id in tcx.hir_crate_items(()).definitions() {
+                facts.member(id.to_def_id(), false);
+            }
+        });
     }
     if facts.full {
         return;
@@ -176,15 +229,48 @@ struct Facts<'tcx> {
     exported: HashSet<(u32, rustc_span::Symbol, u32)>,
     /// Each module, enum, trait and type whose public names the collector wrote.
     walked: HashSet<DefId>,
+    /// Each holder that `walk` recorded, in its order.
+    holders: Vec<DefId>,
     /// The paths are canonical, for the public names of other crates.
     canonical: bool,
-    bindings: Vec<(Place, String)>,
+    /// The place of each binding, its type as rustc prints it, and the index of its type.
+    bindings: Vec<(Place, String, u32)>,
     binding: HashMap<HirId, u32>,
     /// The binding at each place. An `async fn` binds each parameter again in its body, at the place of the
     /// parameter, and the uses name that second binding. Both are one binding of the facts.
     placed: HashMap<Place, u32>,
     /// The crate has more facts than [`LIMIT`].
     full: bool,
+    /// Each type, encoded, in the order of its index. A type comes after each type that it holds.
+    types: Vec<Vec<u8>>,
+    /// The index of each encoded type.
+    typed: HashMap<Vec<u8>, u32>,
+    /// The type of the bounds of each generic parameter of a body, by the owner of the body and the index.
+    bounded: HashMap<(DefId, u32), u32>,
+    /// Each function: its definition, whether it takes `self`, the type that it returns and its visibility.
+    functions: Vec<(u32, bool, u32, u32)>,
+    signed: HashSet<DefId>,
+    /// Each field of a struct or a union: the holder, the field, its type and its visibility.
+    fields: Vec<(u32, u32, u32, u32)>,
+    impls: Vec<Impl>,
+    implemented: HashSet<DefId>,
+}
+
+/// An impl: its trait, its self type, its associated types, the traits that bound a generic self type, and the methods
+/// of an inherent impl.
+struct Impl {
+    of: Option<u32>,
+    this: u32,
+    types: Vec<(String, u32)>,
+    bounds: Vec<u32>,
+    methods: Vec<u32>,
+}
+
+/// How a type names a generic parameter: a signature by its index, a body by the bounds of the parameter there.
+#[derive(Clone, Copy)]
+enum Scope {
+    Signature,
+    Body(DefId),
 }
 
 /// A file, the start of a name in it and its length, in bytes of the file on disk.
@@ -318,6 +404,7 @@ impl<'tcx> Facts<'tcx> {
         }
         let mut holders = vec![root];
         while let Some(holder) = holders.pop() {
+            self.holders.push(holder);
             let kind = tcx.def_kind(holder);
             let mut names: Vec<(rustc_span::Symbol, DefId)> = match kind {
                 // `module_children` has no local provider, so a module of this crate takes the local query.
@@ -376,11 +463,362 @@ impl<'tcx> Facts<'tcx> {
         }
     }
 
+    /// Records the members of definition `id` of the crate: the signature of a function, the fields of a struct or a
+    /// union, and an impl. With `public`, a member that another crate cannot name stays out.
+    fn member(&mut self, id: DefId, public: bool) {
+        match self.tcx.def_kind(id) {
+            DefKind::Fn | DefKind::AssocFn => self.function(id),
+            DefKind::Struct | DefKind::Union => self.fields_of(id, public),
+            DefKind::Impl { .. } => self.implementation(id, public),
+            _ => {}
+        }
+    }
+
+    /// Records the members of the public names of `crates`: the fields of each public struct and union, the signature of
+    /// each public function and trait item, each inherent impl of a public type, each impl of a public trait, and each
+    /// inherent impl of a primitive type that these crates hold.
+    fn public(&mut self, crates: &[CrateNum]) {
+        let tcx = self.tcx;
+        for index in 0..self.holders.len() {
+            let holder = self.holders[index];
+            match tcx.def_kind(holder) {
+                DefKind::Struct | DefKind::Union | DefKind::Enum => {
+                    self.member(holder, true);
+                    for &implementation in tcx.inherent_impls(holder) {
+                        self.implementation(implementation, true);
+                    }
+                }
+                DefKind::Trait => {
+                    for &item in tcx.associated_item_def_ids(holder) {
+                        self.member(item, true);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for index in 0..self.exports.len() {
+            let target = self.defs[self.exports[index].2 as usize];
+            if tcx.def_kind(target) == DefKind::Fn {
+                self.function(target);
+            }
+        }
+        for &krate in crates {
+            for &implementation in tcx.trait_impls_in_crate(krate) {
+                self.implementation(implementation, true);
+            }
+        }
+        let integers = [ty::IntTy::Isize, ty::IntTy::I8, ty::IntTy::I16, ty::IntTy::I32, ty::IntTy::I64, ty::IntTy::I128];
+        let unsigned = [ty::UintTy::Usize, ty::UintTy::U8, ty::UintTy::U16, ty::UintTy::U32, ty::UintTy::U64, ty::UintTy::U128];
+        let floats = [ty::FloatTy::F16, ty::FloatTy::F32, ty::FloatTy::F64, ty::FloatTy::F128];
+        let primitives = [SimplifiedType::Bool, SimplifiedType::Char, SimplifiedType::Str, SimplifiedType::Slice, SimplifiedType::Array]
+            .into_iter()
+            .chain(integers.map(SimplifiedType::Int))
+            .chain(unsigned.map(SimplifiedType::Uint))
+            .chain(floats.map(SimplifiedType::Float));
+        for primitive in primitives {
+            for &implementation in tcx.incoherent_impls(primitive) {
+                if crates.contains(&implementation.krate) {
+                    self.implementation(implementation, true);
+                }
+            }
+        }
+    }
+
+    /// Whether another crate can name `id`: it is public, not `#[doc(hidden)]` and not unstable.
+    fn nameable(&self, id: DefId) -> bool {
+        let tcx = self.tcx;
+        let unstable = tcx.lookup_stability(id).is_some_and(|stability| stability.is_unstable());
+        tcx.visibility(id).is_public() && !tcx.is_doc_hidden(id) && !unstable
+    }
+
+    /// `0` for a public item, else the definition of the module that can see it, plus one.
+    fn visibility(&mut self, id: DefId) -> u32 {
+        match self.tcx.visibility(id) {
+            ty::Visibility::Public => 0,
+            ty::Visibility::Restricted(module) => self.def(module.to_def_id()) + 1,
+        }
+    }
+
+    /// Records the signature of the function `id`: whether it takes `self`, and the type that it returns.
+    fn function(&mut self, id: DefId) {
+        let tcx = self.tcx;
+        if !self.signed.insert(id) {
+            return;
+        }
+        let method = tcx.def_kind(id) == DefKind::AssocFn && tcx.associated_item(id).is_method();
+        let output = self.ty(tcx.fn_sig(id).skip_binder().skip_binder().output(), Scope::Signature, 0);
+        let visibility = self.visibility(id);
+        let def = self.def(id);
+        self.functions.push((def, method, output, visibility));
+    }
+
+    /// Records the fields of the struct or union `id`. With `public`, only its public fields.
+    fn fields_of(&mut self, id: DefId, public: bool) {
+        let tcx = self.tcx;
+        if !matches!(tcx.def_kind(id), DefKind::Struct | DefKind::Union) {
+            return;
+        }
+        let holder = self.def(id);
+        for field in &tcx.adt_def(id).non_enum_variant().fields {
+            if public && !self.nameable(field.did) {
+                continue;
+            }
+            let ty = self.ty(tcx.type_of(field.did).skip_binder(), Scope::Signature, 0);
+            let visibility = self.visibility(field.did);
+            let def = self.def(field.did);
+            self.fields.push((holder, def, ty, visibility));
+        }
+    }
+
+    /// Records the impl `id`. With `public`, an impl of a trait or for a type that another crate cannot name stays out,
+    /// and so does a method that it cannot name. A negative impl stays out.
+    fn implementation(&mut self, id: DefId, public: bool) {
+        let tcx = self.tcx;
+        if !self.implemented.insert(id) {
+            return;
+        }
+        let of = tcx.impl_opt_trait_ref(id).map(|reference| reference.skip_binder().def_id);
+        if let Some(of) = of
+            && (tcx.impl_polarity(id) == ty::ImplPolarity::Negative || (public && !self.nameable(of)))
+        {
+            return;
+        }
+        let this = tcx.type_of(id).skip_binder();
+        if public
+            && let ty::Adt(adt, _) = this.kind()
+            && !self.nameable(adt.did())
+        {
+            return;
+        }
+        let (mut types, mut methods) = (Vec::new(), Vec::new());
+        for &item in tcx.associated_item_def_ids(id) {
+            match tcx.def_kind(item) {
+                DefKind::AssocFn if of.is_none() && (!public || self.nameable(item)) => {
+                    self.function(item);
+                    methods.push(self.def(item));
+                }
+                // A synthetic associated type, such as the type of an `impl Trait` in a trait, has no name.
+                DefKind::AssocTy if of.is_some() => {
+                    if let Some(name) = tcx.opt_item_name(item) {
+                        let ty = self.ty(tcx.type_of(item).skip_binder(), Scope::Signature, 0);
+                        types.push((name.to_string(), ty));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A blanket impl holds for each type with the bounds of its parameter. A bound with no items, such as `Sized`,
+        // changes no member, so it stays out.
+        let mut bounds = Vec::new();
+        if let ty::Param(param) = this.kind() {
+            for (clause, _) in tcx.clauses_of(id).clauses {
+                if let Some(bound) = clause.as_trait_clause()
+                    && matches!(bound.self_ty().skip_binder().kind(), ty::Param(other) if other.index == param.index)
+                    && !tcx.associated_item_def_ids(bound.def_id()).is_empty()
+                {
+                    bounds.push(self.def(bound.def_id()));
+                }
+            }
+        }
+        let this = self.ty(this, Scope::Signature, 0);
+        let of = of.map(|of| self.def(of));
+        self.impls.push(Impl { of, this, types, bounds, methods });
+    }
+
+    /// The index of the type `record`, which it gets when the table lacks it.
+    fn typed(&mut self, record: Vec<u8>) -> u32 {
+        if let Some(&index) = self.typed.get(&record) {
+            return index;
+        }
+        if self.types.len() + self.defs.len() >= LIMIT {
+            self.full = true;
+            return 0;
+        }
+        let index = self.types.len() as u32;
+        self.types.push(record.clone());
+        self.typed.insert(record, index);
+        index
+    }
+
+    /// The index of `ty`, after the index of each type that it holds.
+    fn ty(&mut self, ty: Ty<'tcx>, scope: Scope, depth: usize) -> u32 {
+        let tcx = self.tcx;
+        let mut record = Writer(Vec::new());
+        if depth >= DEPTH {
+            record.u64(0);
+            return self.typed(record.0);
+        }
+        let next = depth + 1;
+        match *ty.kind() {
+            ty::Param(param) => match scope {
+                Scope::Signature => {
+                    record.u64(1);
+                    record.u64(u64::from(param.index));
+                }
+                Scope::Body(owner) => return self.bounded(owner, param.index, next),
+            },
+            ty::Adt(adt, args) => {
+                let def = self.def(adt.did());
+                let args: Vec<u32> = (args.iter())
+                    .map(|arg| match arg.as_type() {
+                        Some(arg) => self.ty(arg, scope, next),
+                        None => self.typed(vec![0]),
+                    })
+                    .collect();
+                record.u64(2);
+                record.u64(u64::from(def));
+                record.seq(&args);
+            }
+            ty::Ref(_, inner, mutability) | ty::RawPtr(inner, mutability) => {
+                let tag = if matches!(ty.kind(), ty::Ref(..)) { 3 } else { 4 };
+                let inner = self.ty(inner, scope, next);
+                record.u64(tag);
+                record.0.push(u8::from(mutability.is_mut()));
+                record.u64(u64::from(inner));
+            }
+            ty::Slice(inner) | ty::Array(inner, _) => {
+                let tag = if matches!(ty.kind(), ty::Slice(_)) { 5 } else { 6 };
+                let inner = self.ty(inner, scope, next);
+                record.u64(tag);
+                record.u64(u64::from(inner));
+            }
+            ty::Str => record.u64(7),
+            ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Never => {
+                record.u64(8);
+                record.str(&ty.to_string());
+            }
+            ty::Tuple(types) => {
+                let types: Vec<u32> = types.iter().map(|inner| self.ty(inner, scope, next)).collect();
+                record.u64(9);
+                record.seq(&types);
+            }
+            ty::Alias(_, alias) => match alias.kind {
+                ty::AliasTyKind::Projection { def_id } => match tcx.opt_item_name(def_id) {
+                    Some(name) => {
+                        let base = self.ty(alias.args.type_at(0), scope, next);
+                        let of = self.def(tcx.parent(def_id));
+                        record.u64(10);
+                        record.u64(u64::from(base));
+                        record.u64(u64::from(of));
+                        record.str(name.as_str());
+                    }
+                    None => record.u64(0),
+                },
+                ty::AliasTyKind::Opaque { def_id } => {
+                    let clauses: Vec<Clause<'tcx>> = (tcx.explicit_item_bounds(def_id))
+                        .iter_instantiated_copied(tcx, alias.args)
+                        .map(|bound| bound.skip_norm_wip().0)
+                        .collect();
+                    return self.bounds(&clauses, |self_ty| self_ty == ty, scope, next);
+                }
+                _ => record.u64(0),
+            },
+            ty::Dynamic(predicates, _) => {
+                let mut traits = Vec::new();
+                if let Some(principal) = predicates.principal_def_id() {
+                    self.supertraits(principal, &mut traits);
+                }
+                let projections: Vec<_> = (predicates.projection_bounds())
+                    .filter_map(|projection| {
+                        let projection = projection.skip_binder();
+                        Some((projection.def_id, tcx.opt_item_name(projection.def_id)?, projection.term.as_type()?))
+                    })
+                    .collect();
+                return self.encode_bounds(traits, projections, scope, next);
+            }
+            _ => record.u64(0),
+        }
+        self.typed(record.0)
+    }
+
+    /// The bounds type of each trait of `clauses` whose self type `this` takes, with its supertraits, and of each
+    /// associated type that `clauses` give such a self type.
+    fn bounds(&mut self, clauses: &[Clause<'tcx>], this: impl Fn(Ty<'tcx>) -> bool, scope: Scope, depth: usize) -> u32 {
+        let tcx = self.tcx;
+        let (mut traits, mut projections) = (Vec::new(), Vec::new());
+        for clause in clauses {
+            if let Some(bound) = clause.as_trait_clause()
+                && this(bound.self_ty().skip_binder())
+            {
+                self.supertraits(bound.def_id(), &mut traits);
+            } else if let Some(projection) = clause.as_projection_clause()
+                && this(projection.skip_binder().self_ty())
+                && let Some(term) = projection.skip_binder().term.as_type()
+                && let Some(name) = tcx.opt_item_name(projection.skip_binder().def_id())
+            {
+                projections.push((projection.skip_binder().def_id(), name, term));
+            }
+        }
+        self.encode_bounds(traits, projections, scope, depth)
+    }
+
+    fn encode_bounds(
+        &mut self,
+        traits: Vec<DefId>,
+        projections: Vec<(DefId, rustc_span::Symbol, Ty<'tcx>)>,
+        scope: Scope,
+        depth: usize,
+    ) -> u32 {
+        let tcx = self.tcx;
+        let traits: Vec<u32> = traits.into_iter().map(|of| self.def(of)).collect();
+        let projections: Vec<(u32, String, u32)> = (projections.into_iter())
+            .map(|(item, name, term)| (self.def(tcx.parent(item)), name.to_string(), self.ty(term, scope, depth)))
+            .collect();
+        let mut record = Writer(Vec::new());
+        record.u64(11);
+        record.seq(&traits);
+        record.u64(projections.len() as u64);
+        for (of, name, ty) in &projections {
+            record.u64(u64::from(*of));
+            record.str(name);
+            record.u64(u64::from(*ty));
+        }
+        self.typed(record.0)
+    }
+
+    /// The bounds type of generic parameter `index` in the body of `owner`, from the clauses of `owner` and its parents.
+    fn bounded(&mut self, owner: DefId, index: u32, depth: usize) -> u32 {
+        if let Some(&ty) = self.bounded.get(&(owner, index)) {
+            return ty;
+        }
+        let tcx = self.tcx;
+        let mut clauses = Vec::new();
+        let mut item = Some(owner);
+        while let Some(next) = item {
+            let generic = tcx.clauses_of(next);
+            clauses.extend(generic.clauses.iter().map(|&(clause, _)| clause));
+            item = generic.parent;
+        }
+        let this = |self_ty: Ty<'tcx>| matches!(self_ty.kind(), ty::Param(param) if param.index == index);
+        let ty = self.bounds(&clauses, this, Scope::Body(owner), depth);
+        self.bounded.insert((owner, index), ty);
+        ty
+    }
+
+    /// Adds `root` and each trait that it names as a supertrait, once, to `traits`.
+    fn supertraits(&self, root: DefId, traits: &mut Vec<DefId>) {
+        let tcx = self.tcx;
+        let mut next = vec![root];
+        while let Some(of) = next.pop() {
+            if traits.contains(&of) {
+                continue;
+            }
+            traits.push(of);
+            for (clause, _) in tcx.explicit_super_clauses_of(of).skip_binder() {
+                if let Some(bound) = clause.as_trait_clause()
+                    && matches!(bound.self_ty().skip_binder().kind(), ty::Param(param) if param.index == 0)
+                {
+                    next.push(bound.def_id());
+                }
+            }
+        }
+    }
+
     fn encode(&mut self) -> Vec<u8> {
         let tcx = self.tcx;
         let mut w = Writer(Vec::new());
         w.0.extend_from_slice(b"sr-facts");
-        w.u64(3);
+        w.u64(4);
         // The head and name places add files, so encode the definitions first.
         let mut defs = Writer(Vec::new());
         defs.u64(self.defs.len() as u64);
@@ -458,15 +896,47 @@ impl<'tcx> Facts<'tcx> {
             w.0.push(u8::from(self.calls.contains(&place)));
         }
         w.u64(self.bindings.len() as u64);
-        for (place, ty) in order.into_iter().map(|binding| &self.bindings[binding]) {
+        for (place, ty, typed) in order.into_iter().map(|binding| &self.bindings[binding]) {
             w.place(Some(*place));
             w.str(ty);
+            w.u64(u64::from(*typed));
         }
         w.u64(self.exports.len() as u64);
         for (parent, name, target) in &self.exports {
             w.u64(u64::from(*parent));
             w.str(name);
             w.u64(u64::from(*target));
+        }
+        w.u64(self.types.len() as u64);
+        for record in &self.types {
+            w.0.extend_from_slice(record);
+        }
+        // A reader finds the function of a definition with a binary search.
+        self.functions.sort_unstable_by_key(|function| function.0);
+        w.u64(self.functions.len() as u64);
+        for &(def, method, output, visibility) in &self.functions {
+            w.u64(u64::from(def));
+            w.0.push(u8::from(method));
+            w.u64(u64::from(output));
+            w.u64(u64::from(visibility));
+        }
+        w.u64(self.fields.len() as u64);
+        for &(holder, def, ty, visibility) in &self.fields {
+            for value in [holder, def, ty, visibility] {
+                w.u64(u64::from(value));
+            }
+        }
+        w.u64(self.impls.len() as u64);
+        for implementation in &self.impls {
+            w.u64(implementation.of.map_or(0, |of| u64::from(of) + 1));
+            w.u64(u64::from(implementation.this));
+            w.u64(implementation.types.len() as u64);
+            for (name, ty) in &implementation.types {
+                w.str(name);
+                w.u64(u64::from(*ty));
+            }
+            w.seq(&implementation.bounds);
+            w.seq(&implementation.methods);
         }
         w.0
     }
@@ -520,8 +990,13 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
             let next = self.bindings.len() as u32;
             let index = *self.placed.entry(place).or_insert(next);
             if index == next {
-                let ty = (!ty.references_error()).then(|| with_forced_trimmed_paths!(ty.to_string()));
-                self.bindings.push((place, ty.unwrap_or_default()));
+                let (printed, typed) = if ty.references_error() {
+                    (String::new(), self.typed(vec![0]))
+                } else {
+                    let scope = Scope::Body(pat.hir_id.owner.to_def_id());
+                    (with_forced_trimmed_paths!(ty.to_string()), self.ty(ty, scope, 0))
+                };
+                self.bindings.push((place, printed, typed));
             }
             self.binding.insert(id, index);
         }
@@ -607,6 +1082,14 @@ impl Writer {
     fn str(&mut self, text: &str) {
         self.u64(text.len() as u64);
         self.0.extend_from_slice(text.as_bytes());
+    }
+
+    /// A count, then each value.
+    fn seq(&mut self, values: &[u32]) {
+        self.u64(values.len() as u64);
+        for &value in values {
+            self.u64(u64::from(value));
+        }
     }
 
     fn place(&mut self, place: Option<Place>) {

@@ -32,6 +32,8 @@ use crate::{
     toolchain::Mode,
 };
 
+mod members;
+
 /// A symbol search gives at most this number of definitions, as rust-analyzer does.
 const SYMBOLS: usize = 128;
 /// A completion list holds at most this number of names. A longer list is incomplete, so the client asks again.
@@ -704,8 +706,9 @@ impl Facts {
 
     /// The names that complete the path before byte `at` of `file`, whose open text is `text`: the public names of a
     /// crate, a module, an enum, a trait or a type, or each name of a module of the crate of `file` after `crate::`. The
-    /// path starts with `crate`, a crate that the file can name, or a name that the saved file resolves. A name with no
-    /// path before it completes from its scope ([`Self::unqualified`]).
+    /// path starts with `crate`, a crate that the file can name, or a name that the saved file resolves. A name after
+    /// one `.` completes from the members of its receiver ([`Self::members`]), and a name with no path before it
+    /// completes from its scope ([`Self::unqualified`]).
     ///
     /// # Errors
     ///
@@ -716,6 +719,12 @@ impl Facts {
         (file, text): (&Path, &str),
         at: usize,
     ) -> Result<Answer, Diagnostic> {
+        let bytes = text.as_bytes();
+        let start = name_start(bytes, at.min(bytes.len()));
+        let before = |back: usize| start.checked_sub(back).and_then(|at| bytes.get(at));
+        if before(1) == Some(&b'.') && before(2) != Some(&b'.') {
+            return Ok(self.members(runtime, (file, text), at).await);
+        }
         let Some((segments, prefix)) = qualified(text, at) else {
             return Ok(self.unqualified(runtime, (file, text), at).await);
         };

@@ -148,7 +148,7 @@ fn initialize(encoding: Encoding) -> String {
     out.key("codeActionProvider");
     out.raw(r#"{"codeActionKinds":["quickfix"]}"#);
     out.key("completionProvider");
-    out.raw(r#"{"triggerCharacters":[":"]}"#);
+    out.raw(r#"{"triggerCharacters":[":","."]}"#);
     for name in [
         "definitionProvider",
         "documentFormattingProvider",

@@ -40,6 +40,12 @@ const KINDS: [&str; 18] = [
     "other",
 ];
 
+/// The names of the primitive types other than `str` that the collector writes.
+const PRIMITIVES: [&str; 18] = [
+    "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f16",
+    "f32", "f64", "f128",
+];
+
 /// The key of the collector of the toolchain `identity`: one build serves each compile of that toolchain.
 pub(crate) fn key(identity: &B3) -> B3 {
     let mut e = Encoder::new(Domain::Toolchain);
@@ -184,6 +190,79 @@ pub struct Binding {
     pub place: Place,
     /// Its type, as rustc prints it.
     pub ty: String,
+    /// Its type, by its index.
+    pub typed: u32,
+}
+
+/// A type. A part that is a type names it by its index, and a definition by its index.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Type {
+    /// A closure, an error, or another type that the facts do not describe.
+    Unknown,
+    /// A generic parameter of the item of a signature, by its index in the generics of that item.
+    Param(u32),
+    /// A struct, an enum or a union, and each generic argument. A lifetime or a constant is unknown.
+    Adt(u32, Vec<u32>),
+    /// A reference, mutable when `true`.
+    Ref(bool, u32),
+    /// A raw pointer, mutable when `true`.
+    Ptr(bool, u32),
+    /// A slice of the element type.
+    Slice(u32),
+    /// An array of the element type.
+    Array(u32),
+    /// `str`.
+    Str,
+    /// Another primitive type, by its name. `!` is the never type.
+    Primitive(&'static str),
+    /// A tuple of the types.
+    Tuple(Vec<u32>),
+    /// An associated type of a trait: the type, the trait and the name.
+    Projection(u32, u32, String),
+    /// A type known by its bounds: each trait with its supertraits, and each associated type of a bound with its trait,
+    /// name and type.
+    Bounds(Vec<u32>, Vec<(u32, String, u32)>),
+}
+
+/// The signature of a function.
+#[derive(Debug)]
+pub struct Function {
+    /// The definition of the function.
+    pub def: u32,
+    /// Whether it takes `self`, so that a method call names it.
+    pub method: bool,
+    /// The type that it returns.
+    pub output: u32,
+    /// `0` when public, else the definition of the module that can see it, plus one.
+    pub visibility: u32,
+}
+
+/// A field of a struct or a union.
+#[derive(Debug)]
+pub struct Field {
+    /// The struct or union.
+    pub holder: u32,
+    /// The field.
+    pub def: u32,
+    /// Its type, with the generic parameters of its holder.
+    pub ty: u32,
+    /// `0` when public, else the definition of the module that can see it, plus one.
+    pub visibility: u32,
+}
+
+/// An impl. Its types name its generic parameters by index.
+#[derive(Debug)]
+pub struct Impl {
+    /// The trait of a trait impl.
+    pub of: Option<u32>,
+    /// The self type.
+    pub this: u32,
+    /// The name and the type of each associated type.
+    pub types: Vec<(String, u32)>,
+    /// The traits that bound the self type, when it is a generic parameter.
+    pub bounds: Vec<u32>,
+    /// The methods of an inherent impl.
+    pub methods: Vec<u32>,
 }
 
 /// The facts of one compile.
@@ -199,6 +278,14 @@ pub struct Collected {
     pub bindings: Vec<Binding>,
     /// The names that each module, enum, trait and type holds.
     pub exports: Vec<Export>,
+    /// The types.
+    pub types: Vec<Type>,
+    /// The signatures, in the order of their definitions.
+    pub functions: Vec<Function>,
+    /// The fields of structs and unions.
+    pub fields: Vec<Field>,
+    /// The impls.
+    pub impls: Vec<Impl>,
 }
 
 impl Collected {
@@ -222,7 +309,7 @@ impl Collected {
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut d = Decoder::new(bytes);
-        if d.take(8)? != b"sr-facts" || d.u32()? != 3 {
+        if d.take(8)? != b"sr-facts" || d.u32()? != 4 {
             return None;
         }
         // Each start of a line or a character, from its difference to the start before it.
@@ -293,6 +380,7 @@ impl Collected {
             Some(Binding {
                 place: d.option(place)??,
                 ty: d.str()?.to_owned(),
+                typed: d.u32()?,
             })
         })?;
         let bound = u32::try_from(bindings.len()).ok()?;
@@ -300,17 +388,90 @@ impl Collected {
             let (parent, name, target) = (d.u32()?, d.str()?.to_owned(), d.u32()?);
             (parent < defined && target < defined).then_some(Export { parent, name, target })
         })?;
+        let def = |d: &mut Decoder<'_>| d.u32().filter(|&def| def < defined);
+        let visibility = |d: &mut Decoder<'_>| d.u32().filter(|&visibility| visibility <= defined);
+        // A type names only types before it, so no type holds itself.
+        let mut count = 0_u32;
+        let types = d.seq(|d| {
+            let earlier = |d: &mut Decoder<'_>| d.u32().filter(|&ty| ty < count);
+            let earliest = |d: &mut Decoder<'_>| d.seq(earlier);
+            let ty = match d.u32()? {
+                0 => Type::Unknown,
+                1 => Type::Param(d.u32()?),
+                2 => Type::Adt(def(d)?, earliest(d)?),
+                tag @ (3 | 4) => {
+                    let (mutable, inner) = (d.bool()?, earlier(d)?);
+                    if tag == 3 {
+                        Type::Ref(mutable, inner)
+                    } else {
+                        Type::Ptr(mutable, inner)
+                    }
+                }
+                5 => Type::Slice(earlier(d)?),
+                6 => Type::Array(earlier(d)?),
+                7 => Type::Str,
+                8 => match d.str()? {
+                    "!" => Type::Primitive("!"),
+                    name => Type::Primitive(PRIMITIVES.into_iter().find(|primitive| *primitive == name)?),
+                },
+                9 => Type::Tuple(earliest(d)?),
+                10 => Type::Projection(earlier(d)?, def(d)?, d.str()?.to_owned()),
+                11 => Type::Bounds(
+                    d.seq(def)?,
+                    d.seq(|d| Some((def(d)?, d.str()?.to_owned(), earlier(d)?)))?,
+                ),
+                _ => return None,
+            };
+            count += 1;
+            Some(ty)
+        })?;
+        let typed = |d: &mut Decoder<'_>| d.u32().filter(|&ty| ty < count);
+        let functions = d.seq(|d| {
+            Some(Function {
+                def: def(d)?,
+                method: d.bool()?,
+                output: typed(d)?,
+                visibility: visibility(d)?,
+            })
+        })?;
+        let fields = d.seq(|d| {
+            Some(Field {
+                holder: def(d)?,
+                def: def(d)?,
+                ty: typed(d)?,
+                visibility: visibility(d)?,
+            })
+        })?;
+        let impls = d.seq(|d| {
+            let of = match d.u32()? {
+                0 => None,
+                of => Some(Some(of - 1).filter(|&of| of < defined)?),
+            };
+            Some(Impl {
+                of,
+                this: typed(d)?,
+                types: d.seq(|d| Some((d.str()?.to_owned(), typed(d)?)))?,
+                bounds: d.seq(def)?,
+                methods: d.seq(def)?,
+            })
+        })?;
         let valid = (references.iter()).all(|reference| match reference.target {
             Target::Definition(_) => true,
             Target::Binding(binding) => binding < bound,
         }) && ordered(references.iter().map(|reference| reference.place))
-            && ordered(bindings.iter().map(|binding| binding.place));
+            && ordered(bindings.iter().map(|binding| binding.place))
+            && bindings.iter().all(|binding| binding.typed < count)
+            && functions.is_sorted_by(|a, b| a.def < b.def);
         (valid && d.rest().is_empty()).then_some(Self {
             files,
             definitions,
             references,
             bindings,
             exports,
+            types,
+            functions,
+            fields,
+            impls,
         })
     }
 
@@ -324,12 +485,39 @@ impl Collected {
             .map(|file| file.lines.capacity() * size_of::<u32>() + file.narrow.capacity() * size_of::<(u32, u32)>());
         let files = self.files.iter().map(|file| &file.name);
         let text: usize = files.chain(names).chain(types).map(String::capacity).sum();
+        let types = (self.types.iter())
+            .map(|ty| match ty {
+                Type::Adt(_, parts) | Type::Tuple(parts) => parts.capacity() * size_of::<u32>(),
+                Type::Projection(_, _, name) => name.capacity(),
+                Type::Bounds(traits, projections) => {
+                    traits.capacity() * size_of::<u32>()
+                        + projections.capacity() * size_of::<(u32, String, u32)>()
+                        + projections.iter().map(|(_, name, _)| name.capacity()).sum::<usize>()
+                }
+                _ => 0,
+            })
+            .sum::<usize>();
+        let impls = (self.impls.iter())
+            .map(|implementation| {
+                implementation.types.capacity() * size_of::<(String, u32)>()
+                    + (implementation.types.iter())
+                        .map(|(name, _)| name.capacity())
+                        .sum::<usize>()
+                    + (implementation.bounds.capacity() + implementation.methods.capacity()) * size_of::<u32>()
+            })
+            .sum::<usize>();
         text + lines.sum::<usize>()
+            + types
+            + impls
             + self.files.capacity() * size_of::<File>()
             + self.definitions.capacity() * size_of::<Definition>()
             + self.references.capacity() * size_of::<Reference>()
             + self.bindings.capacity() * size_of::<Binding>()
             + self.exports.capacity() * size_of::<Export>()
+            + self.types.capacity() * size_of::<Type>()
+            + self.functions.capacity() * size_of::<Function>()
+            + self.fields.capacity() * size_of::<Field>()
+            + self.impls.capacity() * size_of::<Impl>()
     }
 
     /// The name that holds byte `at` of the file `file`, and what it names: the target of a reference, else the binding
