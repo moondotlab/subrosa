@@ -61,13 +61,10 @@ pub(super) async fn rebuild(
         let message = format!("the last build has no action of the crate `{krate}`");
         return Err(fail(Diagnostic::error("SR5008", message), EXIT_FAILED));
     }
+    let decisions = rebuilds(&log);
     let mut w = Writer::new();
     for action in actions {
-        let why = (log.reasons.iter()).find_map(|(of, why)| (*of == action).then_some(why));
-        let end = (log.events.iter()).find_map(|event| match event.kind {
-            Kind::End(end, _) if event.action == action => Some(end),
-            _ => None,
-        });
+        let (end, why) = decisions[action as usize];
         // A closed output ends the results. It is not a failure.
         let written = match format {
             Format::Human => writeln!(stdout, "{krate}, action {action}: {}", rebuilt(end, why)),
@@ -217,7 +214,21 @@ async fn last_build(
     Ok((log, elapsed, inputs.counts))
 }
 
-/// How an action ended in the last build, and why it ran: `ran, because the file `src/lib.rs` changed`.
+/// A retry keeps its action number. The last miss supplies the reason for the final run.
+fn rebuilds(log: &Log) -> Vec<(Option<End>, Option<&Why>)> {
+    let mut actions = vec![(None, None); log.actions.len()];
+    for event in &log.events {
+        if let Kind::End(end, _) = event.kind {
+            actions[event.action as usize].0 = Some(end);
+        }
+    }
+    for (action, why) in &log.reasons {
+        actions[*action as usize].1 = Some(why);
+    }
+    actions
+}
+
+/// The last outcome and its rebuild reason. A rebuild reason cannot explain a compiler error.
 fn rebuilt(end: Option<End>, why: Option<&Why>) -> String {
     let verb = match end {
         Some(End::Ran) => "ran",
@@ -239,7 +250,12 @@ fn rebuilt(end: Option<End>, why: Option<&Why>) -> String {
         Some(Why::Answer(query)) => format!("the answer of `{query}` changed"),
         Some(Why::Impure(reason)) => format!("its last run was not tracked: {reason}"),
     };
-    format!("{verb}, because {because}")
+    let cause = super::render::sanitize(&because).replace('\n', "\\n");
+    if end == Some(End::Failed) {
+        format!("failed (rebuild reason: {cause})")
+    } else {
+        format!("{verb}, because {cause}")
+    }
 }
 
 /// The kinds of end, in the order of [`Timings::ends`], with the words of the summary of a build, and the waits.
@@ -279,23 +295,40 @@ fn table(timings: &Timings) -> String {
         super::term::count(log.tokens as usize, "token"),
         ends.join(", ")
     );
+    let decisions = rebuilds(log);
+    let mut variable = false;
+    let mut explain = |out: &mut String, action: u32| {
+        let (end, why) = decisions[action as usize];
+        if matches!(end, Some(End::Ran | End::Failed)) && why.is_some() {
+            variable |= matches!(why, Some(Why::Variable(_)));
+            write!(out, "  · action {action} {}", rebuilt(end, why)).unwrap_or_default();
+        }
+        out.push('\n');
+    };
     for step in &timings.critical {
         let (wait, run) = (micros(step.wait), micros(step.run));
         write!(out, "  {}  {wait:>7} waiting  {run:>7} running", name(step.action)).unwrap_or_default();
         if step.alone > 0 {
             write!(out, "  {} alone after metadata", micros(step.alone)).unwrap_or_default();
         }
-        out.push('\n');
+        explain(&mut out, step.action);
     }
     out.push_str("\nSlowest actions, by the time of their process\n");
     for &(action, ran, codegen) in &timings.slowest {
         let share = codegen.map_or_else(String::new, |codegen| {
             format!(
-                "  codegen {}%",
+                "  ~{}% after metadata",
                 codegen.saturating_mul(100).checked_div(ran).unwrap_or(0)
             )
         });
-        writeln!(out, "  {}  {:>7}{share}", name(action), micros(ran)).unwrap_or_default();
+        write!(out, "  {}  {:>7}{share}", name(action), micros(ran)).unwrap_or_default();
+        explain(&mut out, action);
+    }
+    if variable {
+        out.push_str(
+            "\nCheck the variable in your environment, [env] and the build script's rustc-env output.\n\
+             For build identifiers, see https://subrosa.sh/docs/explain-a-build#check-a-build-identifier\n",
+        );
     }
     out.push_str("\nWaits\n");
     for (waits, reason) in timings.waits.iter().zip(WAITS) {
@@ -408,4 +441,60 @@ fn lines(out: &mut impl Write, timings: &Timings) -> std::io::Result<()> {
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::events::{Action, Event};
+
+    /// A retry of one action fails while another action of the same crate succeeds.
+    /// A lookup by name or first miss blames the wrong input. Only the final attempt finishes alone.
+    #[test]
+    fn timings_explain_the_last_attempt_of_each_action() {
+        let event = |at, action, kind| Event { at, action, kind };
+        let timings = Timings::of(Log {
+            tokens: 2,
+            names: vec!["driver".to_owned()],
+            actions: vec![Action { name: 0, needs: vec![] }; 2],
+            events: vec![
+                event(0, 0, Kind::Start),
+                event(1, 1, Kind::Start),
+                event(2, 0, Kind::Wait(Wait::Claim)),
+                event(3, 0, Kind::Start),
+                event(4, 0, Kind::Metadata),
+                event(5, 1, Kind::End(End::Ran, 4)),
+                event(9, 0, Kind::End(End::Failed, 6)),
+            ],
+            reasons: vec![
+                (0, Why::Variable("OLD".to_owned())),
+                (1, Why::File("src/lib.rs".to_owned())),
+                (0, Why::Variable("BUILD_ID".to_owned())),
+            ],
+            ..Log::default()
+        });
+        let output = table(&timings);
+        let lines: Vec<_> = output.lines().filter(|line| line.starts_with("  driver ")).collect();
+        let failure = "action 0 failed (rebuild reason: the variable `BUILD_ID` changed)";
+        assert!(
+            lines[0].ends_with(&format!("4µs alone after metadata  · {failure}")),
+            "{output}"
+        );
+        assert!(
+            lines[1].ends_with(&format!("~83% after metadata  · {failure}")),
+            "{output}"
+        );
+        assert!(
+            lines[2].ends_with("action 1 ran, because the file `src/lib.rs` changed"),
+            "{output}"
+        );
+        assert!(!output.contains("OLD"), "{output}");
+        assert_eq!(
+            output
+                .lines()
+                .filter(|line| line.contains("rustc-env"))
+                .collect::<Vec<_>>(),
+            ["Check the variable in your environment, [env] and the build script's rustc-env output."]
+        );
+    }
 }

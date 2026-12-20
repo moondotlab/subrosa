@@ -1689,9 +1689,9 @@ fn timings_answer_from_the_last_build() {
     assert_eq!((lines[2], lines[5]), ("Critical path", ""), "{table}");
     assert!(
         lines[3].starts_with("  util ")
-            && lines[3].ends_with(" alone after metadata")
+            && lines[3].ends_with(" alone after metadata  · action 0 ran, because it has no earlier result")
             && lines[4].starts_with("  app ")
-            && lines[4].ends_with(" running"),
+            && lines[4].ends_with(" running  · action 1 ran, because it has no earlier result"),
         "{table}"
     );
     let json = String::from_utf8(scratch.sr(&["query", "timings", "--format", "json"]).stdout).unwrap();
@@ -1721,7 +1721,7 @@ fn timings_answer_from_the_last_build() {
         .map(|(_, name)| name.as_str())
         .collect();
     assert!(slowest == ["util", "app"] || slowest == ["app", "util"], "{json}");
-    // The library `util` has metadata, so its record gives the time after it, its code generation, and so does its line.
+    // Only the library reports metadata. The table estimates the share of process time after that event.
     let slow = |name: &str| {
         let line = (json.lines()).find(|line| {
             line.contains(r#""type":"slowest","action":"#) && line.contains(&format!(r#""crate":"{name}""#))
@@ -1731,7 +1731,10 @@ fn timings_answer_from_the_last_build() {
     let (ran, codegen) = (field(slow("util"), "duration"), field(slow("util"), "codegen"));
     let (ran, codegen) = (ran.parse::<u64>().unwrap(), codegen.parse::<u64>().unwrap());
     assert!(codegen <= ran && !slow("app").contains("codegen"), "{json}");
-    let share = format!(" codegen {}%", codegen * 100 / ran);
+    let share = format!(
+        " ~{}% after metadata  · action 0 ran, because it has no earlier result",
+        codegen * 100 / ran
+    );
     assert!(
         table
             .lines()
@@ -1785,6 +1788,13 @@ fn timings_answer_from_the_last_build() {
             .ends_with(" · 1 compiled, 1 reused, 0 failed, 0 skipped"),
         "{table}"
     );
+    assert!(
+        table.contains("action 1 ran, because the file `app/src/main.rs` changed"),
+        "{table}"
+    );
+    assert!(!table.contains("action 0 ran"), "{table}");
+    scratch.sr(&["build", "--set", "jobs=1"]);
+    assert_eq!(scratch.sr(&["query", "timings"]).stdout, table.as_bytes());
 }
 
 /// Contract: a build script that changes the directory that it observes

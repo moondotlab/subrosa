@@ -16,4 +16,7 @@ All durations use microseconds.
 | `wait` | `reason`, `count`, `total`. When present, `longest` and its `action` and `crate` |
 | `token` | `token` and `busy` |
 
+Only the human table includes rebuild reasons. For JSON, match [sr why rebuild](why-rebuild.md) by action number within the same log.
+`codegen` estimates process time after metadata. The table shows this estimate as a percentage. Use a compiler profile to distinguish phases.
+
 Waits can overlap. Use `wall` for elapsed time. Read individual test outcomes from [sr test](test.md).
