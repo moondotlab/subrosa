@@ -568,7 +568,7 @@ pub(super) fn alone_args((exact, named): (bool, &[String]), name: &str) -> Vec<O
 /// The attempts of the case `name` of [`alone`], with `temporary` as its temporary directory. The case holds the units
 /// of its bytes for each attempt. A tree that the kernel killed for memory runs once more,
 /// alone, before any retry. A second such end fails the case with SR5069. Each attempt of a traced case runs as
-/// [`traced_spec`] gives it, with the seed that the case is given, and the trace of its last attempt gives its full key
+/// [`trace_case`] gives it, with the seed that the case is given, and the trace of its last attempt gives its full key
 /// ([`keyed`]). A case that verifies the reused pass `verified` runs fresh. When its first process does not pass, it
 /// runs at least once more, so that a pass then names it flaky. Then the output of each process stays, the trace of the
 /// last one compares with that of the record, and the record goes, so that it grants no later reuse.
@@ -603,10 +603,10 @@ async fn attempts_alone(
                 }
             },
         };
-        let run = traced.map(|(traced, _)| traced_spec(traced, spec.clone(), temporary, (given, &unit)));
-        let (process, seed) = run.as_ref().map_or((&spec, None), |(run, _, seed)| (run, *seed));
+        let run = traced.map(|(traced, _)| trace_case(traced, &mut spec, temporary, (given, &unit)));
+        let seed = run.as_ref().and_then(|(_, seed)| *seed);
         let (begun, started) = (Instant::now(), crate::sys::fs::changes_from());
-        let result = executed((runtime, stop, &child.0), process, (true, lone.draft)).await;
+        let result = executed((runtime, stop, &child.0), &spec, (true, lone.draft)).await;
         drop(child);
         let elapsed = begun.elapsed();
         ran.duration += elapsed;
@@ -654,7 +654,7 @@ async fn attempts_alone(
             }
         }
         let mut fresh = None;
-        if let (Some((traced, first)), Some((_, prefix, _)), false) = (traced, &run, stopped) {
+        if let (Some((traced, first)), Some((prefix, _)), false) = (traced, &run, stopped) {
             let passed = ran.case == Case::Passed && ran.flaky.is_none() && matches!(ran.status, Ok(Status::Exited(0)));
             let micros = crate::sys::rt::micros(ran.duration);
             let (keyed, host, reason) = keyed(
@@ -718,19 +718,19 @@ fn with_temporary(spec: &mut ProcessSpec, temporary: &Path) {
 /// The process `spec` under the trace of `traced`, with `temporary` as its temporary directory ([`with_temporary`]),
 /// and its records under a new prefix of the operation. It takes the seed `given`, else a new seed from the entropy of
 /// the host. A host that gives none leaves the process with no seed, so the entropy of the host serves it and marks its
-/// trace. Gives the process, the prefix of its records, and its seed.
-fn traced_spec(
+/// trace. Gives the prefix of its records, and its seed.
+fn trace_case(
     traced: &reuse::Traced,
-    mut spec: ProcessSpec,
+    spec: &mut ProcessSpec,
     temporary: &Path,
     (given, unit): (Option<u64>, &str),
-) -> (ProcessSpec, PathBuf, Option<u64>) {
+) -> (PathBuf, Option<u64>) {
     let prefix = traced.operation.report("");
     let mut bytes = [0; 8];
     let seed = given.or_else(|| crate::sys::entropy::fill(&mut bytes).then(|| u64::from_le_bytes(bytes)));
     let entropy = seed.map(|seed| trace::Seed { seed, case: unit });
     spec.observation = Some(traced.tracer.observation(&prefix, (None, Some(temporary)), entropy));
-    (spec, prefix, seed)
+    (prefix, seed)
 }
 
 /// The traced process tree of a run of one process: its tracer, its first key, its private temporary
@@ -866,7 +866,7 @@ impl Tree {
 }
 
 /// Runs `spec` with `token` until `stop`, under the trace of `tree` when it holds one: with its private temporary
-/// directory, as [`traced_spec`] gives it. Then `tree` keeps what keys the process.
+/// directory, as [`trace_case`] gives it. Then `tree` keeps what keys the process.
 pub(super) async fn start(
     (runtime, stop, token): (&rt::Context, &Stop, &Token),
     (spec, draft): (&ProcessSpec, Option<&Draft>),
@@ -887,7 +887,7 @@ pub(super) async fn start(
     };
     let mut run = spec.clone();
     with_temporary(&mut run, temporary);
-    let (run, prefix, seed) = traced_spec(&tree.traced, run, temporary, (tree.given, &tree.unit));
+    let (prefix, seed) = trace_case(&tree.traced, &mut run, temporary, (tree.given, &tree.unit));
     let started = crate::sys::fs::changes_from();
     let result = executed((runtime, stop, token), &run, (true, draft)).await;
     tree.last = Some((prefix, seed, started));
@@ -1035,7 +1035,7 @@ pub(super) async fn compare(
         spec.deadline = Some(Duration::from_micros(micros) + Duration::from_secs(10));
         let temporary = runtime.blocking(0, private_temporary).await.ok()?;
         with_temporary(&mut spec, &temporary);
-        let (spec, prefix, _) = traced_spec(traced, spec, &temporary, (Some(seed), &unit));
+        let (prefix, _) = trace_case(traced, &mut spec, &temporary, (Some(seed), &unit));
         let result = executed((runtime, stop, &child.0), &spec, (true, lone.draft)).await;
         drop(child);
         let trace = observed_tree(runtime, traced, &prefix, &temporary).await;
