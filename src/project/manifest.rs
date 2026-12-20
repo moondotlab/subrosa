@@ -1580,7 +1580,12 @@ impl<'d, 'a> Cx<'d, 'a> {
                 let Value::Table(table) = &node.value else { return None };
                 let entry = self.read.document.get(table, field)?;
                 let name = self.read.string(entry, field)?;
-                self.read.name(name, entry.span).then(|| self.sym(name)).flatten()
+                let valid = if field == "bin" {
+                    self.read.crate_name(name, false, entry.span)
+                } else {
+                    self.read.name(name, entry.span)
+                };
+                valid.then(|| self.sym(name)).flatten()
             };
             let library = choice("version-from");
             let binary = choice("bin");

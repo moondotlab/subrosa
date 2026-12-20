@@ -135,6 +135,30 @@ pub(crate) fn selector(text: &str) -> Result<(&str, &str), Failure> {
     Ok((package, version))
 }
 
+/// Read the checkout lock once for a preview of all tools. Never resolve to repair a locked request.
+pub(crate) async fn read_lock(
+    runtime: &rt::Context,
+    engine: &mut Engine,
+    root: &project::Root,
+    locked: bool,
+) -> Result<Option<lock::Lock>, Failure> {
+    let Some(bytes) = engine.read(runtime, &root.native().join(crate::LOCK)).await? else {
+        if locked {
+            return Err(vec![
+                Diagnostic::error("SR6008", "the checkout needs a lock").help("run `sr lock` first"),
+            ]);
+        }
+        return Ok(None);
+    };
+    match lock::read(&bytes) {
+        Ok(lock::Read::One(held)) => Ok(Some(held)),
+        _ => Err(vec![Diagnostic::error(
+            "SR6007",
+            "the tool needs a complete project lock",
+        )]),
+    }
+}
+
 /// Read a tool choice without resolving, fetching or executing anything. A locked request cannot
 /// turn an earlier disposable solution into a declaration.
 pub(crate) async fn choice(
@@ -143,7 +167,7 @@ pub(crate) async fn choice(
     root: &project::Root,
     selector: &str,
     requested: Option<&str>,
-    (locked, preview): (bool, bool),
+    (locked, held): (bool, Option<&lock::Lock>),
 ) -> Result<(Option<String>, Option<String>), Failure> {
     let (name, _) = self::selector(selector)?;
     let exact = selector.split_once('@').map(|(_, version)| version);
@@ -154,14 +178,11 @@ pub(crate) async fn choice(
         )]);
     }
     let tools = engine.get::<project::ProjectTools>(runtime, root).await?;
-    let declaration = {
+    let declared = {
         let names = engine.names().read();
-        tools
-            .iter()
-            .find(|(spec, ..)| names.text(spec.name) == name)
-            .map(|(_, _, bin)| bin.map(|id| names.text(id).to_owned()))
+        tools.iter().find(|(spec, ..)| names.text(spec.name) == name)
     };
-    let Some(bin) = declaration else {
+    let Some((spec, from, bin)) = declared else {
         if locked {
             return Err(vec![
                 Diagnostic::error("SR6008", format!("tool `{name}` is not declared in [tools]"))
@@ -170,34 +191,24 @@ pub(crate) async fn choice(
         }
         return Ok((requested.map(str::to_owned), exact.map(str::to_owned)));
     };
-    if locked && requested.is_some() && bin.is_some() && requested != bin.as_deref() {
+    let binary = bin.map(|id| engine.names().read().text(id).to_owned());
+    if locked && requested.is_some() && bin.is_some() && requested != binary.as_deref() {
         return Err(vec![Diagnostic::error(
             "SR6008",
             format!("the declared binary of `{name}` differs from `--bin`"),
         )]);
     }
-    let binary = requested.map(str::to_owned).or(bin);
-    if !preview && (!locked || exact.is_none()) {
-        return Ok((binary, None));
-    }
-    let bytes = engine.read(runtime, &root.native().join(crate::LOCK)).await?;
-    let selected = match bytes {
-        Some(bytes) => {
-            let Ok(lock::Read::One(held)) = lock::read(&bytes) else {
-                return Err(vec![Diagnostic::error(
-                    "SR6007",
-                    "the tool needs a complete project lock",
-                )]);
-            };
-            held.tools
-                .iter()
-                .find(|tool| tool.name == name)
-                .and_then(|tool| tool.packages.iter().find(|record| record.identity == tool.root))
-                .map(|record| record.version.to_string())
-        }
-        None => None,
-    };
-    if locked && (selected.is_none() || exact.is_some_and(|version| Some(version) != selected.as_deref())) {
+    let binary = requested.map(str::to_owned).or(binary);
+    let Some(held) = held else { return Ok((binary, None)) };
+    let outline = engine.get::<project::Load>(runtime, root).await?;
+    let declaration = crate::resolve::ToolDeclaration::new(spec, *from, *bin, &engine.names().read());
+    let selected = held
+        .tools
+        .iter()
+        .find(|tool| tool.name == name)
+        .and_then(|tool| declaration.selected(tool, &held.packages, &outline))
+        .map(ToString::to_string);
+    if locked && selected.is_none() || exact.zip(selected.as_deref()).is_some_and(|(want, got)| want != got) {
         return Err(vec![
             Diagnostic::error("SR6008", format!("the lock does not select `{selector}`"))
                 .help("check the root tool declaration and run `sr lock`"),
@@ -339,7 +350,7 @@ impl Selection {
             .blocking(0, move || {
                 let owner = dir.parent().ok_or_else(|| invalid(&dir))?.join("tool-owners");
                 let staging = owner.join("staging");
-                let guard = if !preview && staging.try_exists()? {
+                let guard = if !preview && (dir.try_exists()? || staging.try_exists()?) {
                     let lock = files::workspace_lock(&owner, files::wait_workspace)?;
                     files::recover_directory(&dir, &staging)?;
                     Some(lock)
@@ -347,6 +358,9 @@ impl Selection {
                     None
                 };
                 let before = installed(&dir)?;
+                for tool in before.values() {
+                    tool.verify()?;
+                }
                 drop(guard);
                 Ok(Self {
                     dir,
@@ -423,21 +437,18 @@ impl Selection {
         let _guard = files::workspace_lock(&root.join("tool-owners"), files::wait_workspace)?;
         files::recover_directory(&self.dir, &root.join("tool-owners/staging"))?;
         let current = installed(&self.dir)?;
+        for tool in current.values() {
+            tool.verify()?;
+        }
         if current != self.before {
             if current.len() == self.next.len()
                 && current
                     .iter()
                     .all(|(key, tool)| self.next.get(key).is_some_and(|next| next.receipt() == tool.receipt()))
             {
-                for tool in current.values() {
-                    tool.verify()?;
-                }
                 return Ok(());
             }
             return Err(io::Error::other("the installed tools changed during the build"));
-        }
-        for tool in current.values() {
-            tool.verify()?;
         }
         if self.before == self.next {
             return Ok(());

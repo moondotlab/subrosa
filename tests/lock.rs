@@ -134,7 +134,52 @@ fn locked_tools_use_independent_solutions() {
     assert_eq!(scratch.read("project/subrosa.lock"), kept);
 }
 
-/// A member edits the root tool solution. Updating a tool must not move a library of the same name.
+/// A clean merge can leave a tool declaration beside another solution. A locked preview, run or fetch
+/// must reject the wrong version or source before requesting a package from either registry.
+#[test]
+fn locked_tools_check_the_root_before_acquisition() {
+    let scratch = Scratch::new("tool-replay", "");
+    scratch.write("project/subrosa.toml", "[package]\nname='app'\n");
+    let missing = scratch.sr("registry", &["install", "--plan", "--locked"]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(text(&missing.stderr).contains("SR6008") && missing.stdout.is_empty());
+    let manifest = "[package]\nname='app'\n[tools]\nalpha='1'\n";
+    scratch.write("project/subrosa.toml", manifest);
+    scratch.write("project/src/lib.rs", "");
+    let locked = scratch.sr("registry", &["lock"]);
+    assert_eq!(locked.status.code(), Some(0), "{}", text(&locked.stderr));
+    let original = scratch.read("project/subrosa.lock");
+    let (url, hits) = sparse(scratch.0.join("registry"));
+    for (declaration, lock) in [
+        (manifest.replace("alpha='1'", "alpha='2'"), original.clone()),
+        (
+            manifest.to_owned(),
+            original.replace("alpha 1", "alpha 2").replace("1.1.0", "2.0.0"),
+        ),
+        (manifest.to_owned(), original.replace("alpha 1", "gamma 1")),
+        (
+            manifest.to_owned(),
+            original.replace("alpha 1", "alpha 1 (registry other)"),
+        ),
+    ] {
+        scratch.write("project/subrosa.toml", &declaration);
+        scratch.write("project/subrosa.lock", &lock);
+        for args in [
+            &["tool", "run", "alpha", "--locked", "--plan"][..],
+            &["tool", "run", "alpha", "--locked"],
+            &["fetch", "--locked"],
+        ] {
+            let out = scratch.sr(&url, args);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+            assert!(text(&out.stderr).contains("SR6008"), "{args:?}: {out:?}");
+            assert!(origin::taken(&hits).is_empty());
+            assert_eq!(scratch.read("project/subrosa.lock"), lock);
+        }
+    }
+}
+
+/// A member edits the root tool solution. A binary name may start with a digit.
+/// Updating a tool must not move a library of the same name.
 #[test]
 fn tool_edits_preserve_the_library_and_member() {
     let scratch = Scratch::new("tool-edits", "");
@@ -157,13 +202,13 @@ fn tool_edits_preserve_the_library_and_member() {
     };
     let base = run(&["lock"]);
     let with_tools = base.replacen("version = \"1.0\"", "version = \"1.2\"", 1);
-    let first = run(&["add", "--tool", "alpha@1", "--bin", "other"]);
+    let first = run(&["add", "--tool", "alpha@1", "--bin", "2pdf"]);
     let (app, tool) = first.split_once("\n[tool.alpha]").unwrap();
     assert_eq!(app, with_tools);
     assert!(tool.contains("version = \"1.0.0\""), "{tool}");
     let manifest = scratch.read("project/subrosa.toml");
     assert!(
-        manifest.contains("# Keep this comment.") && manifest.contains("bin = \"other\""),
+        manifest.contains("# Keep this comment.") && manifest.contains("bin = \"2pdf\""),
         "{manifest}"
     );
     scratch.write("registry/al/ph/alpha", &index);
@@ -237,6 +282,18 @@ fn personal_tools_keep_their_own_solution() {
         plan.contains(r#""scope":"user""#) && plan.contains(r#""type":"tool-plan""#),
         "{plan}"
     );
+    let constrained = run(
+        &["install", "probe@^1", "--bin", "probe", "--plan", "--format", "json"],
+        0,
+    );
+    for field in [
+        r#""package":"probe""#,
+        r#""requirement":"^1""#,
+        r#""bin":"probe""#,
+        r#""acquisition":"build from source""#,
+    ] {
+        assert!(constrained.contains(field), "{constrained}");
+    }
     assert!(origin::taken(&hits).is_empty());
     let mut concurrent = reaped::Reaped(Some(
         install(&["install", "probe"])
@@ -267,13 +324,38 @@ fn personal_tools_keep_their_own_solution() {
         include_bytes!("fixtures/gzip/probe-2.0.0.crate"),
     )
     .unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let held = fs::File::options().read(true).share_mode(0).open(&bin).unwrap();
+        let busy = run(&["tool", "update", "probe"], 1);
+        assert!(
+            busy.contains("SR5013") && busy.contains("close running tools"),
+            "{busy}"
+        );
+        drop(held);
+        assert_eq!(version(), "1.2.3 []\n");
+    }
     run(&["tool", "update", "probe"], 0);
     assert_eq!(version(), "2.0.0 []\n");
     fs::rename(scratch.0.join("store"), scratch.0.join("old-store")).unwrap();
     run(&["tool", "rollback", "probe", "--offline"], 0);
     assert_eq!(version(), "1.2.3 []\n");
+    run(&["install", "probe@1"], 0);
+    run(&["tool", "update", "probe"], 0);
+    assert_eq!(version(), "1.2.3 []\n");
+    assert!(run(&["tool", "list", "--format", "json"], 0).contains(r#""requirement":"1""#));
     let outside = home.join("scratch");
     fs::create_dir(&outside).unwrap();
+    for args in [&["--plan"][..], &[]] {
+        let rejected = install(&["tool", "run", "probe@^1"])
+            .args(args)
+            .current_dir(&outside)
+            .output()
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+        assert!(text(&rejected.stderr).contains("SR0004"));
+    }
     let once = install(&["tool", "run", "probe@1.2.3", "--", "tmp"])
         .current_dir(&outside)
         .output()
@@ -290,7 +372,13 @@ fn personal_tools_keep_their_own_solution() {
     assert_eq!(version(), "1.2.3 []\n");
     let original = fs::read(&bin).unwrap();
     fs::write(&bin, b"foreign").unwrap();
-    assert!(run(&["uninstall", "probe"], 1).contains("SR5013"));
+    for args in [
+        &["tool", "list"][..],
+        &["uninstall", "probe", "--plan"],
+        &["uninstall", "probe"],
+    ] {
+        assert!(run(args, 1).contains("SR5013"));
+    }
     assert_eq!(fs::read(&bin).unwrap(), b"foreign");
     fs::write(&bin, original).unwrap();
     run(&["uninstall", "probe"], 0);
@@ -342,6 +430,7 @@ fn a_locked_tool_runs_from_verified_bytes() {
         reaped::Reaped(Some(command.spawn().unwrap()))
     };
     let finish = |mut child: reaped::Reaped| good(child.0.take().unwrap().wait_with_output().unwrap());
+    fs::rename(scratch.0.join("store"), scratch.0.join("before-fetch")).unwrap();
     good(scratch.sr(&url, &["fetch", "--locked"]));
     assert!(
         origin::taken(&hits)
@@ -375,6 +464,23 @@ fn a_locked_tool_runs_from_verified_bytes() {
     }
     assert_eq!(finish(invoke(&second, "warm", true)), expected);
     assert_eq!(compiles("warm"), 0);
+    assert!(origin::taken(&hits).is_empty());
+    // An unlocked one-off must never authorize the same selector in a later locked request.
+    scratch.write("unlocked/subrosa.toml", manifest.split_once("[tools]").unwrap().0);
+    scratch.write("unlocked/src/lib.rs", "");
+    let unlocked = |args: &[&str]| {
+        scratch
+            .command(&url, &["tool", "run", "probe@1.2.3"])
+            .args(args)
+            .current_dir(scratch.0.join("unlocked"))
+            .output()
+            .unwrap()
+    };
+    assert_eq!(good(unlocked(&[])), "1.2.3 []\n");
+    origin::taken(&hits);
+    let refused = unlocked(&["--locked"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(text(&refused.stderr).contains("SR6008"));
     assert!(origin::taken(&hits).is_empty());
     let prepared = good(scratch.sr(&url, &["install", "--locked", "--offline"]));
     let artifact = PathBuf::from(prepared.trim_end().rsplit_once("  ").unwrap().1);

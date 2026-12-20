@@ -1129,13 +1129,18 @@ impl Session {
         (fail_fast, feed): (bool, Option<Arc<crate::exec::Feed>>),
     ) -> Result<(Build, Option<crate::exec::Run>), Vec<Diagnostic>> {
         let (kind, name) = if let Some(selector) = &plan.tool {
+            let held = if request.locked {
+                crate::ops::tools::read_lock(runtime, &mut self.engine, root, true).await?
+            } else {
+                None
+            };
             let (bin, _) = crate::ops::tools::choice(
                 runtime,
                 &mut self.engine,
                 root,
                 selector,
                 named.bin.as_deref(),
-                (request.locked, false),
+                (request.locked, held.as_ref()),
             )
             .await?;
             (CrateKind::Bin, bin)

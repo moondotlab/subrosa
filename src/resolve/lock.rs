@@ -5,7 +5,7 @@
 //! covers constraints that the lock omits. Replay reads no index file.
 
 mod tools;
-pub(crate) use tools::{ToolBindings, ToolSolution};
+pub(crate) use tools::{Declaration as ToolDeclaration, ToolBindings, ToolSolution};
 
 use std::{
     borrow::Cow,
@@ -526,6 +526,20 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         Some(Read::One(lock)) => Some(lock),
         _ => None,
     };
+    let locked = cx.lent::<Report>().is_some_and(|report| report.locked);
+    let tools_changed = held.is_some_and(|lock| {
+        tools.len() != lock.tools.len()
+            || tools
+                .iter()
+                .zip(&lock.tools)
+                .any(|(decl, tool)| decl.selected(tool, &lock.packages, &outline).is_none())
+    });
+    if locked && tools_changed && root.trial.is_none() {
+        return Err(vec![
+            Diagnostic::error("SR6008", format!("`{file}` does not match `[tools]`"))
+                .help("review the root tool declarations and run `sr lock`"),
+        ]);
+    }
     inputs.bindings = reached.inputs((domain, &request), held, &cx.names().read());
     let release = lock_toolchain(
         cx,
@@ -541,11 +555,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     // store checked replays, and a plan checks what it reads instead.
     let (current, proof) = match &read {
         Some(Read::One(lock))
-            if update.is_none()
-                && lock.build == inputs.build
-                && same_inputs(lock, &inputs)
-                && tools.len() == lock.tools.len()
-                && tools.iter().zip(&lock.tools).all(|(decl, held)| decl.matches(held)) =>
+            if update.is_none() && lock.build == inputs.build && same_inputs(lock, &inputs) && !tools_changed =>
         {
             path_inputs(cx, root, Some(&members), lock, policy).await?
         }
@@ -572,7 +582,6 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         None => changed(&file, read.as_ref(), &inputs),
         Some(_) => Vec::new(),
     };
-    let locked = cx.lent::<Report>().is_some_and(|report| report.locked);
     // In a trial, `--locked` has the meaning of Cargo (owner, 2026-12-02): the trial completes its own lock, and only a
     // move of a record of `Cargo.lock` needs a change.
     if locked && !current && root.trial.is_none() {

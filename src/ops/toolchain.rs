@@ -35,7 +35,7 @@ async fn inspect(runtime: &rt::Context, request: &Request<'_>, measure: bool) ->
     engine.lend(config::Settings(machine.settings.clone()));
     if let Some(store) = store {
         compiler_users(runtime, &store, request.env, &mut installs).await;
-        let default = store.toolchains("default");
+        let default = store.toolchains(inventory::default_area(&store).map_err(store_error)?);
         for entry in &mut installs {
             if entry.manifest.is_some() && default.join(entry.path.file_name().unwrap_or_default()).is_file() {
                 entry.selected = Some("user default".to_owned());
@@ -231,8 +231,16 @@ pub(crate) async fn change(
                     && new != old
                 {
                     error.notes.push(format!(
-                        "the project keeps {} ({}) after the request for {} ({})",
-                        old.channel, old.release, new.channel, new.release
+                        "{} keeps {} ({}) after the request for {} ({})",
+                        if matches!(action, Action::User(_)) {
+                            "the user default"
+                        } else {
+                            "the project"
+                        },
+                        old.channel,
+                        old.release,
+                        new.channel,
+                        new.release
                     ));
                 }
                 errors
@@ -522,7 +530,7 @@ async fn clean(
                 let marker = store.toolchains("retained").join(id);
                 if keep {
                     std::fs::create_dir_all(marker).map_err(store_error)?;
-                } else if entry.retained {
+                } else if marker.try_exists().map_err(store_error)? {
                     std::fs::remove_dir(marker).map_err(store_error)?;
                 }
                 let text = if keep {

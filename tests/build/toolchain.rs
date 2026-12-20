@@ -604,6 +604,47 @@ fn preview_does_not_publish_or_execute_the_project() {
     assert_eq!(Command::new(exe).output().unwrap().stdout, b"ready\n");
 }
 
+/// A JNI link needs the Android NDK. A preview must identify the missing SDK before it writes the lock.
+/// A metadata check needs no linker.
+#[test]
+fn a_link_preview_reports_the_missing_sdk() {
+    let scratch = Scratch::new("plan-sdk");
+    scratch.write("src/lib.rs", include_str!("../fixtures/portable-android/src/lib.rs"));
+    scratch.write(
+        "subrosa.toml",
+        &format!(
+            "{}\n[toolchain]\nchannel='{}'\n",
+            include_str!("../fixtures/portable-android/subrosa.toml"),
+            pinned::channel()
+        ),
+    );
+    let preview = |verb| {
+        scratch
+            .command(&[
+                verb,
+                "--offline",
+                "--plan",
+                "--target",
+                "aarch64-linux-android",
+                "--format",
+                "json",
+            ])
+            .env_remove("ANDROID_NDK_HOME")
+            .output()
+            .unwrap()
+    };
+    let link = preview("build");
+    assert_eq!(link.status.code(), Some(1), "{link:?}");
+    let error = String::from_utf8(link.stdout).unwrap();
+    assert!(
+        error.contains(r#""code":"SR4031""#) && error.contains("ANDROID_NDK_HOME"),
+        "{error}"
+    );
+    let check = preview("check");
+    assert_eq!(check.status.code(), Some(0), "{check:?}");
+    assert!(!scratch.0.join("subrosa.lock").exists());
+}
+
 /// Each Linux lane links both deployment floors with its own Rust distribution. A restored executable must
 /// still start on the host, run its constructors and read file metadata through the selected libc ABI.
 #[cfg(all(

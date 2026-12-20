@@ -42,7 +42,13 @@ impl Query for User {
     type Value = Option<lock::Toolchain>;
 
     async fn compute(cx: &mut Cx<'_>, dir: &PathBuf) -> Result<Self::Value, Failure> {
-        let entries = cx.get::<crate::engine::inputs::DirEntries>(dir).await?;
+        // A filesystem without an exchange can stop between the two moves. Track both names until the next switch.
+        let mut dir = dir.clone();
+        let mut entries = cx.get::<crate::engine::inputs::DirEntries>(&dir).await?;
+        if entries.is_none() {
+            dir = dir.with_file_name("switch").join("previous");
+            entries = cx.get::<crate::engine::inputs::DirEntries>(&dir).await?;
+        }
         let Some(entries) = entries.as_ref() else {
             return Ok(None);
         };
@@ -88,6 +94,7 @@ pub(crate) fn select(
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    crate::sys::fs::recover_directory(&dir, &store.toolchains("switch"))?;
     if let Some(old) = old {
         let mut entries = std::fs::read_dir(&dir)?;
         let path = entries.next().ok_or(io::ErrorKind::InvalidData)??.path();
@@ -293,9 +300,18 @@ pub(crate) fn paths(store: &Store, views: &[PathBuf]) -> io::Result<Vec<Vec<Path
     Ok(sets)
 }
 
+/// Protect the previous selection while a directory switch remains incomplete.
+pub(crate) fn default_area(store: &Store) -> io::Result<&'static str> {
+    Ok(if store.toolchains("default").try_exists()? {
+        "default"
+    } else {
+        "switch/previous"
+    })
+}
+
 /// Keep an explicitly retained view and the files that the offline installer verifies.
 pub(crate) fn protect(store: &Store, roots: &mut crate::store::Roots) -> io::Result<()> {
-    for area in ["retained", "running", "default"] {
+    for area in ["retained", "running", default_area(store)?] {
         let entries = match std::fs::read_dir(store.toolchains(area)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,

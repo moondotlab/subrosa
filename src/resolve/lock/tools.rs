@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) struct Declaration {
+pub(crate) struct Declaration {
     pub(super) name: String,
     spec: project::Requirement,
     from: Option<String>,
@@ -10,7 +10,7 @@ pub(super) struct Declaration {
 }
 
 impl Declaration {
-    pub(super) fn new(spec: &project::Requirement, from: Option<Sym>, binary: Option<Sym>, names: &Interner) -> Self {
+    pub(crate) fn new(spec: &project::Requirement, from: Option<Sym>, binary: Option<Sym>, names: &Interner) -> Self {
         let name = names.text(spec.name).to_owned();
         let from = from.map(|symbol| names.text(symbol).to_owned());
         let mut parts = Vec::new();
@@ -31,8 +31,45 @@ impl Declaration {
         }
     }
 
-    pub(super) fn matches(&self, tool: &lock::Tool) -> bool {
-        self.name == tool.name && self.requirement == tool.requirement
+    /// A merge can keep the declaration text beside a root from another solution.
+    /// Check the selected record before a preview, a fetch or a run can use that solution.
+    pub(crate) fn selected<'a>(
+        &self,
+        tool: &'a lock::Tool,
+        application: &[Package],
+        outline: &project::Outline,
+    ) -> Option<&'a Version> {
+        if self.name != tool.name || self.requirement != tool.requirement {
+            return None;
+        }
+        let record = tool.packages.iter().find(|package| package.identity == tool.root)?;
+        let (name, bucket, source) = identity_of(&tool.root)?;
+        let version = &record.version;
+        if name != self.name
+            || bucket != version.compat_bucket()
+            || !super::super::takes(self.spec.version.as_ref(), version, || record.pinned)
+            || self
+                .from
+                .as_ref()
+                .is_some_and(|library| library_version(application, library) != Some(version))
+        {
+            return None;
+        }
+        if source != self.spec.source {
+            let Source::Registry(registry) = &self.spec.source else {
+                return None;
+            };
+            if !outline.settings.patches.iter().any(|patch| {
+                patch.name == self.name
+                    && patch.source == source
+                    && patch.covers(&outline.domains[0].name)
+                    && patch.from.as_deref().is_none_or(|from| from == &**registry)
+                    && patch.accepts(self.spec.version.as_ref(), Some(version))
+            }) {
+                return None;
+            }
+        }
+        Some(version)
     }
 
     pub(super) fn request(
@@ -43,10 +80,7 @@ impl Declaration {
     ) -> Result<ResolveRequest, Failure> {
         let mut spec = self.spec.clone();
         if let Some(library) = &self.from {
-            let mut versions = application
-                .iter()
-                .filter(|package| lock::name_of(&package.identity) == library);
-            let Some(version) = versions.next().filter(|_| versions.next().is_none()) else {
+            let Some(version) = library_version(application, library) else {
                 return Err(vec![Diagnostic::error(
                     "SR6008",
                     format!(
@@ -56,7 +90,7 @@ impl Declaration {
                 )]);
             };
             spec.version = Some(
-                VersionReq::parse(&format!("={}", version.version))
+                VersionReq::parse(&format!("={version}"))
                     .map_err(|_| vec![Diagnostic::error("SR6007", "the locked tool version is invalid")])?,
             );
         }
@@ -94,6 +128,14 @@ impl Declaration {
             registries: base.registries.clone(),
         })
     }
+}
+
+fn library_version<'a>(application: &'a [Package], library: &str) -> Option<&'a Version> {
+    let mut matches = application
+        .iter()
+        .filter(|package| lock::name_of(&package.identity) == library);
+    let record = matches.next()?;
+    matches.next().is_none().then_some(&record.version)
 }
 
 /// Solves one tool under the project policy. Only this tool's previous records supply preferences.

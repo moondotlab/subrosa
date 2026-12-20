@@ -2151,9 +2151,16 @@ fn rust_installations_keep_the_project_lock_on_failure() {
     write("stable", &original);
     let personal = run(&scratch.0, &["toolchain", "default", "stable"], 0);
     assert!(personal.contains("stable") && personal.contains("1.99.1"), "{personal}");
+    // Interrupt a switch between the two directory moves. A preview can read the previous selection in place.
+    let views = store.join("toolchains-v1");
+    fs::create_dir(views.join("switch")).unwrap();
+    fs::rename(views.join("default"), views.join("switch/previous")).unwrap();
     let chosen = run(&scratch.0, &["toolchain", "list", "--offline"], 0);
     assert!(chosen.contains("selected   user default"), "{chosen}");
     let default_id = personal.trim().rsplit('/').next().unwrap();
+    assert!(run(&scratch.0, &["toolchain", "remove", default_id], 0).contains("kept for offline use"));
+    // Releasing a manual keep must leave the default protected, even without a manual marker.
+    run(&scratch.0, &["toolchain", "keep", default_id, "--release"], 0);
     assert!(run(&scratch.0, &["toolchain", "remove", default_id], 0).contains("kept for offline use"));
     let unchanged = fs::read(&lock).unwrap();
     write("stable", &updated);
@@ -2171,7 +2178,10 @@ fn rust_installations_keep_the_project_lock_on_failure() {
         version
     );
     write("stable", &updated);
+    assert!(views.join("switch/previous").is_dir());
     let updated = run(&root, &["toolchain", "update", "--user"], 0);
+    assert!(!views.join("switch").exists());
+    assert!(views.join("default").is_dir());
     assert!(updated.contains("1.99.1 → 1.99.2"), "{updated}");
     assert_eq!(fs::read(&lock).unwrap(), unchanged);
 }

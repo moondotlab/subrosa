@@ -388,6 +388,32 @@ pub struct Planned {
     pub warnings: Vec<Diagnostic>,
 }
 
+impl Planned {
+    /// Check link prerequisites for a build preview. A caller that only inspects compiler arguments needs no SDK.
+    pub(crate) fn check_linkers(&self) -> Result<(), Vec<Diagnostic>> {
+        if let Some((_, host)) = self.actions.facts.first() {
+            let names = self.names.read();
+            for (index, unit) in self.units.units.iter().enumerate() {
+                if unit.role != crate::plan::Role::Target
+                    || !self.actions.final_link(&self.units, index)
+                    || !unit.harness
+                        && unit
+                            .crate_types
+                            .of(unit.kind)
+                            .all(|kind| matches!(kind, "lib" | "rlib" | "staticlib"))
+                {
+                    continue;
+                }
+                let code = &self.units.codegen[unit.codegen.index()];
+                if code.linker.is_none() && !project::selects_linker(code.flags(&names)) {
+                    crate::toolchain::portable::prerequisite(names.text(unit.triple), &host.target)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The units and actions that `plan` gives in `mode`, in the project containing `request.start`.
 /// SR2001 when no toolchain is found, SR2002 when a probe fails, and SR4001 to SR4003 when the units cannot be
 /// derived.

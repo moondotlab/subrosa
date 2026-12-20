@@ -39,6 +39,20 @@ pub(super) async fn disposable(
     if checkout(runtime).await?.is_some() {
         return Ok(None);
     }
+    let (package, version) = one_off(parsed, selector)?;
+    let inputs = inputs(parsed)?;
+    tools::workspace(
+        runtime,
+        &inputs.request(),
+        (package, &version, parsed.value("bin")),
+        true,
+    )
+    .await
+    .map(Some)
+    .map_err(failed)
+}
+
+fn one_off<'a>(parsed: &Parsed, selector: &'a str) -> Result<(&'a str, String), Failed> {
     if parsed.flag("locked") {
         return Err(fail(
             Diagnostic::error("SR6008", "a locked tool needs a project declaration"),
@@ -57,16 +71,55 @@ pub(super) async fn disposable(
     } else {
         "*".to_owned()
     };
-    let inputs = inputs(parsed)?;
-    tools::workspace(
-        runtime,
-        &inputs.request(),
-        (package, &version, parsed.value("bin")),
-        true,
-    )
-    .await
-    .map(Some)
-    .map_err(failed)
+    Ok((package, version))
+}
+
+fn record(scope: &str, effect: &str, package: &str, plan: bool) -> Writer {
+    let mut record = Writer::new();
+    record.object_start();
+    for (key, text) in [
+        ("type", if plan { "tool-plan" } else { "installed-tool" }),
+        ("scope", scope),
+        ("effect", effect),
+        ("package", package),
+    ] {
+        record.key(key);
+        record.string(text);
+    }
+    record
+}
+
+/// Report only choices that the declaration or a matching lock establishes.
+fn intent(
+    out: &mut impl Write,
+    format: Format,
+    (scope, effect): (&str, &str),
+    package: &str,
+    requirement: Option<&str>,
+    (version, bin): (Option<&str>, Option<&str>),
+    acquisition: &str,
+) {
+    let selected = version.unwrap_or("resolve");
+    let binary = bin.unwrap_or("default");
+    if format == Format::Human {
+        let constraint = requirement.map_or_else(String::new, |req| format!("@{req}"));
+        super::emit_line(
+            out,
+            format_args!("Plan  {effect}  {scope}  {package}{constraint}  {selected}  {binary}  {acquisition}"),
+        );
+        return;
+    }
+    let mut record = record(scope, effect, package, true);
+    for (key, text) in [("version", selected), ("bin", binary), ("acquisition", acquisition)] {
+        record.key(key);
+        record.string(text);
+    }
+    if let Some(requirement) = requirement {
+        record.key("requirement");
+        record.string(requirement);
+    }
+    record.object_end();
+    super::emit_line(out, format_args!("{}", record.finish()));
 }
 
 fn show(
@@ -94,17 +147,7 @@ fn show(
         }
         return;
     }
-    let mut record = Writer::new();
-    record.object_start();
-    for (key, text) in [
-        ("type", if plan { "tool-plan" } else { "installed-tool" }),
-        ("scope", scope),
-        ("effect", effect),
-        ("package", package),
-    ] {
-        record.key(key);
-        record.string(text);
-    }
+    let mut record = record(scope, effect, package, plan);
     if let Some(tool) = item {
         for (key, text) in [
             ("version", &tool.version),
@@ -176,19 +219,20 @@ pub(super) async fn personal(
         };
         let same = action == "install"
             && current.is_some_and(|item| item.request == version && bin.is_none_or(|bin| item.bin == bin));
-        if preview || same {
-            let item = current.cloned();
-            if !preview {
-                selection.commit(runtime).await.map_err(failed)?;
-            }
-            show(
+        if same {
+            show(stdout, format, "user", "unchanged", name, current, preview);
+            return Ok(());
+        }
+        if preview {
+            let acquisition = tools::acquisition(runtime, &request).await.map_err(failed)?;
+            intent(
                 stdout,
                 format,
-                "user",
-                if same { "unchanged" } else { action },
-                selector,
-                item.as_ref(),
-                preview,
+                ("user", action),
+                name,
+                Some(version),
+                (None, bin),
+                &acquisition,
             );
             return Ok(());
         }
@@ -275,14 +319,19 @@ async fn plans(
     let root = match project::find(runtime, &mut engine, Path::new(".")).await {
         Ok(root) => root,
         Err(errors) if effect == "run" && errors.iter().all(|error| error.code == "SR1001") => {
-            if locked {
-                return Err(fail(
-                    Diagnostic::error("SR6008", "a locked tool needs a project declaration"),
-                    EXIT_FAILED,
-                ));
-            }
-            tools::selector(&selectors[0]).map_err(failed)?;
-            show(out, format, "disposable", effect, &selectors[0], None, true);
+            let (package, version) = one_off(parsed, &selectors[0])?;
+            let acquisition = tools::acquisition(runtime, &inputs(parsed)?.request())
+                .await
+                .map_err(failed)?;
+            intent(
+                out,
+                format,
+                ("disposable", effect),
+                package,
+                Some(&version),
+                (version.strip_prefix('='), parsed.value("bin")),
+                &acquisition,
+            );
             return Ok(());
         }
         Err(errors) => return Err(failed(errors)),
@@ -296,6 +345,9 @@ async fn plans(
         let names = engine.names().read();
         all.extend(tools.iter().map(|(spec, ..)| names.text(spec.name).to_owned()));
     }
+    let held = tools::read_lock(runtime, &mut engine, &root, locked)
+        .await
+        .map_err(failed)?;
     if effect == "build" {
         show(out, format, "workspace", "fetch", crate::LOCK, None, true);
     }
@@ -309,35 +361,20 @@ async fn plans(
             &root,
             selector,
             parsed.value("bin"),
-            (locked, true),
+            (locked, held.as_ref()),
         )
         .await
         .map_err(failed)?;
-        let selected = version.as_deref().unwrap_or("resolve");
-        let binary = bin.as_deref().unwrap_or("default");
-        if format == Format::Human {
-            super::emit_line(
-                out,
-                format_args!("Plan  {effect}  {selector}  {selected}  {binary}  {acquisition}"),
-            );
-        } else {
-            let mut record = Writer::new();
-            record.object_start();
-            for (key, text) in [
-                ("type", "tool-plan"),
-                ("scope", "workspace"),
-                ("effect", effect),
-                ("package", selector),
-                ("version", selected),
-                ("bin", binary),
-                ("acquisition", &acquisition),
-            ] {
-                record.key(key);
-                record.string(text);
-            }
-            record.object_end();
-            super::emit_line(out, format_args!("{}", record.finish()));
-        }
+        let package = selector.split_once('@').map_or(selector.as_str(), |(name, _)| name);
+        intent(
+            out,
+            format,
+            ("workspace", effect),
+            package,
+            None,
+            (version.as_deref(), bin.as_deref()),
+            &acquisition,
+        );
     }
     Ok(())
 }

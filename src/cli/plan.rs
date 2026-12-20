@@ -146,6 +146,9 @@ async fn planned(
     // The moves of a lock that the run wrote come first, also when the plan fails.
     super::lock::report(&answer.resolved, false, format, environment, (stdout, stderr));
     let planned = answer.result.map_err(|errors| (errors, EXIT_FAILED))?;
+    if parsed.flag("plan") {
+        planned.check_linkers().map_err(|errors| (errors, EXIT_FAILED))?;
+    }
     if let Some(selection) = &planned.selection {
         selected(selection, format, (stdout, stderr));
     }
