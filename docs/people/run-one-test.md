@@ -19,3 +19,8 @@ A reused binary can still run a test again.
 
 Use `sr test --locked -p greet --failed` to revisit failures and tests with no recorded outcome.
 To compare saved passes with fresh runs, [verify test reuse](verify-test-reuse.md).
+
+## Why did a test pass after another test?
+
+`SR5072` means the test failed twice alone and passed after the named test. The failure still counts.
+Check for shared state or an intermittent failure. Make each test set up the state it needs.

@@ -27,3 +27,8 @@ Use the same features, profiles and targets throughout.
 5. Compare artifacts and each named result. [Verify the Cargo export](check-cargo-export.md) before merging.
 
 Keep the migration in a separate commit. To undo it, revert that commit and repeat the original Cargo checks.
+
+## Why does a patch look unused?
+
+`SR6013` means no matching dependency selected the patch. Check the package, registry and version in the workspace that declares it.
+An independent workspace such as `fuzz/` uses its own patches. It need not use the root patch.

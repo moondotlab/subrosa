@@ -1,6 +1,6 @@
 # sr why reuse
 
-Read the last recorded test selection in this workspace with a build from `main` after 0.3.0.
+Read the last recorded test selection in this workspace.
 
 Run `sr --format json why reuse [SELECTOR...]` before another test run, including verification.
 Match `operation` and `profile` to the intended run. Another terminal can replace the report.

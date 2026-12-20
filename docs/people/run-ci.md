@@ -8,7 +8,8 @@ Start with one job. Keep the existing checks required until the results match.
    An absent or empty list selects `check` and `test`.
 
 2. Add this step after checkout in a GitHub Actions job with `contents: read`.
-   Use the same Rust toolchain and Subrosa release locally.
+   Match the Rust toolchain and Subrosa release to your local run. The pinned action defaults to Subrosa 0.3.0.
+   Use the `version` input for a newer signed release.
 
    ```yaml
    - uses: rebasedinc/subrosa-action@0fd560ffa7ed429b6e816a6c69b67245d3f88355 # v0.3.0
@@ -17,7 +18,7 @@ Start with one job. Keep the existing checks required until the results match.
    ```
 
 3. Compare test names, outcomes, warnings and artifacts on each target. Account for ignored and unstarted tests.
-   `--verify-reuse` reruns eligible passes. A job can pass with zero [comparisons](verify-test-reuse.md).
+   `--verify-reuse` reruns eligible passes. Check for [unconfirmed results](verify-test-reuse.md) even if the job passes.
 
 Keep separate jobs for anything the checks leave out. Once the results match, use `ci --locked` for routine runs.
 The action can restore the store between jobs. Check the test line to see which passes Subrosa actually reused.

@@ -35,9 +35,11 @@ For trybuild, SR3004 can map one Cargo test to several native fixtures. Match ea
 A root Cargo patch can supply a workspace member for a dependency declared on crates.io.
 Compare the original and exported declarations in packages that other workspaces consume.
 To keep a registry declaration, give the dependency its original version and `registry = "crates-io"` in the native manifest.
-Keep the root patch. Check the package identities and dependency edges in both workspaces with Cargo.
+Keep the root patch. Check package identities and edges in each workspace with Cargo.
+An independent workspace such as `fuzz/` uses its own patches. On SR6013, check which dependency selects the replacement.
 
 Check SR5011 for a build script that runs a Cargo command, SR4004 for ignored `RUSTFLAGS`, and SR4023 for an undeclared cfg.
-SR5072 identifies tests that depend on shared process state. Review the proposed test group before running `sr fix`.
+SR5072 reports a test that failed alone and passed after another test. Check shared state and intermittent failures.
+Keep the failure in the comparison. `sr fix` leaves the test configuration unchanged.
 SR5078 reports missing host write protection. Record it separately from a build or test failure.
 Keep every required check while comparing results.

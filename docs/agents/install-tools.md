@@ -1,15 +1,23 @@
-# sr install and personal tools
+# sr install
 
-Use Subrosa 0.4.0. Inspect `sr --format json install NAME[@REQUIREMENT] --plan`. Omit `--plan` to install.
-Use `--bin BINARY` for an ambiguous package. Personal operations use user policy and leave checkout locks unchanged.
+Choose by scope. A package argument installs a personal executable. Omitting it prepares a native checkout.
 
-- Read `tool-plan` for intent. A first install can lack a selected version until resolution.
-- Require exit 0 and `installed-tool` with `scope=user`, `package`, `requirement`, `version`, `bin`, `path` and `digest`.
-  Repeating the same request gives `effect=unchanged`.
-- List with `sr --format json tool list`. An empty list gives `tool-list` with `tools=[]`.
-- Use `sr tool update NAME` within the saved requirement. Use `sr tool rollback NAME --offline` for the previous copy.
-  Use `sr uninstall NAME` to remove both. Stop on `SR5013`. Preserve unowned or modified files.
-- In a native project, `sr install --locked` prepares the compiler, target libraries, sources and tools without installing personal names.
-  Check `scope=workspace` on each tool record. Without `--locked`, resolution can write the project lock.
+## Personal
 
-[Run a locked or disposable tool](tool-run.md) · [Fetch inputs](fetch.md)
+1. Preview `sr --format json install NAME[@REQUIREMENT] [--bin BINARY] --plan` anywhere. The default requirement is `*`.
+   `--locked` is invalid (`SR0005`). This uses user policy and a separate solution. Checkout settings and locks do not apply.
+2. Check `tool-plan` for `scope=user`, `package` and `requirement`.
+   For `effect=install`, inspect `acquisition`. Expect `version=resolve` and, without `--bin`, `bin=default`.
+   For `effect=unchanged`, match the verified [receipt](tool-list.md).
+3. With approval, omit `--plan`. Require exit 0 and `installed-tool.effect=install` or `unchanged`.
+   Check the receipt. The executable survives cache removal. Shell profiles stay unchanged.
+
+## Checkout
+
+Run `sr --format json install --locked --plan`. A missing `subrosa.lock` stops the preview (`SR6008`).
+Expect `tool-plan` with `scope=workspace` and `effect=fetch` for the lock.
+Check one `effect=build` per declared tool using the [tool plan fields](tool-run.md). Save binary choices with [sr add](add.md).
+
+Omit `--plan` to [fetch inputs](fetch.md) and build the tools. Without `--locked`, resolution can change project locks.
+Require exit 0, a `fetch` record and `installed-tool` with `scope=workspace` and `effect=prepared` per tool. No personal names change.
+On `SR1001`, locate the checkout. On `SR1010`, use a [Cargo trial](cargo-trial.md) without converting the project.

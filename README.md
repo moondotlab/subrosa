@@ -1,6 +1,6 @@
 ![Subrosa](assets/subrosa-banner.png)
 
-**Subrosa (`sr`) is a Rust build tool for developers and coding agents.**
+**Subrosa (`sr`) builds, checks and tests Rust projects.**
 Share compiled crates and passing test results across terminals, Git worktrees, and projects.
 Change a file that only one test reads. Subrosa can rerun that test without recompiling.
 
@@ -8,7 +8,7 @@ In [one Tokio comparison on an Apple M1 Pro](#macos-arm64), eight concurrent bui
 
 Try `sr test --locked` in a trusted Cargo workspace. Keep your `Cargo.toml` and `Cargo.lock`.
 
-[Install](#install) · [Try it](#try-it-in-a-cargo-workspace) · [For agents](#work-with-coding-agents) · [Migrate](#move-a-workspace-to-subrosa) · [Tools](#manage-rust-and-project-tools) · [CI](#run-the-same-checks-in-ci) · [Benchmarks](#benchmarks) · [Guides](docs/README.md) · [subrosa.sh](https://subrosa.sh)
+[Install](#install) · [Try it](#try-it-in-a-cargo-workspace) · [For agents](#verify-test-results-with-an-agent) · [Migrate](#move-a-workspace-to-subrosa) · [Tools](#manage-rust-and-project-tools) · [CI](#run-the-same-checks-in-ci) · [Benchmarks](#benchmarks) · [Guides](docs/README.md) · [subrosa.sh](https://subrosa.sh)
 
 ## Install
 
@@ -51,8 +51,8 @@ sr test --locked --verify-reuse
 
 Subrosa reads your Cargo files and puts trial outputs under `target/.subrosa/`.
 Build scripts and tests can still write files.
-Some [inputs escape detection](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/reference/support.md#limits). Tests without a reusable pass run again.
-On `main` after 0.3.0, [find out why a test ran again](docs/people/explain-test-reuse.md) with `sr why reuse`.
+When Subrosa cannot confirm a test’s inputs, it runs the test again.
+With Subrosa 0.4.0, [find out why a test ran again](docs/people/explain-test-reuse.md) with `sr why reuse`.
 
 [![Subrosa verifies 63 passes in uv-pep440. A change to a Rust assertion makes one test fail. Restoring the assertion makes all 63 pass.](assets/subrosa-test-reuse.gif)](assets/subrosa-test-reuse.mp4)
 
@@ -65,10 +65,10 @@ Subrosa 0.1.0 on Apple silicon with a warm store. We shortened the waits.
 **Starting a new project?** Run `sr new hello`, enter `hello`, and run `sr run`.
 Expect `Hello, world!`. Commit `subrosa.toml` and `subrosa.lock` with the source.
 
-## Work with coding agents
+## Verify test results with an agent
 
-Ask your agent to run `sr test --locked --verify-reuse` in a trusted Cargo workspace.
-Have it report failed tests, verified results and file changes.
+Ask your agent to [repeat the Cargo trial](docs/people/verify-test-reuse.md) and report failures, verified passes and file changes.
+With Subrosa 0.4.0, ask for unconfirmed results separately. They can occur even when no result differs.
 
 [Agent commands](docs/README.md#for-agents) · [Project instructions](skills/subrosa-migrate/assets/agents-section.md)
 
@@ -84,7 +84,7 @@ A command can wait for that result while independent work continues. Each worktr
 
 The top two rows show `sr build` in 0.3.0. The source tools in the last row are under development on `main`.
 
-Unrelated projects can [share a dependency](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/concepts/reuse.md) when the compiler, backend, target, profile, features, and observed inputs match.
+Unrelated projects can [share a dependency](docs/people/parallel-work.md) when the compiler, backend, target, profile, features, and observed inputs match.
 A build script that reads the checkout path can run again. A check can stop after producing metadata. A build still needs code to link.
 To rerun every selected test after migration, set `reuse = false` under `[test]` in the root `subrosa.toml`.
 
@@ -127,7 +127,7 @@ With the **0.4.0 candidate**, use `sr install ripgrep` for yourself or `sr add -
 Run the project tool with `sr tool run ripgrep -- --version`.
 Build for ARM64 Linux with `sr build -r --target aarch64-unknown-linux-gnu.2.17`.
 
-[Tool commands and target support](docs/people/tools-and-targets.md) · [Manage Rust](docs/people/manage-rust.md) · [Audit dependencies](docs/people/require-an-audit.md)
+[Personal tools](docs/people/install-a-tool.md) · [Project tools](docs/people/lock-a-tool.md) · [Manage Rust](docs/people/manage-rust.md) · [Target support](docs/people/target-support.md) · [Audit dependencies](docs/people/require-an-audit.md)
 
 ## Run the same checks in CI
 

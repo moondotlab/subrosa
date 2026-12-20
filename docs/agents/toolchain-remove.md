@@ -8,7 +8,7 @@ Preview removals before deleting any managed installation. Use one selector.
 
 Require exit 0 and `rust-removal.plan=true`. Check each item's `path`, `workspaces`, `remove` and nullable `reason`.
 Inspect `components`, `targets`, nullable `replacement`, reclaimable `bytes` and `shared` item count.
-Borrowed, retained or active installations can remain.
+Check for borrowed, retained, active and [user default](toolchain-default.md) installations before expecting removal.
 
 After approval, omit `--plan`. Require `plan=false` and compare the decisions with the plan.
 Check the remaining inventory. Exit 0 alone does not prove removal.

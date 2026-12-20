@@ -1,8 +1,10 @@
 # sr tool install
 
-Legacy scripts can use `sr --format json tool install [NAME] --locked`.
-Subrosa 0.4.0 stages verified copies in the store's `bin` directory. Omitting the name selects all declared tools.
+Legacy scripts can preview `sr --format json tool install [NAME[@VERSION]] --locked --plan` in a native checkout.
 
-Require exit 0 before using any copy. Check `scope=workspace`, `effect=copied`, `bin` and `path` on each `installed-tool`.
-On `SR5013`, inspect the destination. Do not replace another owner's file.
-Use [sr tool run](tool-run.md) to avoid shared names. Use [sr install](install-tools.md) for a persistent user copy.
+Omit the package for all declared tools. Use `--bin BINARY` only with one explicit package. Versions must be exact.
+Require `tool-plan.effect=copy` and check [the tool selection](tool-run.md).
+Omit `--plan` to stage the set and copy it into the store's shared `bin` directory.
+
+Require exit 0 and one `installed-tool` with `scope=workspace`, `effect=copied`, `bin`, `path` and `digest` per tool.
+On `SR5013`, preserve foreign or modified files. Prefer [direct execution](tool-run.md) in scripts or [personal installation](install-tools.md) for persistent commands.

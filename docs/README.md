@@ -42,10 +42,15 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 
 ## Tools and storage
 
-- [Tools and deployment targets in Subrosa 0.4.0](people/tools-and-targets.md)
+- [Install a tool for yourself](people/install-a-tool.md)
 - [Lock a project tool](people/lock-a-tool.md)
 - [Prepare an offline build](people/build-offline.md)
 - [Inspect disk use](people/disk-use.md)
+
+## Deployment targets
+
+- [Build for another target](people/build-for-a-target.md)
+- [Check target support](people/target-support.md)
 
 ## Continuous integration
 
@@ -74,6 +79,7 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 - [sr toolchain list](agents/toolchain-list.md)
 - [sr toolchain run](agents/toolchain-run.md)
 - [sr toolchain install](agents/toolchain-install.md)
+- [sr toolchain default](agents/toolchain-default.md)
 - [sr toolchain update](agents/toolchain-update.md)
 - [sr toolchain pin](agents/toolchain-pin.md)
 - [sr toolchain keep](agents/toolchain-keep.md)
@@ -104,7 +110,11 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 - [sr query invariants](agents/query-invariants.md)
 - [sr fix](agents/fix.md)
 - [sr fmt](agents/fmt.md)
-- [sr install and personal tools](agents/install-tools.md)
+- [sr install](agents/install-tools.md)
+- [sr uninstall](agents/uninstall.md)
+- [sr tool list](agents/tool-list.md)
+- [sr tool update](agents/tool-update.md)
+- [sr tool rollback](agents/tool-rollback.md)
 - [sr tool run](agents/tool-run.md)
 - [sr tool install](agents/tool-install.md)
 - [sr query toolchain](agents/query-toolchain.md)

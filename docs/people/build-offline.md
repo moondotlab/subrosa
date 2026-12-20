@@ -16,7 +16,7 @@ Check that a machine has the inputs for the build you plan to run.
 
 3. Check for a successful build. On `SR7007`, obtain the named input while connected and repeat the offline build.
 
-With 0.4.0, the fetch also includes locked tool sources. Test the [tool](lock-a-tool.md) before disconnecting.
+The fetch includes locked Git and registry tool sources. Test the [tool](lock-a-tool.md) before disconnecting.
 Use `sr tool run ripgrep --locked --offline -- --version` if you declared ripgrep.
 
 `--offline` controls Subrosa's network use. Build scripts and programs can have their own network requirements.

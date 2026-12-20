@@ -10,4 +10,4 @@ Check `edit.file` and `key` with null `value` for each removed entry. Review fea
 On `SR1006`, check the name and table. Avoid broadening the edit. Test affected feature combinations.
 
 Use `sr remove --tool NAME` for a project tool. This leaves personal installations intact.
-With 0.4.0, review `[tools]` and `[tool.NAME]` in the root manifest and lock together.
+Check removal of `tools.NAME` and `[tool.NAME]` from the root manifest and lock. Preserve unrelated versions.

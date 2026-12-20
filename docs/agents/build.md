@@ -9,5 +9,8 @@ Produce artifacts with `sr --format json build --locked` and the [shared options
   Match `action.unit` to `unit.index`. Redact sensitive inputs. A plan gives no evidence of execution or reuse.
 
 For execution, check `build` and each requested `artifact` by `crate`, `kind`, `profile`, `target` and `path`.
+For `aarch64-unknown-linux-gnu.2.17`, expect `artifact.target=aarch64-unknown-linux-gnu` and the full suffixed target in `artifact.path`.
+On `SR4031`, check the baseline, linker and SDK. Never silently drop the suffix.
+An Android link preview needs a linker. Set `ANDROID_NDK_HOME` to the local NDK. A metadata check can pass without it.
 Verify the expected file before consuming it. On `SR4003`, check the package name.
 For a miss, inspect [sr why rebuild](why-rebuild.md) before another operation replaces the record.

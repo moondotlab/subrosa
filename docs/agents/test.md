@@ -16,7 +16,7 @@ Pass harness arguments after `--`. The default selection includes library doctes
 
 ## Test environment
 
-On `main` after 0.3.0, repeat `--unset-env NAME` on `sr test` or `sr ci` to remove inherited test variables.
+Repeat `--unset-env NAME` on `sr test` or `sr ci` to remove inherited test variables.
 The names add to `[test] unset-env` in the root `subrosa.toml`. Builds keep their inputs.
 Project and runner settings can supply values. Cargo ignores this setting after export.
 Use nonempty names without `=` or NUL (`SR0004`). Windows ignores case. Omit `--no-run` (`SR0005`).
@@ -33,6 +33,7 @@ Keep the same options for verification. Read [sr why reuse](why-reuse.md) before
    Report `passed`, `failed`, `ignored`, `filtered`, `unstarted` and `omitted` separately. Absent `omitted` means zero.
 4. Reject missing expected cases, unfinished work, failures (`SR5077` case, `SR5017` run) and late errors.
    `SR5047` means no match. A build failure (`SR5003`) can follow a zero-case summary. Coverage remains unknown.
+   `SR5072` needs two failures alone and a pass after the named test with the same seed. Keep the failure.
 5. For `--verify-reuse`, apply [the verification rules](verify-test-reuse.md).
 
 ## Split or bundle tests

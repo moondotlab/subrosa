@@ -10,6 +10,8 @@ Import one Cargo workspace. Start with a trusted checkout, its Cargo build and n
 | `sr --format json import --apply-fixes` | Also apply supported task and dependency schedule changes. Incompatible with previews. |
 
 1. Preview first. Allow disk for the copy and build. On `SR3016`, report the copy limit and offer an in-place Cargo trial.
+   Check each independent Cargo workspace against its own patches and lock. An independent `fuzz/` need not use the root patch.
+   On `SR6013`, check the package, source and version against the affected dependency edges before editing.
 2. Read all JSON lines and stderr. Check `copy.files`, `bytes` and `wall`. Each `trial` reports `phase`, `wall` and `cpu` in microseconds.
 3. Require exit 0 and a `report`. Expect `written=false` for previews. Inspect `unsupported`, `boundary`, `facility` and associated diagnostics.
 4. Resolve differences before writing. Use a clean migration branch. Require explicit approval for optional fixes.

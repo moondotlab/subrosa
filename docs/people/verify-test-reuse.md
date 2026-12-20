@@ -13,14 +13,18 @@ Subrosa writes trial outputs under `target/.subrosa/`. Build scripts and tests c
    ```
 
 2. Find `reused from this machine` beside the test count on the second run. The unit count describes build outputs.
-   On `main` after 0.3.0, the summary also counts reused passes when a test fails.
+   The summary counts reused passes even when a test fails.
 3. Ask Subrosa to rerun each test whose result it would reuse.
 
    ```sh
    sr test --locked --verify-reuse
    ```
 
-`Verified 2 reused passes · 0 differed` means both fresh results agreed with the saved passes.
+## Read the result
+
+Check `unconfirmed` even when the command succeeds.
+Suppose four tests ran, three matched and one was unconfirmed. Subrosa confirmed only three passes.
+
 Zero verified means Subrosa made no comparison. If a result differs, stop and keep the files that Subrosa names.
 
 [Find out why a test ran again](explain-test-reuse.md) · [Change a test input without editing Rust](change-a-test-input.md)

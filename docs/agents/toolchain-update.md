@@ -7,9 +7,9 @@ Require exit 0 and `rust-change.plan=true`. Compare `previous` with `release` an
 The plan can fetch metadata. Use `--offline` for local inputs only.
 After approval, omit `--plan`. Require `plan=false`, inspect `subrosa.lock` and repeat the project checks.
 
-In 0.4.0, use `sr toolchain default stable` to set a user fallback.
-Preview `sr toolchain update --user --plan` before switching the exact release. A project pin takes precedence.
-Neither user command replaces the project lock or the rustup default.
+For the [personal fallback](toolchain-default.md), use `sr --format json toolchain update --user --plan` from any directory.
+Review the same fields. Omit `--plan` to switch after preparation. Keep project locks and rustup unchanged.
+On `SR2001`, select a user channel first or replace an exact user pin with `sr toolchain default CHANNEL`.
 
-On `SR2001` for an exact release or dated nightly, use a separate `sr toolchain pin` plan.
+For an exact project release or dated nightly (`SR2001`), use a separate `sr toolchain pin` plan.
 On `SR2004`, stop and report the proposed downgrade.

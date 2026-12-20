@@ -1,8 +1,9 @@
 # Publish a crate
 
-[Inspect the archive](inspect-a-release.md) first. A published version keeps the same bytes permanently.
+A published version keeps the same bytes permanently.
 
-1. Confirm the registry and every package in the release. Subrosa can publish workspace dependencies before the package you select.
+1. [Inspect the archive](inspect-a-release.md). Confirm the registry and every package in the release.
+   Subrosa can publish workspace dependencies before the package you select.
    Configure credentials in the release job. Keep tokens out of command lines.
 2. Run `sr publish -p greet --registry local` with your package and registry names.
 3. Check each package for `Published` followed by `Indexed`, or `Present` for a matching version already in the index.

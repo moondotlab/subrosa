@@ -9,4 +9,5 @@ Require exit 0. Read each `rust-installation` record.
 - `selected` gives the selection reason or null. No selected record gives no evidence of a matching local installation.
 - `retained` marks offline retention. `workspaces` lists known owners. `last_use` can be null. `reclaimable` counts bytes.
 
+Outside a project, `selected="user default"` identifies the [personal fallback](toolchain-default.md).
 An empty inventory can succeed. Never infer the selected compiler from list order.
