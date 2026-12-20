@@ -1470,9 +1470,9 @@ impl Engine {
     /// Each input that `id` reads, also through other records, once. With `unverified`, the walk stops at each record
     /// that this revision verified.
     async fn reached(&mut self, id: NodeId, unverified: bool) -> Vec<NodeId> {
-        let mut seen = vec![false; self.records.len()];
+        let mut seen = model::BitSet::new(self.records.len());
         let mut stack = vec![id];
-        seen[id.index()] = true;
+        seen.insert(id);
         let mut inputs = Vec::new();
         while let Some(node) = stack.pop() {
             cooperate(&mut self.turn).await;
@@ -1483,7 +1483,7 @@ impl Engine {
             let kind = &self.kinds[usize::from(record.kind)];
             if !kind.input {
                 for &dep in &self.deps[record.deps.range()] {
-                    if !std::mem::replace(&mut seen[dep.index()], true) {
+                    if seen.insert(dep) {
                         stack.push(dep);
                     }
                 }
@@ -1849,6 +1849,9 @@ impl Engine {
     /// query that keeps its records stays, with each record that it reads. A key encoding is prefix-free in each part,
     /// so the prefix of a key tuple matches the keys that hold its parts first.
     pub(crate) fn forget(&mut self, prefixes: &[impl Persist]) {
+        if prefixes.is_empty() {
+            return;
+        }
         let prefixes: Vec<Vec<u8>> = (prefixes.iter())
             .map(|prefix| {
                 let mut e = Writer::into(Vec::new());
@@ -1875,18 +1878,18 @@ impl Engine {
     /// each keep the facts of the other, and a request that no run reads in the window leaves the state.
     async fn kept(&self, turn: &mut Turn, table: &[Option<u32>]) -> Vec<bool> {
         let mut kept = Vec::with_capacity(self.records.len());
-        let mut reading = Vec::new();
         let known = |record: &Record| table[usize::from(record.kind)].is_some();
-        for (id, record) in self.records.iter_enumerated() {
+        for record in self.records.iter() {
             cooperate(turn).await;
             let recent = (!record.forgotten && self.revision - record.verified_at < WINDOW)
                 || self.kinds[usize::from(record.kind)].kept;
-            let keep = record.valued() && recent && known(record);
-            kept.push(keep);
-            if keep {
-                reading.push(id);
-            }
+            kept.push(record.valued() && recent && known(record));
         }
+        // When every record stays, every dependency stays too.
+        if !kept.contains(&false) {
+            return kept;
+        }
+        let mut reading: Vec<NodeId> = Id::range(kept.len()).filter(|id| kept[id.index()]).collect();
         while let Some(id) = reading.pop() {
             cooperate(turn).await;
             for &dep in &self.deps[self.records[id].deps.range()] {

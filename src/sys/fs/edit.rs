@@ -111,10 +111,8 @@ pub fn confined(root: &Path, real: &Path, path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// Applies the set `edits`. Each edit first writes its bytes to a temporary file beside its file, so a failure there
-/// publishes nothing. Then, under the lock of the workspace in `state`, each edit publishes in one rename that checks
-/// its base ([`publish`]). A failure there undoes the earlier publications of the set. subrosa never removes or
-/// replaces unread bytes: other bytes stay at their path, or the error names their location.
+/// Stages changed bytes beside each file. Under the workspace lock, each edit checks its base, even for unchanged bytes.
+/// A failed publication undoes the earlier publications. Other bytes stay at their path, or the error names their location.
 ///
 /// # Errors
 ///
@@ -126,8 +124,7 @@ pub(crate) fn apply(edits: &[Edit], state: Option<&Path>) -> Result<(), (usize, 
     published(edits, &staged, state)
 }
 
-/// Checks the set `edits`, then stages the bytes of each edit. Gives the temporary file of each edit, `None` for a
-/// deletion.
+/// Checks the set and stages the changed bytes. Deletions and unchanged files need no temporary file.
 fn staged(edits: &[Edit]) -> Result<Vec<Option<PathBuf>>, (usize, io::Error)> {
     for (index, edit) in edits.iter().enumerate() {
         let refused = match edit.base {
@@ -140,6 +137,7 @@ fn staged(edits: &[Edit]) -> Result<Vec<Option<PathBuf>>, (usize, io::Error)> {
     let mut staged = Vec::with_capacity(edits.len());
     for (index, edit) in edits.iter().enumerate() {
         match (edit.bytes.as_deref())
+            .filter(|bytes| edit.base.is_none_or(|base| B3::of(bytes) != base))
             .map(|bytes| stage(&edit.path, &edit.path, bytes))
             .transpose()
         {
@@ -193,14 +191,22 @@ fn published(edits: &[Edit], staged: &[Option<PathBuf>], state: Option<&Path>) -
         })?;
     let mut displaced = Vec::with_capacity(edits.len());
     for (index, (edit, from)) in edits.iter().zip(staged).enumerate() {
-        match publish(from.as_deref(), edit) {
-            Ok(out) => displaced.push(out),
+        let result = if from.is_none() && edit.bytes.is_some() {
+            if edit.at_base() {
+                continue;
+            }
+            Err(changed())
+        } else {
+            publish(from.as_deref(), edit)
+        };
+        match result {
+            Ok(out) => displaced.push((edit, out)),
             Err(error) => {
                 if let (Some(from), Some(bytes)) = (from, &edit.bytes) {
                     discard(from, bytes).unwrap_or_default();
                 }
                 unstage(&staged[index + 1..]);
-                let undone = (edits.iter().zip(displaced).rev()).filter_map(|(edit, out)| undo(edit, out).err());
+                let undone = (displaced.into_iter().rev()).filter_map(|(edit, out)| undo(edit, out).err());
                 let error = undone.fold(error, |error, undo| {
                     io::Error::new(error.kind(), format!("{error}. The undo of the set failed: {undo}"))
                 });
@@ -208,7 +214,7 @@ fn published(edits: &[Edit], staged: &[Option<PathBuf>], state: Option<&Path>) -
             }
         }
     }
-    for out in displaced.into_iter().flatten() {
+    for out in displaced.into_iter().filter_map(|(_, out)| out) {
         fs::remove_file(out).unwrap_or_default();
     }
     Ok(())

@@ -237,6 +237,31 @@ fn a_deletion_removes_a_file_only_on_its_base_and_a_failed_set_puts_it_back() {
     assert_eq!((names(), read("a")), ("a b".to_owned(), "a".to_owned()));
 }
 
+/// An unchanged lock keeps its file identity. Catch a redundant replacement, a lost conflict, or a removal on rollback.
+#[test]
+fn an_unchanged_edit_checks_its_base_without_replacing_the_file() {
+    let dir = crate::scratch::Scratch::new("unchanged").unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    let edit = |name: &str| Edit {
+        path: dir.join(name),
+        base: Some(B3::of(b"saved")),
+        bytes: Some(b"saved".to_vec()),
+    };
+    let mut set = [edit("lock"), edit("manifest"), edit("other")];
+    set[1].bytes = Some(b"changed".to_vec());
+    fs::write(&set[0].path, "saved").unwrap();
+    fs::write(&set[1].path, "saved").unwrap();
+    let original = fs::File::open(&set[0].path).unwrap();
+    apply(&set[..1], None).unwrap();
+    assert!(super::names(&set[0].path, &original));
+    fs::write(&set[2].path, "concurrent").unwrap();
+    let (index, error) = apply(&set, None).unwrap_err();
+    assert_eq!((index, error.kind()), (2, ErrorKind::AlreadyExists));
+    assert!(super::names(&set[0].path, &original));
+    assert_eq!(fs::read(&set[1].path).unwrap(), b"saved");
+    assert_eq!(fs::read(&set[2].path).unwrap(), b"concurrent");
+}
+
 /// Contract: a flush of many files names the file that failed. Linux syncs the volume of
 /// the root once, and macOS and Windows flush each file. A read-only file keeps its attribute. A failed open on
 /// Windows leaves a writable entry writable. Catches a flush that does no work, a flush that fails on each file that

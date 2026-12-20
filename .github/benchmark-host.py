@@ -471,6 +471,9 @@ def main(args):
 
 
 def guest(projects, phases, host, minutes, checkpoint):
+    if os.name == "nt":
+        # The guest receives a Unix archive. Probe NTFS executable bits before the clean checkout check.
+        subprocess.run(["git", "init", "--quiet", "--template="], cwd=ROOT, check=True, timeout=30)
     # Windows ephemeral sessions do not export the Linux archive. Stream the same evidence on every host.
     base = ROOT / "benchmark_results/lab"
     env = dict(
