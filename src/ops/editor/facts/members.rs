@@ -1038,7 +1038,7 @@ impl Facts {
 }
 
 /// The last name of the self type of the innermost `impl` of `tree` that holds byte `at` of `text`.
-fn implemented(tree: &SyntaxTree<'_>, text: &str, at: usize) -> Option<String> {
+pub(super) fn implemented(tree: &SyntaxTree<'_>, text: &str, at: usize) -> Option<String> {
     let item: SyntaxNode<'_> = (tree.root().descendants())
         .filter(|node| node.kind() == NodeKind::Item && node.range().start < at && at < node.range().end)
         .filter(|node| {

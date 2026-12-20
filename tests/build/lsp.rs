@@ -1476,11 +1476,13 @@ fn completion_lists_the_names_in_scope() {
 /// scope that the type implements, through each `Deref` step. The type of the receiver comes from the saved facts of a
 /// local, a parameter or `self`, and from the signatures, fields and impls of the facts for a call, a field, a method of
 /// the standard library or of a dependency, and the value of a new local. A receiver with no type lists nothing and
-/// asks again, and a `.` in a comment lists nothing.
+/// asks again, and a `.` in a comment lists nothing. A path after `Self::`, `self::` and `super::` lists the names of
+/// the self type of the `impl`, of the module of the cursor and of its parent.
 /// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
 /// after a call or a field, a missing method of a primitive type or of a literal, a wrong group order, a new local with
-/// no type, a list in a comment, and a check of the fixture that ends with an internal error of rustc: with no
-/// diagnostic, the forced trimmed print of a binding of a variant or a method item asks for the trimmed paths.
+/// no type, a list in a comment, a path head `Self`, `self` or `super` that names nothing, and a check of the fixture
+/// that ends with an internal error of rustc: with no diagnostic, the forced trimmed print of a binding of a variant or
+/// a method item asks for the trimmed paths.
 /// Oracle: the visibility and method rules of the Rust reference applied by hand to the fixture, and the methods that
 /// the documentation of the standard library gives to `Vec`, `[T]`, `slice::Iter`, `String`, `str` and `u32`.
 #[test]
@@ -1502,6 +1504,7 @@ fn completion_lists_the_members_of_a_receiver() {
     let main = uri(&root, "one/src/main.rs");
     let body = "println!";
     let total = "self.left.area() +";
+    let area = "self.side * self.secret()";
     // The text before which a receiver goes, the receiver and the typed letters, the first names of its list with
     // their kinds, and whether the list misses names. An empty list asks for the whole list.
     type Case<'a> = (&'a str, &'a str, &'a [(&'a str, u64)], bool);
@@ -1521,6 +1524,19 @@ fn completion_lists_the_members_of_a_receiver() {
         (body, "pair.total().pow", &[("pow", 2)], false),
         (body, "let fresh = String::new(); fresh.ca", &[("capacity", 2)], false),
         (body, "leaf::inner::Thing::new().", &[("into", 2)], false),
+        (area, "Self::", &[("area", 2), ("new", 2), ("secret", 2)], false),
+        (
+            area,
+            "super::",
+            &[("Describe", 8), ("Pair", 22), ("main", 3), ("shapes", 9)],
+            false,
+        ),
+        (
+            body,
+            "self::",
+            &[("Describe", 8), ("Pair", 22), ("main", 3), ("shapes", 9)],
+            false,
+        ),
         (body, "missing.", &[], true),
         (body, "// pair.", &[], false),
     ];

@@ -706,7 +706,8 @@ impl Facts {
 
     /// The names that complete the path before byte `at` of `file`, whose open text is `text`: the public names of a
     /// crate, a module, an enum, a trait or a type, or each name of a module of the crate of `file` after `crate::`. The
-    /// path starts with `crate`, a crate that the file can name, or a name that the saved file resolves. A name after
+    /// path starts with `crate`, `self` or `super` (the module of the cursor or its parent), `Self` (the self type of the
+    /// `impl` of the cursor), a crate that the file can name, or a name that the saved file resolves. A name after
     /// one `.` completes from the members of its receiver ([`Self::members`]), and a name with no path before it
     /// completes from its scope ([`Self::unqualified`]).
     ///
@@ -750,6 +751,30 @@ impl Facts {
                     .find(|definition| definition.local && !definition.path.contains("::"))?;
                 Some((root.id, root.path.clone()))
             }),
+            "self" | "super" => {
+                let module = self.cursor(runtime, holders, (file, text), start).await;
+                let module = module.and_then(|module| match *first {
+                    "self" => Some(module),
+                    _ => {
+                        let (parent, _) = module.path.rsplit_once("::")?;
+                        (holders.iter())
+                            .filter_map(|&(unit, _)| self.known.get(unit)?.collected())
+                            .flat_map(|collected| &collected.definitions)
+                            .find(|definition| {
+                                definition.local && definition.kind == "module" && definition.path == parent
+                            })
+                    }
+                });
+                module.map(|module| (module.id, module.path.clone()))
+            }
+            // The name of the self type, which the head of the `impl` names in the saved file.
+            "Self" => {
+                let tree = rsc_syntax::parse(bytes, project::syntax(self.edition(file)));
+                match members::implemented(&tree, text, start) {
+                    Some(name) => self.resolved(runtime, local, (file, index), &name).await,
+                    None => None,
+                }
+            }
             name => match externs.iter().find(|(extern_name, _)| extern_name == name) {
                 Some((_, file)) => match self.api.get(file) {
                     Some(api) => root(api, name).map(|root| (root.id, root.path.clone())),
