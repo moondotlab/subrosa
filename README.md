@@ -4,7 +4,8 @@
 Run `sr test` in a Cargo checkout. A second worktree can reuse the compiled binary and a passing test result.
 If you edit a data file that the test reads, Subrosa can rerun the test without calling `rustc`.
 
-Subrosa is in beta. It can [select different dependency versions](#compatibility) from Cargo when it creates a lockfile.
+Subrosa's [dependency resolver](#compatibility) applies your project policy before it selects versions.
+When several crates depend on the same package, Subrosa looks for one version that satisfies their requirements.
 
 [Install](#install) · [Try it](#try-it-in-a-cargo-workspace) · [For agents](#work-with-coding-agents) · [Migrate](#move-a-workspace-to-subrosa) · [Toolchains](#manage-rust-and-project-tools) · [CI](#run-the-same-checks-in-ci) · [Benchmarks](#benchmarks) · [53-second demo](assets/subrosa-demo.mp4) · [subrosa.sh](https://subrosa.sh)
 
@@ -26,7 +27,8 @@ irm https://github.com/rebasedinc/subrosa/releases/latest/download/install.ps1 |
 ```
 
 The installer puts `sr` in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows).
-Follow any printed instructions for `PATH`. Check the installation with `sr --version`. These examples use [Subrosa 0.3.0](https://github.com/rebasedinc/subrosa/releases/tag/subrosa-v0.3.0).
+Follow any printed instructions for `PATH`. Check the installation with `sr --version`.
+Subrosa is in beta. These examples use [Subrosa 0.3.0](https://github.com/rebasedinc/subrosa/releases/tag/subrosa-v0.3.0).
 
 Subrosa can use Rust from rustup or download the compiler the project needs. The first run can require network access.
 Builds need Xcode Command Line Tools on macOS, a C linker on Linux, or Visual Studio Build Tools on Windows.
@@ -292,7 +294,8 @@ GitHub rounds each job up to a whole minute. More shards can finish sooner and c
 
 ## Compatibility
 
-If Cargo must choose your dependency versions, commit the `Cargo.lock` it creates and use `--locked`.
+To keep Cargo's dependency selections during a trial, commit `Cargo.lock` and use `--locked`.
+For a new lockfile, Subrosa applies your rules for duplicate versions and the minimum age of registry releases.
 By default, Subrosa waits seven days before it selects a new registry release.
 The age rule exempts exact project requirements and versions already in the lockfile.
 
@@ -301,6 +304,7 @@ Two studies compared a development build of Subrosa with Cargo.
 - The [resolution study](benchmarks/resolution/README.md) covered one release of each of 391,462 crates.
   Subrosa resolved 99.99% of the crates that Cargo resolved.
   Where both tools succeeded, the versions, features, and dependency bindings matched exactly in 80.08% of cases.
+  The graphs differed in 77,177 cases. In 68,443 of those, Subrosa kept the same package names and selected fewer versions.
 - The [Linux x64 build study](benchmarks/compatibility/README.md) compared the 1,000 most downloaded crates.
   After excluding Cargo failures and missing prerequisites, Subrosa matched Cargo on 854 of 867 crates (98.50%).
 
