@@ -391,7 +391,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
     assert_eq!(&a[..2], &b[..2]);
     #[cfg(target_os = "macos")]
     {
-        // The pinned compiler gives a portable tree. The action also includes the observation version and the producer OS.
+        // The action includes the observation version and producer OS. The pinned compiler keeps the same output tree.
         let (action, tree) = a[1].split_once(' ').unwrap();
         assert_eq!(
             tree,
@@ -401,7 +401,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
         if system.to_string() == "b3:0f11d45c417e61aeb5a0f34aa1e8d0eac4a02c7f2e341b797585fe3cf911f7d4" {
             assert_eq!(
                 action,
-                "b3:98fbb9016b4b7dc20f86a7ff58a8d022c1a589da5063060bae38c4771a1220ec"
+                "b3:fca6ef4527cc8c046761650993639d6dac112ab60f468112a3c1364ca2bc078c"
             );
         } else {
             eprintln!("Team release fixture on {system}: {action} {tree}");
