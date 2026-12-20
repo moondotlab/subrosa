@@ -1698,6 +1698,61 @@ fn reuse_cases(name: &str, cases: &str) -> Scratch {
     scratch
 }
 
+/// The child signals after its tracer starts. A detached child stays alive until the runner removes its private directory.
+const CHILD: &str = r#"
+#[test]
+fn parent() {
+    use std::{env, io::BufRead, process::{Command, Stdio}, time::{Duration, Instant}};
+    if env::var_os("CHILD").is_some() {
+        println!("\nready");
+        let limit = Instant::now() + Duration::from_secs(30);
+        while env::temp_dir().is_dir() && Instant::now() < limit {
+            std::thread::park_timeout(Duration::from_millis(20));
+        }
+        return;
+    }
+    let mut command = Command::new(env::current_exe().unwrap());
+    let detach = env::var_os("DETACH").is_some();
+    #[cfg(unix)]
+    if detach {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.args(["--exact", "parent", "--nocapture"]).env("CHILD", "yes")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let output = std::io::BufReader::new(child.stdout.take().unwrap());
+    assert!(output.lines().take(8).any(|line| line.unwrap() == "ready"));
+    if !detach {
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+    }
+}
+"#;
+
+/// A waited child cannot add another event. Rejecting its missing end would trace the same pass forever.
+#[test]
+fn a_case_that_kills_and_waits_for_its_child_reuses_the_pass() {
+    let scratch = reuse_cases("waited-child", CHILD);
+    age(&scratch.0);
+    let expected = |warm| vec![("parent".to_owned(), warm)];
+    assert_eq!(reuses(&scratch, &[]), [expected(false), expected(true)]);
+}
+
+/// An empty process group does not cover a live child in another group. Its unfinished trace must exclude reuse.
+#[cfg(unix)]
+#[test]
+fn a_live_child_outside_the_group_keeps_the_trace_incomplete() {
+    let scratch = reuse_cases("live-child", CHILD);
+    let output = scratch.command(&["test"]).env("DETACH", "yes").output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(explain(&scratch, "parent").get("result").text(), "incomplete-trace");
+}
+
 /// A cleared environment reaches the system program exactly. A system program without
 /// a record cannot justify reuse, even when the assertion passes.
 #[cfg(unix)]

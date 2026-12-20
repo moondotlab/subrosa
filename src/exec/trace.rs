@@ -740,7 +740,7 @@ pub(super) enum Scope<'a> {
         #[cfg(windows)]
         draft: Option<&'a crate::sys::process::DraftSource>,
     },
-    Test,
+    Test(crate::sys::process::Exits),
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
     /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]), with its known backend.
     Candidate(
@@ -753,6 +753,15 @@ pub(super) enum Scope<'a> {
 }
 
 impl Scope<'_> {
+    /// Only tests accept a missing end on proof of process exit. Build scripts still distinguish a crash
+    /// from a supervisor kill. A completed frame survives a kill. An unfinished write intent still sets `missed`.
+    /// Linux checks the case cgroup before this read. On other hosts the process could exit during the read,
+    /// so require the same bytes after the PID check. A live child in another process group can still write.
+    fn finished(&self, pid: u32, path: &Path, bytes: &[u8], budget: &rt::Budget) -> bool {
+        matches!(self, Self::Test(exits) if exits.gone(pid))
+            && (cfg!(target_os = "linux") || record(path, budget).is_ok_and(|last| &*last == bytes))
+    }
+
     /// Whether the action is a compile, whose tools key only the kind of a path from a metadata reply.
     fn compiles(&self) -> bool {
         matches!(self, Self::Compile { .. } | Self::Candidate(_, _, _, (true, _), ..))
@@ -834,7 +843,7 @@ pub(super) fn read(
                 };
                 let known = match &scope {
                     Scope::Compile { backend, .. } | Scope::Candidate(_, _, _, (_, backend), ..) => *backend,
-                    Scope::Action | Scope::Test => None,
+                    Scope::Action | Scope::Test(_) => None,
                 };
                 !(token == b"0" && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
             });
@@ -866,7 +875,15 @@ pub(super) fn read(
         // subrosa became the program of that run, as the start helper of a nested subrosa does, once that subrosa gives
         // the run.
         let (ended, failed) = record.starts();
-        if !ended && !killed.contains(&record.process) {
+        if !ended && scope.finished(record.process.0, Path::new(&path), &bytes, &tracer.budget) {
+            // No final library scan. Bind every location and environment read. Never invent a socket close:
+            // without a closing time, Sockets::reach cannot prove that two connections overlapped.
+            seen.asked = Asked {
+                environ: true,
+                place: true,
+                loaded: true,
+            };
+        } else if !ended && !killed.contains(&record.process) {
             match record.events.last() {
                 Some(Event::Foreign(prefix)) => handed.push((program.clone(), prefix.to_vec())),
                 _ => seen.missed(format!("`{program}` ended before its record")),
@@ -1029,7 +1046,7 @@ pub(super) fn read(
                 // No action gets a variable whose name is not UTF-8 (`Variables`), so a read of one finds it unset in
                 // each run. The test launch decides which variables the jobserver supplies.
                 Event::Variable(name)
-                    if matches!(scope, Scope::Test)
+                    if matches!(scope, Scope::Test(_))
                         || (name != trace::JOBSERVER_VARIABLE.as_bytes()
                             && name != crate::sys::rt::ADMISSION_ROOT.as_bytes()) =>
                 {
@@ -1117,7 +1134,7 @@ pub(super) fn read(
     if draft.is_some() && seen.projected.is_none() {
         seen.missed("the compiler did not finish its protected source read".to_owned());
     }
-    let case = matches!(scope, Scope::Test);
+    let case = matches!(scope, Scope::Test(_));
     let (trace, delegated) = seen.finish(tracer, place, needed, (&skipped, served), scope);
     if let Some(events) = delegated {
         delegate(prefix, &trace, &events, case);
@@ -1581,7 +1598,7 @@ impl Seen {
         } else if developer {
             self.missed(format!("`{name}` of the developer directory wrote no record"));
         } else if own
-            || matches!(scope, Scope::Action | Scope::Test)
+            || matches!(scope, Scope::Action | Scope::Test(_))
             || program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("git"))
         {
             self.missed(format!("`{name}` wrote no record"));

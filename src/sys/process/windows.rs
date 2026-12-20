@@ -50,6 +50,21 @@ use windows_sys::Win32::{
     },
 };
 
+/// A process can leave the job. Check the PID even when the job is empty.
+#[expect(unsafe_code, reason = "open a process for an immediate wait")]
+pub(super) fn gone(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+    // SAFETY: OpenProcess takes a numeric ID. A non-null result gives ownership of the handle.
+    let mut process = unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER.cast_signed());
+        }
+        OwnedHandle::from_raw_handle(handle)
+    };
+    matches!(super::running(&mut process), Ok(false))
+}
+
 /// Starts subrosa again in a process of its own, with the environment of subrosa and `variables` in place of those of
 /// their names. The process gets no handle of subrosa and no console, and leaves a job of the caller of subrosa where
 /// the job lets it. It runs the copy of this build that `rt::helper_program` gives, in the directory of that copy, so
