@@ -1,0 +1,45 @@
+# Subrosa Rust (Preview)
+
+Rust support in VS Code from `sr`, the Subrosa command. This extension is a beta. It starts `sr lsp`, the editor preview
+of Subrosa.
+
+## What you get
+
+- Syntax errors, highlighting, folding, selection ranges, document symbols and formatting while you type.
+- The compiler check of each save: rustc and Clippy diagnostics, with the fixes that they suggest as quick fixes.
+- Go to definition, find references, workspace symbols and hover, from the compiler facts of the saved check.
+- Completion of paths, names in scope and members after `.`.
+
+## Requirements
+
+1. Install `sr` from the [Subrosa releases](https://github.com/rebasedinc/subrosa/releases), version 0.4.0 or later.
+   An earlier `sr` has no editor. Run `sr self update` to update it.
+2. Open a project that `sr` can read: a Subrosa project or a Cargo project.
+3. Navigation, hover and completion need the compiler facts of a saved check. These need rustc 1.100 or later with the
+   `rustc-dev` component:
+   - With rustup: run `rustup component add rustc-dev` for the toolchain of the project.
+   - With a toolchain that Subrosa installs: add `rustc-dev` to `components` in the `[toolchain]` table of `subrosa.toml`.
+
+   Without `rustc-dev`, syntax features and the save check still work.
+4. Save a Rust file once. The first saved check gives the facts.
+
+## Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `subrosa.rust.server.path` | `sr` | The `sr` program that serves the editor. Give a path when `sr` is not on the `PATH` of VS Code. |
+| `subrosa.rust.provider` | `sr` | The provider of Rust support. With another value, or with the rust-analyzer extension active, this extension starts no server. |
+
+## Known limits of the preview
+
+- Navigation and hover come from the last saved check. After an edit outside one function body, they decline until the
+  next save. A new item or import completes after its save.
+- Type errors show on save, not while you type.
+- There is no rename, auto-import, signature help or inlay hint yet.
+- Formatting declines when `rustfmt.toml` sets `max_width`.
+- The extension and the rust-analyzer extension do not run together. Disable one of them.
+
+## Feedback
+
+Report problems and ideas in the [Subrosa issues](https://github.com/rebasedinc/subrosa/issues). Give the version of
+`sr` (`sr --version`) and the output of the **Subrosa Rust** output channel.

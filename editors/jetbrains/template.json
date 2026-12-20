@@ -1,8 +1,8 @@
 {
   "name": "Subrosa Rust",
   "programArgs": {
-    "default": "sr editor lsp",
-    "windows": "sr.exe editor lsp"
+    "default": "sr lsp",
+    "windows": "sr.exe lsp"
   },
   "fileTypeMappings": [
     {

@@ -1,14 +1,32 @@
 {
   "name": "subrosa-rust",
-  "displayName": "Subrosa Rust",
-  "description": "Private client of the native Rust editor of sr.",
+  "displayName": "Subrosa Rust (Preview)",
+  "description": "Rust in VS Code from sr: native syntax, the compiler check of each save, and navigation, hover and completion from compiler facts. Beta.",
   "publisher": "subrosa",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.1.0",
+  "preview": true,
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rebasedinc/subrosa"
+  },
+  "bugs": {
+    "url": "https://github.com/rebasedinc/subrosa/issues"
+  },
   "engines": {
     "vscode": "^1.90.0"
   },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "keywords": [
+    "rust",
+    "language server",
+    "lsp",
+    "subrosa"
+  ],
   "main": "./extension.js",
   "activationEvents": [
     "onLanguage:rust"
@@ -21,6 +39,11 @@
           "type": "string",
           "default": "sr",
           "description": "The provider of Rust support. With another value, Subrosa starts no server."
+        },
+        "subrosa.rust.server.path": {
+          "type": "string",
+          "default": "sr",
+          "description": "The sr program that serves the editor. Give a path when sr is not on the PATH of VS Code."
         }
       }
     }

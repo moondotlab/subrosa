@@ -1,8 +1,8 @@
-# Private Helix client of `sr editor lsp`. Merge this file into `~/.config/helix/languages.toml`.
+# Helix client of the Subrosa editor preview, `sr lsp`. Merge this file into `~/.config/helix/languages.toml`.
 # Helix then starts only `sr` for Rust files. `hx --health rust` tells whether Helix finds `sr` on its path.
 [language-server.sr]
 command = "sr"
-args = ["editor", "lsp"]
+args = ["lsp"]
 
 [[language]]
 name = "rust"

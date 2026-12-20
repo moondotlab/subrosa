@@ -1,6 +1,6 @@
 # Subrosa Rust in JetBrains IDEs
 
-This private template starts `sr editor lsp` through the LSP4IJ plugin.
+This template starts `sr lsp`, the Subrosa editor preview, through the LSP4IJ plugin.
 
 1. Install the LSP4IJ plugin.
 2. Open **Settings > Languages & Frameworks > Language Servers** and click **+**.

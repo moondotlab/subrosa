@@ -1,5 +1,5 @@
-// Private VS Code client of `sr editor lsp`. It uses the extension API and no npm package. To install it, link this
-// directory as `~/.vscode/extensions/subrosa.subrosa-rust-0.0.1`, then reload VS Code.
+// VS Code client of the Subrosa editor preview, `sr lsp`. It uses the extension API and no npm package. To try a change,
+// link this directory as `~/.vscode/extensions/subrosa.subrosa-rust-0.1.0`, then reload VS Code.
 // The first Rust file starts the server. The client declares no pull diagnostics, so the server pushes each list.
 'use strict';
 const vscode = require('vscode');
@@ -10,6 +10,8 @@ const RUST = { language: 'rust', scheme: 'file' };
 const WATCHED = '**/{subrosa.toml,subrosa.lock,subrosa.rules,Cargo.toml,Cargo.lock}';
 // The errors of a canceled request and of changed content. A newer answer follows, so the client shows neither.
 const QUIET = [-32800, -32801];
+// Where a developer gets `sr`.
+const INSTALL = 'https://github.com/rebasedinc/subrosa/releases';
 
 let context;
 let server = null;
@@ -40,7 +42,7 @@ function diagnostic(d) {
   return item;
 }
 
-// The connection to `sr editor lsp`. It starts with the first Rust document, and it is null for another provider.
+// The connection to `sr lsp`. It starts with the first Rust document, and it is null for another provider.
 function connect() {
   if (server) return server;
   const provider = vscode.workspace.getConfiguration('subrosa.rust').get('provider');
@@ -50,7 +52,8 @@ function connect() {
     warned = true;
     return null;
   }
-  const child = spawn('sr', ['editor', 'lsp'], { stdio: 'pipe' });
+  const program = vscode.workspace.getConfiguration('subrosa.rust').get('server.path') || 'sr';
+  const child = spawn(program, ['lsp'], { stdio: 'pipe' });
   const pending = new Map();
   // The messages that wait for the reply of `initialize`.
   const held = [];
@@ -96,14 +99,19 @@ function connect() {
       }
     }
   });
-  child.stderr.on('data', (chunk) => output.append(chunk.toString()));
+  // An `sr` from before the preview has no `lsp` command, and says so with SR0001.
+  let old = false;
+  child.stderr.on('data', (chunk) => {
+    old ||= /SR0001/.test(chunk.toString());
+    output.append(chunk.toString());
+  });
   // A broken pipe follows the end of the server, which `close` reports.
-  child.stdin.on('error', (error) => output.appendLine(`sr editor lsp: ${error.message}`));
+  child.stdin.on('error', (error) => output.appendLine(`sr lsp: ${error.message}`));
   child.on('error', (error) => {
     failed = true;
     warn(error.code === 'ENOENT'
-      ? 'SR8301: Put sr on the PATH of VS Code, then reopen the Rust file.'
-      : `SR8301: Cannot start sr editor lsp: ${error.message}`);
+      ? `SR8301: Subrosa Rust cannot find ${program}. Install sr (${INSTALL}), or set subrosa.rust.server.path, then reopen the Rust file.`
+      : `SR8301: Cannot start ${program} lsp: ${error.message}`);
   });
   child.on('close', (code) => {
     // The reason of the stop is reported below, so each pending call ends quietly.
@@ -112,7 +120,8 @@ function connect() {
     server = null;
     lists.clear();
     progress.hide();
-    if (code && !failed) warn(`SR8301: sr editor lsp stopped with exit code ${code}. See the Subrosa Rust output, then reopen the Rust file.`);
+    if (code && old) warn(`SR8301: This sr has no editor. Run \`sr self update\` (${INSTALL}), then reopen the Rust file.`);
+    else if (code && !failed) warn(`SR8301: sr lsp stopped with exit code ${code}. See the Subrosa Rust output, then reopen the Rust file.`);
   });
   server = conn;
   const capabilities = { window: { workDoneProgress: true } };
@@ -267,7 +276,7 @@ function activate(extension) {
       conn?.notify('textDocument/didClose', document(d));
     }),
     w.onDidChangeConfiguration((event) => {
-      if (!event.affectsConfiguration('subrosa.rust.provider')) return;
+      if (!event.affectsConfiguration('subrosa.rust.provider') && !event.affectsConfiguration('subrosa.rust.server.path')) return;
       stop();
       warned = false;
       w.textDocuments.forEach(opened);

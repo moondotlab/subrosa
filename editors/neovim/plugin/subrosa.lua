@@ -1,4 +1,4 @@
--- Private Neovim client of `sr editor lsp`. Add `editors/neovim` to 'runtimepath' once. Neovim 0.11 then starts the
+-- Neovim client of the Subrosa editor preview, `sr lsp`. Add `editors/neovim` to 'runtimepath' once. Neovim 0.11 then starts the
 -- server for each Rust buffer. Set `vim.g.subrosa_rust_provider` to another name to keep that provider.
 if vim.fn.has('nvim-0.11') == 0 or (vim.g.subrosa_rust_provider or 'sr') ~= 'sr' then
   return

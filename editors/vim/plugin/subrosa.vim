@@ -1,4 +1,4 @@
-" Private Vim client. Load this plugin once to enable Rust file activation.
+" Vim client of the Subrosa editor preview, `sr lsp`. Load this plugin once to enable Rust file activation.
 if exists('g:loaded_subrosa_rust')
   finish
 endif
@@ -24,10 +24,10 @@ function! s:server() abort
     call s:warn('Put sr on the Vim PATH and reopen the Rust file.')
     return 0
   endif
-  let s:job = job_start([exe, 'editor', 'lsp'], #{in_mode: 'lsp', out_mode: 'lsp', err_mode: 'nl', timeout: 5000,
+  let s:job = job_start([exe, 'lsp'], #{in_mode: 'lsp', out_mode: 'lsp', err_mode: 'nl', timeout: 5000,
         \ out_cb: function('s:pushed')})
   if job_status(s:job) !=# 'run'
-    call s:warn('Cannot start sr editor lsp.')
+    call s:warn('Cannot start sr lsp.')
     return 0
   endif
   let s:channel = job_getchannel(s:job)
@@ -36,7 +36,7 @@ function! s:server() abort
   let reply = ch_evalexpr(s:channel, #{method: 'initialize', params: init}, #{timeout: 5000})
   if get(get(get(reply, 'result', {}), 'capabilities', {}), 'positionEncoding', '') !=# 'utf-8'
     call job_stop(s:job)
-    call s:warn('Use the private sr build with native editor support.')
+    call s:warn('This sr has no editor. Run `sr self update` to get version 0.4.0 or later.')
     return 0
   endif
   call ch_sendexpr(s:channel, #{method: 'initialized', params: {}})
