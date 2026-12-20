@@ -767,6 +767,104 @@ fn group(text: &str, tokens: &[(Kind, Range<usize>)], open: usize, close: usize)
     None
 }
 
+/// What the place of a member expects, from the text around it: the name of the struct field or the `let` that it
+/// gives, a `bool` after `&&`, `||`, `!`, `if` or `while`, an `Option` or a `Result` before `?` or after
+/// `let Some(..) =` and `let Ok(..) =`, and a method when `(` follows the cursor.
+#[derive(Default)]
+struct Expected {
+    name: Option<String>,
+    boolean: bool,
+    option: bool,
+    result: bool,
+    call: bool,
+}
+
+impl Expected {
+    /// How `member` fits, for the order of a list: `false` comes first for the expected name, then the expected type,
+    /// then a method before a call.
+    fn fit(&self, member: &Member, known: &Known) -> [bool; 3] {
+        let head = |id: Option<Id>| matches!(&member.ty, Ty::Adt(adt, _) if Some(*adt) == id);
+        let typed = (self.boolean && member.ty == Ty::Primitive("bool"))
+            || (self.option && head(known.option))
+            || (self.result && head(known.result));
+        [
+            self.name.as_ref().is_some_and(|name| *name != member.name),
+            (self.boolean || self.option || self.result) && !typed,
+            self.call && member.kind != "method",
+        ]
+    }
+}
+
+/// What the receiver that starts at byte `start` expects, with the cursor at byte `end` of `text`, and `tokens`
+/// before the cursor.
+fn expected(text: &str, tokens: &[(Kind, Range<usize>)], start: usize, end: usize) -> Expected {
+    let first = tokens
+        .iter()
+        .position(|(_, range)| range.start == start)
+        .unwrap_or(tokens.len());
+    let before = tokens.get(..first).unwrap_or_default();
+    let back = |count: usize| {
+        let at = before.len().checked_sub(count)?;
+        let (kind, range) = before.get(at)?;
+        Some((*kind, text.get(range.clone())?))
+    };
+    let mut wanted = Expected::default();
+    // A field `name: receiver` or `name: (receiver`, and `let name = receiver`.
+    let skip = usize::from(matches!(back(1), Some((_, "("))));
+    if let (Some((Kind::Ident, name)), Some((_, ":")), before_name) = (back(skip + 2), back(skip + 1), back(skip + 3))
+        && !matches!(before_name, Some((_, ":")))
+    {
+        wanted.name = Some(name.to_owned());
+    }
+    if let (Some((_, "=")), Some((Kind::Ident, name))) = (back(1), back(2))
+        && matches!(back(3), Some((_, "let" | "mut")))
+    {
+        wanted.name = Some(name.to_owned());
+    }
+    wanted.boolean = matches!(
+        (back(2), back(1)),
+        (Some((_, "&")), Some((_, "&")))
+            | (Some((_, "|")), Some((_, "|")))
+            | (_, Some((_, "!" | "if" | "while")))
+            | (Some((_, "if" | "while")), Some((_, "(")))
+    );
+    // `let Some(..) = receiver` and `let Ok(..) =` or `Err(..)`.
+    if matches!(back(1), Some((_, "="))) && matches!(back(2), Some((_, ")"))) {
+        let open = before
+            .len()
+            .checked_sub(2)
+            .and_then(|close| opening(before, close, (b'(', b')')));
+        let variant = open
+            .and_then(|open| open.checked_sub(1))
+            .and_then(|at| text.get(before.get(at)?.1.clone()));
+        wanted.option = variant == Some("Some");
+        wanted.result = matches!(variant, Some("Ok" | "Err"));
+    }
+    // The text after the cursor: the rest of a name, then a call, then `?`.
+    let after = text.get(end..).unwrap_or_default();
+    let after = after.trim_start_matches(|letter: char| letter.is_alphanumeric() || letter == '_');
+    if after.starts_with('(') {
+        wanted.call = true;
+        let mut depth = 0_usize;
+        for (at, letter) in after.char_indices().take(4096) {
+            match letter {
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        if after.get(at + 1..).is_some_and(|rest| rest.starts_with('?')) {
+                            (wanted.option, wanted.result) = (true, true);
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    wanted
+}
+
 /// What a receiver of one request needs.
 struct Context<'r> {
     text: &'r str,
@@ -854,18 +952,20 @@ impl Facts {
         if ty == Ty::Unknown {
             return Answer::Completions(Vec::new(), true);
         }
-        let mut found: Vec<(u8, Completion)> = (index.members(ty, &context.scope, None).into_iter())
+        let wanted = expected(text, &context.tokens, chain.start, end);
+        let mut found: Vec<((u8, [bool; 3]), Completion)> = (index.members(ty, &context.scope, None).into_iter())
             .filter_map(|member| {
+                let fit = wanted.fit(&member, &index.known);
                 let completion = Completion {
                     name: member.name,
                     kind: member.kind,
                     detail: member.detail,
                 };
-                Some((rank(&prefix, &completion.name)?, completion))
+                Some(((rank(&prefix, &completion.name)?, fit), completion))
             })
             .collect();
-        // A stable sort keeps the order of the members for each rank.
-        found.sort_by_key(|&(rank, _)| rank);
+        // A stable sort keeps the order of the members for each rank and fit.
+        found.sort_by_key(|&(key, _)| key);
         let incomplete = found.len() > COMPLETIONS;
         let found = found.into_iter().take(COMPLETIONS).map(|(_, completion)| completion);
         Answer::Completions(found.collect(), incomplete)
