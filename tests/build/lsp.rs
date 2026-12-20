@@ -1,6 +1,12 @@
 //! Exchange literal LSP 3.17 messages with sr. Parse the reply header independently.
 
-use super::{Scratch, exit_of, json::Json, pinned, reaped::Reaped};
+use super::{
+    Scratch, exit_of,
+    json::Json,
+    pinned,
+    reaped::Reaped,
+    sources::{registry_line, registry_tree},
+};
 use std::{
     collections::VecDeque,
     fs,
@@ -22,8 +28,13 @@ struct Server {
 
 impl Server {
     fn new(root: &Scratch) -> Self {
+        Self::with(root, &[])
+    }
+
+    /// The server of `sr <global> editor lsp`.
+    fn with(root: &Scratch, global: &[&str]) -> Self {
         let mut child = root
-            .command(&["editor", "lsp"])
+            .command(&[global, &["editor", "lsp"]].concat())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -1201,6 +1212,97 @@ fn a_saved_check_answers_navigation_and_hover() {
         "the document differs from its saved file outside one function body",
     );
     server.close();
+}
+
+/// Contract: definition, references and hover reach an item of a package of the store, and an agent gets the same
+/// definition (task 14a, D2 step 1). rustc names each file of such a package `<name>-<version>/<path>`, which is no path.
+/// Catches an answer that drops the place of the item, a place in the wrong file or line, and a hover with no parent,
+/// signature or documentation.
+/// Oracle: the places of `value`, counted by hand in the two sources, and its `///` line.
+#[test]
+fn navigation_reaches_an_item_of_a_package_of_the_store() {
+    let root = Scratch::new("lsp-store-package");
+    fs::remove_file(root.0.join("subrosa.toml")).unwrap();
+    root.write(
+        "one/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nleaf = \"1\"\n\n[toolchain]\nchannel = \"{}\"\n",
+            pinned::channel()
+        ),
+    );
+    let app = "fn main() {\n    println!(\"{}\", leaf::value());\n}\n";
+    root.write("one/src/main.rs", app);
+    root.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    root.write("registry/le/af/leaf", &registry_line("leaf", "", '7'));
+    let tree = registry_tree("leaf", '7');
+    root.write(
+        &format!("{tree}/Cargo.toml"),
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+    );
+    root.write(
+        &format!("{tree}/src/lib.rs"),
+        "/// The value of the leaf.\npub fn value() -> u32 {\n    7\n}\n",
+    );
+    let (main, lib) = (uri(&root, "one/src/main.rs"), uri(&root, &format!("{tree}/src/lib.rs")));
+    let place = |uri: &str, line: u8, (start, end): (u8, u8)| {
+        format!(
+            r#"{{"uri":"{uri}","range":{{"start":{{"line":{line},"character":{start}}},"end":{{"line":{line},"character":{end}}}}}}}"#
+        )
+    };
+    let at = r#""position":{"line":1,"character":26}"#;
+    let index = format!("index={}", root.0.join("registry").display());
+    let mut server = Server::with(&root, &["--set", &index]);
+    server.initialize("utf-16");
+    let text = app.replace('"', "\\\"").replace('\n', "\\n");
+    server.notify(
+        "textDocument/didOpen",
+        &format!(r#"{{"textDocument":{{"uri":"{main}","languageId":"rust","version":1,"text":"{text}"}}}}"#),
+    );
+    server.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{main}"}}}}"#),
+    );
+    let clean = server.pushed(PUBLISH);
+    assert_eq!(clean.get("diagnostics"), &Json::Array(vec![]));
+    server.checked();
+    let defined = server.call(
+        "textDocument/definition",
+        &format!(r#"{{"textDocument":{{"uri":"{main}"}},{at}}}"#),
+    );
+    assert_eq!(
+        defined.get("result"),
+        &Json::parse(&format!("[{}]", place(&lib, 1, (7, 12))))
+    );
+    let named = server.call(
+        "textDocument/references",
+        &format!(r#"{{"textDocument":{{"uri":"{main}"}},{at},"context":{{"includeDeclaration":true}}}}"#),
+    );
+    let expected = format!("[{},{}]", place(&main, 1, (25, 30)), place(&lib, 1, (7, 12)));
+    assert_eq!(named.get("result"), &Json::parse(&expected));
+    let hover = server.call(
+        "textDocument/hover",
+        &format!(r#"{{"textDocument":{{"uri":"{main}"}},{at}}}"#),
+    );
+    assert_eq!(
+        hover.get("result").get("contents").get("value").text(),
+        "```rust\nleaf\n```\n\n```rust\npub fn value() -> u32\n```\n\n---\n\nThe value of the leaf."
+    );
+    server.close();
+    let path = root.0.join("one/src/main.rs");
+    let args = [
+        "--set",
+        &index,
+        "query",
+        "code",
+        "--operation",
+        "definition",
+        "--position",
+        "1,26",
+    ];
+    let output = root.sr(&[&args[..], &[path.to_str().unwrap()]].concat());
+    assert_eq!(output.status.code(), Some(0));
+    let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
+    assert_eq!(agent.get("result"), defined.get("result"));
 }
 
 /// Contract: two checks that start at one time on an empty store each build the fact collector, and the store then

@@ -22,6 +22,7 @@ use crate::{
     },
     exec::Retained,
     ops::query::{Request, machine_of},
+    plan::{self, Lowered, Plan},
     project::{self, Edition, config},
     store::Store,
     sys::{fs::EntryKind, rt},
@@ -92,8 +93,11 @@ pub(crate) struct Facts {
     plan: (PathBuf, Vec<PathBuf>),
     known: Vec<Known>,
     /// Each file of the facts that this host has, by its absolute path, with each result that holds it and the index of
-    /// the file there. A place in another file, such as a file of a store package, is no answer.
+    /// the file there. A place in another file is no answer.
     files: BTreeMap<PathBuf, Vec<(usize, u32)>>,
+    /// The tree in the store of each package of the store or of git, by the `<name>-<version>` that rustc gives its files.
+    /// Two trees with one such name give `None`, so no answer names a file of the wrong tree.
+    packages: BTreeMap<String, Option<PathBuf>>,
     /// A saved check ended, so a unit can have a new result in the store.
     checked: bool,
     /// The directory and the edition of each package of the project.
@@ -172,6 +176,12 @@ impl Facts {
             Ok(records) => (*records).clone(),
             Err(failure) => return Err(unchecked(runtime, &root.dir, failure).await),
         };
+        // The query of the records planned and lowered the request, so these reads compute nothing.
+        let units = facts.engine.get::<Plan>(runtime, &Plan::key(&key.0, &key.1)).await?;
+        let lowering = (facts.engine)
+            .get::<Lowered>(runtime, &(key.0.clone(), key.1.clone(), Mode::Check))
+            .await?;
+        facts.packages = packages((&units, &lowering), &facts.engine.names().read(), &facts.store);
         let (store, held) = (Store::new(facts.store.clone()), std::mem::take(&mut facts.known));
         facts.known = runtime
             .blocking(0, move || Retained::facts(&store, records, &held))
@@ -181,7 +191,11 @@ impl Facts {
         for (unit, known) in facts.known.iter().enumerate() {
             let Some(collected) = known.collected() else { continue };
             for (index, file) in (0..).zip(&collected.files) {
-                (facts.files.entry(facts.root.join(&file.name)).or_default()).push((unit, index));
+                (facts
+                    .files
+                    .entry(path(&facts.root, &facts.packages, &file.name))
+                    .or_default())
+                .push((unit, index));
             }
         }
         let mut paths = facts.files.keys().cloned().collect::<Vec<_>>().into_iter();
@@ -233,6 +247,7 @@ impl Facts {
             plan: (PathBuf::new(), Vec::new()),
             known,
             files: BTreeMap::new(),
+            packages: BTreeMap::new(),
             checked: false,
             editions: Vec::new(),
             key: None,
@@ -258,7 +273,7 @@ impl Facts {
     fn located(&self, collected: &Collected, place: Place) -> Located {
         let file = &collected.files[place.file as usize];
         Located {
-            file: self.root.join(&file.name),
+            file: path(&self.root, &self.packages, &file.name),
             range: place.start as usize..place.end as usize,
             points: [file.point(place.start), file.point(place.end)],
         }
@@ -469,7 +484,7 @@ impl Facts {
             (Some(place), Some(at)) => {
                 candidate.name == definition.name
                     && place.range == (at.start as usize..at.end as usize)
-                    && self.root.join(&other.files[at.file as usize].name) == place.file
+                    && path(&self.root, &self.packages, &other.files[at.file as usize].name) == place.file
             }
             (None, None) => candidate.id == definition.id,
             _ => false,
@@ -630,6 +645,38 @@ impl Facts {
         });
         self.edited(runtime, open, Changes::new(), Answer::Symbols(symbols.collect()))
             .await
+    }
+}
+
+/// The tree in the store of each package of the store or of git of the plan `units` with its lowering, by the
+/// `<name>-<version>` that rustc gives its files. Two trees with one such name give `None`.
+fn packages(
+    (units, lowering): (&plan::Units, &crate::toolchain::Lowering),
+    names: &crate::model::Interner,
+    store: &Path,
+) -> BTreeMap<String, Option<PathBuf>> {
+    let mut packages = BTreeMap::new();
+    for (unit, u) in units.units.iter().enumerate() {
+        if matches!(u.place, plan::Place::Store { .. } | plan::Place::Git { .. }) {
+            let name = format!("{}-{}", names.text(u.package), lowering.version(unit));
+            let tree = (names.text(u.dir).split('/')).fold(store.to_path_buf(), |path, part| path.join(part));
+            (packages.entry(name))
+                .and_modify(|held: &mut Option<PathBuf>| *held = held.take().filter(|held| *held == tree))
+                .or_insert(Some(tree));
+        }
+    }
+    packages
+}
+
+/// The path of the file that the facts name `name`, in the project at `root`. rustc names each file of a package of the
+/// store `<name>-<version>/<path>` (`toolchain::lower`), which `packages` maps back to its tree. Each file below the root
+/// has a name that starts with `./`, so it never takes the name of a package.
+fn path(root: &Path, packages: &BTreeMap<String, Option<PathBuf>>, name: &str) -> PathBuf {
+    let tree =
+        (name.split_once(['/', '\\'])).and_then(|(package, rest)| Some((packages.get(package)?.as_ref()?, rest)));
+    match tree {
+        Some((tree, rest)) => (rest.split(['/', '\\'])).fold(tree.clone(), |path, part| path.join(part)),
+        None => root.join(name),
     }
 }
 
