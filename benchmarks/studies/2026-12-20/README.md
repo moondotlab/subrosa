@@ -1,10 +1,9 @@
 # Subrosa and Cargo on December 20, 2026
 
-Subrosa finished the ripgrep session faster than Cargo on both Linux hosts. The base already had that advantage.
-The patch eliminated 30 redundant lock replacements in 30 unchanged tool updates. We found no clear improvement in session time.
+Subrosa finished the ripgrep session faster than Cargo on both Linux hosts. Cargo finished the first direct edit faster on Linux x64.
 
-**Keep the lock and query changes. Hold a general speed or efficiency claim.**
-Cargo still won the first direct edit on Linux x64. Windows read transfers remain high.
+The earlier Subrosa build already had the session advantage. The patch eliminated 30 redundant lock replacements in 30 unchanged tool updates.
+We found no clear improvement in session time. Windows read transfers remain high.
 
 We compared Cargo, Subrosa `e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7` and Subrosa `d54e994f2cbd122ceb8c2283f04989b8b96e27d1`.
 The [protocol](protocol.md) reconstructs the candidate from the integrated patch `dc45f453b0341fe50fd1502f6235b2082fef6c07`.

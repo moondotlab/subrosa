@@ -12,4 +12,5 @@ Apply the [lock checks](lock.md). Confirm the requested change and review transi
 Repeat the [audit](audit.md) and affected checks after an update.
 
 Use `sr update --tool NAME` for one tool solution. Check that unrelated versions stay fixed.
+Compare lock contents. An unchanged update can report `Wrote` without replacing the file.
 Require a single tool name. Omit `--list` and `--advisory`. Preserve the root declaration and inspect `[tool.NAME]` in `subrosa.lock`.

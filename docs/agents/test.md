@@ -12,7 +12,7 @@ Pass harness arguments after `--`. The default selection includes library doctes
   Combining it with `--no-capture`, `--junit`, `--failed`, `--seed`, `--verify-reuse`, `--bless` or `--coverage` gives `SR0005`.
 - `--seed HEX` takes 1–16 hex digits. `--no-capture` shows libtest output. `--junit FILE` writes a report.
   `--coverage` writes `lcov`, `json` or `html` under `target/`.
-- `--edits FILE` evaluates a candidate. Obtain write permission for `--accept` (passing edits) and `--bless` (compile-fail expectations).
+- `--edits FILE` evaluates a candidate such as an [async helper](preinstantiate.md). Obtain write permission for `--accept` (passing edits) and `--bless` (compile-fail expectations).
 
 ## Test environment
 

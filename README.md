@@ -88,7 +88,7 @@ Unrelated projects can [share a dependency](docs/people/parallel-work.md) when t
 A build script that reads the checkout path can run again. A check can stop after producing metadata. A build still needs code to link.
 To rerun every selected test after migration, set `reuse = false` under `[test]` in the root `subrosa.toml`.
 
-[Try a second worktree](docs/people/parallel-work.md) · [Check on save in Zed](docs/people/zed.md)
+[Try a second worktree](docs/people/parallel-work.md) · [Linux worktree measurements](benchmarks/studies/2026-12-20/README.md#from-worktree-creation-to-a-passing-test) · [Check on save in Zed](docs/people/zed.md)
 
 [Five Zed worktrees, uv, and ripgrep · 53 seconds](assets/subrosa-demo.mp4) · [GIF](assets/subrosa-demo.gif) · [Transcript](assets/subrosa-demo.txt)
 

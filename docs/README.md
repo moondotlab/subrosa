@@ -7,6 +7,7 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 - [Install Subrosa](people/install.md)
 - [Try Subrosa in a Cargo workspace](people/try-cargo.md)
 - [Start a Rust project](people/start-a-project.md)
+- [Understand an error](people/explain-an-error.md)
 
 ## Rust toolchains
 
@@ -67,11 +68,21 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 ## For agents
 
 - [Install sr](agents/install.md)
+- [sr help](agents/help.md)
+- [sr explain](agents/explain.md)
+- [sr report](agents/report.md)
+- [sr completions](agents/completions.md)
 - [sr self update](agents/self-update.md)
 - [sr self rollback](agents/self-rollback.md)
 - [sr new](agents/new.md)
 - [sr init](agents/init.md)
 - [Cargo workspace trial](agents/cargo-trial.md)
+- [sr cargo](agents/cargo.md)
+- [sr cargo metadata](agents/cargo-metadata.md)
+- [sr cargo locate-project](agents/cargo-locate-project.md)
+- [sr cargo version](agents/cargo-version.md)
+- [sr cargo build](agents/cargo-build.md)
+- [sr cargo rustc](agents/cargo-rustc.md)
 - [sr clean](agents/clean.md)
 - [sr skill install](agents/skill-install.md)
 - [sr import](agents/import.md)
@@ -91,9 +102,12 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 - [sr test](agents/test.md)
 - [sr doc](agents/doc.md)
 - [sr bench](agents/bench.md)
+- [sr fuzz](agents/fuzz.md)
+- [sr preinstantiate](agents/preinstantiate.md)
 - [Concurrent worktrees](agents/parallel-work.md)
 - [sr why rebuild](agents/why-rebuild.md)
 - [sr why reuse](agents/why-reuse.md)
+- [sr query](agents/query.md)
 - [sr query timings](agents/query-timings.md)
 - [sr query evidence](agents/query-evidence.md)
 - [sr editor check](agents/editor-check.md)
