@@ -85,10 +85,15 @@ The three new lockfiles produced different dependency graphs.
 
 ## Read the records
 
-- [Elapsed time](timings.csv) gives one row per planned pair. The times use nanoseconds. Incomparable or missing times stay blank.
-- [Measurements](metrics.csv) give the counters, their collection methods, compiler versions and revisions for each verified pair.
-- [Command inventory](commands.csv) lists the workflow, status and reproduction command for each pair.
-- [Report data](../../raw/v0.3/report.json) lists Cargo first and Subrosa second. It uses seconds for time and MiB for memory and disk space.
+<details>
+<summary>Download the original measurements</summary>
+
+[Elapsed time](../../raw/2026-12-17/timings.csv) · [Resource measurements](../../raw/2026-12-17/metrics.csv) · [Test conditions and status](../../raw/2026-12-17/commands.csv) · [Report data](../../raw/v0.3/report.json)
+
+The CSV files record time in nanoseconds and storage in bytes. Blank times mark missing or incomparable results.
+The report lists Cargo first and Subrosa second. It uses seconds and MiB.
+
+</details>
 
 The version and tag fields in `report.json` identify the planned v0.3 release. The executable reported `0.2.0` at the measured commit.
 The resolution, compatibility and distribution sections retain their own earlier revisions. They supply no timings for this study.
