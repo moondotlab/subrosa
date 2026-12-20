@@ -19,7 +19,7 @@ pub(crate) const EXTENSION: &str = "facts";
 const LIMIT: u64 = 256 << 20;
 
 /// The kinds of a definition, as the collector names them.
-const KINDS: [&str; 17] = [
+const KINDS: [&str; 18] = [
     "module",
     "struct",
     "union",
@@ -34,6 +34,7 @@ const KINDS: [&str; 17] = [
     "constant",
     "static",
     "macro",
+    "attribute",
     "crate",
     "field",
     "other",
@@ -164,7 +165,8 @@ pub struct Reference {
     pub call: bool,
 }
 
-/// A public name that another crate can use.
+/// A name that a module, an enum, a trait or a type holds. A module of the crate of the facts gives each name that it
+/// binds. Another holder gives each public name that another crate can use.
 #[derive(Debug)]
 pub struct Export {
     /// The module, enum, trait or type that holds the name, by its index.
@@ -195,7 +197,7 @@ pub struct Collected {
     pub references: Vec<Reference>,
     /// The bindings.
     pub bindings: Vec<Binding>,
-    /// The public names.
+    /// The names that each module, enum, trait and type holds.
     pub exports: Vec<Export>,
 }
 

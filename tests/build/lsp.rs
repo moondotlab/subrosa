@@ -1323,10 +1323,12 @@ fn saved_with_leaf(root: &Scratch, app: &str) -> (Server, String) {
 
 /// Contract: after a saved check, completion after a path lists the public names of a crate of the store, a module, an
 /// enum and a type of it, a module of the standard library, the inherent methods of a type that the saved file imports,
-/// and each item of the crate of the file after `crate::` (task 14a, D2 step 2 and V5 step 1). The names come from the
-/// metadata of each library, with no second check of its source. Catches a missing crate, a private or `#[doc(hidden)]`
-/// name, a name of another holder, a wrong kind, and a path whose first name the saved file resolves to nothing.
-/// Oracle: the items that the sources of the fixture declare, and `HashMap::with_capacity` of the standard library.
+/// and each name that the root module of the crate binds after `crate::`, also its private import (task 14a, D2 step 2
+/// and V5 step 1). The names come from the metadata of each library, with no second check of its source. Catches a
+/// missing crate, a private or `#[doc(hidden)]` name of another crate, a name of another holder, a wrong kind, and a
+/// path whose first name the saved file resolves to nothing.
+/// Oracle: the items that the sources of the fixture declare, `HashMap::with_capacity` of the standard library, and
+/// the rule of the Rust reference that each module of a crate can name a private import of its root.
 #[test]
 fn completion_lists_the_public_names_of_a_path() {
     let root = Scratch::new("lsp-complete");
@@ -1345,7 +1347,7 @@ fn completion_lists_the_public_names_of_a_path() {
             "HashMap::with_capacity",
             &[("with_capacity", 2), ("with_capacity_and_hasher", 2)],
         ),
-        (8, "crate::", &[("helper", 3), ("main", 3)]),
+        (8, "crate::", &[("HashMap", 22), ("helper", 3), ("main", 3)]),
     ] {
         // The name goes on a new line of `main`, which the saved check never saw.
         let text = app.replacen("    println!", &format!("    {typed}\n    println!"), 1);
@@ -1363,6 +1365,97 @@ fn completion_lists_the_public_names_of_a_path() {
         );
         let result = listed.get("result");
         let names: Vec<_> = (result.get("items").items().iter())
+            .map(|item| (item.get("label").text(), item.get("kind")))
+            .collect();
+        let kinds: Vec<_> = expected.iter().map(|&(_, kind)| Json::Number(kind)).collect();
+        let expected: Vec<_> = (expected.iter().zip(&kinds))
+            .map(|(&(name, _), kind)| (name, kind))
+            .collect();
+        assert_eq!(
+            (names, result.get("isIncomplete")),
+            (expected, &Json::Bool(false)),
+            "{typed}"
+        );
+    }
+    server.close();
+}
+
+/// Contract: after a saved check, completion of a name with no path lists the names in scope at the cursor in this
+/// order: the locals, `Self` in an `impl`, the names that its module binds and the macros of its ancestors, the
+/// crates of the extern prelude, the prelude of the edition with the macros of `std`, the primitive types, then keywords (task 14a, V5 step
+/// 1). A name that matches the typed letters better comes first. The start of an item lists keywords and macros. A
+/// comment, a member after `.` and a new name list nothing.
+/// Catches a missing local, generic parameter, `Self`, private import, glob import, local macro, extern crate, prelude name,
+/// `std` macro, primitive type or keyword, a name of another module, a name that two results list twice, a wrong
+/// kind or order, and a list in a comment, after `.` or for a new name.
+/// Oracle: the scope rules of the Rust reference (names, preludes, `macro_rules!` scope) applied by hand to the
+/// fixture, `Vec` and `vec!` of the 2024 prelude, and the first names of each list by the typed letters.
+#[test]
+fn completion_lists_the_names_in_scope() {
+    let root = Scratch::new("lsp-scope");
+    let app = "use std::collections::HashMap;\n\nmacro_rules! twice {\n    ($value:expr) => {\n        $value + $value\n    \
+               };\n}\n\nmod shapes {\n    use super::*;\n\n    pub fn area<T>(side: T) -> T {\n        helper(side)\n    \
+               }\n}\n\nfn main() {\n    let total = twice!(leaf::value());\n    let map: HashMap<u32, u8> = \
+               HashMap::new();\n    Unit::make();\n    println!(\"{} {} {}\", total, map.len(), shapes::area(2));\n}\n\n\
+               fn helper<T>(value: T) -> T {\n    value\n}\n\nstruct Unit;\n\nimpl Unit {\n    fn make() -> Self {\n        \
+               Unit\n    }\n}\n";
+    let (mut server, _) = saved_with_leaf(&root, app);
+    let main = uri(&root, "one/src/main.rs");
+    let body = "println!";
+    let area = "helper(side)";
+    let item = "fn helper";
+    let held = "Unit\n    }";
+    // The text before which a name goes, the name, and the first names of its list with their kinds. An empty list
+    // asks for the whole list.
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, u64)]);
+    let cases: &[Case<'_>] = &[
+        (body, "tot", &[("total", 6)]),
+        (body, "HashM", &[("HashMap", 22)]),
+        (body, "hel", &[("helper", 3)]),
+        (body, "tw", &[("twice!", 3)]),
+        (body, "sh", &[("shapes", 9)]),
+        (body, "le", &[("leaf", 9), ("let", 14)]),
+        (body, "Ve", &[("Vec", 22), ("vec!", 3)]),
+        (body, "u3", &[("u32", 22)]),
+        (body, "wh", &[("while", 14)]),
+        (area, "T", &[("T", 25)]),
+        (area, "si", &[("side", 6)]),
+        (area, "hel", &[("helper", 3)]),
+        (area, "tw", &[("twice!", 3)]),
+        (item, "pu", &[("pub", 14)]),
+        (item, "tw", &[("twice!", 3)]),
+        (held, "Se", &[("Self", 14), ("Send", 8)]),
+        (body, "// hel", &[]),
+        (body, "map.le", &[]),
+        (body, "let to", &[]),
+        (item, "fn he", &[]),
+    ];
+    for (version, &(anchor, typed, expected)) in (2..).zip(cases) {
+        // The name goes on a new line before `anchor`, with its indent, which the saved check never saw.
+        let (before, after) = app.split_at(app.find(anchor).unwrap());
+        let indent = before.rsplit('\n').next().unwrap();
+        let line = before.matches('\n').count();
+        let text = format!("{before}{typed}\n{indent}{after}");
+        let text = text.replace('"', "\\\"").replace('\n', "\\n");
+        server.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{main}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#
+            ),
+        );
+        let column = indent.len() + typed.len();
+        let listed = server.call(
+            "textDocument/completion",
+            &format!(r#"{{"textDocument":{{"uri":"{main}"}},"position":{{"line":{line},"character":{column}}}}}"#),
+        );
+        let result = listed.get("result");
+        let items = result.get("items").items();
+        let count = if expected.is_empty() {
+            items.len()
+        } else {
+            expected.len()
+        };
+        let names: Vec<_> = (items.iter().take(count))
             .map(|item| (item.get("label").text(), item.get("kind")))
             .collect();
         let kinds: Vec<_> = expected.iter().map(|&(_, kind)| Json::Number(kind)).collect();

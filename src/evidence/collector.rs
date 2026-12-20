@@ -22,12 +22,15 @@
 //! the bytes of the file on disk. A line ends at `\n`, and the first line starts after a byte order mark.
 //!
 //! A definition has its `DefPathHash` (16 bytes, little-endian), whether the crate defines it, its kind, name and path,
-//! then the place of its name and the place of its head. A place is `0`, or `1` and a file, a start and a length. The
-//! start and length count the bytes of the file on disk. A reference has the place of its name, its target, its owner
+//! then the place of its name and the place of its head. The head of a module of the crate is its body, which for a
+//! module file is that whole file. A place is `0`, or `1` and a file, a start and a length. The start and length count
+//! the bytes of the file on disk. A reference has the place of its name, its target, its owner
 //! and whether it calls the target. A target below the count of definitions names a definition. Another target names
 //! the binding at the target minus that count. A binding has the place of its name and its type, which is empty when
-//! the type holds an error. The references and the bindings come in the order of their places. An export is a public
-//! name that another crate can use: the definition that holds it, its name and the definition that it names.
+//! the type holds an error. The references and the bindings come in the order of their places. An export is a name that
+//! a module, an enum, a trait or a type holds: the definition that holds it, its name and the definition that it names.
+//! A module of the crate gives each name that it binds, also a private item or import. Another holder gives each public
+//! name that another crate can use.
 //!
 //! With the variable [`API`], which names crates separated by `,`, the collector writes only the public names of each
 //! of them that an `extern crate` item of the compile names, from their metadata, with no references and no bindings.
@@ -57,7 +60,7 @@ use std::{
 use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig, traits::CodegenBackend};
 use rustc_hir::{
     self as hir, HirId,
-    def::{DefKind, Res},
+    def::{DefKind, MacroKinds, Res},
     def_id::{DefId, LOCAL_CRATE},
     intravisit::{self, Visitor},
 };
@@ -215,7 +218,9 @@ fn named(kind: DefKind) -> Option<&'static str> {
         DefKind::AssocFn => "method",
         DefKind::Const { .. } | DefKind::AssocConst { .. } => "constant",
         DefKind::Static { .. } => "static",
-        DefKind::Macro(_) => "macro",
+        DefKind::Macro(kinds) if kinds.contains(MacroKinds::BANG) => "macro",
+        // A macro that only an attribute or a derive can call.
+        DefKind::Macro(_) => "attribute",
         DefKind::ExternCrate => "crate",
         DefKind::Field => "field",
         _ => return None,
@@ -301,10 +306,11 @@ impl<'tcx> Facts<'tcx> {
         }
     }
 
-    /// Records each public name below `root`: the public children of each module, the variants of each enum, the items
-    /// of each trait and the public items of the inherent impls of each type, with no `#[doc(hidden)]` or unstable name.
-    /// Each holder comes once. A module of another crate comes only when `other`, because the facts of that crate hold
-    /// it.
+    /// Records each name below `root`: the children of each module, the variants of each enum, the items of each trait
+    /// and the public items of the inherent impls of each type, with no `#[doc(hidden)]` or unstable name. A module of
+    /// this crate gives each name that it binds, so completion in it lists its private items and imports. Another module
+    /// gives its public names. Each holder comes once. A module of another crate comes only when `other`, because the
+    /// facts of that crate hold it.
     fn walk(&mut self, root: DefId, other: bool) {
         let tcx = self.tcx;
         if !self.walked.insert(root) {
@@ -318,7 +324,12 @@ impl<'tcx> Facts<'tcx> {
                 DefKind::Mod => (holder.as_local())
                     .map_or_else(|| tcx.module_children(holder), |local| tcx.module_children_local(local))
                     .iter()
-                    .filter(|child| child.vis.is_public())
+                    // A private `extern crate` item or `use` of a crate adds no name: the extern prelude holds each crate.
+                    .filter(|child| {
+                        child.vis.is_public()
+                            || (holder.is_local()
+                                && !matches!(child.res, Res::Def(DefKind::Mod, id) if id.is_crate_root()))
+                    })
                     .filter_map(|child| match child.res {
                         Res::Def(kind, id) if named(kind).is_some() => Some((child.ident.name, id)),
                         _ => None,
@@ -388,9 +399,18 @@ impl<'tcx> Facts<'tcx> {
             let name = (tcx.def_ident_span(id))
                 .zip(tcx.opt_item_name(id))
                 .and_then(|(span, name)| self.place(Ident::new(name, span), false));
-            let head = self
-                .span(tcx.def_span(id))
-                .filter(|head| name.is_none_or(|name| name.0 == head.0));
+            // Only a module asks for its node: a synthetic definition, such as an `impl Trait` in a trait, has none.
+            let local = id.as_local().filter(|_| tcx.def_kind(id) == DefKind::Mod);
+            let body = local.and_then(|local| match tcx.hir_node_by_def_id(local) {
+                hir::Node::Crate(module) | hir::Node::Item(&hir::Item { kind: hir::ItemKind::Mod(_, module), .. }) => {
+                    Some(module.spans.inner_span)
+                }
+                _ => None,
+            });
+            let head = match body {
+                Some(body) => self.span(body),
+                None => (self.span(tcx.def_span(id))).filter(|head| name.is_none_or(|name| name.0 == head.0)),
+            };
             for place in [name, head] {
                 defs.place(place);
             }

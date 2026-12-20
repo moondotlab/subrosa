@@ -412,14 +412,19 @@ pub(super) fn coded(answer: &Answer, encoding: Encoding) -> Result<String, Fault
             out.bool(*incomplete);
             out.key("items");
             out.array_start();
-            for name in names {
+            // The client sorts names of an equal match by `sortText`, so it keeps the order of the list.
+            for (index, name) in names.iter().enumerate() {
                 out.object_start();
                 out.key("label");
                 out.string(&name.name);
                 out.key("kind");
                 out.u64(completion(name.kind));
-                out.key("detail");
-                out.string(&name.path);
+                if !name.detail.is_empty() {
+                    out.key("detail");
+                    out.string(&name.detail);
+                }
+                out.key("sortText");
+                out.string(&format!("{index:04}"));
                 out.object_end();
                 fits(&out)?;
             }
@@ -482,7 +487,7 @@ fn kind(kind: &str) -> u64 {
         "field" => 8,
         "enum" => 10,
         "trait" => 11,
-        "function" | "macro" => 12,
+        "function" | "macro" | "attribute" => 12,
         "constant" => 14,
         "variant" => 22,
         "struct" | "union" => 23,
@@ -491,18 +496,21 @@ fn kind(kind: &str) -> u64 {
     }
 }
 
-/// The LSP `CompletionItemKind` of a kind name of the collector, as rust-analyzer gives it.
+/// The LSP `CompletionItemKind` of a kind name of the collector or of `facts::Completion`, as rust-analyzer gives it.
 fn completion(kind: &str) -> u64 {
     match kind {
         "method" => 2,
-        "function" | "macro" => 3,
+        "function" | "macro" | "attribute" => 3,
         "field" => 5,
+        "local" => 6,
         "trait" => 8,
         "module" | "crate" => 9,
         "enum" => 13,
+        "keyword" => 14,
         "variant" => 20,
         "constant" | "static" => 21,
-        "struct" | "union" | "type" => 22,
+        "struct" | "union" | "type" | "builtin" => 22,
+        "type-parameter" => 25,
         _ => 1,
     }
 }

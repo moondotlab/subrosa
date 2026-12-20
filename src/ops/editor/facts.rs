@@ -5,13 +5,13 @@
 //! A document whose bytes differ from its saved file gets a declined answer, until rsc maps its positions to saved names.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use rsc_analysis::{LocalKind, Locals};
+use rsc_analysis::{INTEGERS, LocalKind, Locals};
 use rsc_syntax::{Element, Kind, NodeKind};
 
 use super::api;
@@ -40,6 +40,21 @@ const COMPLETIONS: usize = 256;
 const DOCS: usize = 256;
 /// An engine with this number of computed facts starts again, as the engine of the syntax requests does.
 const COMPUTED: usize = 65_536;
+/// The primitive types other than the integers (the Rust reference, Types).
+const PRIMITIVES: [&str; 5] = ["bool", "char", "f32", "f64", "str"];
+/// The keywords that start a name with no path in a function body, at the start of an item, and elsewhere.
+const BODY: &[&str] = &[
+    "async", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if",
+    "impl", "in", "let", "loop", "match", "mod", "move", "mut", "ref", "return", "self", "static", "struct", "super",
+    "trait", "true", "type", "unsafe", "use", "while",
+];
+const ITEM: &[&str] = &[
+    "async", "const", "crate", "enum", "extern", "fn", "impl", "mod", "pub", "self", "static", "struct", "super",
+    "trait", "type", "unsafe", "use",
+];
+const OUTSIDE: &[&str] = &[
+    "crate", "dyn", "fn", "for", "impl", "mut", "self", "super", "unsafe", "where",
+];
 
 /// What a request asks of the name at a position.
 #[derive(Clone, Copy, Debug)]
@@ -84,18 +99,18 @@ pub(crate) enum Answer {
     Hover(Option<(Located, String)>),
     /// The definitions of a symbol search, the best match first.
     Symbols(Vec<Symbol>),
-    /// The names that complete a path, in their order, and whether the list misses names.
+    /// The names that complete a name, in their order, and whether the list misses names.
     Completions(Vec<Completion>, bool),
 }
 
-/// A name that completes a path.
+/// A name that completes a name.
 #[derive(Debug)]
 pub(crate) struct Completion {
     pub(crate) name: String,
-    /// One of the kind names of the collector.
+    /// One of the kind names of the collector, or `local`, `builtin` or `keyword`.
     pub(crate) kind: &'static str,
-    /// The path of the definition that the name names.
-    pub(crate) path: String,
+    /// The path of the definition that the name names, the type that a local states, or empty.
+    pub(crate) detail: String,
 }
 
 /// The facts of the saved check of one project, and the engine that verifies their inputs.
@@ -690,11 +705,11 @@ impl Facts {
     /// The names that complete the path before byte `at` of `file`, whose open text is `text`: the public names of a
     /// crate, a module, an enum, a trait or a type, or each name of a module of the crate of `file` after `crate::`. The
     /// path starts with `crate`, a crate that the file can name, or a name that the saved file resolves. A name with no
-    /// path before it completes nothing yet.
+    /// path before it completes from its scope ([`Self::unqualified`]).
     ///
     /// # Errors
     ///
-    /// SR8302 for a file that no current result holds.
+    /// SR8302 for a path in a file that no current result holds.
     pub(crate) async fn complete(
         &self,
         runtime: &rt::Context,
@@ -702,7 +717,7 @@ impl Facts {
         at: usize,
     ) -> Result<Answer, Diagnostic> {
         let Some((segments, prefix)) = qualified(text, at) else {
-            return Ok(Answer::Completions(Vec::new(), false));
+            return Ok(self.unqualified(runtime, (file, text), at).await);
         };
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
         let Some(&(unit, index)) = holders.first() else {
@@ -741,19 +756,211 @@ impl Facts {
             return Ok(Answer::Completions(Vec::new(), missing));
         };
         let prefix = prefix.to_lowercase();
-        let mut found: Vec<Completion> = (self.children(&id, &path).into_iter())
-            .filter(|(name, _)| name.to_lowercase().starts_with(&prefix))
-            .map(|(name, definition)| Completion {
-                name: name.to_owned(),
-                kind: definition.kind,
-                path: definition.path.clone(),
+        let mut found: Vec<(u8, Completion)> = (self.children(&id, &path).into_iter())
+            .filter_map(|(name, definition)| {
+                let completion = Completion {
+                    name: name.to_owned(),
+                    kind: definition.kind,
+                    detail: definition.path.clone(),
+                };
+                Some((rank(&prefix, name)?, completion))
             })
             .collect();
-        found.sort_by(|a, b| (&a.name, a.kind).cmp(&(&b.name, b.kind)));
-        found.dedup_by(|a, b| a.name == b.name && a.kind == b.kind);
+        found.sort_by(|(a, x), (b, y)| (a, &x.name, x.kind).cmp(&(b, &y.name, y.kind)));
+        found.dedup_by(|(_, a), (_, b)| a.name == b.name && a.kind == b.kind);
         let incomplete = missing || found.len() > COMPLETIONS;
-        found.truncate(COMPLETIONS);
-        Ok(Answer::Completions(found, incomplete))
+        let found = found.into_iter().take(COMPLETIONS).map(|(_, completion)| completion);
+        Ok(Answer::Completions(found.collect(), incomplete))
+    }
+
+    /// The names that complete the name with no path before byte `at` of `file`, whose open text is `text`, in this
+    /// order: the locals in scope (rsc), `Self` in an `impl` or a `trait`, the names of the module of `at` and the macros
+    /// of its ancestors (the saved facts), the crates of the extern prelude, the prelude of the edition with the macros of its crate, the primitive
+    /// types, then keywords. A name hides each later name of its namespace. Where the name stands selects the names
+    /// ([`Spot`]). The list misses names when no current result holds the file, or when the store lacks the public names
+    /// of the standard library. A new item or import of the open text completes after its save.
+    async fn unqualified(&self, runtime: &rt::Context, (file, text): (&Path, &str), at: usize) -> Answer {
+        let edition = self.edition(file);
+        let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(edition));
+        let end = at.min(text.len());
+        let start = name_start(text.as_bytes(), end);
+        let function = bodies(&tree)
+            .filter(|(_, block)| block.range().start < start && end < block.range().end)
+            .max_by_key(|(_, block)| block.range().start);
+        let spot = spot(&tree, (start, end), function.is_some());
+        if spot == Spot::Nothing {
+            return Answer::Completions(Vec::new(), false);
+        }
+        let named = |name: &str, kind: &'static str, detail: &str| Completion {
+            name: if kind == "macro" {
+                format!("{name}!")
+            } else {
+                name.to_owned()
+            },
+            kind,
+            detail: detail.to_owned(),
+        };
+        let sorted = |mut names: Vec<Completion>| {
+            names.sort_by(|a, b| a.name.cmp(&b.name));
+            names
+        };
+        // Each group of names in the order of the list. The locals come innermost first.
+        let mut groups: Vec<Vec<Completion>> = Vec::new();
+        if let Some((item, _)) = function {
+            let locals = Locals::scope(item, start);
+            let visible = (locals.visible().iter()).filter_map(|&index| {
+                let local = locals.get(index)?;
+                let kind = match local.kind {
+                    LocalKind::Generic => "type-parameter",
+                    LocalKind::Parameter | LocalKind::Binding | LocalKind::Label => "local",
+                };
+                let detail = local.ty.clone().and_then(|ty| text.get(ty)).unwrap_or_default();
+                Some(named(text.get(local.name.clone())?, kind, detail))
+            });
+            groups.push(visible.collect());
+        }
+        // `Self` names the type of an `impl` or a `trait` that holds the name.
+        let held = (tree.root().descendants())
+            .filter(|node| node.kind() == NodeKind::Item && node.range().start < start && end < node.range().end)
+            .flat_map(|item| item.children())
+            .any(|child| match child {
+                Element::Token(Kind::Keyword, range) => matches!(text.as_bytes().get(range), Some(b"impl" | b"trait")),
+                Element::Node(_) | Element::Token(..) => false,
+            });
+        if held {
+            groups.push(vec![named("Self", "keyword", "")]);
+        }
+        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
+        let holding =
+            move || (holders.iter()).filter_map(move |&(unit, _)| Some(&**self.known.get(unit)?.collected()?));
+        let mut missing = holders.is_empty();
+        let module = match holders {
+            [] => None,
+            _ => {
+                let (_, read) = runtime.read(file.to_owned()).await;
+                read.ok().and_then(|(_, bytes)| bytes).and_then(|saved| {
+                    // A byte in the changed bytes takes the first of them, which the same module holds.
+                    let (head, tail) = common(&saved, text.as_bytes());
+                    let at = if start <= head {
+                        start
+                    } else if start >= text.len() - tail {
+                        start + saved.len() - text.len()
+                    } else {
+                        head
+                    };
+                    self.module(holders, at)
+                })
+            }
+        };
+        if let Some(module) = module {
+            let names = (self.children(&module.id, &module.path).into_iter())
+                .map(|(name, definition)| named(name, definition.kind, &definition.path));
+            // A `macro_rules!` macro of an ancestor module is in scope below it.
+            let ancestors = holding()
+                .flat_map(|collected| &collected.definitions)
+                .filter(|definition| {
+                    let parent = definition.path.rsplit_once("::").map(|(parent, _)| parent);
+                    let below = parent.and_then(|parent| module.path.strip_prefix(parent));
+                    definition.local && definition.kind == "macro" && below.is_some_and(|rest| rest.starts_with("::"))
+                });
+            let macros = ancestors.map(|definition| named(&definition.name, definition.kind, &definition.path));
+            groups.push(sorted(names.chain(macros).collect()));
+        }
+        // A crate without the `std` that rustc injects is `no_std`.
+        let std = holders.is_empty()
+            || holding().any(|collected| {
+                (collected.definitions.iter())
+                    .any(|definition| definition.local && definition.kind == "crate" && definition.name == "std")
+            });
+        let prelude = if std { "std" } else { "core" };
+        let crates = (holders.iter())
+            .filter_map(|&(unit, _)| self.externs.get(unit))
+            .flatten()
+            .filter(|(name, _)| !matches!(name.as_str(), "alloc" | "proc_macro") && (std || name != "std"))
+            .map(|(name, _)| named(name, "crate", ""));
+        groups.push(sorted(crates.collect()));
+        let api = (self.externs.iter().flatten())
+            .find(|(name, _)| name == prelude)
+            .and_then(|(_, file)| self.api.get(file));
+        match api.and_then(|api| root(api, prelude)) {
+            Some(root) => {
+                let year = match edition {
+                    Edition::E2015 => "rust_2015",
+                    Edition::E2018 => "rust_2018",
+                    Edition::E2021 => "rust_2021",
+                    Edition::E2024 => "rust_2024",
+                };
+                let module = self.descend(Some((root.id, root.path.clone())), &["prelude", year]);
+                let names = module.map(|(id, path)| self.children(&id, &path)).unwrap_or_default();
+                // The `std` that rustc injects is `#[macro_use]`, so each macro of its root is in scope.
+                let macros = (self.children(&root.id, &root.path).into_iter())
+                    .filter(|(_, definition)| definition.kind == "macro");
+                let names = (names.into_iter().chain(macros))
+                    .map(|(name, definition)| named(name, definition.kind, &definition.path));
+                groups.push(sorted(names.collect()));
+            }
+            None => missing = true,
+        }
+        let primitives = INTEGERS
+            .iter()
+            .chain(&PRIMITIVES)
+            .map(|name| named(name, "builtin", ""));
+        groups.push(sorted(primitives.collect()));
+        let words = match spot {
+            Spot::Body => BODY,
+            Spot::Item => ITEM,
+            Spot::Outside | Spot::Nothing => OUTSIDE,
+        };
+        let words = (words.iter()).filter(|&&word| edition != Edition::E2015 || word != "async");
+        let keywords: Vec<_> = words.map(|word| named(word, "keyword", "")).collect();
+        groups.push(keywords);
+        // The start of an item takes a keyword or a macro call. No list takes a macro that only an attribute calls.
+        let wanted = |kind: &str| match spot {
+            Spot::Item => matches!(kind, "macro" | "keyword"),
+            Spot::Body | Spot::Outside | Spot::Nothing => kind != "attribute",
+        };
+        let prefix = text.get(start..end).unwrap_or_default().to_lowercase();
+        let mut seen = BTreeSet::new();
+        let mut found = Vec::new();
+        for completion in groups.into_iter().flatten() {
+            if wanted(completion.kind) && seen.insert((completion.name.clone(), namespace(completion.kind))) {
+                found.extend(rank(&prefix, &completion.name).map(|rank| (rank, completion)));
+            }
+        }
+        // A stable sort keeps the order of the groups for each rank.
+        found.sort_by_key(|&(rank, _)| rank);
+        let incomplete = missing || found.len() > COMPLETIONS;
+        Answer::Completions(
+            found
+                .into_iter()
+                .take(COMPLETIONS)
+                .map(|(_, completion)| completion)
+                .collect(),
+            incomplete,
+        )
+    }
+
+    /// The module of the crate whose body holds byte `at` of the saved file that `holders` hold: the innermost one, else
+    /// the outermost one in that file, as for a byte after the last token of a module file.
+    fn module(&self, holders: &[(usize, u32)], at: usize) -> Option<&Definition> {
+        let at = u32::try_from(at).ok()?;
+        let modules: Vec<(&Definition, Place)> = (holders.iter())
+            .filter_map(|&(unit, index)| {
+                let collected = self.known.get(unit)?.collected()?;
+                let modules = (collected.definitions.iter()).filter_map(move |definition| {
+                    let head = definition.head.filter(|head| head.file == index)?;
+                    (definition.local && definition.kind == "module").then_some((definition, head))
+                });
+                Some(modules)
+            })
+            .flatten()
+            .collect();
+        let size = |(_, head): &&(&Definition, Place)| head.end - head.start;
+        (modules.iter())
+            .filter(|(_, head)| head.start <= at && at <= head.end)
+            .min_by_key(size)
+            .or_else(|| modules.iter().max_by_key(size))
+            .map(|&(definition, _)| definition)
     }
 
     /// The definition that `name` names in the saved file of index `index` of `local`: the target of a reference with
@@ -789,9 +996,9 @@ impl Facts {
         holder
     }
 
-    /// The names below the definition `id` with the path `path`: each public name of it in the public names and in the
-    /// facts, and each local definition whose path is `path` with one more name. An `extern crate` item, such as the
-    /// `std` that rustc injects, is no such name.
+    /// The names below the definition `id` with the path `path`: each export of it in the public names and in the facts,
+    /// and each local definition whose path is `path` with one more name. A module of a member crate exports each name
+    /// that it binds. An `extern crate` item, such as the `std` that rustc injects, is no such name.
     fn children(&self, id: &[u8; 16], path: &str) -> Vec<(&str, &Definition)> {
         let mut found = Vec::new();
         for collected in self.api.values().map(|api| &**api).chain(self.collected()) {
@@ -838,9 +1045,12 @@ impl Facts {
                     definition.kind,
                     "type-parameter" | "const-parameter" | "crate" | "other"
                 );
-                if let (true, true, Some(place), Some(rank)) =
-                    (definition.local, listed, definition.name_place, rank(&query, &definition.name))
-                {
+                if let (true, true, Some(place), Some(rank)) = (
+                    definition.local,
+                    listed,
+                    definition.name_place,
+                    rank(&query, &definition.name),
+                ) {
                     let place = self.located(collected, place);
                     if self.files.contains_key(&place.file) {
                         found.push((rank, definition, place));
@@ -865,6 +1075,63 @@ impl Facts {
         });
         self.edited(runtime, open, Changes::new(), Answer::Symbols(symbols.collect()))
             .await
+    }
+}
+
+/// Where a name with no path stands in an open document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spot {
+    /// No name completes: in a comment, a literal or a lifetime, after `.` or `::`, or where the name is new.
+    Nothing,
+    /// The start of an item outside a function body. A keyword or a macro completes.
+    Item,
+    /// Another place outside a function body, such as a type.
+    Outside,
+    /// A function body.
+    Body,
+}
+
+/// Where the name from byte `start` to byte `at` of `tree` stands. A function body holds it when `body`.
+fn spot(tree: &rsc_syntax::SyntaxTree<'_>, (start, at): (usize, usize), body: bool) -> Spot {
+    let source = tree.source();
+    // The two last tokens before the name, without white space and comments.
+    let mut before: [Option<&[u8]>; 2] = [None, None];
+    for (kind, range) in tree.root().tokens() {
+        if range.start >= at {
+            break;
+        }
+        let text = matches!(
+            kind,
+            Kind::LineComment(_) | Kind::BlockComment(_) | Kind::Literal(_) | Kind::Lifetime | Kind::RawLifetime
+        );
+        if text && at <= range.end {
+            return Spot::Nothing;
+        }
+        if range.end <= start && !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)) {
+            before = [before[1], source.get(range)];
+        }
+    }
+    match before {
+        [Some(b"let"), Some(b"mut")]
+        | [
+            _,
+            Some(b"fn" | b"struct" | b"enum" | b"union" | b"trait" | b"type" | b"mod" | b"const" | b"static" | b"let"),
+        ]
+        | [Some(b":"), Some(b":")] => Spot::Nothing,
+        // A member after `.` is not a range after `..`.
+        [previous, Some(b".")] if !matches!(previous, Some(b".")) => Spot::Nothing,
+        _ if body => Spot::Body,
+        [_, None | Some(b";" | b"{" | b"}" | b"]" | b"pub")] => Spot::Item,
+        _ => Spot::Outside,
+    }
+}
+
+/// The namespace of a kind of name: a name hides each later name of its namespace.
+fn namespace(kind: &str) -> u8 {
+    match kind {
+        "macro" => 2,
+        "local" | "keyword" | "function" | "method" | "constant" | "static" | "variant" | "const-parameter" => 1,
+        _ => 0,
     }
 }
 
