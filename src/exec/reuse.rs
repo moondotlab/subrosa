@@ -300,6 +300,16 @@ pub(super) fn private_variable(name: &OsStr) -> bool {
         .is_some_and(|name| same_variable(name, "RUSTC_WRAPPER") || temporary(name))
 }
 
+/// Fingerprint the ordered environment of a process, including empty and non-UTF-8 values.
+pub(super) fn block<'a>(entries: impl Iterator<Item = (&'a OsStr, &'a OsStr)>) -> B3 {
+    let mut key = Encoder::new(Domain::Fingerprint);
+    for (name, value) in entries {
+        key.bytes(&native::bytes(name));
+        key.bytes(&native::bytes(value));
+    }
+    key.finish()
+}
+
 /// Only the launch inputs can outlive a lookup batch. Each fresh execution needs new filesystem samples.
 pub(super) struct Environment {
     root: PathBuf,
@@ -364,14 +374,9 @@ impl Inputs<'_> {
     }
 
     fn whole(&self) -> &OsStr {
-        self.environment.whole.get_or_init(|| {
-            let mut key = Encoder::new(Domain::Fingerprint);
-            for (name, value) in self.entries() {
-                key.bytes(&native::bytes(name));
-                key.bytes(&native::bytes(value));
-            }
-            key.finish().hex().digits(64).into()
-        })
+        self.environment
+            .whole
+            .get_or_init(|| block(self.entries()).hex().digits(64).into())
     }
 
     /// Bind each fingerprint to its name and workspace. A note also binds it to its complete environment.

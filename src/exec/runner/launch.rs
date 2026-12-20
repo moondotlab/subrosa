@@ -911,16 +911,14 @@ impl<'r> Launch<'r> {
         })
     }
 
-    /// Rustdoc and runners can change the list without changing the binary. Check their observed inputs.
-    async fn inventory(&self, key: String, observed: Option<B3>) -> Option<Vec<(String, Case)>> {
+    /// A binary has a content identity. Rustdoc expands source, so its list also requires the inputs of that expansion.
+    async fn inventory(&self, key: String, docs: Option<B3>) -> Option<Vec<(String, Case)>> {
         let store = self.store.clone();
         let bytes = self
             .runtime
             .blocking(0, move || store.note(crate::store::Notes::List, &key))
             .await?;
-        let Some(first) = observed else {
-            return noted_cases(&bytes);
-        };
+        let Some(first) = docs else { return noted_cases(&bytes) };
         let (key, names) = bytes.split_first_chunk::<32>()?;
         let check = Check {
             first,
@@ -959,22 +957,19 @@ impl<'r> Launch<'r> {
             && self.selector.is_none()
             && !(self.failed_only || self.selects || self.shown)
             && candidates.is_empty();
-        let dynamic = (runner && note.is_some()) || (self.doctest && !unlisted);
-        let observed = (dynamic && self.reusing).then(|| {
-            reuse::first(
-                &self.context,
-                note.as_deref().unwrap_or("rustdoc --list"),
-                &self.listing,
-                &[],
-            )
-        });
-        let inventory = if dynamic {
-            observed.map(|first| format!("list {first}"))
-        } else {
-            note.clone()
+        let docs = (self.doctest && !unlisted && self.reusing)
+            .then(|| reuse::first(&self.context, "rustdoc --list", &self.listing, &[]));
+        // A runner can filter the list. Its untraced listing inherits even the values that a private test replaces.
+        // Keep that environment out of the case identity. Each pass checks its own observations.
+        let inventory = match &note {
+            Some(binary) if runner => {
+                let env = reuse::block(self.spec.env.iter().map(|(k, v)| (k.as_os_str(), v.as_os_str())));
+                Some(format!("{binary} {} {env}", self.context))
+            }
+            _ => note.clone().or_else(|| docs.map(|first| format!("rustdoc {first}"))),
         };
         let noted = match &inventory {
-            Some(key) => self.inventory(key.clone(), observed).await,
+            Some(key) => self.inventory(key.clone(), docs).await,
             None => None,
         };
         if let Some(cases) = noted {
@@ -994,7 +989,7 @@ impl<'r> Launch<'r> {
         } else if listed && !unlisted {
             let mut list = self.spec.clone();
             list.args.extend_from_slice(&self.listing);
-            let mut tree = match observed {
+            let mut tree = match docs {
                 Some(first) => self
                     .tracer(true, started)
                     .await?
@@ -1019,7 +1014,7 @@ impl<'r> Launch<'r> {
             let result = result?;
             match listed_cases(&result.stdout, self.doctest) {
                 Some(cases) if result.status == Status::Exited(0) => {
-                    if let Some(key) = inventory.filter(|_| !dynamic || observation.is_some()) {
+                    if let Some(key) = inventory.filter(|_| docs.is_none() || observation.is_some()) {
                         let payload = list_note(&cases, observation);
                         let store = self.store.clone();
                         self.runtime
