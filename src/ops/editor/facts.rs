@@ -506,18 +506,22 @@ impl Facts {
             }
             let (_, read) = runtime.read(path.to_owned()).await;
             let saved = read.ok().and_then(|(_, bytes)| bytes);
-            let edition = (self.editions.iter())
-                .filter(|(dir, _)| path.starts_with(dir))
-                .max_by_key(|(dir, _)| dir.as_os_str().len())
-                .map_or(Edition::E2024, |&(_, edition)| edition);
             let change = match saved {
                 Some(saved) if *saved == *text.as_bytes() => Change::Same,
-                Some(saved) => Edit::of(&saved, text, project::syntax(edition))
+                Some(saved) => Edit::of(&saved, text, project::syntax(self.edition(path)))
                     .map_or(Change::Other, |edit| Change::Body(Box::new(edit))),
                 None => Change::Other,
             };
             changes.insert(path.to_owned(), change);
         }
+    }
+
+    /// The edition of the package of the file `path`.
+    fn edition(&self, path: &Path) -> Edition {
+        (self.editions.iter())
+            .filter(|(dir, _)| path.starts_with(dir))
+            .max_by_key(|(dir, _)| dir.as_os_str().len())
+            .map_or(Edition::E2024, |&(_, edition)| edition)
     }
 
     /// `answer` in the bytes of the open documents: each place in an edited document moves to its edited bytes, and a
@@ -716,7 +720,7 @@ impl Facts {
             .map(|collected| &**collected);
         let (first, rest) = segments.split_first().ok_or_else(|| declined("the path has no name"))?;
         let mut missing = false;
-        let mut holder = match *first {
+        let holder = match *first {
             "crate" => local.and_then(|local| {
                 let root = (local.definitions.iter())
                     .find(|definition| definition.local && !definition.path.contains("::"))?;
@@ -733,16 +737,7 @@ impl Facts {
                 None => self.resolved(runtime, local, (file, index), name).await,
             },
         };
-        for segment in rest {
-            holder = holder.and_then(|(id, path)| {
-                let (_, definition) = self
-                    .children(&id, &path)
-                    .into_iter()
-                    .find(|(name, _)| name == segment)?;
-                Some((definition.id, definition.path.clone()))
-            });
-        }
-        let Some((id, path)) = holder else {
+        let Some((id, path)) = self.descend(holder, rest) else {
             return Ok(Answer::Completions(Vec::new(), missing));
         };
         let prefix = prefix.to_lowercase();
@@ -782,6 +777,16 @@ impl Facts {
         };
         let definition = local.definitions.get(target as usize)?;
         Some((definition.id, definition.path.clone()))
+    }
+
+    /// The definition below `holder` that the names `segments` name in turn, as a path names it.
+    fn descend(&self, mut holder: Option<([u8; 16], String)>, segments: &[&str]) -> Option<([u8; 16], String)> {
+        for segment in segments {
+            let (id, path) = holder?;
+            let (_, definition) = (self.children(&id, &path).into_iter()).find(|(name, _)| name == segment)?;
+            holder = Some((definition.id, definition.path.clone()));
+        }
+        holder
     }
 
     /// The names below the definition `id` with the path `path`: each public name of it in the public names and in the
@@ -826,12 +831,6 @@ impl Facts {
     /// the bytes of the documents `open`.
     pub(crate) async fn symbols(&self, runtime: &rt::Context, open: &[(&Path, &str)], query: &str) -> Answer {
         let query = query.to_lowercase();
-        let rank = |name: &str| {
-            let name = name.to_lowercase();
-            let mut letters = name.chars();
-            let ordered = query.chars().all(|letter| letters.any(|other| other == letter));
-            ordered.then(|| u8::from(name != query) + u8::from(!name.starts_with(&query)))
-        };
         let mut found = Vec::new();
         for collected in self.collected() {
             for definition in &collected.definitions {
@@ -840,7 +839,7 @@ impl Facts {
                     "type-parameter" | "const-parameter" | "crate" | "other"
                 );
                 if let (true, true, Some(place), Some(rank)) =
-                    (definition.local, listed, definition.name_place, rank(&definition.name))
+                    (definition.local, listed, definition.name_place, rank(&query, &definition.name))
                 {
                     let place = self.located(collected, place);
                     if self.files.contains_key(&place.file) {
@@ -867,6 +866,15 @@ impl Facts {
         self.edited(runtime, open, Changes::new(), Answer::Symbols(symbols.collect()))
             .await
     }
+}
+
+/// How `name` matches `query`, which is in lower case, when it holds the letters of `query` in order in any case: 0 for
+/// an equal name, 1 for a name that starts with it, 2 for another.
+fn rank(query: &str, name: &str) -> Option<u8> {
+    let name = name.to_lowercase();
+    let mut letters = name.chars();
+    let ordered = query.chars().all(|letter| letters.any(|other| other == letter));
+    ordered.then(|| u8::from(name != query) + u8::from(!name.starts_with(query)))
 }
 
 /// The crates that each unit of a plan can name, with the file of their public names.
@@ -1002,14 +1010,13 @@ fn root<'a>(api: &'a Collected, name: &str) -> Option<&'a Definition> {
 /// The names of the path before byte `at` of `text`, and the start of a name at `at`, when a `::` comes between them.
 fn qualified(text: &str, at: usize) -> Option<(Vec<&str>, &str)> {
     let bytes = text.as_bytes();
-    let name_start = |end: usize| (0..end).rev().find(|&at| !identifier(bytes[at])).map_or(0, |at| at + 1);
     let end = at.min(bytes.len());
-    let start = name_start(end);
+    let start = name_start(bytes, end);
     let mut segments = Vec::new();
     let mut cursor = start;
     while text.get(..cursor)?.ends_with("::") {
         let segment_end = cursor - 2;
-        cursor = name_start(segment_end);
+        cursor = name_start(bytes, segment_end);
         if cursor == segment_end {
             break;
         }
@@ -1019,6 +1026,11 @@ fn qualified(text: &str, at: usize) -> Option<(Vec<&str>, &str)> {
     (!segments.is_empty())
         .then(|| Some((segments, text.get(start..end)?)))
         .flatten()
+}
+
+/// The start of the identifier that ends at byte `end` of `bytes`.
+fn name_start(bytes: &[u8], end: usize) -> usize {
+    (0..end).rev().find(|&at| !identifier(bytes[at])).map_or(0, |at| at + 1)
 }
 
 /// The tree in the store of each package of the store or of git of the plan `units` with its lowering, by the
@@ -1107,11 +1119,7 @@ impl Edit {
     /// The edit from `saved` to `text`, when it stays inside one such body.
     fn of(saved: &[u8], text: &str, edition: rsc_syntax::Edition) -> Option<Self> {
         let bytes = text.as_bytes();
-        let head = saved.iter().zip(bytes).take_while(|(a, b)| a == b).count();
-        let tail = (saved[head..].iter().rev())
-            .zip(bytes[head..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
+        let (head, tail) = common(saved, bytes);
         let (mut saved_end, mut edited_end) = (saved.len() - tail, bytes.len() - tail);
         // A change at the edge of an identifier changes the whole identifier.
         let mut start = head;
@@ -1138,17 +1146,10 @@ impl Edit {
         }
         // The innermost function whose body holds the change, when that body holds no item.
         let function = |tree: &rsc_syntax::SyntaxTree<'_>, end: usize| {
-            let (item, block) = (tree.root().descendants())
-                .filter(|node| node.kind() == NodeKind::Item)
-                .filter_map(|item| {
-                    item.children().find_map(|child| match child {
-                        Element::Node(node) if node.kind() == NodeKind::Block => Some((item.range(), node)),
-                        Element::Node(_) | Element::Token(..) => None,
-                    })
-                })
+            let (item, block) = bodies(tree)
                 .filter(|(_, block)| block.range().start < start && end < block.range().end)
                 .max_by_key(|(_, block)| block.range().start)?;
-            (!block.descendants().any(|node| node.kind() == NodeKind::Item)).then(|| (item, block.range()))
+            (!block.descendants().any(|node| node.kind() == NodeKind::Item)).then(|| (item.range(), block.range()))
         };
         let (old, new) = (rsc_syntax::parse(saved, edition), rsc_syntax::parse(bytes, edition));
         let ((_, body), (item, edited)) = (function(&old, saved_end)?, function(&new, edited_end)?);
@@ -1244,6 +1245,30 @@ impl Edit {
     fn place(&self, place: Located) -> Option<Located> {
         self.located(self.range(&place.range)?, place.file)
     }
+}
+
+/// The length of the equal start and of the equal end of `saved` and `text`, which do not overlap.
+fn common(saved: &[u8], text: &[u8]) -> (usize, usize) {
+    let head = saved.iter().zip(text).take_while(|(a, b)| a == b).count();
+    let tail = (saved[head..].iter().rev())
+        .zip(text[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (head, tail)
+}
+
+/// Each item of `tree` that has a body block, such as a function, with that block.
+fn bodies<'t>(
+    tree: &'t rsc_syntax::SyntaxTree<'_>,
+) -> impl Iterator<Item = (rsc_syntax::SyntaxNode<'t>, rsc_syntax::SyntaxNode<'t>)> {
+    (tree.root().descendants())
+        .filter(|node| node.kind() == NodeKind::Item)
+        .filter_map(|item| {
+            item.children().find_map(|child| match child {
+                Element::Node(node) if node.kind() == NodeKind::Block => Some((item, node)),
+                Element::Node(_) | Element::Token(..) => None,
+            })
+        })
 }
 
 /// The outer documentation comments (`///`) above the line of byte `start` of `text`, over plain comments and over
