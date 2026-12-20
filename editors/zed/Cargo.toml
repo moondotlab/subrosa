@@ -1,0 +1,17 @@
+[package]
+name = "zed-subrosa"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Approved for this extension, outside the build of Subrosa (owner, 2026-12-18).
+zed_extension_api = "0.7.0"
+
+# The extension builds alone, outside the workspace of Subrosa.
+[workspace]
