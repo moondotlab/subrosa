@@ -156,7 +156,10 @@ impl Server {
         let caps = response.get("result").get("capabilities");
         assert_eq!(caps.get("positionEncoding").text(), encoding);
         assert_eq!(caps.get("textDocumentSync").get("change"), &Json::Number(2));
-        assert_eq!(caps.get("completionProvider"), &Json::Null);
+        assert_eq!(
+            caps.get("completionProvider"),
+            &Json::parse(r#"{"triggerCharacters":[":"]}"#)
+        );
         self.notify("initialized", "{}");
     }
 
@@ -277,7 +280,7 @@ fn rejects_invalid_messages_and_expired_documents() {
     server.send(r#"{"jsonrpc":"2.0","method":"textDocument/diagnostic","id":3}"#);
     assert!(server.receive().contains(r#""code":-32002"#));
     server.initialize("utf-16");
-    server.send(r#"{"jsonrpc":"2.0","method":"textDocument/completion","id":7}"#);
+    server.send(r#"{"jsonrpc":"2.0","method":"textDocument/rename","id":7}"#);
     assert!(server.receive().contains(r#""code":-32601"#));
     server.send(r#"{"jsonrpc":"2.0","method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///closed.rs"}},"id":9}"#);
     assert!(server.receive().contains(r#""code":-32801"#));
@@ -1222,27 +1225,8 @@ fn a_saved_check_answers_navigation_and_hover() {
 #[test]
 fn navigation_reaches_an_item_of_a_package_of_the_store() {
     let root = Scratch::new("lsp-store-package");
-    fs::remove_file(root.0.join("subrosa.toml")).unwrap();
-    root.write(
-        "one/subrosa.toml",
-        &format!(
-            "[package]\nname = \"app\"\n\n[deps]\nleaf = \"1\"\n\n[toolchain]\nchannel = \"{}\"\n",
-            pinned::channel()
-        ),
-    );
     let app = "fn main() {\n    println!(\"{}\", leaf::value());\n}\n";
-    root.write("one/src/main.rs", app);
-    root.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
-    root.write("registry/le/af/leaf", &registry_line("leaf", "", '7'));
-    let tree = registry_tree("leaf", '7');
-    root.write(
-        &format!("{tree}/Cargo.toml"),
-        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
-    );
-    root.write(
-        &format!("{tree}/src/lib.rs"),
-        "/// The value of the leaf.\npub fn value() -> u32 {\n    7\n}\n",
-    );
+    let (mut server, tree) = saved_with_leaf(&root, app);
     let (main, lib) = (uri(&root, "one/src/main.rs"), uri(&root, &format!("{tree}/src/lib.rs")));
     let place = |uri: &str, line: u8, (start, end): (u8, u8)| {
         format!(
@@ -1250,21 +1234,6 @@ fn navigation_reaches_an_item_of_a_package_of_the_store() {
         )
     };
     let at = r#""position":{"line":1,"character":26}"#;
-    let index = format!("index={}", root.0.join("registry").display());
-    let mut server = Server::with(&root, &["--set", &index]);
-    server.initialize("utf-16");
-    let text = app.replace('"', "\\\"").replace('\n', "\\n");
-    server.notify(
-        "textDocument/didOpen",
-        &format!(r#"{{"textDocument":{{"uri":"{main}","languageId":"rust","version":1,"text":"{text}"}}}}"#),
-    );
-    server.notify(
-        "textDocument/didSave",
-        &format!(r#"{{"textDocument":{{"uri":"{main}"}}}}"#),
-    );
-    let clean = server.pushed(PUBLISH);
-    assert_eq!(clean.get("diagnostics"), &Json::Array(vec![]));
-    server.checked();
     let defined = server.call(
         "textDocument/definition",
         &format!(r#"{{"textDocument":{{"uri":"{main}"}},{at}}}"#),
@@ -1289,6 +1258,7 @@ fn navigation_reaches_an_item_of_a_package_of_the_store() {
     );
     server.close();
     let path = root.0.join("one/src/main.rs");
+    let index = format!("index={}", root.0.join("registry").display());
     let args = [
         "--set",
         &index,
@@ -1303,6 +1273,109 @@ fn navigation_reaches_an_item_of_a_package_of_the_store() {
     assert_eq!(output.status.code(), Some(0));
     let agent = Json::parse(String::from_utf8(output.stdout).unwrap().trim_end());
     assert_eq!(agent.get("result"), defined.get("result"));
+}
+
+/// A server whose saved check covers `one/src/main.rs` with the text `app`, in a package `app` that depends on the
+/// package `leaf` of a local index, whose tree the store already holds. Also gives that tree, relative to `root`.
+fn saved_with_leaf(root: &Scratch, app: &str) -> (Server, String) {
+    fs::remove_file(root.0.join("subrosa.toml")).unwrap();
+    root.write(
+        "one/subrosa.toml",
+        &format!(
+            "[package]\nname = \"app\"\n\n[deps]\nleaf = \"1\"\n\n[toolchain]\nchannel = \"{}\"\n",
+            pinned::channel()
+        ),
+    );
+    root.write("one/src/main.rs", app);
+    root.write("registry/config.json", "{\"dl\":\"https://static.crates.io/crates\"}");
+    root.write("registry/le/af/leaf", &registry_line("leaf", "", '7'));
+    let tree = registry_tree("leaf", '7');
+    root.write(
+        &format!("{tree}/Cargo.toml"),
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+    );
+    root.write(
+        &format!("{tree}/src/lib.rs"),
+        "/// The value of the leaf.\npub fn value() -> u32 {\n    7\n}\n\n\
+         pub mod inner {\n    pub enum Shape {\n        Round,\n        Square,\n    }\n\n\
+         \x20   pub struct Thing;\n\n    impl Thing {\n        pub fn new() -> Self {\n            Thing\n        }\n\n\
+         \x20       #[allow(dead_code)]\n        fn private(&self) {}\n    }\n}\n\n\
+         #[doc(hidden)]\npub fn hidden() {}\n\n#[allow(dead_code)]\nfn private() {}\n",
+    );
+    let index = format!("index={}", root.0.join("registry").display());
+    let mut server = Server::with(root, &["--set", &index]);
+    server.initialize("utf-16");
+    let main = uri(root, "one/src/main.rs");
+    let text = app.replace('"', "\\\"").replace('\n', "\\n");
+    server.notify(
+        "textDocument/didOpen",
+        &format!(r#"{{"textDocument":{{"uri":"{main}","languageId":"rust","version":1,"text":"{text}"}}}}"#),
+    );
+    server.notify(
+        "textDocument/didSave",
+        &format!(r#"{{"textDocument":{{"uri":"{main}"}}}}"#),
+    );
+    let clean = server.pushed(PUBLISH);
+    assert_eq!(clean.get("diagnostics"), &Json::Array(vec![]));
+    server.checked();
+    (server, tree)
+}
+
+/// Contract: after a saved check, completion after a path lists the public names of a crate of the store, a module, an
+/// enum and a type of it, a module of the standard library, the inherent methods of a type that the saved file imports,
+/// and each item of the crate of the file after `crate::` (task 14a, D2 step 2 and V5 step 1). The names come from the
+/// metadata of each library, with no second check of its source. Catches a missing crate, a private or `#[doc(hidden)]`
+/// name, a name of another holder, a wrong kind, and a path whose first name the saved file resolves to nothing.
+/// Oracle: the items that the sources of the fixture declare, and `HashMap::with_capacity` of the standard library.
+#[test]
+fn completion_lists_the_public_names_of_a_path() {
+    let root = Scratch::new("lsp-complete");
+    let app = "use std::collections::HashMap;\n\nfn main() {\n    let map: HashMap<u8, u8> = HashMap::new();\n    \
+               println!(\"{} {}\", leaf::value(), map.len());\n    helper();\n}\n\nfn helper() {}\n";
+    let (mut server, _) = saved_with_leaf(&root, app);
+    let main = uri(&root, "one/src/main.rs");
+    for (version, typed, expected) in [
+        (2, "leaf::", &[("inner", 9), ("value", 3)][..]),
+        (3, "leaf::inner::", &[("Shape", 13), ("Thing", 22)]),
+        (4, "leaf::inner::Shape::", &[("Round", 20), ("Square", 20)]),
+        (5, "leaf::inner::Thing::", &[("new", 2)]),
+        (6, "std::coll", &[("collections", 9)]),
+        (
+            7,
+            "HashMap::with_capacity",
+            &[("with_capacity", 2), ("with_capacity_and_hasher", 2)],
+        ),
+        (8, "crate::", &[("helper", 3), ("main", 3)]),
+    ] {
+        // The name goes on a new line of `main`, which the saved check never saw.
+        let text = app.replacen("    println!", &format!("    {typed}\n    println!"), 1);
+        let text = text.replace('"', "\\\"").replace('\n', "\\n");
+        server.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{main}","version":{version}}},"contentChanges":[{{"text":"{text}"}}]}}"#
+            ),
+        );
+        let column = 4 + typed.len();
+        let listed = server.call(
+            "textDocument/completion",
+            &format!(r#"{{"textDocument":{{"uri":"{main}"}},"position":{{"line":4,"character":{column}}}}}"#),
+        );
+        let result = listed.get("result");
+        let names: Vec<_> = (result.get("items").items().iter())
+            .map(|item| (item.get("label").text(), item.get("kind")))
+            .collect();
+        let kinds: Vec<_> = expected.iter().map(|&(_, kind)| Json::Number(kind)).collect();
+        let expected: Vec<_> = (expected.iter().zip(&kinds))
+            .map(|(&(name, _), kind)| (name, kind))
+            .collect();
+        assert_eq!(
+            (names, result.get("isIncomplete")),
+            (expected, &Json::Bool(false)),
+            "{typed}"
+        );
+    }
+    server.close();
 }
 
 /// Contract: two checks that start at one time on an empty store each build the fact collector, and the store then

@@ -101,21 +101,23 @@ impl Method {
     }
 }
 
-/// A request for the compiler facts of the name at a position, or for the symbols of a project.
+/// A request for the compiler facts of the name at a position, for the names that complete a path, or for the symbols
+/// of a project.
 enum Coded {
     At(Asked, (usize, usize)),
+    Complete((usize, usize)),
     Symbols(String),
 }
 
 impl Coded {
     fn of(call: &Call) -> Result<Option<Self>, Fault> {
-        let at = |asked| {
-            let position = object(&call.params, ["position"])
-                .and_then(|p| p[0])
-                .and_then(text::position);
-            Ok(Some(Self::At(asked, position.ok_or(Fault::PARAMS)?)))
+        let position = || {
+            let position = object(&call.params, ["position"]).and_then(|p| p[0]);
+            position.and_then(text::position).ok_or(Fault::PARAMS)
         };
+        let at = |asked| Ok(Some(Self::At(asked, position()?)));
         match call.method.as_str() {
+            "textDocument/completion" => Ok(Some(Self::Complete(position()?))),
             "textDocument/definition" => at(Asked::Definition),
             "textDocument/hover" => at(Asked::Hover),
             "textDocument/references" => {
@@ -146,6 +148,11 @@ impl Coded {
                 let at = Lines::new(text, encoding).offset(line, column);
                 let at = at.ok_or_else(|| Diagnostic::error("SR0004", "the position is outside the file"))?;
                 facts.answer(runtime, open, (file, at), asked).await
+            }
+            Self::Complete((line, column)) => {
+                let at = Lines::new(text, encoding).offset(line, column);
+                let at = at.ok_or_else(|| Diagnostic::error("SR0004", "the position is outside the file"))?;
+                facts.complete(runtime, (file, text), at).await
             }
         }
     }
@@ -350,6 +357,18 @@ impl<'s> Client<'s> {
         let (path, version) = (doc.path.clone(), doc.version);
         let shown = self.shown.get(&path).filter(|shown| shown.uri == uri);
         Some(self.published(uri, Some(version), shown.map_or("[]", |shown| &shown.items)))
+    }
+
+    /// Writes the public names that the store lacks for the saved check of the open document `uri` that just ended, with
+    /// the facts of that check (task 14a, D2 step 2). Completion then lists them.
+    async fn publish(&mut self, uri: &str) {
+        let Some(buffer) = self.open.get(uri) else { return };
+        let others = dirs(&self.open);
+        let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
+        if let Ok(mut facts) = read {
+            facts.publish(self.runtime, &self.request.env.vars).await;
+            self.facts = Some(facts);
+        }
     }
 
     /// Starts `sr check` for the packages of the open documents, from the first saved document.

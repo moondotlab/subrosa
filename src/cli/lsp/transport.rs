@@ -147,6 +147,8 @@ fn initialize(encoding: Encoding) -> String {
     out.raw(r#"{"interFileDependencies":true,"workspaceDiagnostics":false}"#);
     out.key("codeActionProvider");
     out.raw(r#"{"codeActionKinds":["quickfix"]}"#);
+    out.key("completionProvider");
+    out.raw(r#"{"triggerCharacters":[":"]}"#);
     for name in [
         "definitionProvider",
         "documentFormattingProvider",
@@ -251,6 +253,10 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                 Err(Some(outcome)) => {
                     if let Some(facts) = &mut client.facts {
                         facts.checked();
+                    }
+                    // The progress of the check also covers the public names that completion reads.
+                    if let Some(saved) = &check {
+                        client.publish(&saved.uri).await;
                     }
                     let texts = check.take().map(|saved| client.checked(&saved.uri, outcome));
                     client.saved.pop_front();

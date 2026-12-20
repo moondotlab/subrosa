@@ -14,6 +14,7 @@
 //! | definitions | count, then each definition |
 //! | references | count, then each reference |
 //! | bindings | count, then each binding |
+//! | exports | count, then each export |
 //!
 //! A file has the name that the JSON diagnostics give, then its lines and its characters of more than one byte. Its lines
 //! are a count, then the start of each line minus the start of the line before it. Its characters are a count, then the
@@ -25,7 +26,14 @@
 //! start and length count the bytes of the file on disk. A reference has the place of its name, its target, its owner
 //! and whether it calls the target. A target below the count of definitions names a definition. Another target names
 //! the binding at the target minus that count. A binding has the place of its name and its type, which is empty when
-//! the type holds an error. The references and the bindings come in the order of their places.
+//! the type holds an error. The references and the bindings come in the order of their places. An export is a public
+//! name that another crate can use: the definition that holds it, its name and the definition that it names.
+//!
+//! With the variable [`API`], which names crates separated by `,`, the collector writes only the public names of each
+//! of them that an `extern crate` item of the compile names, from their metadata, with no references and no bindings.
+//! Their paths are canonical, not the paths through the `extern crate` item. Subrosa sets it on the compile of an empty
+//! crate (`ops::editor::api`), so the public names of a dependency or of the sysroot need no second check of their
+//! source.
 //!
 //! Subrosa builds this file with `rustc --crate-type dylib -L <sysroot>/lib` once for each toolchain. It compiles
 //! against the compiler API of 1.100 and later: `cfg(version("1.102"))` selects each form that changed in 1.102.
@@ -62,7 +70,7 @@ use rustc_middle::{
     hir::nested_filter,
     ty::{
         self, TyCtxt, TypeVisitableExt, TypeckResults,
-        print::{with_forced_trimmed_paths, with_no_trimmed_paths, with_resolve_crate_name},
+        print::{with_forced_trimmed_paths, with_no_trimmed_paths, with_no_visible_paths, with_resolve_crate_name},
     },
     util::Providers,
 };
@@ -75,8 +83,11 @@ use rustc_session::{
 use rustc_span::{Ident, RelativeBytePos, SourceFile, Span, fatal_error::catch_fatal_errors};
 use rustc_structures::CrateType;
 
-/// The most definitions, references and bindings of one crate. A larger crate writes no facts.
+/// The most definitions, references, bindings and exports of one crate. A larger crate writes no facts.
 const LIMIT: usize = 1 << 22;
+
+/// The variable that selects the public names of the crates that the compile names (`exec::api`).
+const API: &str = "SR_FACTS_API";
 
 /// The required analysis of the compiler, which the collector runs first.
 static ANALYSIS: OnceLock<for<'tcx> fn(TyCtxt<'tcx>, ())> = OnceLock::new();
@@ -95,6 +106,7 @@ fn analysis(tcx: TyCtxt<'_>, (): ()) {
 
 /// Writes the facts of the crate of `tcx`, after its analysis.
 fn facts(tcx: TyCtxt<'_>) {
+    let api = std::env::var(API).ok();
     let mut facts = Facts {
         tcx,
         typeck: None,
@@ -108,14 +120,30 @@ fn facts(tcx: TyCtxt<'_>) {
         bindings: Vec::new(),
         binding: HashMap::new(),
         placed: HashMap::new(),
+        exports: Vec::new(),
+        exported: HashSet::new(),
+        walked: HashSet::new(),
+        canonical: api.is_some(),
         full: false,
     };
-    for id in tcx.hir_crate_items(()).definitions() {
-        if named(tcx.def_kind(id)).is_some() {
-            facts.def(id.to_def_id());
+    let items = tcx.hir_crate_items(()).definitions();
+    if let Some(api) = &api {
+        // Each crate also names the `std` that rustc injects, which only the compile of the sysroot asks for.
+        let named = items.filter(|&id| tcx.def_kind(id) == DefKind::ExternCrate);
+        for krate in named.filter_map(|id| tcx.extern_mod_stmt_cnum(id)) {
+            if api.split(',').any(|name| tcx.crate_name(krate).as_str() == name) {
+                facts.walk(krate.as_def_id(), true);
+            }
         }
+    } else {
+        for id in items {
+            if named(tcx.def_kind(id)).is_some() {
+                facts.def(id.to_def_id());
+            }
+        }
+        tcx.hir_visit_all_item_likes_in_crate(&mut facts);
+        facts.walk(LOCAL_CRATE.as_def_id(), false);
     }
-    tcx.hir_visit_all_item_likes_in_crate(&mut facts);
     if facts.full {
         return;
     }
@@ -140,6 +168,13 @@ struct Facts<'tcx> {
     seen: HashSet<(Place, Target)>,
     /// The place of the name of each callee.
     calls: HashSet<Place>,
+    /// Each export: the definition that holds the name, the name, and the definition that it names.
+    exports: Vec<(u32, String, u32)>,
+    exported: HashSet<(u32, rustc_span::Symbol, u32)>,
+    /// Each module, enum, trait and type whose public names the collector wrote.
+    walked: HashSet<DefId>,
+    /// The paths are canonical, for the public names of other crates.
+    canonical: bool,
     bindings: Vec<(Place, String)>,
     binding: HashMap<HirId, u32>,
     /// The binding at each place. An `async fn` binds each parameter again in its body, at the place of the
@@ -266,11 +301,75 @@ impl<'tcx> Facts<'tcx> {
         }
     }
 
+    /// Records each public name below `root`: the public children of each module, the variants of each enum, the items
+    /// of each trait and the public items of the inherent impls of each type, with no `#[doc(hidden)]` or unstable name.
+    /// Each holder comes once. A module of another crate comes only when `other`, because the facts of that crate hold
+    /// it.
+    fn walk(&mut self, root: DefId, other: bool) {
+        let tcx = self.tcx;
+        if !self.walked.insert(root) {
+            return;
+        }
+        let mut holders = vec![root];
+        while let Some(holder) = holders.pop() {
+            let kind = tcx.def_kind(holder);
+            let mut names: Vec<(rustc_span::Symbol, DefId)> = match kind {
+                // `module_children` has no local provider, so a module of this crate takes the local query.
+                DefKind::Mod => (holder.as_local())
+                    .map_or_else(|| tcx.module_children(holder), |local| tcx.module_children_local(local))
+                    .iter()
+                    .filter(|child| child.vis.is_public())
+                    .filter_map(|child| match child.res {
+                        Res::Def(kind, id) if named(kind).is_some() => Some((child.ident.name, id)),
+                        _ => None,
+                    })
+                    .collect(),
+                DefKind::Enum => (tcx.adt_def(holder).variants().iter())
+                    .map(|variant| (variant.name, variant.def_id))
+                    .collect(),
+                DefKind::Trait => (tcx.associated_item_def_ids(holder).iter())
+                    .filter_map(|&item| Some((tcx.opt_item_name(item)?, item)))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if matches!(kind, DefKind::Struct | DefKind::Enum | DefKind::Union) {
+                for &implementation in tcx.inherent_impls(holder) {
+                    let items = tcx.associated_item_def_ids(implementation).iter();
+                    let public = items.filter(|&&item| tcx.visibility(item).is_public());
+                    names.extend(public.filter_map(|&item| Some((tcx.opt_item_name(item)?, item))));
+                }
+            }
+            let parent = self.def(holder);
+            for (name, id) in names {
+                if self.exports.len() + self.defs.len() >= LIMIT {
+                    self.full = true;
+                    return;
+                }
+                // A crate can name an unstable item only with its feature, which completion does not yet read.
+                let unstable = tcx.lookup_stability(id).is_some_and(|stability| stability.is_unstable());
+                if named(tcx.def_kind(id)).is_none() || tcx.is_doc_hidden(id) || unstable {
+                    continue;
+                }
+                let target = self.def(id);
+                if self.exported.insert((parent, name, target)) {
+                    self.exports.push((parent, name.to_string(), target));
+                }
+                let holds = matches!(
+                    tcx.def_kind(id),
+                    DefKind::Mod | DefKind::Enum | DefKind::Trait | DefKind::Struct | DefKind::Union
+                );
+                if holds && (other || id.is_local()) && self.walked.insert(id) {
+                    holders.push(id);
+                }
+            }
+        }
+    }
+
     fn encode(&mut self) -> Vec<u8> {
         let tcx = self.tcx;
         let mut w = Writer(Vec::new());
         w.0.extend_from_slice(b"sr-facts");
-        w.u64(2);
+        w.u64(3);
         // The head and name places add files, so encode the definitions first.
         let mut defs = Writer(Vec::new());
         defs.u64(self.defs.len() as u64);
@@ -280,7 +379,12 @@ impl<'tcx> Facts<'tcx> {
             defs.0.push(u8::from(id.is_local()));
             defs.str(named(tcx.def_kind(id)).unwrap_or("other"));
             defs.str(tcx.opt_item_name(id).as_ref().map_or("", |name| name.as_str()));
-            defs.str(&with_no_trimmed_paths!(with_resolve_crate_name!(tcx.def_path_str(id))));
+            let path = if self.canonical {
+                with_no_visible_paths!(with_no_trimmed_paths!(with_resolve_crate_name!(tcx.def_path_str(id))))
+            } else {
+                with_no_trimmed_paths!(with_resolve_crate_name!(tcx.def_path_str(id)))
+            };
+            defs.str(&path);
             let name = (tcx.def_ident_span(id))
                 .zip(tcx.opt_item_name(id))
                 .and_then(|(span, name)| self.place(Ident::new(name, span), false));
@@ -337,6 +441,12 @@ impl<'tcx> Facts<'tcx> {
         for (place, ty) in order.into_iter().map(|binding| &self.bindings[binding]) {
             w.place(Some(*place));
             w.str(ty);
+        }
+        w.u64(self.exports.len() as u64);
+        for (parent, name, target) in &self.exports {
+            w.u64(u64::from(*parent));
+            w.str(name);
+            w.u64(u64::from(*target));
         }
         w.0
     }

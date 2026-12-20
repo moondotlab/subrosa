@@ -406,6 +406,26 @@ pub(super) fn coded(answer: &Answer, encoding: Encoding) -> Result<String, Fault
             range(&mut out, place, encoding);
             out.object_end();
         }
+        Answer::Completions(names, incomplete) => {
+            out.object_start();
+            out.key("isIncomplete");
+            out.bool(*incomplete);
+            out.key("items");
+            out.array_start();
+            for name in names {
+                out.object_start();
+                out.key("label");
+                out.string(&name.name);
+                out.key("kind");
+                out.u64(completion(name.kind));
+                out.key("detail");
+                out.string(&name.path);
+                out.object_end();
+                fits(&out)?;
+            }
+            out.array_end();
+            out.object_end();
+        }
         Answer::Symbols(symbols) => {
             out.array_start();
             for symbol in symbols {
@@ -468,6 +488,22 @@ fn kind(kind: &str) -> u64 {
         "struct" | "union" => 23,
         "type" => 26,
         _ => 13,
+    }
+}
+
+/// The LSP `CompletionItemKind` of a kind name of the collector, as rust-analyzer gives it.
+fn completion(kind: &str) -> u64 {
+    match kind {
+        "method" => 2,
+        "function" | "macro" => 3,
+        "field" => 5,
+        "trait" => 8,
+        "module" | "crate" => 9,
+        "enum" => 13,
+        "variant" => 20,
+        "constant" | "static" => 21,
+        "struct" | "union" | "type" => 22,
+        _ => 1,
     }
 }
 

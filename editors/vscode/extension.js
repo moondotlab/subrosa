@@ -170,6 +170,12 @@ function register(caps) {
       provideReferences: (d, p, c, t) =>
         ask('textDocument/references', { ...at(d, p), context: c }, t, (r) => r.map(location)),
     }),
+    caps.completionProvider && l.registerCompletionItemProvider(RUST, {
+      // LSP counts kinds from 1, and VS Code from 0.
+      provideCompletionItems: (d, p, t) => ask('textDocument/completion', at(d, p), t, (r) => new vscode.CompletionList(
+        r.items.map(({ label, kind, detail }) => Object.assign(new vscode.CompletionItem(label, kind - 1), { detail })),
+        r.isIncomplete)),
+    }, ...caps.completionProvider.triggerCharacters),
     caps.hoverProvider && l.registerHoverProvider(RUST, {
       provideHover: (d, p, t) => ask('textDocument/hover', at(d, p), t,
         (r) => new vscode.Hover(new vscode.MarkdownString(r.contents.value), r.range && range(r.range))),

@@ -8,11 +8,13 @@ use std::{
     collections::BTreeMap,
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use rsc_analysis::{LocalKind, Locals};
 use rsc_syntax::{Element, Kind, NodeKind};
 
+use super::api;
 use crate::{
     diagnostic::Diagnostic,
     engine::{Engine, Failure, Query, inputs::FileDigest},
@@ -21,6 +23,7 @@ use crate::{
         collected::{Collected, Definition, File, Place, Target},
     },
     exec::Retained,
+    model::hash::FastMap,
     ops::query::{Request, machine_of},
     plan::{self, Lowered, Plan},
     project::{self, Edition, config},
@@ -31,6 +34,8 @@ use crate::{
 
 /// A symbol search gives at most this number of definitions, as rust-analyzer does.
 const SYMBOLS: usize = 128;
+/// A completion list holds at most this number of names. A longer list is incomplete, so the client asks again.
+const COMPLETIONS: usize = 256;
 /// A hover shows at most this number of lines of documentation.
 const DOCS: usize = 256;
 /// An engine with this number of computed facts starts again, as the engine of the syntax requests does.
@@ -79,6 +84,18 @@ pub(crate) enum Answer {
     Hover(Option<(Located, String)>),
     /// The definitions of a symbol search, the best match first.
     Symbols(Vec<Symbol>),
+    /// The names that complete a path, in their order, and whether the list misses names.
+    Completions(Vec<Completion>, bool),
+}
+
+/// A name that completes a path.
+#[derive(Debug)]
+pub(crate) struct Completion {
+    pub(crate) name: String,
+    /// One of the kind names of the collector.
+    pub(crate) kind: &'static str,
+    /// The path of the definition that the name names.
+    pub(crate) path: String,
 }
 
 /// The facts of the saved check of one project, and the engine that verifies their inputs.
@@ -98,6 +115,14 @@ pub(crate) struct Facts {
     /// The tree in the store of each package of the store or of git, by the `<name>-<version>` that rustc gives its files.
     /// Two trees with one such name give `None`, so no answer names a file of the wrong tree.
     packages: BTreeMap<String, Option<PathBuf>>,
+    /// The public names of the sysroot and of each library that a member links (`exec::api`), by their file. A file
+    /// that the store lacks gives none until a check writes it.
+    api: Decoded,
+    /// The crates that each unit of the plan can name: each extern name with the file of the public names of its
+    /// library, then each crate of the sysroot.
+    externs: Externs,
+    /// Each compile of public names whose file the store lacks, with the `rustc` and the collector that run it.
+    jobs: (Vec<api::Job>, Option<(PathBuf, PathBuf)>),
     /// A saved check ended, so a unit can have a new result in the store.
     checked: bool,
     /// The directory and the edition of each package of the project.
@@ -186,6 +211,29 @@ impl Facts {
         facts.known = runtime
             .blocking(0, move || Retained::facts(&store, records, &held))
             .await;
+        let linked = Linked::of(&units, &facts.engine.names().read());
+        let producers: Vec<_> = (facts.known.iter())
+            .map(|known| known.record.producer.as_ref().map(|producer| producer.action))
+            .collect();
+        // An editor request selects the toolchain of the project for the host, which the query of the records found.
+        let selection = (*facts.engine.get::<project::Selected>(runtime, &key.0).await?).clone();
+        let rustc = (facts.engine.get::<crate::toolchain::Find>(runtime, &selection).await?)
+            .rustc
+            .clone();
+        let (store, held, collector) = (
+            Store::new(facts.store.clone()),
+            std::mem::take(&mut facts.api),
+            lowering.collector,
+        );
+        let (externs, api, jobs) = runtime
+            .blocking(0, move || {
+                public(&store, collector.as_ref(), (&linked, &producers), held)
+            })
+            .await;
+        (facts.externs, facts.api) = (externs, api);
+        let library = collector
+            .map(|collector| Store::new(facts.store.clone()).toolchains(&crate::evidence::collected::file(&collector)));
+        facts.jobs = (jobs, library.map(|library| (rustc, library)));
         facts.root = root.dir.to_path_buf();
         facts.files.clear();
         for (unit, known) in facts.known.iter().enumerate() {
@@ -210,7 +258,9 @@ impl Facts {
                 }
             }
         }
-        let bytes = facts.collected().map(Collected::bytes).sum();
+        let bytes = (facts.collected().chain(facts.api.values().map(|api| &**api)))
+            .map(Collected::bytes)
+            .sum();
         (facts.charge.resize(bytes))
             .map_err(|_| vec![declined("the compiler facts exceed the memory of the editor")])?;
         (facts.plan, facts.checked, facts.key) = (plan, false, Some(key));
@@ -248,11 +298,42 @@ impl Facts {
             known,
             files: BTreeMap::new(),
             packages: BTreeMap::new(),
+            api: BTreeMap::new(),
+            externs: Vec::new(),
+            jobs: (Vec::new(), None),
             checked: false,
             editions: Vec::new(),
             key: None,
             charge,
         })
+    }
+
+    /// Writes the public names whose files the store lacks, with the variables `env`, and decodes each file that a
+    /// compile wrote (task 14a, D2 step 2). The editor calls it after a saved check, so no read for an answer starts a
+    /// compile. A file that exceeds the buffers of the runtime stays out.
+    pub(crate) async fn publish(&mut self, runtime: &rt::Context, env: &FastMap<String, String>) {
+        let (jobs, compiler) = std::mem::take(&mut self.jobs);
+        if let Some((rustc, collector)) = &compiler
+            && !jobs.is_empty()
+        {
+            let files: Vec<PathBuf> = jobs.iter().map(|job| job.file().to_owned()).collect();
+            api::run(runtime, (rustc, collector, env), jobs).await;
+            let read = move || {
+                let decoded = files
+                    .into_iter()
+                    .filter_map(|file| Some((Arc::new(Collected::file(&file)?), file)));
+                decoded.collect::<Vec<_>>()
+            };
+            for (decoded, file) in runtime.blocking(0, read).await {
+                let bytes = (self.collected().chain(self.api.values().map(|api| &**api)))
+                    .map(Collected::bytes)
+                    .sum::<usize>();
+                if self.charge.resize(bytes + decoded.bytes()).is_ok() {
+                    self.api.insert(file, decoded);
+                }
+            }
+        }
+        self.jobs.1 = compiler;
     }
 
     /// Takes the end of a saved check: the next read takes the results of the store again.
@@ -452,6 +533,7 @@ impl Facts {
             Answer::Places(places) => places.iter().map(|place| place.file.as_path()).collect(),
             Answer::Hover(hover) => hover.iter().map(|(place, _)| place.file.as_path()).collect(),
             Answer::Symbols(symbols) => symbols.iter().map(|symbol| symbol.place.file.as_path()).collect(),
+            Answer::Completions(..) => Vec::new(),
         };
         self.changes(runtime, open, &named, &mut changes).await;
         let edited = |place: Located| match changes.get(&place.file) {
@@ -472,6 +554,7 @@ impl Facts {
                     })
                     .collect(),
             ),
+            completions @ Answer::Completions(..) => completions,
         }
     }
 
@@ -600,6 +683,144 @@ impl Facts {
         }
     }
 
+    /// The names that complete the path before byte `at` of `file`, whose open text is `text`: the public names of a
+    /// crate, a module, an enum, a trait or a type, or each name of a module of the crate of `file` after `crate::`. The
+    /// path starts with `crate`, a crate that the file can name, or a name that the saved file resolves. A name with no
+    /// path before it completes nothing yet.
+    ///
+    /// # Errors
+    ///
+    /// SR8302 for a file that no current result holds.
+    pub(crate) async fn complete(
+        &self,
+        runtime: &rt::Context,
+        (file, text): (&Path, &str),
+        at: usize,
+    ) -> Result<Answer, Diagnostic> {
+        let Some((segments, prefix)) = qualified(text, at) else {
+            return Ok(Answer::Completions(Vec::new(), false));
+        };
+        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
+        let Some(&(unit, index)) = holders.first() else {
+            return Err(declined("no current check result holds this file").help("save the file, or run `sr check`"));
+        };
+        // The lib and the test compile of a crate can hold one file. The test compile also links the dev-dependencies.
+        let externs: Vec<_> = (holders.iter())
+            .filter_map(|(unit, _)| self.externs.get(*unit))
+            .flatten()
+            .collect();
+        let local = self
+            .known
+            .get(unit)
+            .and_then(Known::collected)
+            .map(|collected| &**collected);
+        let (first, rest) = segments.split_first().ok_or_else(|| declined("the path has no name"))?;
+        let mut missing = false;
+        let mut holder = match *first {
+            "crate" => local.and_then(|local| {
+                let root = (local.definitions.iter())
+                    .find(|definition| definition.local && !definition.path.contains("::"))?;
+                Some((root.id, root.path.clone()))
+            }),
+            name => match externs.iter().find(|(extern_name, _)| extern_name == name) {
+                Some((_, file)) => match self.api.get(file) {
+                    Some(api) => root(api, name).map(|root| (root.id, root.path.clone())),
+                    None => {
+                        missing = true;
+                        None
+                    }
+                },
+                None => self.resolved(runtime, local, (file, index), name).await,
+            },
+        };
+        for segment in rest {
+            holder = holder.and_then(|(id, path)| {
+                let (_, definition) = self
+                    .children(&id, &path)
+                    .into_iter()
+                    .find(|(name, _)| name == segment)?;
+                Some((definition.id, definition.path.clone()))
+            });
+        }
+        let Some((id, path)) = holder else {
+            return Ok(Answer::Completions(Vec::new(), missing));
+        };
+        let prefix = prefix.to_lowercase();
+        let mut found: Vec<Completion> = (self.children(&id, &path).into_iter())
+            .filter(|(name, _)| name.to_lowercase().starts_with(&prefix))
+            .map(|(name, definition)| Completion {
+                name: name.to_owned(),
+                kind: definition.kind,
+                path: definition.path.clone(),
+            })
+            .collect();
+        found.sort_by(|a, b| (&a.name, a.kind).cmp(&(&b.name, b.kind)));
+        found.dedup_by(|a, b| a.name == b.name && a.kind == b.kind);
+        let incomplete = missing || found.len() > COMPLETIONS;
+        found.truncate(COMPLETIONS);
+        Ok(Answer::Completions(found, incomplete))
+    }
+
+    /// The definition that `name` names in the saved file of index `index` of `local`: the target of a reference with
+    /// that name, such as the last name of a `use` item.
+    async fn resolved(
+        &self,
+        runtime: &rt::Context,
+        local: Option<&Collected>,
+        (file, index): (&Path, u32),
+        name: &str,
+    ) -> Option<([u8; 16], String)> {
+        let local = local?;
+        let (_, read) = runtime.read(file.to_owned()).await;
+        let saved = read.ok()?.1?;
+        let named = (local.references.iter()).find(|reference| {
+            reference.place.file == index
+                && saved.get(reference.place.start as usize..reference.place.end as usize) == Some(name.as_bytes())
+        })?;
+        let Target::Definition(target) = named.target else {
+            return None;
+        };
+        let definition = local.definitions.get(target as usize)?;
+        Some((definition.id, definition.path.clone()))
+    }
+
+    /// The names below the definition `id` with the path `path`: each public name of it in the public names and in the
+    /// facts, and each local definition whose path is `path` with one more name. An `extern crate` item, such as the
+    /// `std` that rustc injects, is no such name.
+    fn children(&self, id: &[u8; 16], path: &str) -> Vec<(&str, &Definition)> {
+        let mut found = Vec::new();
+        for collected in self.api.values().map(|api| &**api).chain(self.collected()) {
+            let holders: Vec<u32> = (0..)
+                .zip(&collected.definitions)
+                .filter(|(_, definition)| definition.id == *id)
+                .map(|(index, _)| index)
+                .collect();
+            if holders.is_empty() {
+                continue;
+            }
+            let exports = collected
+                .exports
+                .iter()
+                .filter(|export| holders.contains(&export.parent));
+            found.extend(exports.map(|export| (export.name.as_str(), &collected.definitions[export.target as usize])));
+            let below = (collected.definitions.iter()).filter(|definition| {
+                definition.local
+                    && !definition.name.is_empty()
+                    && !matches!(
+                        definition.kind,
+                        "type-parameter" | "const-parameter" | "field" | "crate" | "other"
+                    )
+                    && definition
+                        .path
+                        .strip_suffix(definition.name.as_str())
+                        .and_then(|parent| parent.strip_suffix("::"))
+                        == Some(path)
+            });
+            found.extend(below.map(|definition| (definition.name.as_str(), definition)));
+        }
+        found
+    }
+
     /// The local definitions whose names hold the letters of `query` in order, in any case: an equal name first, then a
     /// name that starts with it, then the others, each group by name. Each place of a name comes once. The places are in
     /// the bytes of the documents `open`.
@@ -646,6 +867,158 @@ impl Facts {
         self.edited(runtime, open, Changes::new(), Answer::Symbols(symbols.collect()))
             .await
     }
+}
+
+/// The crates that each unit of a plan can name, with the file of their public names.
+type Externs = Vec<Vec<(String, PathBuf)>>;
+/// The decoded public names of each file.
+type Decoded = BTreeMap<PathBuf, Arc<Collected>>;
+
+/// What the public names of a plan need: the extern name and the library unit of each library of another package that
+/// each member links, the library units that each unit links, and the crate name of each unit.
+struct Linked {
+    members: Vec<Vec<(String, usize)>>,
+    links: Vec<Vec<usize>>,
+    crates: Vec<String>,
+}
+
+impl Linked {
+    fn of(units: &plan::Units, names: &crate::model::Interner) -> Self {
+        fn linked(unit: &plan::Unit) -> impl Iterator<Item = (crate::model::Sym, usize)> + '_ {
+            (unit.inputs.iter()).filter_map(|input| match *input {
+                plan::Input::Link { name, unit: library } => Some((name, library.index())),
+                _ => None,
+            })
+        }
+        let members = (units.units.iter())
+            .map(|unit| match unit.member() {
+                true => (linked(unit))
+                    .filter(|&(_, library)| !units.units[library].member())
+                    .map(|(name, library)| (names.text(name).replace('-', "_"), library))
+                    .collect(),
+                false => Vec::new(),
+            })
+            .collect();
+        Self {
+            members,
+            links: (units.units.iter())
+                .map(|unit| linked(unit).map(|(_, library)| library).collect())
+                .collect(),
+            crates: (units.units.iter())
+                .map(|unit| names.text(unit.krate).to_owned())
+                .collect(),
+        }
+    }
+}
+
+/// The crates that each unit can name, with the file of their public names, the decoded public names of each file that
+/// the store holds, and the compile of each file that it lacks. A library takes the file of its `.rmeta` in the result of
+/// its producer of `producers`. `held` gives each file that an earlier read decoded again, because the store never
+/// changes it.
+fn public(
+    store: &Store,
+    collector: Option<&crate::digest::B3>,
+    (linked, producers): (&Linked, &[Option<crate::digest::B3>]),
+    mut held: Decoded,
+) -> (Externs, Decoded, Vec<api::Job>) {
+    let Some(collector) = collector else {
+        return (vec![Vec::new(); linked.members.len()], BTreeMap::new(), Vec::new());
+    };
+    // The output directory of the result of each unit, and its `.rmeta`. A proc macro has none.
+    let results: Vec<_> = (producers.iter())
+        .map(|producer| {
+            let result = store.read_result(producer.as_ref()?).ok()??;
+            Some((store.path(&result.dir), api::rmeta(&result.artifacts).cloned()))
+        })
+        .collect();
+    let sysroot = store.toolchains(&api::file(collector, None));
+    let file = |library: usize| {
+        let (_, digest) = results.get(library)?.as_ref()?.1.as_ref()?;
+        Some(store.toolchains(&api::file(collector, Some(digest))))
+    };
+    let externs: Externs = (linked.members.iter())
+        .map(|members| {
+            let libraries = members
+                .iter()
+                .filter_map(|(name, library)| Some((name.clone(), file(*library)?)));
+            let crates = ["alloc", "core", "proc_macro", "std"].map(|name| (name.to_owned(), sysroot.clone()));
+            libraries.chain(crates).collect()
+        })
+        .collect();
+    let mut api = BTreeMap::new();
+    let mut jobs = Vec::new();
+    let libraries = linked.members.iter().flatten().map(|&(_, library)| Some(library));
+    for library in std::iter::once(None).chain(libraries) {
+        let Some(file) = library.map_or_else(|| Some(sysroot.clone()), file) else {
+            continue;
+        };
+        if api.contains_key(&file) || jobs.iter().any(|job: &api::Job| job.file() == file) {
+            continue;
+        }
+        match held.remove(&file).or_else(|| Collected::file(&file).map(Arc::new)) {
+            Some(decoded) => drop(api.insert(file, decoded)),
+            None if api::failed(&file).exists() => {}
+            None => jobs.extend(match library {
+                None => Some(api::Job::sysroot(file)),
+                Some(library) => results[library].as_ref().and_then(|(dir, rmeta)| {
+                    let (name, _) = rmeta.as_ref()?;
+                    // The metadata names each crate that the library links, which the compile then loads.
+                    let (mut next, mut seen) = (vec![library], vec![library]);
+                    while let Some(unit) = next.pop() {
+                        for &linked in &linked.links[unit] {
+                            if !seen.contains(&linked) {
+                                seen.push(linked);
+                                next.push(linked);
+                            }
+                        }
+                    }
+                    let dirs = seen
+                        .into_iter()
+                        .skip(1)
+                        .filter_map(|unit| Some(results.get(unit)?.as_ref()?.0.clone()));
+                    Some(api::Job::library(
+                        file,
+                        (&linked.crates[library], &dir.join(name)),
+                        dirs,
+                    ))
+                }),
+            }),
+        }
+    }
+    (externs, api, jobs)
+}
+
+/// The root module of the crate `name` in the public names `api`: the only crate there, or the one with that name.
+fn root<'a>(api: &'a Collected, name: &str) -> Option<&'a Definition> {
+    let mut roots =
+        (api.definitions.iter()).filter(|definition| definition.kind == "module" && !definition.path.contains("::"));
+    let first = roots.next()?;
+    match roots.next() {
+        None => Some(first),
+        Some(second) => [first, second].into_iter().chain(roots).find(|root| root.path == name),
+    }
+}
+
+/// The names of the path before byte `at` of `text`, and the start of a name at `at`, when a `::` comes between them.
+fn qualified(text: &str, at: usize) -> Option<(Vec<&str>, &str)> {
+    let bytes = text.as_bytes();
+    let name_start = |end: usize| (0..end).rev().find(|&at| !identifier(bytes[at])).map_or(0, |at| at + 1);
+    let end = at.min(bytes.len());
+    let start = name_start(end);
+    let mut segments = Vec::new();
+    let mut cursor = start;
+    while text.get(..cursor)?.ends_with("::") {
+        let segment_end = cursor - 2;
+        cursor = name_start(segment_end);
+        if cursor == segment_end {
+            break;
+        }
+        segments.push(text.get(cursor..segment_end)?);
+    }
+    segments.reverse();
+    (!segments.is_empty())
+        .then(|| Some((segments, text.get(start..end)?)))
+        .flatten()
 }
 
 /// The tree in the store of each package of the store or of git of the plan `units` with its lowering, by the

@@ -164,6 +164,17 @@ pub struct Reference {
     pub call: bool,
 }
 
+/// A public name that another crate can use.
+#[derive(Debug)]
+pub struct Export {
+    /// The module, enum, trait or type that holds the name, by its index.
+    pub parent: u32,
+    /// The name.
+    pub name: String,
+    /// The definition that the name names, by its index.
+    pub target: u32,
+}
+
 /// A local binding and its type.
 #[derive(Debug)]
 pub struct Binding {
@@ -184,6 +195,8 @@ pub struct Collected {
     pub references: Vec<Reference>,
     /// The bindings.
     pub bindings: Vec<Binding>,
+    /// The public names.
+    pub exports: Vec<Export>,
 }
 
 impl Collected {
@@ -207,7 +220,7 @@ impl Collected {
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut d = Decoder::new(bytes);
-        if d.take(8)? != b"sr-facts" || d.u32()? != 2 {
+        if d.take(8)? != b"sr-facts" || d.u32()? != 3 {
             return None;
         }
         // Each start of a line or a character, from its difference to the start before it.
@@ -281,6 +294,10 @@ impl Collected {
             })
         })?;
         let bound = u32::try_from(bindings.len()).ok()?;
+        let exports = d.seq(|d| {
+            let (parent, name, target) = (d.u32()?, d.str()?.to_owned(), d.u32()?);
+            (parent < defined && target < defined).then_some(Export { parent, name, target })
+        })?;
         let valid = (references.iter()).all(|reference| match reference.target {
             Target::Definition(_) => true,
             Target::Binding(binding) => binding < bound,
@@ -291,6 +308,7 @@ impl Collected {
             definitions,
             references,
             bindings,
+            exports,
         })
     }
 
@@ -298,7 +316,8 @@ impl Collected {
     #[cfg(feature = "toolchain")]
     pub(crate) fn bytes(&self) -> usize {
         let names = (self.definitions.iter()).flat_map(|definition| [&definition.name, &definition.path]);
-        let types = self.bindings.iter().map(|binding| &binding.ty);
+        let types =
+            (self.bindings.iter().map(|binding| &binding.ty)).chain(self.exports.iter().map(|export| &export.name));
         let lines = (self.files.iter())
             .map(|file| file.lines.capacity() * size_of::<u32>() + file.narrow.capacity() * size_of::<(u32, u32)>());
         let files = self.files.iter().map(|file| &file.name);
@@ -308,6 +327,7 @@ impl Collected {
             + self.definitions.capacity() * size_of::<Definition>()
             + self.references.capacity() * size_of::<Reference>()
             + self.bindings.capacity() * size_of::<Binding>()
+            + self.exports.capacity() * size_of::<Export>()
     }
 
     /// The name that holds byte `at` of the file `file`, and what it names: the target of a reference, else the binding
