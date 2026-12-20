@@ -36,7 +36,7 @@ use crate::{
     store::{self, Look, Recorded, Store},
     sys::{
         fs::At,
-        process::{ProcessResult, Status},
+        process::{self, ProcessResult, Status},
         rt::{self, Listing, Mutex, Paid, Token},
     },
 };
@@ -232,7 +232,7 @@ enum Finished {
     Metadata(usize, std::io::Result<Released>),
     /// A publication, with the invocation and observed digests of the run.
     Published(usize, B3, B3, std::io::Result<Stage>),
-    /// The output directory of a failed run is gone.
+    /// Cleanup or a script watch ended.
     Removed,
     Tested(usize, Tested),
     /// The process of a step of a doc request ended, with each message of rustdoc.
@@ -1437,6 +1437,7 @@ pub(super) async fn run(
         token: None,
         finished: Vec::new(),
         preparing_metadata: FastMap::default(),
+        script_environment: None,
         beside: Work::default(),
         grants: VecDeque::new(),
         errors,
@@ -1503,6 +1504,8 @@ struct Turn<'x, 'e, 'c, 'r> {
     finished: Vec<Finished>,
     /// The file worker protects each announced metadata file before its producer can seal the output directory.
     preparing_metadata: FastMap<usize, Option<(Miss, Ran)>>,
+    /// All script claims in one schedule use the same inherited environment.
+    script_environment: Option<B3>,
     beside: Work<'r>,
     /// Each listed run unit that waits for the tokens of its cases, in the order of its request.
     grants: VecDeque<Waiting>,
@@ -1532,6 +1535,14 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 continue;
             }
             self.heard().await;
+            if !self.schedule.stopped && process::detached() {
+                self.schedule.stop();
+                for (index, node) in self.schedule.nodes.iter().enumerate() {
+                    if matches!(node.phase, Phase::Running { .. }) && self.schedule.script(index).is_none() {
+                        self.shared.stops[index].set();
+                    }
+                }
+            }
             if self.fail_fast && self.cx.lent::<Report>().is_some_and(|report| !report.failed.is_empty()) {
                 self.schedule.stop();
             }
@@ -1562,9 +1573,13 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 continue;
             }
             if self.beside.is_empty() && self.token.is_none() {
+                if process::detached() {
+                    // The last script left. Let the caller monitor drop this command before it saves local state.
+                    rt::yield_now().await;
+                }
                 return self.end();
             }
-            wait(self.side()).await;
+            wait(self.schedule.stopped, self.side()).await;
         }
     }
 
@@ -2236,6 +2251,10 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 args.string(&winner.dir);
             });
         }
+        // Publication belongs to the readers. Only a live command needs a local result or its dependents.
+        if process::detached() {
+            return;
+        }
         self.schedule.lane.push_back(Step::Adopt(
             index,
             (invocation, observed),
@@ -2356,8 +2375,21 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             // The key of the group of a doc request says when it waits for another `sr doc`.
             let key = node.runs == Runs::Doc(doc::Node::Key);
             let busy = key.then(|| (runtime.notices(), doc::waits()));
+            let script = (self.schedule.script(index).is_some() && self.exec.candidate.is_none()).then(|| {
+                // A script can read its whole environment. Never retain a different workspace or environment.
+                let mut key = crate::digest::Encoder::new(crate::digest::Domain::Fingerprint);
+                key.str("script readers");
+                key.str(&self.exec.workspace);
+                key.u64(self.exec.jobs as u64);
+                key.digest(&invocation);
+                key.digest(self.script_environment.get_or_insert_with(|| {
+                    let environment = self.exec.host.iter().chain(&self.exec.entries);
+                    reuse::block(environment.map(|(name, value)| (name.as_os_str(), value.as_os_str())))
+                }));
+                key.finish()
+            });
             let open = move || {
-                let acquisition = store.pipeline_claim(&invocation, metadata)?;
+                let acquisition = store.pipeline_claim(&invocation, metadata, script)?;
                 if let (rt::Acquisition::Wait(_), Some((notices, warning))) = (&acquisition, &busy) {
                     notices.write(warning);
                 }
@@ -2382,7 +2414,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             let store = self.exec.store.clone();
             let Some(wait) = shared.completions.work(
                 runtime,
-                move || store.pipeline_claim(&invocation, false),
+                move || store.pipeline_claim(&invocation, false, None),
                 shared.stops[index].wait(),
             ) else {
                 break;
@@ -2549,6 +2581,18 @@ impl<'r> Turn<'_, '_, '_, 'r> {
                 Box::pin(async move { Finished::Tested(index, work.await) }),
             );
         } else if let Some(miss) = self.schedule.run(index) {
+            if let Some(watch) = miss.claim.as_ref().and_then(|claim| claim.held().watch(runtime)) {
+                let stop = &shared.stops[index];
+                self.beside.push(
+                    None,
+                    Box::pin(async move {
+                        if watch.await {
+                            stop.set();
+                        }
+                        Finished::Removed
+                    }),
+                );
+            }
             self.schedule.event(index, Kind::Start);
             let acquired = acquired.with_invocation(miss.claim.as_ref().and_then(|claim| claim.held().lease()));
             self.unpublished.paid[index] = Some(acquired.paid());
@@ -2852,10 +2896,14 @@ async fn drive<T>(step: impl Future<Output = T>, mut side: Side<'_, '_>) -> T {
 }
 
 /// Polls what waits beside the lane, until a piece of work ends, a process gives a message, or a token comes.
-async fn wait(mut side: Side<'_, '_>) {
+async fn wait(stopped: bool, mut side: Side<'_, '_>) {
     poll_fn(|waker| {
         side.poll(waker);
-        if side.woke() { Poll::Ready(()) } else { Poll::Pending }
+        if side.woke() || !stopped && process::detached() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
     })
     .await;
 }

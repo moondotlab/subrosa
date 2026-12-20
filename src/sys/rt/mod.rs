@@ -17,7 +17,7 @@ pub use machine::short_temporary;
 pub(crate) use machine::{
     Holder, ROOT as ADMISSION_ROOT, capacity, chosen_root, flush, holders, installed, memory, record, waiting,
 };
-pub(crate) use machine::{coordinator, process_namespace};
+pub(crate) use machine::{coordinator, independent, process_namespace};
 mod tokens;
 mod trace;
 

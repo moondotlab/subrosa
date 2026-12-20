@@ -201,6 +201,12 @@ pub(crate) fn waiting() -> impl Iterator<Item = Waiting> {
         .flatten()
 }
 
+/// A nested build must stay in its parent's native tree to keep the counted slot.
+/// On a failed lookup the ordinary admission path reports the error.
+pub(crate) fn independent() -> bool {
+    matches!(delegation::endpoint(), Ok(None))
+}
+
 /// The holder record of this root, which [`name`] makes once.
 static RECORD: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
@@ -209,7 +215,7 @@ static RECORD: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 pub(super) fn name(command: &str) {
     let dir = std::env::current_dir().unwrap_or_default();
     // The first record identifies the root for its lifetime. A later command in the same process keeps it.
-    drop(RECORD.set(admission::holder_write(std::process::id(), command, &dir).unwrap_or_default()));
+    drop(RECORD.set(admission::holder_write(process::caller(), command, &dir).unwrap_or_default()));
 }
 
 /// The holder record of this root: its process ID, its command, and its directory ([`admission::holder_write`]). A

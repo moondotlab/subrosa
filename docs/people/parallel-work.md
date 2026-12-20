@@ -21,7 +21,17 @@ Independent work can run while CPU and memory are available.
 | --- | --- |
 | Waiting for CPU or memory | Leave the command running. It continues when capacity returns. |
 | `SR0013` about memory credits | Let other work finish before you try again. |
-| `SR5032` names a file | Stop editing that file and repeat the command. |
+
+## Can I cancel one command?
+
+Press Ctrl-C in the terminal that runs the unwanted build or check.
+A build script can finish for another command that already waits for the same work.
+Read the result in that command's terminal. If the last command stops, Subrosa stops the script.
+
+## What does `SR5032` mean?
+
+A file changed while the command used it. Discard that command's result.
+Wait until the named file is stable. Repeat the command.
 
 ## Three approaches to one fix
 

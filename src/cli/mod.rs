@@ -131,21 +131,41 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
         _ => (None, args),
     };
     let mut stop = None;
-    // The ordinary dispatch reports argument errors before reading the input.
-    let draft = if args.iter().any(|word| word == "editor")
-        && let Ok(parsed) = args::parse(&SURFACE, args)
-        && !parsed.flag(surface::HELP.long)
-        && !parsed.flag(surface::VERSION.long)
-        && parsed.command_path() == "sr editor check"
-        && let Ok((_, draft)) = editor::argument(&parsed, true)
+    // The ordinary dispatch handles help, usage errors and private edits directly.
+    let parsed = args
+        .iter()
+        .any(|word| word == "editor" || word == "build" || word == "check")
+        .then(|| args::parse(&SURFACE, args).ok())
+        .flatten()
+        .filter(|p| !p.flag(surface::HELP.long) && !p.flag(surface::VERSION.long));
+    let draft = parsed
+        .as_ref()
+        .filter(|p| p.command_path() == "sr editor check")
+        .and_then(|p| editor::argument(p, true).ok()?.1);
+    let mut streams = None;
+    if parsed.as_ref().is_some_and(|p| {
+        matches!(p.command_path().as_str(), "sr build" | "sr check") && !p.flag("plan") && !p.flag("edits")
+    }) && crate::sys::process::own()
     {
-        draft
-    } else {
-        None
-    };
+        if let Some(id) = worker {
+            streams = crate::sys::process::build_streams(id);
+        } else if rt::independent() {
+            let work = crate::sys::process::build_worker(runtime, args, terminal_flags());
+            return match runtime.interruptible(work).await {
+                None => Exit::Interrupted,
+                Some(Ok(code)) => Exit::Code(code),
+                Some(Err(cause)) => Exit::Code(error(
+                    args,
+                    &Diagnostic::error("SR5004", format!("cannot run the build worker: {cause}")),
+                )),
+            };
+        }
+    }
     let limit = draft.as_ref().map_or(coordinator::LIMIT, |draft| draft.timeout);
     let mut deadline = std::pin::pin!(rt::sleep(limit));
-    if worker.is_some() || draft.is_some() && std::env::var_os("SUBROSA_COORDINATOR").as_deref() == Some("1".as_ref()) {
+    if worker.is_some() && streams.is_none()
+        || draft.is_some() && std::env::var_os("SUBROSA_COORDINATOR").as_deref() == Some("1".as_ref())
+    {
         let failed = |cause: io::Error| {
             Exit::Code(error(
                 args,
@@ -196,14 +216,19 @@ pub async fn main(runtime: &rt::Context, args: &[OsString]) -> Exit {
     if let Some(program) = args::extension(&SURFACE, args).and_then(args::program) {
         return extension(runtime, program, &args[1..]).await;
     }
-    let (environment, format) = (environment(args), format(args));
+    let (environment, format) = (rendering(args, streams), format(args));
     // A wait that work starts says so at once (SR5048).
     runtime.notify(move |notice| live::warn(notice, environment, format));
     // Each write takes the lock of stdout, so another thread can write between two writes.
     let mut stdout = io::BufWriter::with_capacity(STDOUT_BUFFER, io::stdout());
     let trace = early_value(args, &surface::TRACE).map(|path| (path, runtime.start_trace(Path::new(path))));
     let operation = run(runtime, &SURFACE, args, environment, &mut stdout);
-    let output = if let Some(ref mut stop) = stop {
+    let output = if streams.is_some() {
+        Ok(runtime
+            .interruptible(rt::until(crate::sys::process::disconnected(), operation))
+            .await
+            .and_then(Result::ok))
+    } else if let Some(ref mut stop) = stop {
         Ok(rt::until(stop.next(), operation).await.ok())
     } else if draft.is_some() {
         runtime.interruptible(rt::until(deadline, operation)).await.transpose()
@@ -352,11 +377,11 @@ fn format(args: &[OsString]) -> Format {
 
 /// Reads terminal facts once for a command line.
 fn environment(args: &[OsString]) -> Environment {
-    let color = ColorChoice::parse(early_value(args, &surface::COLOR).unwrap_or("auto")).unwrap_or(ColorChoice::Auto);
-    // The variables of the terminal. `Variables::of_process` reads those of an operation.
-    let env = |name: &str| std::env::var_os(name);
-    let human = format(args) == Format::Human;
-    let actions = human && env("GITHUB_ACTIONS").is_some_and(|value| value == "true");
+    rendering(args, None)
+}
+
+/// Check the caller's actual handles. The worker only sees pipes, including on a Windows console.
+fn terminal_flags() -> u8 {
     let terminal = io::stderr().is_terminal();
     let stdout = io::stdout().is_terminal();
     #[cfg(windows)]
@@ -366,6 +391,17 @@ fn environment(args: &[OsString]) -> Environment {
     );
     #[cfg(not(windows))]
     let ansi = terminal;
+    u8::from(stdout) | (u8::from(terminal) << 1) | (u8::from(ansi) << 2)
+}
+
+fn rendering(args: &[OsString], streams: Option<u8>) -> Environment {
+    let color = ColorChoice::parse(early_value(args, &surface::COLOR).unwrap_or("auto")).unwrap_or(ColorChoice::Auto);
+    // The variables of the terminal. `Variables::of_process` reads those of an operation.
+    let env = |name: &str| std::env::var_os(name);
+    let human = format(args) == Format::Human;
+    let actions = human && env("GITHUB_ACTIONS").is_some_and(|value| value == "true");
+    let flags = streams.unwrap_or_else(terminal_flags);
+    let (stdout, terminal, ansi) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
     let live = !actions && ansi && env("TERM").is_none_or(|term| term != "dumb");
     Environment {
         stdout_color: color.enabled(stdout, env),

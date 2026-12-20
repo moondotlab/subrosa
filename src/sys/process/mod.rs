@@ -162,6 +162,79 @@ fn worker(args: &[OsString], id: &str, stdin: Stdio) -> io::Result<tokio::proces
     }
 }
 
+// One receiver per running script. Each leaves on publication or when its last reader leaves.
+static CALLER: std::sync::OnceLock<(u32, tokio::sync::watch::Sender<()>)> = std::sync::OnceLock::new();
+static DETACHED: AtomicBool = AtomicBool::new(false);
+
+/// The holder record names the command that the user can interrupt.
+pub(crate) fn caller() -> u32 {
+    CALLER.get().map_or_else(std::process::id, |caller| caller.0)
+}
+
+/// Restore the terminal flags of the build caller before dispatch.
+pub(crate) fn build_streams(id: &std::ffi::OsStr) -> Option<u8> {
+    let (process, flags) = id.to_str()?.strip_prefix("build-")?.split_once('-')?;
+    let streams = flags.parse::<u8>().ok().filter(|&v| v < 8)?;
+    CALLER
+        .set((process.parse().ok()?, tokio::sync::watch::Sender::new(())))
+        .ok()?;
+    Some(streams)
+}
+
+pub(crate) fn detached() -> bool {
+    DETACHED.load(Ordering::Acquire)
+}
+
+/// Keep this receiver through the native wait. The sender counts the scripts that can still publish.
+pub(crate) fn script() -> Option<impl Future<Output = impl Sized>> {
+    let mut caller = CALLER.get()?.1.subscribe();
+    Some(async move {
+        // A closed pipe and a lost caller both end delivery.
+        drop(caller.changed().await);
+        caller
+    })
+}
+
+/// EOF also covers an abrupt exit. A script can finish only for a live reader, for at most 15 minutes.
+pub(crate) async fn disconnected() {
+    // A pipe error also means that the caller cannot receive a reply.
+    drop(rt::request_io("sr-caller", || io::stdin().read(&mut [0])).await);
+    DETACHED.store(true, Ordering::Release);
+    let caller = &CALLER.get().expect("a build worker has a caller").1;
+    if caller.send(()).is_ok() {
+        rt::until(rt::sleep(rt::coordinator::LIMIT), caller.closed())
+            .await
+            .unwrap_or_default();
+    }
+}
+
+/// Only the caller owns the downstream pipes. The worker sees EOF on its input
+/// when the caller is interrupted or killed, even if the caller cannot send a message.
+pub(crate) async fn build_worker(
+    context: &Context,
+    args: &[OsString],
+    streams: u8,
+) -> io::Result<std::process::ExitCode> {
+    let mut child = worker(args, &format!("build-{}-{streams}", std::process::id()), Stdio::piped())?;
+    // Child::wait closes standard input. Keep the writer on the interruptible root, even during a blocked write.
+    let _caller = child.stdin.take();
+    let context = context.clone();
+    let handle = tokio::runtime::Handle::current();
+    rt::request_io("sr-build-output", move || {
+        let status = handle.block_on(worker_output(&context, &mut child, |i, bytes| {
+            // A closed output discards the rest of the stream without changing the verdict.
+            if i == 0 {
+                drop(io::stdout().write_all(bytes));
+            } else {
+                drop(io::stderr().write_all(bytes));
+            }
+            Ok(())
+        }))?;
+        worker_exit(status)
+    })
+    .await
+}
+
 /// Runs a private copy of this command in its own process group. Only the coordinator can cancel
 /// that worker. The worker never holds the editor's reply pipes.
 pub(crate) async fn coordinated(
@@ -186,8 +259,8 @@ pub(crate) async fn coordinated(
     let status = worker_output(context, &mut child, |i, bytes| {
         captures[i].append(bytes, context.spool())
     })
-        .await
-        .map_err(|error| io::Error::new(error.kind(), format!("cannot capture the editor reply: {error}")))?;
+    .await
+    .map_err(|error| io::Error::new(error.kind(), format!("cannot capture the editor reply: {error}")))?;
     let code = worker_exit(status)?;
     let [stdout, stderr] = captures;
     // Keep the interrupt and deadline active even when the editor stops reading.
@@ -248,9 +321,9 @@ fn worker_exit(status: ExitStatus) -> io::Result<std::process::ExitCode> {
     let code = status
         .code()
         .and_then(|value| u8::try_from(value).ok())
-        .ok_or_else(|| io::Error::other(format!("the coordinator worker ended with {status}")))?;
+        .ok_or_else(|| io::Error::other(format!("the worker ended with {status}")))?;
     if code == 130 {
-        return Err(io::Error::other("the coordinator stopped the worker"));
+        return Err(io::Error::other("the worker stopped before delivery"));
     }
     Ok(std::process::ExitCode::from(code))
 }

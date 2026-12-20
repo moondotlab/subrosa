@@ -36,9 +36,9 @@ For Android ARM64, use a local NDK with `ANDROID_NDK_HOME`.
 Keep stderr and exit status. Parse every stdout JSON line by `type`. Reject malformed or incomplete streams.
 
 - `actions` and `event` describe progress. Match `operation` and `generation`. Events can be absent on full reuse.
-  A [capacity wait](parallel-work.md) can precede success or failure.
+  See [concurrent worktrees](parallel-work.md) for waits and cancellation.
 - `diagnostic` with `reason="compiler-message"` uses `message.level`, `message.message` and nullable `message.code`.
   Subrosa diagnostics use `severity`, `code` and `message`. Errors can follow summaries.
 - For an ordinary build phase, require `build.failed=[]`. Report `profile`, `compiled` and `reused`. Unit counts describe compiler work.
 - Require exit 0, no errors and the requested outputs. Exit 1 can indicate failure and 2 incorrect usage. Programs can return their own codes.
-- On `SR6008`, check the lock. On `SR5003`, report a build failure. Neither establishes test coverage.
+- On `SR5004`, report the worker or process error. On `SR6008`, check the lock. On `SR5003`, report a build failure. Neither establishes test coverage.

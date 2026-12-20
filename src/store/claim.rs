@@ -3,7 +3,8 @@
 use std::{
     fs::File,
     io::{self, Read, Seek, Write},
-    sync::{Arc, Weak, atomic::AtomicBool},
+    path::PathBuf,
+    sync::{Arc, OnceLock, Weak, atomic::AtomicBool},
 };
 
 use super::Store;
@@ -12,7 +13,7 @@ use crate::{
     format::claim::{self, Metadata},
     sys::{
         fs::{self, At},
-        rt::{Acquisition, Lease, Mutex, coordinator::Interest},
+        rt::{self, Acquisition, Lease, Mutex, coordinator::Interest},
     },
 };
 
@@ -22,6 +23,14 @@ pub(crate) struct Held {
     primary: Lease,
     publisher: Arc<Publisher>,
     _interest: Option<Interest>,
+    script: Option<Box<Script>>,
+}
+
+/// The native claim keeps the release signal through verification and publication.
+#[derive(Debug)]
+struct Script {
+    readers: PathBuf,
+    release: OnceLock<rt::Sender<()>>,
 }
 
 /// The metadata gate. A weak reference lets the scheduler publish while the run owns its claim.
@@ -29,6 +38,35 @@ pub(crate) struct Held {
 pub(crate) struct Publisher(Mutex<Option<fs::Lock>>);
 
 impl Acquired {
+    /// Only a started script can outlive its caller. Its last reader releases the shared lock.
+    /// Dropping the claim ends the watch, including a native wait that lost to publication.
+    pub(crate) fn watch<'r>(&self, runtime: &'r rt::Context) -> Option<impl Future<Output = bool> + use<'r>> {
+        let Self::Held(Held {
+            script: Some(script), ..
+        }) = self
+        else {
+            return None;
+        };
+        let caller = crate::sys::process::script()?;
+        let (release, mut done) = rt::channel();
+        script.release.set(release).ok()?;
+        let path = script.readers.clone();
+        Some(async move {
+            let unused = async {
+                let _caller = caller.await;
+                if fs::held(&path) {
+                    let claims = rt::Claims::new(1);
+                    let wait = claims
+                        .take(runtime, move || fs::LockFile::at(&path), std::future::pending())
+                        .expect("one wait for the readers of this script");
+                    // The last departure and a lost lock both end the wait.
+                    drop(wait.await);
+                }
+            };
+            rt::until(done.next(), unused).await.is_ok()
+        })
+    }
+
     pub(crate) fn publisher(&self) -> Weak<Publisher> {
         match self {
             Self::Held(held) => Arc::downgrade(&held.publisher),
@@ -75,6 +113,7 @@ enum Stage {
 
 struct Waiting {
     interest: Option<Interest>,
+    readers: Option<PathBuf>,
     primary: Option<fs::LockFile>,
     metadata: Option<fs::LockFile>,
     stage: Stage,
@@ -87,6 +126,7 @@ impl Store {
         &self,
         invocation: &B3,
         offer: bool,
+        script: Option<B3>,
     ) -> io::Result<Acquisition<Acquired, impl FnOnce(&AtomicBool) -> io::Result<Acquired> + Send + 'static + use<>>>
     {
         let interest = Interest::register(self.root(), invocation)?;
@@ -97,6 +137,7 @@ impl Store {
             .join(format!("metadata-{}.lock", invocation.hex().digits(64)));
         let mut waiting = Waiting {
             interest,
+            readers: script.map(|key| self.claim_path(&key)),
             primary: Some(primary),
             metadata: Some(fs::LockFile::at(&path).at(&path)?),
             stage: Stage::Acquire,
@@ -104,11 +145,20 @@ impl Store {
         };
         Ok(match waiting.advance(None)? {
             Some(held) => Acquisition::Ready(held),
-            None => Acquisition::Wait(move |cancel: &AtomicBool| {
-                waiting
-                    .advance(Some(cancel))?
-                    .ok_or_else(|| io::Error::other("a native claim remains pending"))
-            }),
+            None => {
+                // Only a contended script needs another lock. A crash releases the reader's interest.
+                let mut reader = waiting.readers.as_deref().map(fs::LockFile::at).transpose()?;
+                // If the last reader already left, wait for the normal invocation claim.
+                if reader.is_some() && !take(&mut reader, true, None)? {
+                    reader = None;
+                }
+                Acquisition::Wait(move |cancel: &AtomicBool| {
+                    let _reader = reader;
+                    waiting
+                        .advance(Some(cancel))?
+                        .ok_or_else(|| io::Error::other("a native claim remains pending"))
+                })
+            }
         })
     }
 }
@@ -147,6 +197,12 @@ impl Waiting {
                     }
                     return Ok(Some(Acquired::Held(Held {
                         _interest: self.interest.take(),
+                        script: self.readers.take().map(|readers| {
+                            Box::new(Script {
+                                readers,
+                                release: OnceLock::new(),
+                            })
+                        }),
                         primary: Lease::new(
                             self.primary
                                 .take()

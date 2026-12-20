@@ -477,7 +477,7 @@ struct Waiting {
 }
 
 impl Waiting {
-    /// Starts `command` and reads up to the wait of `krate` for its claim.
+    /// Wait for the last action of this crate. A script and its earlier compile have the same name.
     fn start(mut command: Command, krate: &str) -> Self {
         use std::io::BufRead;
         let piped = std::process::Stdio::piped;
@@ -492,11 +492,17 @@ impl Waiting {
             }
         });
         let mut records = Vec::new();
+        let mut action = Json::Null;
         loop {
             let line = lines.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
             let record = Json::parse(&line);
+            if record.get("type").text() == "actions" {
+                let crates = record.get("crates").items();
+                let index = crates.iter().rposition(|name| name.text() == krate).unwrap();
+                action = Json::Number(index as u64);
+            }
             let waiting = record.get("event").text() == "wait"
-                && record.get("crate").text() == krate
+                && *record.get("action") == action
                 && record.get("reason").text() == "claim";
             records.push(line);
             if waiting {
@@ -651,6 +657,64 @@ fn compiles_of_equal_inputs_share_success_and_retry_a_failed_holder() {
         assert_eq!(Command::new(app).output().unwrap().stdout, b"hi\n");
         assert_eq!(scratch.sr(&["store", "verify"]).status.code(), Some(0));
     }
+}
+
+/// Both waiters must reuse the script after its caller leaves. The first script reaches the gate before
+/// the test sets the mark. A replacement sees the mark and fails. The machine lease covers the blocked script.
+#[test]
+fn machine_lease_canceling_the_publisher_preserves_the_shared_script() {
+    let scratch = Scratch::new("shared-script");
+    let mut gate = Gate::closed(&scratch);
+    scratch.write(
+        "util/build.rs",
+        &format!(
+            r#"fn main() {{
+    assert_eq!(std::fs::metadata({:?}).unwrap().len(), 0);
+    let waits = std::fs::File::open({:?}).unwrap();
+    waits.lock().unwrap();
+    std::fs::File::open({:?}).unwrap().lock_shared().unwrap();
+    println!("cargo::rustc-env=MESSAGE=first");
+}}
+"#,
+            gate.mark, gate.waits, gate.first
+        ),
+    );
+    scratch.write(
+        "util/src/lib.rs",
+        "pub fn greet() -> &'static str { env!(\"MESSAGE\") }\n",
+    );
+    let command = || scratch.command(&["build", "-j", "1", "--format", "json"]);
+    let mut owner = reaped::Reaped(Some(command().stdout(std::process::Stdio::null()).spawn().unwrap()));
+    gate.reached();
+    let readers = [(); 2].map(|()| Waiting::start(command(), "build-script-build"));
+    let owner = owner.0.take().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        super::signal(owner.id(), "INT");
+        assert_eq!(super::exit_of(owner, "publisher").signal(), Some(libc::SIGINT));
+    }
+    #[cfg(windows)]
+    {
+        let mut owner = owner;
+        owner.kill().unwrap();
+        assert_eq!(super::exit_of(owner, "publisher").code(), Some(1));
+    }
+    gate.open();
+    for reader in readers {
+        let (output, records) = reader.end();
+        assert_eq!(output.status.code(), Some(0), "{output:?}\n{}", records.join("\n"));
+        assert_eq!(
+            outcome(&action_ends(&records.join("\n")), "build-script-build"),
+            ["reused", "reused"]
+        );
+    }
+    let app = scratch
+        .0
+        .join("target/debug")
+        .join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(super::bounded(&mut Command::new(app)).stdout, b"first\n");
+    assert_eq!(summary(&scratch.sr(&["build"])), "profile=dev · 0 compiled, 4 reused\n");
 }
 
 /// Canceling the first editor must preserve the compile that another editor needs.

@@ -27,13 +27,14 @@ fn consumers_share_verified_metadata_and_repair_corrupt_copies() {
     let expected = format!("out/{}-metadata-v1", B3::of(&key).hex().digits(32));
     let copied = root.join(&expected).join("liba.rmeta");
     for round in 0..2 {
-        let Acquisition::Ready(holder) = store.pipeline_claim(&invocation, true).unwrap() else {
+        let Acquisition::Ready(holder) = store.pipeline_claim(&invocation, true, None).unwrap() else {
             panic!("the first request holds the invocation");
         };
         holder.publisher().upgrade().unwrap().publish(&row).unwrap();
         for consumer in 0..2 {
             let operation = store.begin(&format!("consumer-{round}-{consumer}")).unwrap();
-            let Acquisition::Ready(claim::Acquired::Offered(gate)) = store.pipeline_claim(&invocation, true).unwrap()
+            let Acquisition::Ready(claim::Acquired::Offered(gate)) =
+                store.pipeline_claim(&invocation, true, None).unwrap()
             else {
                 panic!("a consumer receives the published metadata");
             };
@@ -51,7 +52,7 @@ fn consumers_share_verified_metadata_and_repair_corrupt_copies() {
             assert_eq!(store.verify().unwrap_err().file, format!("{expected}/liba.rmeta"));
         }
     }
-    let Acquisition::Ready(holder) = store.pipeline_claim(&invocation, true).unwrap() else {
+    let Acquisition::Ready(holder) = store.pipeline_claim(&invocation, true, None).unwrap() else {
         panic!("the next holder acquires the released invocation");
     };
     holder
@@ -64,7 +65,8 @@ fn consumers_share_verified_metadata_and_repair_corrupt_copies() {
         })
         .unwrap();
     let operation = store.begin("wrong-digest").unwrap();
-    let Acquisition::Ready(claim::Acquired::Offered(gate)) = store.pipeline_claim(&invocation, true).unwrap() else {
+    let Acquisition::Ready(claim::Acquired::Offered(gate)) = store.pipeline_claim(&invocation, true, None).unwrap()
+    else {
         panic!("a consumer receives the wrong digest candidate");
     };
     assert!(claim::accept(&store, &operation, gate).unwrap().is_none());

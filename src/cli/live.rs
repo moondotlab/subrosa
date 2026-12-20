@@ -395,7 +395,7 @@ fn held(holder: &crate::sys::rt::Holder) -> String {
         1 => "1 CPU slot".to_owned(),
         slots => format!("{slots} CPU slots"),
     };
-    let owner = if holder.process == std::process::id() {
+    let owner = if holder.process == crate::sys::process::caller() {
         " (this command)"
     } else {
         ""

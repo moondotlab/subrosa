@@ -5,6 +5,9 @@ Use one checkout for compatible requests against stable files. Isolate competing
 1. Record the starting commit and absolute path for each agent. Keep independent outputs and a shared machine store.
 2. Run each [request](build-inputs.md) in its assigned directory. Match compiler, target, features and flags where possible.
    Matching actions can share work. Resource limits can still delay a command.
+   If you interrupt `sr build` or `sr check`, discard its partial output.
+   A running build script can finish for a waiting command with the same workspace, store, invocation and environment.
+   Each command checks the result against its own inputs. Private edits cannot keep a saved build running.
 3. Keep records per command. Match artifact paths and [test identities](test.md) before comparing results.
    A different working directory can invalidate a saved test pass.
 4. A `waiting` record with `code="SR5029"` is progress. Keep reading the original request.

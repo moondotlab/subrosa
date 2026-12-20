@@ -173,7 +173,7 @@ fn claim_waits_leave_workers_free_and_end_before_their_holder() {
     std::fs::create_dir(&dir).unwrap();
     let store = crate::store::Store::new(dir.clone());
     let invocation = crate::digest::B3::of(b"native claim cancellation");
-    let super::Acquisition::Ready(held) = store.pipeline_claim(&invocation, true).unwrap() else {
+    let super::Acquisition::Ready(held) = store.pipeline_claim(&invocation, true, None).unwrap() else {
         panic!("the first request holds both gates");
     };
     let (release, gate) = mpsc::channel();
@@ -191,9 +191,11 @@ fn claim_waits_leave_workers_free_and_end_before_their_holder() {
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
             let opened = store.clone();
             let wait = claims
-                .work(context, move || opened.pipeline_claim(&invocation, offer), async {
-                    drop(stopped.await)
-                })
+                .work(
+                    context,
+                    move || opened.pipeline_claim(&invocation, offer, None),
+                    async { drop(stopped.await) },
+                )
                 .unwrap();
             let mut wait = Box::pin(wait);
             if mode == "before" {
@@ -253,7 +255,7 @@ fn claim_waits_leave_workers_free_and_end_before_their_holder() {
     release.send(()).expect("root shutdown does not wait for the holder");
     assert_eq!(holder.join().unwrap(), Ok(()));
     assert!(matches!(
-        store.pipeline_claim(&invocation, true).unwrap(),
+        store.pipeline_claim(&invocation, true, None).unwrap(),
         super::Acquisition::Ready(_)
     ));
     std::fs::remove_dir_all(&dir).unwrap();
