@@ -1,0 +1,17 @@
+case,size,revision,generation,nodes,previous_seen_bytes,packed_seen_bytes
+trace-base,980995,20,19,1351,1351,176
+trace-base,519384,3,3,456,456,64
+trace-base,513053,3,3,463,463,64
+trace-base,81300,1,1,235,235,32
+trace-base,686925,3,2,1146,1146,144
+cycles-base,184580,3,2,631,631,80
+cycles-base,519384,3,3,456,456,64
+cycles-base,513053,3,3,463,463,64
+cycles-base,81300,1,1,235,235,32
+cycles-base,184276,2,1,631,631,80
+cycles-base,183943,3,2,631,631,80
+cycles-base,1080870,402,401,957,957,120
+scoped,519384,3,3,456,456,64
+scoped,625936,12,11,947,947,120
+scoped,513053,3,3,463,463,64
+scoped,81300,1,1,235,235,32

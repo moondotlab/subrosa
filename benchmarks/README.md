@@ -1,5 +1,11 @@
 # Subrosa benchmarks
 
+## Worktree study of December 20, 2026
+
+The [worktree study](studies/2026-12-20/README.md) times the first diagnostic, a verified test, later edits and concurrent builds.
+Subrosa kept its session advantage on Linux Arm64. The patch eliminated unchanged lock replacements in 30 tool updates.
+The first edit still took longer than Cargo on Linux x64. Windows CPU and transfer costs need more investigation.
+
 ## Three-project study of December 17, 2026
 
 We verified 180 of 192 planned pairs for Subrosa [`5c2eb32`](https://github.com/rebasedinc/subrosa/commit/5c2eb32818a056500e054433e73a16695352e792) and Cargo.

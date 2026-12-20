@@ -1,0 +1,3 @@
+arm,initial_bytes,sampled_peak_bytes,retained_bytes,scope_peak_bytes,generations,cycles,tests,default_gc_bytes,overlap_ns,pressure_before,pressure_removed,pressure_after,verified_records,verified_trees,recheck
+base,115351552,173850624,173842432,177872896,"{""1"": 114}",100,400,0,699747250,174276608,53383168,120958976,257,106,escape::tests::nothing_simple
+next,114495488,172994560,172986368,177016832,"{""1"": 114}",100,400,0,174687875,173412352,49467392,123944960,257,113,escape::tests::nothing_simple

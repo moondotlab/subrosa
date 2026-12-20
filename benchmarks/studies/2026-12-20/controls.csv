@@ -1,0 +1,9 @@
+host,observer,wall_ns,cpu_ns,peak_bytes,read_bytes,write_bytes
+linux-arm64,off,1569058,1370000,,,
+linux-arm64,on,8475644,1363000,1568768,0,0
+linux-x64,off,1973256,1748000,,,
+linux-x64,on,10873331,2065000,1835008,0,0
+linux-x64-session,off,2049471,1813000,,,
+linux-x64-session,on,8607370,1601000,1572864,0,0
+windows-x64,off,9851500,0,,,
+windows-x64,on,9407000,15625000,1585152,0,57

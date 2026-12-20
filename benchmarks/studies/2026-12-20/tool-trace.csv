@@ -1,0 +1,9 @@
+phase,arm,process,metadata_fetch,query,job_stat,job_state,job_read,job_digest,distinct_index_paths
+launch,base,0,0,39,73,14,2,0,0
+launch,next,0,0,40,74,14,2,2,0
+link,base,0,0,40,75,28,2,2,0
+link,next,0,0,40,75,26,2,2,0
+prepare,base,0,0,46,124,36,2,0,0
+prepare,next,0,0,42,124,32,2,0,0
+update,base,0,143,11,93,163,1,0,65
+update,next,0,143,11,93,163,1,0,65

@@ -1,0 +1,163 @@
+comparison,only_in,package,version
+bat,cargo,adler2,2.0.0
+bat,cargo,aho-corasick,1.1.3
+bat,cargo,anstream,0.6.18
+bat,cargo,anstyle,1.0.10
+bat,cargo,anstyle-parse,0.2.6
+bat,cargo,anstyle-query,1.1.2
+bat,cargo,anyhow,1.0.97
+bat,cargo,autocfg,1.4.0
+bat,cargo,base64,0.22.1
+bat,cargo,bitflags,2.6.0
+bat,cargo,bstr,1.11.3
+bat,cargo,bytemuck,1.21.0
+bat,cargo,bytesize,1.3.0
+bat,cargo,cc,1.2.7
+bat,cargo,cfg-if,1.0.0
+bat,cargo,clap,4.5.46
+bat,cargo,clap_builder,4.5.46
+bat,cargo,clap_lex,0.7.4
+bat,cargo,colorchoice,1.0.3
+bat,cargo,console,0.16.0
+bat,cargo,crc32fast,1.4.2
+bat,cargo,crossbeam-channel,0.5.15
+bat,cargo,crossbeam-deque,0.8.6
+bat,cargo,crossbeam-epoch,0.9.18
+bat,cargo,crossbeam-utils,0.8.21
+bat,cargo,crossterm,0.27.0
+bat,cargo,darling,0.20.10
+bat,cargo,darling_core,0.20.10
+bat,cargo,darling_macro,0.20.10
+bat,cargo,deranged,0.3.11
+bat,cargo,displaydoc,0.2.5
+bat,cargo,either,1.13.0
+bat,cargo,encoding_rs,0.8.35
+bat,cargo,equivalent,1.0.1
+bat,cargo,errno,0.3.10
+bat,cargo,flate2,1.1.2
+bat,cargo,form_urlencoded,1.2.1
+bat,cargo,git2,0.20.0
+bat,cargo,globset,0.4.16
+bat,cargo,grep-cli,0.1.11
+bat,cargo,hashbrown,0.15.2
+bat,cargo,home,0.5.9
+bat,cargo,icu_collections,1.5.0
+bat,cargo,icu_locid,1.5.0
+bat,cargo,icu_locid_transform,1.5.0
+bat,cargo,icu_locid_transform_data,1.5.0
+bat,cargo,icu_normalizer,1.5.0
+bat,cargo,icu_normalizer_data,1.5.0
+bat,cargo,icu_properties,1.5.1
+bat,cargo,icu_properties_data,1.5.0
+bat,cargo,icu_provider,1.5.0
+bat,cargo,icu_provider_macros,1.5.0
+bat,cargo,idna,1.0.3
+bat,cargo,idna_adapter,1.2.0
+bat,cargo,indexmap,2.8.0
+bat,cargo,is_terminal_polyfill,1.70.1
+bat,cargo,itoa,1.0.14
+bat,cargo,jobserver,0.1.32
+bat,cargo,libc,0.2.175
+bat,cargo,libgit2-sys,0.18.0+1.9.0
+bat,cargo,libz-sys,1.1.21
+bat,cargo,litemap,0.7.4
+bat,cargo,lock_api,0.4.12
+bat,cargo,log,0.4.22
+bat,cargo,memchr,2.7.4
+bat,cargo,miniz_oxide,0.8.9
+bat,cargo,minus,5.6.1
+bat,cargo,mio,0.8.11
+bat,cargo,mio,1.0.3
+bat,cargo,nu-ansi-term,0.50.1
+bat,cargo,num-conv,0.1.0
+bat,cargo,once_cell,1.20.2
+bat,cargo,onig,6.5.1
+bat,cargo,onig_sys,69.9.1
+bat,cargo,parking_lot,0.12.3
+bat,cargo,parking_lot_core,0.9.10
+bat,cargo,percent-encoding,2.3.1
+bat,cargo,pkg-config,0.3.31
+bat,cargo,plist,1.7.0
+bat,cargo,powerfmt,0.2.0
+bat,cargo,prettyplease,0.2.35
+bat,cargo,proc-macro2,1.0.95
+bat,cargo,quick-xml,0.32.0
+bat,cargo,quote,1.0.40
+bat,cargo,rayon,1.10.0
+bat,cargo,rayon-core,1.12.1
+bat,cargo,regex,1.11.1
+bat,cargo,regex-automata,0.4.9
+bat,cargo,regex-syntax,0.8.5
+bat,cargo,rgb,0.8.50
+bat,cargo,rustix,0.38.43
+bat,cargo,ryu,1.0.18
+bat,cargo,semver,1.0.25
+bat,cargo,serde,1.0.217
+bat,cargo,serde_derive,1.0.217
+bat,cargo,serde_json,1.0.135
+bat,cargo,serde_spanned,1.0.0
+bat,cargo,serde_with,3.12.0
+bat,cargo,serde_with_macros,3.12.0
+bat,cargo,shell-words,1.1.0
+bat,cargo,shlex,1.3.0
+bat,cargo,signal-hook-mio,0.2.4
+bat,cargo,signal-hook-registry,1.4.6
+bat,cargo,smallvec,1.13.2
+bat,cargo,stable_deref_trait,1.2.0
+bat,cargo,syn,2.0.104
+bat,cargo,synstructure,0.13.1
+bat,cargo,terminal-colorsaurus,1.0.0
+bat,cargo,terminal-trx,0.2.4
+bat,cargo,terminal_size,0.4.1
+bat,cargo,textwrap,0.16.2
+bat,cargo,thiserror,1.0.69
+bat,cargo,thiserror,2.0.16
+bat,cargo,thiserror-impl,1.0.69
+bat,cargo,thiserror-impl,2.0.16
+bat,cargo,time,0.3.37
+bat,cargo,time-core,0.1.2
+bat,cargo,tinystr,0.7.6
+bat,cargo,toml,0.9.1
+bat,cargo,toml_datetime,0.7.0
+bat,cargo,toml_parser,1.0.0
+bat,cargo,toml_writer,1.0.0
+bat,cargo,unicode-ident,1.0.14
+bat,cargo,unicode-segmentation,1.12.0
+bat,cargo,unicode-width,0.2.1
+bat,cargo,url,2.5.4
+bat,cargo,utf16_iter,1.0.5
+bat,cargo,utf8_iter,1.0.4
+bat,cargo,walkdir,2.5.0
+bat,cargo,winnow,0.7.11
+bat,cargo,write16,1.0.0
+bat,cargo,writeable,0.5.5
+bat,cargo,xterm-color,1.0.1
+bat,cargo,yoke,0.7.5
+bat,cargo,yoke-derive,0.7.5
+bat,cargo,zerofrom,0.1.5
+bat,cargo,zerofrom-derive,0.1.5
+bat,cargo,zerovec,0.10.4
+bat,cargo,zerovec-derive,0.10.3
+ripgrep,cargo,anyhow,1.0.104
+ripgrep,cargo,memchr,2.8.3
+ripgrep,cargo,serde,1.0.229
+ripgrep,cargo,serde_core,1.0.229
+ripgrep,cargo,serde_json,1.0.154
+lock,scoped,anyhow 1,1.0.104
+lock,fresh,anyhow 1,1.0.105
+lock,scoped,cc 1,1.11.3
+lock,fresh,cc 1,1.14.0
+lock,scoped,find-msvc-tools 0.1,0.1.15
+lock,fresh,find-msvc-tools 0.1,0.1.18
+lock,scoped,getrandom 0.4,0.4.3
+lock,fresh,getrandom 0.4,0.4.4
+lock,scoped,memchr 2,2.8.3
+lock,fresh,memchr 2,2.8.4
+lock,scoped,r-efi 6,6.0.0
+lock,fresh,r-efi 7,7.2.0
+lock,scoped,serde 1,1.0.229
+lock,fresh,serde 1,1.0.230
+lock,scoped,serde_core 1,1.0.229
+lock,fresh,serde_core 1,1.0.230
+lock,scoped,serde_derive 1,1.0.229
+lock,fresh,serde_derive 1,1.0.230

@@ -1,0 +1,173 @@
+{
+  "macos-arm64": {
+    "driver": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+    "machine": {
+      "os": "macos",
+      "arch": "aarch64",
+      "kernel": "Darwin 27.2.0",
+      "cpu": "Apple M1 Pro",
+      "model": "MacBookPro18,3",
+      "cores": "10",
+      "memory_bytes": "17179869184",
+      "os_version": "27.2.1",
+      "power": "Now drawing from 'AC Power'",
+      "rustc_wrapper": "disabled except for private sccache and Kache comparisons",
+      "shape": "MacBookPro18,3",
+      "filesystem": "APFS"
+    },
+    "host": "macos-arm64",
+    "jobs": 8,
+    "minutes_budget": 8,
+    "driver_sha256": "sha256:8f513bde826a5065517fdebb47562dd6e0b1db0839f136eaf28fb684fc65d63f",
+    "binaries": {
+      "base": {
+        "revision": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+        "archive": "subrosa-aarch64-apple-darwin.tar.gz",
+        "archive_sha256": "sha256:3c1f3029a02f8cb997076c11f8d739120edff676157f25573d94128ecbddcc7f",
+        "exe_sha256": "sha256:dfd137e8d5945513755e2b77d33bb4114771edbacd5c39da795d1fbe4987a3c3",
+        "version": "subrosa 0.4.0 (e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7)"
+      },
+      "next": {
+        "revision": "d54e994f2cbd122ceb8c2283f04989b8b96e27d1",
+        "archive_sha256": "sha256:2d927c690fec59f5797613be04ce0f40d51970219194fe59a46ef3a8ddad017e",
+        "exe_sha256": "sha256:883d50f1011128bb861b4b260c0fd0ae566d7df9562a748905cd25fc97bb49c7"
+      }
+    }
+  },
+  "linux-x64": {
+    "driver": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+    "machine": {
+      "os": "linux",
+      "arch": "x86_64",
+      "kernel": "Linux 7.0.0-1021-aws",
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "cores": "8",
+      "memory": "MemTotal:       16076976 kB",
+      "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+      "shape": "c8i.2xlarge",
+      "filesystem": "unrecorded"
+    },
+    "host": "linux-x64",
+    "jobs": 8,
+    "minutes_budget": "60",
+    "driver_sha256": "sha256:2934055be8f97fcacbc9cf7ee0106501afadeab6de86561a49e131fcdfa56e6e",
+    "binaries": {
+      "base": {
+        "revision": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+        "archive": "subrosa-x86_64-unknown-linux-gnu.tar.gz",
+        "archive_sha256": "sha256:ebf9e50643c8360a0c66a543ab9dcb736cccb755a661712585eee82388488541",
+        "exe_sha256": "sha256:aef1178b50187859677f421f30d5e2e113974c05f41212d025e71f048af757a9",
+        "version": "subrosa 0.4.0 (e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7)"
+      },
+      "next": {
+        "revision": "d54e994f2cbd122ceb8c2283f04989b8b96e27d1",
+        "archive": "subrosa-x86_64-unknown-linux-gnu.tar.gz",
+        "archive_sha256": "sha256:7f18460f9925eb5184761753b47db6d70e1b8448ea8b364fbdaec297eba5a804",
+        "exe_sha256": "sha256:71b99bd8ad7548d67231876a3d34d27bb05ea9db6fe722aadee6981384186b8f",
+        "version": "subrosa 0.4.0 (d54e994f2cbd122ceb8c2283f04989b8b96e27d1)"
+      }
+    }
+  },
+  "linux-arm64": {
+    "driver": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+    "machine": {
+      "os": "linux",
+      "arch": "aarch64",
+      "kernel": "Linux 7.0.0-1021-aws",
+      "cpu": "0xd4f",
+      "cores": "8",
+      "memory": "MemTotal:       16040876 kB",
+      "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+      "shape": "c8g.2xlarge",
+      "filesystem": "unrecorded"
+    },
+    "host": "linux-arm64",
+    "jobs": 8,
+    "minutes_budget": "60",
+    "driver_sha256": "sha256:a45ae4a85a07ac74f2cc8538e9560fa5a06ea7bb88f0aee83e09fe7f9b04a0fa",
+    "binaries": {
+      "base": {
+        "revision": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+        "archive": "subrosa-aarch64-unknown-linux-gnu.tar.gz",
+        "archive_sha256": "sha256:13e75ce8ba39ab22f761dec89d2a7a412a3c5242dc407a2295d88d9e32299e71",
+        "exe_sha256": "sha256:22b417349495af49e6e6e51c26fc4f625adcd36e747903a239640773afb90ca3",
+        "version": "subrosa 0.4.0 (e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7)"
+      },
+      "next": {
+        "revision": "d54e994f2cbd122ceb8c2283f04989b8b96e27d1",
+        "archive": "subrosa-aarch64-unknown-linux-gnu.tar.gz",
+        "archive_sha256": "sha256:ce56c4d0bc467721e85d4e4d116db8fddffe5acce4c1df42911c8f0657985aa6",
+        "exe_sha256": "sha256:2479f04a6d2169ddf92a29bd2d4148188f21be853a4ac492656ad0fc8497a363",
+        "version": "subrosa 0.4.0 (d54e994f2cbd122ceb8c2283f04989b8b96e27d1)"
+      }
+    }
+  },
+  "windows-x64": {
+    "driver": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+    "machine": {
+      "os": "windows",
+      "arch": "x86_64",
+      "kernel": "Microsoft Windows [Version 10.0.26100.33822]",
+      "cpu": "Intel64 Family 6 Model 173 Stepping 1, GenuineIntel",
+      "cores": "8",
+      "memory": "16379948 KiB",
+      "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+      "shape": "c8i.2xlarge",
+      "filesystem": "unrecorded"
+    },
+    "host": "windows-x64",
+    "jobs": 8,
+    "minutes_budget": "60",
+    "driver_sha256": "sha256:e1a537fe35c4c1661544132d1cba18c604f0d223751f80a4b09b3c1b354a4729",
+    "binaries": {
+      "base": {
+        "revision": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+        "archive": "subrosa-x86_64-pc-windows-msvc.zip",
+        "archive_sha256": "sha256:003f34c23f1cef49d9706612c55a069ae8cb0708c5653f35e0b0741f14662dbf",
+        "exe_sha256": "sha256:0600ffc3d51af4f86f9b37216f0dd650b97cb25f25da9588501a068d4cf52de5",
+        "version": "subrosa 0.4.0 (e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7)"
+      },
+      "next": {
+        "revision": "d54e994f2cbd122ceb8c2283f04989b8b96e27d1",
+        "archive": "subrosa-x86_64-pc-windows-msvc.zip",
+        "archive_sha256": "sha256:d790c93ef165dfd98df99482dc48e1ca421a6bc1aa06cdfc5a45a7f0891fe8a0",
+        "exe_sha256": "sha256:d7517c4f5e6259de8b088a6137c21c11eb6a496db22853376c15ecaae605e329",
+        "version": "subrosa 0.4.0 (d54e994f2cbd122ceb8c2283f04989b8b96e27d1)"
+      }
+    }
+  },
+  "linux-x64-session": {
+    "driver": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+    "machine": {
+      "os": "linux",
+      "arch": "x86_64",
+      "kernel": "Linux 7.0.0-1021-aws",
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "cores": "8",
+      "memory": "MemTotal:       16076980 kB",
+      "rustc_wrapper": "disabled for every measured command (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER set empty)",
+      "shape": "c8i.2xlarge",
+      "filesystem": "unrecorded"
+    },
+    "host": "linux-x64",
+    "jobs": 8,
+    "minutes_budget": "41",
+    "driver_sha256": "sha256:2934055be8f97fcacbc9cf7ee0106501afadeab6de86561a49e131fcdfa56e6e",
+    "binaries": {
+      "base": {
+        "revision": "e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7",
+        "archive": "subrosa-x86_64-unknown-linux-gnu.tar.gz",
+        "archive_sha256": "sha256:ebf9e50643c8360a0c66a543ab9dcb736cccb755a661712585eee82388488541",
+        "exe_sha256": "sha256:aef1178b50187859677f421f30d5e2e113974c05f41212d025e71f048af757a9",
+        "version": "subrosa 0.4.0 (e7b5c2ae7a267d7e741bf4b4701fd4cd5fa08ed7)"
+      },
+      "next": {
+        "revision": "d54e994f2cbd122ceb8c2283f04989b8b96e27d1",
+        "archive": "subrosa-x86_64-unknown-linux-gnu.tar.gz",
+        "archive_sha256": "sha256:7f18460f9925eb5184761753b47db6d70e1b8448ea8b364fbdaec297eba5a804",
+        "exe_sha256": "sha256:71b99bd8ad7548d67231876a3d34d27bb05ea9db6fe722aadee6981384186b8f",
+        "version": "subrosa 0.4.0 (d54e994f2cbd122ceb8c2283f04989b8b96e27d1)"
+      }
+    }
+  }
+}
