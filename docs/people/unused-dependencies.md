@@ -1,6 +1,6 @@
 # Check for unused dependencies
 
-Find which dependencies you can remove and which still need a check.
+See which dependencies you can remove and where you need more evidence.
 
 1. In a native workspace, read the existing results for your package. Replace `welcome` with its name.
 
@@ -9,8 +9,8 @@ Find which dependencies you can remove and which still need a check.
    ```
 
 2. If the report says `unverified`, run `sr check --locked --all-contexts`.
-   This checks the project's declared feature combinations. Repeat the query, even if the check reports a violation.
-3. Review each finding before editing the manifest. A test, documentation example or feature can still need the dependency.
+   Subrosa checks the feature combinations that the project declares. Repeat the query even if Subrosa reports a violation.
+3. Before you edit the manifest, review each finding. A test, documentation example or feature can still need the dependency.
 
 | Finding | Decision |
 | --- | --- |
@@ -19,7 +19,7 @@ Find which dependencies you can remove and which still need a check.
 | `SR4019` | No required context enables this private feature. Decide whether to test it or remove it. |
 
 If a feature lacks coverage, review the package's `[policy]` table.
-Set `features = "each"` to check individual features. Repeat the check before deciding what to remove.
+Set `features = "each"` to check individual features. Repeat the check before you decide what to remove.
 
 Review `sr fix` separately. It can change the manifest, lock and policy.
 After an edit, check the affected feature combinations and run the package tests.

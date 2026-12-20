@@ -13,5 +13,6 @@ Repeat `--fact KIND` to request specific facts.
 Require exit 0 and `evidence` records with `schema=1` for every requested unit.
 Match `unit`, `package`, `crate`, `target` and `producer` to the requested inputs.
 Inspect `facts[].kind`, `coverage` and `diagnostics`. Preserve `unused` where present.
+
 Only `complete` covers the full fact. For `partial` or `missing`, report `missing.reason`, `missing.producers` and `missing.kinds`.
-An empty diagnostic list with incomplete coverage proves nothing.
+If coverage is incomplete, an empty diagnostic list proves nothing.

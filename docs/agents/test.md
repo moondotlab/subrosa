@@ -12,15 +12,16 @@ Pass harness arguments after `--`. The default selection includes library doctes
   Combining it with `--no-capture`, `--junit`, `--failed`, `--seed`, `--verify-reuse`, `--bless` or `--coverage` gives `SR0005`.
 - `--seed HEX` takes 1–16 hex digits. `--no-capture` shows libtest output. `--junit FILE` writes a report.
   `--coverage` writes `lcov`, `json` or `html` under `target/`.
-- `--edits FILE` evaluates a candidate such as an [async helper](preinstantiate.md). Obtain write permission for `--accept` (passing edits) and `--bless` (compile-fail expectations).
+- `--edits FILE` evaluates a candidate such as an [async helper](preinstantiate.md). Get write permission for `--accept` (passing edits) and `--bless` (compile-fail expectations).
 
 ## Test environment
 
 Repeat `--unset-env NAME` on `sr test` or `sr ci` to remove inherited test variables.
 The names add to `[test] unset-env` in the root `subrosa.toml`. Builds keep their inputs.
 Project and runner settings can supply values. Cargo ignores this setting after export.
+
 Use nonempty names without `=` or NUL (`SR0004`). Windows ignores case. Omit `--no-run` (`SR0005`).
-Keep the same options for verification. Read [sr why reuse](why-reuse.md) before rerunning.
+Verify with the same options. Read [sr why reuse](why-reuse.md) before the next run.
 
 ## Read results
 

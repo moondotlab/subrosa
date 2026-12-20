@@ -2,7 +2,7 @@
 
 Compare saved test results with a fresh run before you import a Cargo project.
 
-Use a trusted Cargo project with a committed `Cargo.lock` and no `subrosa.toml`.
+Start in a trusted Cargo project with a committed `Cargo.lock` and no `subrosa.toml`.
 Subrosa writes trial outputs under `target/.subrosa/`. Build scripts and tests can write elsewhere.
 
 1. Run the tests twice from the same directory. Stop if either command fails.
@@ -22,9 +22,10 @@ Subrosa writes trial outputs under `target/.subrosa/`. Build scripts and tests c
 
 ## Read the result
 
-Check `unconfirmed` even when the command succeeds.
-Suppose four tests ran, three matched and one was unconfirmed. Subrosa confirmed only three passes.
+Read `unconfirmed` even when the command succeeds.
+Suppose four tests ran. If three matched and one remains unconfirmed, Subrosa verified only three.
 
-Zero verified means Subrosa made no comparison. If a result differs, stop and keep the files that Subrosa names.
+Zero verified means Subrosa made no comparison.
+If a result differs, stop and keep the files that Subrosa names.
 
 [Find out why a test ran again](explain-test-reuse.md) · [Change a test input without editing Rust](change-a-test-input.md)

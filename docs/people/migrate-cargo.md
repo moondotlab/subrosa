@@ -1,6 +1,6 @@
 # Migrate a Cargo workspace
 
-Use the migration skill to compare the whole project before changing its manifests.
+Use the migration skill to compare the whole project before you change its manifests.
 
 Start on a clean branch in a trusted repository. [Try the workspace](try-cargo.md) first.
 For a small project with a known build and test workflow, you can [import by hand](import-cargo.md).
@@ -26,4 +26,4 @@ For a small project with a known build and test workflow, you can [import by han
    > Import the agreed workspaces. Repeat the same checks with Subrosa.
    > Verify the Cargo export with stock Cargo. Report missing or changed results before committing.
 
-Review the changes and [check the export](check-cargo-export.md) before merging.
+Before you merge, review the changes and [check the export](check-cargo-export.md).

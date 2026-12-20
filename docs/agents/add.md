@@ -12,8 +12,9 @@ Use `--test` for `[test-deps]` or `--build` for `[build-deps]`. Otherwise use `[
   `--optional` lets a `dep:NAME` feature activate the dependency.
 
 Check `edit.file`, `key` and `value` against the intended table. Apply the [lock checks](lock.md).
-`SR0005` indicates conflicting options. `SR0006` can indicate a missing Git reference. Inspect the diff on failure.
+`SR0005` means options conflict. `SR0006` can mean a Git reference is missing. Inspect the diff on failure.
 
-Use `sr add --tool NAME[@REQUIREMENT]` from any member for root `[tools]`. The normal age policy applies.
-A single package can save `--bin BINARY`. Keep source options. Omit dependency features, scope, `--optional` and package selection.
+Run `sr add --tool NAME[@REQUIREMENT]` from any member to edit root `[tools]`. Normal age policy applies.
+One package can save `--bin BINARY`. Keep source options. Omit dependency features, scope, `--optional` and package selection.
+
 Check `edit.key=tools.NAME` and root `[tool.NAME]` in `subrosa.lock`. Verify the [locked executable](tool-run.md).

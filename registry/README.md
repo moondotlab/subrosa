@@ -35,10 +35,10 @@ The database dump lacks build evidence. A legacy signed entry keeps its original
 Before default use, publish the endpoint, signing-key custodian, witness operators, verifier keys, and required signature count through an independent channel.
 Each witness operator must check consistency with its own last checkpoint before signing the next one.
 
-1. Back up the observer database, the signed checkpoints, and the append-only entries after each publication.
+1. After each publication, back up the observer database, signed checkpoints and append-only entries.
 2. To replace a witness key, have both keys sign the same checkpoint. Distribute the new verifier policy independently.
 3. Count each operator once during rotation. Retire the old key after clients accept the new policy.
 4. To replace the log key, sign the same tree with both keys. Publish its size and root hash independently.
-5. Before trusting the new key, compare that checkpoint with the last accepted tree under the old key.
+5. Before you trust the new key, compare that checkpoint with the last accepted tree under the old key.
 6. After a failure, restore the database and entries. Rebuild the tree and compare its size and root with an independent witness.
 7. Resume publication after the witnesses confirm continuity. Keep the last accepted lock during an outage.

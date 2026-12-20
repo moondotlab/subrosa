@@ -10,7 +10,8 @@ For ordinary replay of the committed inputs, use [sr test](test.md) with `kind:f
 | `--seconds N` | Reuse the scratch corpus for each crate. Accepts 1 through 2147483647 seconds per crate. |
 | `--minimize` | Rewrite the selected corpora for equivalent coverage. This can delete files. Check permission and review the diff. |
 
-For campaigns only, `--seed N` accepts 1 through 4294967295. Without it, timed runs use libFuzzer’s seed. Missing mode gives `SR0006`. Conflicts and invalid limits give `SR0004`.
+For campaigns only, `--seed N` accepts 1 through 4294967295. Without it, timed runs use the seed from libFuzzer.
+If you omit the mode, expect `SR0006`. Conflicts and invalid limits give `SR0004`.
 
 - Without names, select all fuzz crates in the root packages. Use `-p` or `--package` to select packages.
 - Use [shared options](build-inputs.md) for `--features`, `--all-features`, `--no-default-features`, `--locked` and `--fail-fast`.

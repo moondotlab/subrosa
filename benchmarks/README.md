@@ -10,7 +10,7 @@ The first edit still took longer than Cargo on Linux x64. The [Windows CPU study
 
 We verified 180 of 192 planned pairs for Subrosa [`5c2eb32`](https://github.com/rebasedinc/subrosa/commit/5c2eb32818a056500e054433e73a16695352e792) and Cargo.
 Each pair covers one workflow on one platform. Each tool ran once per verified pair.
-The totals use a 10% tie range around Cargo’s elapsed time.
+We counted times within 10% of Cargo's elapsed time as ties.
 We excluded 12 fresh locks because the tools selected different dependency graphs.
 
 | Platform | Verified | All counters | Different graphs | Faster | Tie | Slower |
@@ -47,7 +47,9 @@ One tool pair ran for each completed phase on December 10, 2026. The measured ex
 ![Elapsed time for an unchanged ripgrep build on three platforms](workflows.svg)
 
 Each cell gives the comparison tool first and Subrosa second. CPU time covers the process tree. Linux sampled resident memory and macOS sampled physical footprint.
-Device writes count writes to the host device during the command. Concurrent activity and delayed writes can affect that counter.
+
+The device counter includes writes to the host device during the command. Concurrent activity and delayed writes can affect it.
+
 The ten-project cold suite builds each project in the development profile. The daily build workflow also includes a separate cold phase.
 
 | Platform | Daily workflows | Cold projects | Timing pairs |

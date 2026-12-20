@@ -1,6 +1,6 @@
 # Import a workspace by hand
 
-Move a Cargo workspace to Subrosa and keep a way back to the original project.
+Migrate a Cargo workspace in a separate commit that you can revert.
 
 Start on a clean branch with a trusted workspace and a tracked `Cargo.lock`.
 Use the same features, profiles and targets throughout.
@@ -12,9 +12,9 @@ Use the same features, profiles and targets throughout.
    cargo test --workspace --locked
    ```
 
-2. Run `sr import --check`. Subrosa builds a private copy. Build scripts still run.
+2. Run `sr import --check`. Subrosa builds a private copy, but build scripts still run.
    Resolve unsupported settings and [compare the trial](try-cargo.md) with Cargo.
-3. Run `sr import` when you accept the differences. It can rewrite Cargo files.
+3. The import can rewrite Cargo files. If you accept the differences, run `sr import`.
    Inspect the new `subrosa.toml` files and `subrosa.lock`. Review tracked changes with `git diff`.
 4. Check the imported workspace.
 
@@ -24,7 +24,7 @@ Use the same features, profiles and targets throughout.
    sr test --workspace --locked
    ```
 
-5. Compare artifacts and each named result. [Verify the Cargo export](check-cargo-export.md) before merging.
+5. Compare the artifacts and each named result. Before you merge, [verify the Cargo export](check-cargo-export.md).
 
 Keep the migration in a separate commit. To undo it, revert that commit and repeat the original Cargo checks.
 

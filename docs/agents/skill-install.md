@@ -10,6 +10,7 @@ Run `sr --format json skill install [--agent codex|claude-code]`. Check existing
 | `claude-code` | `.claude/skills/subrosa-migrate` | `CLAUDE.md` | `/subrosa-migrate` |
 
 The installer registers each existing root instruction file. It creates the fallback only if both files are absent.
-Require exit 0. Check `skill.path`, `instructions` and `status` against the files. An identical repeat returns `unchanged`.
+
+Require exit 0. Compare `skill.path`, `instructions` and `status` with the files. An identical request returns `unchanged`.
 On `SR0020`, preserve local changes and report the conflict.
-Read the installed `SKILL.md`. Installation alone authorizes no import.
+Read the installed `SKILL.md`. Installation does not authorize import.

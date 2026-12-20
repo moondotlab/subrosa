@@ -1,6 +1,6 @@
 # Change a dependency
 
-Add a dependency to one package and review the exact version before building.
+Add a dependency to one package and review the exact version before you build.
 
 1. In a native workspace, select the package that uses the dependency. Replace `welcome` with your package name.
 
@@ -18,9 +18,11 @@ Add a dependency to one package and review the exact version before building.
 
 3. Use the dependency in your code. Run `sr check --locked -p welcome`.
 
-Use `--test` for `[test-deps]` or `--build` for `[build-deps]`. Use the same option when removing the dependency.
+Use `--test` for `[test-deps]` or `--build` for `[build-deps]`. Repeat that option on removal.
 
 ## Later changes
+
+Without a package name, `sr update` can update every package. Review each change.
 
 | Goal | Command |
 | --- | --- |
@@ -28,7 +30,5 @@ Use `--test` for `[test-deps]` or `--build` for `[build-deps]`. Use the same opt
 | Apply the edit to the lock | `sr lock` |
 | Update the locked version within its requirement | `sr update cfg-if` |
 | Remove the dependency and its feature references | `sr remove cfg-if -p welcome` |
-
-Review each change. Without a package name, `sr update` can update every package.
 
 [Trace a dependency](trace-a-dependency.md) · [Check for unused dependencies](unused-dependencies.md)

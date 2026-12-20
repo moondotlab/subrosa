@@ -1,12 +1,12 @@
 ![Subrosa](assets/subrosa-banner.png)
 
 **Subrosa (`sr`) builds, checks and tests Rust projects.**
-Share compiled crates and passing test results across terminals, Git worktrees, and projects.
-Change a file that only one test reads. Subrosa can rerun that test without recompiling.
+Reuse compiled crates and passing test results across terminals, Git worktrees, and projects.
+If you change a file that only one test reads, Subrosa can rerun that test without recompiling.
 
 In [one Tokio comparison on an Apple M1 Pro](#macos-arm64), eight concurrent builds used **87% less CPU time** and finished **33% sooner** than with Cargo.
 
-Try `sr test --locked` in a trusted Cargo workspace. Keep your `Cargo.toml` and `Cargo.lock`.
+Try `sr test --locked` in a trusted Cargo workspace. Keep `Cargo.toml` and `Cargo.lock` unchanged.
 
 [Install](#install) · [Try it](#try-it-in-a-cargo-workspace) · [For agents](#verify-test-results-with-an-agent) · [Migrate](#move-a-workspace-to-subrosa) · [Tools](#manage-rust-and-project-tools) · [CI](#run-the-same-checks-in-ci) · [Benchmarks](#benchmarks) · [Guides](docs/README.md) · [subrosa.sh](https://subrosa.sh)
 
@@ -28,7 +28,7 @@ irm https://github.com/rebasedinc/subrosa/releases/latest/download/install.ps1 |
 ```
 
 The installer puts `sr` in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows).
-Follow the instructions for `PATH` and check `sr --version`.
+Follow the instructions for `PATH`. Run `sr --version`.
 
 Subrosa can use rustup or [download the compiler](#manage-rust-and-project-tools) your project needs. The first run can require network access.
 Builds need Xcode Command Line Tools on macOS, a C linker on Linux, or Visual Studio Build Tools on Windows.
@@ -36,7 +36,8 @@ Builds need Xcode Command Line Tools on macOS, a C linker on Linux, or Visual St
 ## Try it in a Cargo workspace
 
 Start at the root of a trusted Cargo workspace with a current `Cargo.lock` and no `subrosa.toml`.
-Omit `--locked` if you have no lockfile.
+If you have no lockfile, omit `--locked`.
+Subrosa reads your Cargo files and writes trial outputs under `target/.subrosa/`. Build scripts and tests can still write files.
 
 ```sh
 sr test --locked
@@ -44,15 +45,14 @@ sr test --locked
 sr test --locked --verify-reuse
 ```
 
-1. Check the first run for test failures and unsupported Cargo settings.
-2. Read the second summary. For example, `2 units reused` means Subrosa skipped two compilations.
+1. On the first run, look for test failures and unsupported Cargo settings.
+2. On the second run, read the build and test counts separately.
+   For example, `2 units reused` means Subrosa skipped two compilations.
    After the test count, `2 reused from this machine` means it also skipped two tests.
-3. Check the last run. Subrosa reruns eligible tests. `Verified 2 reused passes · 0 differed` means both results matched.
+3. The last run repeats eligible tests. If you see `Verified 2 reused passes · 0 differed`, both results matched.
 
-Subrosa reads your Cargo files and puts trial outputs under `target/.subrosa/`.
-Build scripts and tests can still write files.
-When Subrosa cannot confirm a test’s inputs, it runs the test again.
-With Subrosa 0.4.0, [find out why a test ran again](docs/people/explain-test-reuse.md) with `sr why reuse`.
+If Subrosa cannot confirm a test's inputs, it runs the test again.
+In Subrosa 0.4.0, [see why a test ran again](docs/people/explain-test-reuse.md) with `sr why reuse`.
 
 [![Subrosa verifies 63 passes in uv-pep440. A change to a Rust assertion makes one test fail. Restoring the assertion makes all 63 pass.](assets/subrosa-test-reuse.gif)](assets/subrosa-test-reuse.mp4)
 
@@ -77,8 +77,8 @@ With Subrosa 0.4.0, ask for unconfirmed results separately. They can occur even 
 To try three fixes at once, give each agent a separate Git worktree at the same commit.
 Keep the compiler, lockfile, and store the same. Run `sr check`, `sr test`, or `sr build` in each terminal.
 
-Subrosa shares a CPU and memory budget across commands. One compilation can serve several commands.
-A command can wait for that result while independent work continues. Each worktree has its own outputs.
+Commands share a CPU and memory budget. Several commands can use the result of one compilation.
+While a command waits for that result, independent work can continue. Each worktree keeps its own outputs.
 
 ![Worktree A compiles and links an executable. Worktree B checks the inputs and reuses it. The last row shows separate source tools.](assets/subrosa-architecture.svg)
 
@@ -96,7 +96,7 @@ To rerun every selected test after migration, set `reuse = false` under `[test]`
 
 1. Run `sr import --check` in a clean worktree. Review the settings that need attention.
 2. Run `sr import` to write the native manifests and locks. Review changes to the Cargo files.
-3. Compare builds and test results. Run `sr export --check` before committing.
+3. Compare builds and test results. Before you commit, run `sr export --check`.
 
 [Import by hand](docs/people/import-cargo.md) · [Migrate with an agent](docs/people/migrate-cargo.md) · [Check the Cargo export](docs/people/check-cargo-export.md)
 
@@ -104,7 +104,7 @@ To rerun every selected test after migration, set `reuse = false` under `[test]`
 
 ## Compatibility
 
-Keep `Cargo.lock` and use `--locked` to retain Cargo's dependency selections during a trial.
+To keep the dependency versions Cargo selected, keep `Cargo.lock` and use `--locked` during the trial.
 
 **Subrosa's resolver looks for one version that satisfies several crates.**
 When it creates a lockfile, it applies your policy for duplicate versions and the minimum age of registry releases.
@@ -120,8 +120,8 @@ Both studies used development builds.
 
 ## Manage Rust and project tools
 
-A build uses a matching Rust installation or prepares the selected compiler. Other shells keep their settings.
-Run `sr toolchain list --offline` to see the selection.
+Subrosa uses a matching Rust installation or prepares the selected compiler. Other shells keep their settings.
+Run `sr toolchain list --offline` to see which compiler Subrosa selected.
 
 With the **0.4.0 candidate**, use `sr install ripgrep` for yourself or `sr add --tool ripgrep` for a project.
 Run the project tool with `sr tool run ripgrep -- --version`.

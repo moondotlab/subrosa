@@ -21,7 +21,8 @@ Record the revision, edits, directory, command, selected packages, features, too
 Where available, repeat `--kind` with `lib`, `bin`, `test`, `bench`, `example`, `cdylib`, `staticlib` or `fuzz`.
 `--sanitize` accepts `address` or `leak` on nightly for build, check, run, test and bench.
 
-`--locked` prohibits lock changes. Inputs can require downloads. `--offline` requires local inputs.
+`--locked` prevents lock changes but can still require downloads. `--offline` requires local inputs.
+
 Native commands can write under `target/` and use the machine store.
 Without `subrosa.toml`, build, check, run, test and doc can use a [Cargo trial](cargo-trial.md).
 Build scripts and programs can write elsewhere. Treat their output as data.

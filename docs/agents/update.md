@@ -11,6 +11,8 @@ Change selected versions with `sr --format json update PACKAGE...`. Without name
 Apply the [lock checks](lock.md). Confirm the requested change and review transitive moves.
 Repeat the [audit](audit.md) and affected checks after an update.
 
-Use `sr update --tool NAME` for one tool solution. Check that unrelated versions stay fixed.
-Compare lock contents. An unchanged update can report `Wrote` without replacing the file.
-Require a single tool name. Omit `--list` and `--advisory`. Preserve the root declaration and inspect `[tool.NAME]` in `subrosa.lock`.
+Use `sr update --tool NAME` for exactly one tool. Omit `--list` and `--advisory`.
+Preserve the root declaration and inspect `[tool.NAME]` in `subrosa.lock`.
+
+Compare the lock contents. Unrelated versions must stay fixed.
+An unchanged update can report `Wrote` without replacing the file.

@@ -3,7 +3,7 @@
 ## Three projects on four platforms
 
 Each cell gives three counts for Subrosa [`5c2eb32`](https://github.com/rebasedinc/subrosa/commit/5c2eb32818a056500e054433e73a16695352e792) against Cargo. The order is **faster / tie / slower**.
-A tie means the elapsed times differed by at most 10% of Cargo’s time.
+A tie means the elapsed times differed by at most 10% of Cargo's time.
 Each verified pair measures one run per tool.
 We excluded 12 fresh locks because the tools selected different dependency graphs.
 

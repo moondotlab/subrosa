@@ -1,6 +1,6 @@
 # sr fmt
 
-Check a native workspace without editing files with `sr --format json fmt --check`. The default scope is `--workspace`.
+Run `sr --format json fmt --check` to inspect a native workspace without edits. The default scope is `--workspace`.
 
 Inspect each `format` record by `package`, `crate`, `kind` and `path`.
 Null `drift` means no difference. Otherwise the value identifies a stored diff. `SR5018` reports formatting drift.

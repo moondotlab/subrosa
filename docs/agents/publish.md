@@ -1,6 +1,6 @@
 # sr publish
 
-Obtain approval for the exact packages, versions and registry. This command can publish workspace dependencies first.
+Get approval for the exact packages, versions and registry. This command can publish workspace dependencies first.
 
 1. Apply [package selection and verification](package.md). Run `sr --format json publish -p PACKAGE --registry REGISTRY`.
    `--package` also selects a package. `--no-verify` skips the build and still sends archives.

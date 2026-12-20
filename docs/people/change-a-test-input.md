@@ -1,6 +1,6 @@
 # Change a test input without editing Rust
 
-See why one test runs again while another keeps its pass.
+See why Subrosa reruns one test and reuses the other result.
 
 Use Subrosa and Cargo in a new directory outside any workspace.
 
@@ -35,5 +35,5 @@ Use Subrosa and Cargo in a new directory outside any workspace.
    Look for `2 reused from this machine` on the second run. If both tests ran again, this trial shows no reuse.
 4. Change only `version.txt` to `457`. Run `sr test --locked` again.
    Expect `runtime_file` to fail. Only that test read the file.
-5. Restore `456`. Run `sr test --locked`. Look for two passing tests and one reused pass.
+5. Restore `456`. Run `sr test --locked`. Expect two passes, one reused.
 6. [Verify the saved results](verify-test-reuse.md). Expect two verified passes and no differences.

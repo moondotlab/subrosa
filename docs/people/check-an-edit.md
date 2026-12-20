@@ -2,10 +2,10 @@
 
 Choose the smallest command that answers your question. Each command builds what it needs.
 
-These examples use a library package named `greet` and a binary package named `welcome`.
-Replace them with your package names. Start in a trusted workspace with a current lockfile.
+Start in a trusted workspace with a current lockfile.
+Replace `greet` and `welcome` with your library and binary package names.
 
-| I need to… | Run |
+| Task | Command |
 | --- | --- |
 | Check the library for compiler errors | `sr check --locked -p greet` |
 | Run a test whose name contains `handles_name` | `sr test --locked -p greet handles_name` |
@@ -13,8 +13,8 @@ Replace them with your package names. Start in a trusted workspace with a curren
 | Produce a binary without running it | `sr build --locked -p welcome` |
 | Test all workspace members | `sr test --workspace --locked` |
 
-A check can stop before linking. You can go straight to the test after an edit.
-Read the test summary for the result. The build summary tells you how many units Subrosa compiled or reused.
+A check can stop before the linker runs. You can run the test directly after an edit.
+The test summary reports the result. The build summary counts the units Subrosa compiled or reused.
 
 ## Before you merge
 

@@ -13,8 +13,8 @@ Build scripts and tests can write elsewhere.
    sr test --workspace --locked
    ```
 
-2. Check the warnings. Compare artifacts and individual test results with Cargo for the same packages, features and target.
-   A successful build can still report settings that Subrosa did not import.
+2. Read the warnings. Even a successful build can report settings that Subrosa did not import.
+3. Compare artifacts and individual test results with Cargo. Use the same packages, features and target.
 
 `--locked` prevents changes to `Cargo.lock`. If the lock needs an update, resolve it with Cargo first.
 

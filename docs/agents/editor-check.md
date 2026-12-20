@@ -1,11 +1,12 @@
 # sr editor check
 
-Check the packages of a file in a trusted native project. A Cargo-only checkout gives `SR1010`.
+Check the packages that contain a file in a trusted native project. A Cargo-only checkout gives `SR1010`.
 
 ## Saved file
 
-Pass `sr editor check [PATH]` to rust-analyzer. A file or directory selects the project. The default is the current directory.
+Pass `sr editor check [PATH]` to rust-analyzer. Supply a file or directory to select the project. The default is the current directory.
 Stdout contains one JSON object per rustc diagnostic. Subrosa reports errors on stderr.
+
 For agents, `sr --format json editor check [PATH]` emits `rustc.message` and `diagnostic` records instead.
 Require exit 0 and no errors. Empty stdout can mean success.
 

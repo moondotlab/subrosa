@@ -1,6 +1,6 @@
 # sr install
 
-Choose by scope. A package argument installs a personal executable. Omitting it prepares a native checkout.
+Name a package for a personal install. Omit the name to prepare a native checkout.
 
 ## Personal
 

@@ -8,6 +8,7 @@ Count the receiver in `N` (0 through 12). For example, `util::Store::read/1` tak
 
 Require exit 0. Read one edit per line from stdout. Warnings go to stderr.
 Review `path`, `base` (SHA-256 or null for a new file) and `content` for each manifest, source and helper file.
+
 The preview leaves the project unchanged. `--output` saves the edits to a new file. On `SR1022`, check the selection and path conflicts.
 
 Use [sr test](test.md) with `--edits FILE` to evaluate the proposal. Applying edits requires separate approval.

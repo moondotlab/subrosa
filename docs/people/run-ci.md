@@ -1,11 +1,11 @@
 # Run the same checks locally and in CI
 
-Start with one job. Keep the existing checks required until the results match.
+Start with one job. Require the existing checks until the results match.
 
 1. Run `sr ci --locked` at the workspace root. Check the final `ci` line and each check above it.
    In a [Cargo workspace](try-cargo.md), Subrosa checks and tests every member.
    A native workspace uses `[policy] required` and checks [tracked Cargo exports](check-cargo-export.md).
-   An absent or empty list selects `check` and `test`.
+   If you omit the list or leave it empty, Subrosa runs `check` and `test`.
 
 2. Add this step after checkout in a GitHub Actions job with `contents: read`.
    Match the Rust toolchain and Subrosa release to your local run. The pinned action defaults to Subrosa 0.3.0.
@@ -20,7 +20,8 @@ Start with one job. Keep the existing checks required until the results match.
 3. Compare test names, outcomes, warnings and artifacts on each target. Account for ignored and unstarted tests.
    `--verify-reuse` reruns eligible passes. Check for [unconfirmed results](verify-test-reuse.md) even if the job passes.
 
-Keep separate jobs for anything the checks leave out. Once the results match, use `ci --locked` for routine runs.
-The action can restore the store between jobs. Check the test line to see which passes Subrosa actually reused.
+Keep separate jobs for any checks that Subrosa omits. Once the results match, use `ci --locked` for routine runs.
+
+The action can restore the store between jobs. The test summary shows which passes Subrosa reused.
 
 [Split a slow job](split-ci.md) or [share library builds](share-builds.md).

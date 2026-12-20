@@ -1,6 +1,6 @@
 # Require a dependency audit
 
-Make Subrosa check dependency policy before a native build runs or reuses work.
+Enforce your dependency policy before Subrosa runs a native build or reuses earlier work.
 
 1. From the native workspace root, run `sr audit`. It checks dependencies without building the project.
    Look for `audit only` or `required before builds`. Check the package count and the RustSec advisory snapshot.
@@ -21,10 +21,10 @@ Some rules also affect version selection. A ban can prevent resolution even when
 
 ## Check a refusal
 
-1. In a disposable copy with a workspace build script, add `build-scripts = []` under `[policy.supply-chain]`.
-   This denies all build scripts, including workspace scripts by default. Omitting the list permits them.
+1. Use a disposable copy that has a workspace build script. Add `build-scripts = []` under `[policy.supply-chain]`.
+   An empty list denies all build scripts. By default, that includes workspace scripts. If you omit the list, Subrosa permits them.
 2. Run `sr build --locked`. Expect `SR6020` to name the package and `build-script`, even after a successful build.
 
 On `SR6019`, restore the required advisory snapshot. A refresh keeps an explicit snapshot pin.
 
-[Trace the dependency](trace-a-dependency.md) before changing a rule.
+Before you change a rule, [trace the dependency](trace-a-dependency.md).

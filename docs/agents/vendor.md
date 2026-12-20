@@ -8,8 +8,10 @@ Subrosa can replace Cargo or Subrosa vendor data and remove sources absent from 
 `--locked` protects locks only.
 
 Require exit 0. A new declaration emits `vendor.file` and `dir`. An unchanged repeat can emit nothing.
-Review the directory and manifest together. On `SR4009`, inspect ownership, free space and permissions. Preserve unrelated files.
-On `SR4001` for a missing archive, restore the locked source before rebuilding.
+Review the directory and manifest together. Preserve unrelated files.
+
+On `SR4009`, inspect ownership, free space and permissions.
+On `SR4001` for a missing archive, restore the locked source before the next build.
 
 Test the [offline build](fetch.md) with the intended compiler. A required [audit](audit.md) can still need registry metadata.
 On `SR7007`, supply the named input through an approved source. Keep the required policy.

@@ -1,6 +1,6 @@
 # Install Subrosa
 
-Install `sr`, the Subrosa command for Rust projects. You can install it before you install Rust.
+You can install `sr`, the Subrosa command for Rust projects, before you install Rust.
 
 ## macOS or Linux
 
@@ -21,10 +21,11 @@ irm https://github.com/rebasedinc/subrosa/releases/latest/download/install.ps1 |
 
 ## Check the installation
 
-The installer verifies the signed checksum of the archive. It puts `sr` in `~/.local/bin` or `%USERPROFILE%\.local\bin` on Windows.
+The installer verifies the archive against its signed checksum.
+It puts `sr` in `~/.local/bin` on macOS and Linux or `%USERPROFILE%\.local\bin` on Windows.
 
-1. Follow any printed instructions for `PATH`. Open a new terminal if you changed it.
-2. Run `sr --version`. Check the version and revision against the release.
+1. Follow any printed instructions for `PATH`. If you changed it, open a new terminal.
+2. Run `sr --version`. Compare the version and revision with the release.
 3. [Try a Cargo workspace](try-cargo.md) or [start a new project](start-a-project.md).
 
 To update Subrosa, run `sr self update`. To restore the previous executable, run `sr self rollback`.

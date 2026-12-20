@@ -1,7 +1,7 @@
 # Work in parallel
 
-Run several commands in one checkout when everyone can use the same files.
-Give each writer a separate Git worktree when they need different versions of a file.
+Run commands in one checkout when everyone can use the same files.
+If writers need different versions, give each a separate Git worktree.
 
 ## One checkout, three terminals
 
@@ -14,7 +14,7 @@ Replace `greet`, `welcome` and `handles_name` with your packages and test.
 | 2 | Reproduce a failure | `sr test --locked -p greet handles_name` |
 | 3 | Build the program | `sr build --locked -p welcome` |
 
-Subrosa can compile a shared dependency once. Another command can wait for that result.
+Subrosa can compile a shared dependency once while another command waits for the result.
 Independent work can run while CPU and memory are available.
 
 | What you see | What to do |
@@ -34,17 +34,17 @@ Independent work can run while CPU and memory are available.
    ```
 
 2. Give each agent one absolute worktree path and the same failing test.
-   Keep the default shared store and each worktree's own outputs.
+   Share the default store. Keep worktree outputs separate.
 3. Ask each agent for its diff, command, exit status and named test results.
    Compare the fixes with the same test. Run the full checks on the change you keep.
 
 ## What carries over?
 
-Suppose each agent edits `welcome` and leaves `greet` unchanged.
-Each build can reuse `greet` and compile its own version of `welcome`.
+If each agent edits `welcome` but leaves `greet` unchanged, each build can reuse `greet`.
+Each build can compile its own version of `welcome`.
 
 Separate projects can also share compatible outputs.
 A different compiler, target, feature, flag or input can force a new compile.
 A test that observes its working directory can run again in another worktree.
 
-[Find out what ran](explain-a-build.md) · [Check on save in Zed](zed.md)
+[See what ran](explain-a-build.md) · [Check on save in Zed](zed.md)

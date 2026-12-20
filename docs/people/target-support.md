@@ -1,6 +1,6 @@
 # Check target support
 
-Check which targets we compiled, linked and ran before you deploy.
+Before you deploy, see which targets we compiled, linked and ran.
 
 We built and ran both Linux GNU versions on glibc 2.43 for x64 and ARM64.
 We also cross-compiled the [portable build examples](build-for-a-target.md) and related fixtures on Apple Silicon.
@@ -24,7 +24,10 @@ We also cross-compiled the [portable build examples](build-for-a-target.md) and 
 ## Build requirements
 
 Linux GNU x64 and ARM64 accept glibc versions 2.17 through 2.44. A linker override conflicts with a version suffix.
-The pure Rust fixture needs no cross-GCC or Docker. Native dependencies can require target headers, libraries and C or C++ tools.
-With managed Rust, Windows GNU uses the MinGW libraries from the selected Rust distribution.
-Use a local NDK with `ANDROID_NDK_HOME` for Android ARM64. For MSVC, supply `VCToolsInstallDir`, `WindowsSdkDir` and `WindowsSDKVersion`.
-Subrosa does not download or accept licenses for those SDKs.
+The pure Rust fixture needs neither cross-GCC nor Docker. Native dependencies can require target headers, libraries and C or C++ tools.
+
+- With managed Rust, Windows GNU uses the MinGW libraries from the selected Rust distribution.
+- For Android ARM64, set `ANDROID_NDK_HOME` to the local NDK.
+- For MSVC, supply `VCToolsInstallDir`, `WindowsSdkDir` and `WindowsSDKVersion`.
+
+Subrosa does not download those SDKs or accept their licenses.

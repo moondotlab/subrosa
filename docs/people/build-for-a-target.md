@@ -1,9 +1,9 @@
 # Build for another target
 
-Choose the deployment target on the build command. Subrosa prepares the Rust libraries it needs.
+Choose a deployment target. Subrosa prepares the required Rust libraries.
 
-1. Start in a trusted project. For the demo, enter `tests/fixtures/portable` in the Subrosa repository.
-   Build for ARM64 Linux with a minimum glibc version of 2.17.
+1. In a trusted project, build for ARM64 Linux with glibc 2.17 as the minimum version.
+   For the demo, use `tests/fixtures/portable` in the Subrosa repository.
 
    ```sh
    sr build -r --target aarch64-unknown-linux-gnu.2.17
@@ -14,13 +14,13 @@ Choose the deployment target on the build command. Subrosa prepares the Rust lib
 
 ## Try two versions side by side
 
-In the same fixture, build for a second glibc version without downloading anything.
+In the same fixture, build offline for a second glibc version.
 
 ```sh
 sr build -r --target aarch64-unknown-linux-gnu.2.44 --locked --offline
 ```
 
-Both release directories keep a `portable` executable. They share the Rust standard library.
+Both release directories contain `portable`. The builds share the Rust standard library.
 A 2.44 build can require older symbols. Test the executable on the systems you deploy to.
 
 ## Choose another target

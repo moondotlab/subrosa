@@ -2,7 +2,9 @@
 
 Create a binary and run it with the Rust compiler that Subrosa selects.
 
-You need a system linker. Use Xcode Command Line Tools on macOS, a C toolchain on Linux or Visual Studio Build Tools on Windows.
+You need a system linker.
+On macOS, use Xcode Command Line Tools. On Linux, use a C toolchain. On Windows, use Visual Studio Build Tools.
+
 The first build can download Rust release metadata and missing components.
 
 1. Start outside any workspace. Choose a directory name that does not exist.
@@ -13,7 +15,7 @@ The first build can download Rust release metadata and missing components.
    sr run
    ```
 
-2. Look for `Hello, world!`. Edit `src/main.rs` and run `sr run` again.
+2. Look for `Hello, world!`. Edit `src/main.rs`. Repeat `sr run`.
 
 `subrosa.toml` describes the package. The first build writes `subrosa.lock`.
 Keep both files in version control.

@@ -1,11 +1,11 @@
 # Inspect a crate before publishing
 
-Check which files a consumer gets and whether the crate builds outside your workspace.
+See which files a consumer gets and whether the crate builds outside your workspace.
 
-1. Select a native package that permits publication. Check its version, description and license or license file.
+1. Select a native package that permits publication. Review its version, description and license or license file.
    Replace `greet` with the package name. If it lists several registries, add `--registry NAME` to both commands.
-2. Run `sr package -p greet --list`. Check the generated `Cargo.toml`, source files and any required data.
-   This step writes no archive.
+2. Run `sr package -p greet --list`. This step writes no archive.
+   Review the generated `Cargo.toml`, source files and any required data.
 3. Run `sr package -p greet`. Look for `Verified` and the archive path under `target/package/`.
    Subrosa builds the packaged crate as a dependency with its default features.
 

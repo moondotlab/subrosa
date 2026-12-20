@@ -1,14 +1,17 @@
 # Lock a project tool
 
-Give developers and CI the same host tool. Start in a trusted Subrosa workspace with a current lock.
+Use the same version of a host tool in development and CI.
+
+Start in a trusted native workspace with a current lock.
 
 1. Run `sr add --tool ripgrep` from any member. For a library, use `sr add serde`.
 2. Check `[tools]` in the root `subrosa.toml` and `[tool.ripgrep]` in `subrosa.lock`. Make sure the locked version satisfies the declaration.
 3. Run `sr tool run ripgrep --locked -- --version`. Subrosa runs the locked `rg` even if another copy is on `PATH`.
 
-Commit both files after you check the version. To prepare a checkout in advance, run `sr install --locked`.
-This prepares project inputs without installing personal commands.
-A Cargo-only checkout returns `SR1010`. [Try the project](try-cargo.md) without installing it.
+Once you confirm the version, commit both files.
+
+Run `sr install --locked` to prepare project inputs in advance. Your personal tools stay unchanged.
+A Cargo-only checkout returns `SR1010`. You can [try the project](try-cargo.md) without installation.
 
 If the package needs an explicit binary, use `sr add --tool NAME --bin BINARY` to save the choice.
 Use `sr update --tool ripgrep` or `sr remove --tool ripgrep` to change only that tool.

@@ -7,7 +7,8 @@ A child whose `CARGO` resolves to `sr` can invoke these commands directly. Keep 
 - [build](cargo-build.md) and [rustc](cargo-rustc.md) can run project code.
 
 Put options after the command. A leading `--format json` can return a help record with exit 0. Check the output shape.
-For queries and builds that take `--manifest-path PATH`, supply a `Cargo.toml` path.
+
+For queries and builds that accept `--manifest-path PATH`, supply the path to `Cargo.toml`.
 These commands accept `--quiet` (`-q`) and `--verbose` (`-v`) with no effect.
 `--frozen` combines `--locked` and `--offline`. `--locked` alone still permits downloads.
 

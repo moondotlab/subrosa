@@ -1,6 +1,6 @@
 # Trace a dependency
 
-Find the requirement that selected a package before changing its version.
+Before you change a package version, find the requirement that selected it.
 
 1. Name a registry or Git package in the lock. For example, run `sr why package cfg-if`.
 2. Follow the path from your workspace to the package. Read the manifest key and the reason for the selected version.
@@ -14,7 +14,7 @@ If you get `SR6012`, check the spelling and the lock. Workspace membership alone
 
 ## Why two versions?
 
-Compare both paths. Check whether the callers can use one compatible version from the same source.
+Compare both paths. See if both callers can use one compatible version from the same source.
 
 Under `[policy]`, the default `duplicates = "deny-public"` rejects duplicates behind a dependency marked `public = true`.
 It warns about other duplicates with `SR6004`. Use `duplicates = "deny"` to reject those too.

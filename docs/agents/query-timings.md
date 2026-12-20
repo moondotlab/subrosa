@@ -4,7 +4,7 @@ Run `sr --format json query timings` in the same worktree to read its newest eve
 
 Require exit 0. Match `timings.operation` and `generation` to the original [build records](build-inputs.md).
 A fully reused build can leave an older log. Without a match, skip attribution.
-`SR5001` can indicate no store. `SR5007` means no readable log.
+`SR5001` can mean the store is missing. `SR5007` means no log is readable.
 
 All durations use microseconds.
 

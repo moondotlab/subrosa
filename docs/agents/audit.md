@@ -13,18 +13,21 @@ Run `sr --format json audit` to check a native workspace or supported Cargo poli
 
 ## Enforce in a native workspace
 
-Preserve existing checks. Include `"supply-chain"` in root `[policy] required` for enforcement before execution or reuse.
+To enforce policy before execution or reuse, add `"supply-chain"` to the root `[policy] required`. Preserve existing checks.
 `[policy.supply-chain] scope` defaults to `"plans"`. Use `"full-lock"` for all locked packages.
-`build-scripts` permits named packages. Omitting it permits all. An empty list permits none.
+
+`build-scripts` permits named packages. Omit it to permit all. An empty list permits none.
 `build-scripts-workspace` defaults to true. Package bans can also affect resolution.
 A standalone audit does not enforce policy on a later Cargo trial.
 
 ## Decide
 
-Read the whole stream. For workspace success require exit 0, no error diagnostics and a `supply-chain` record.
+Read the entire stream. Workspace success requires exit 0, no error diagnostics and a `supply-chain` record.
 Read scope and enforcement from the policy. The JSON summary alone cannot establish either.
+
 Keep `snapshot` and `packages`. `stored_bytes` counts bytes. `acquisition_us`, `parse_us` and `check_us` use microseconds.
-Retain `signed_advisories` and `signed_reviews` when present.
+Keep `signed_advisories` and `signed_reviews` when present.
+
 A summary can precede a refusal. Check warnings and report the actual scope.
 
 - `SR6019` means required evidence is unavailable or invalid. Restore trusted inputs before retrying.

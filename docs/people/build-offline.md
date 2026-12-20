@@ -1,8 +1,8 @@
 # Prepare an offline build
 
-Check that a machine has the inputs for the build you plan to run.
+Confirm that the machine can build your project offline.
 
-1. Start in a native project with a current lock. While connected, fetch the sources and toolchain into the store.
+1. Start in a native project with a current lock. While online, fetch the sources and toolchain into the store.
 
    ```sh
    sr fetch --locked
@@ -14,16 +14,17 @@ Check that a machine has the inputs for the build you plan to run.
    sr build --locked --offline
    ```
 
-3. Check for a successful build. On `SR7007`, obtain the named input while connected and repeat the offline build.
+3. Confirm that the build succeeds. On `SR7007`, fetch the named input online and repeat the offline build.
 
-The fetch includes locked Git and registry tool sources. Test the [tool](lock-a-tool.md) before disconnecting.
-Use `sr tool run ripgrep --locked --offline -- --version` if you declared ripgrep.
+Subrosa also fetches locked tool sources from Git and registries.
+Before you disconnect, run the [tool](lock-a-tool.md) offline.
+If you declared ripgrep, run `sr tool run ripgrep --locked --offline -- --version`.
 
 `--offline` controls Subrosa's network use. Build scripts and programs can have their own network requirements.
 
 ## Carry sources with the project
 
-Reserve the vendor directory for Subrosa. It can replace existing Cargo or Subrosa vendor files.
+Reserve the vendor directory for Subrosa. It can replace Cargo or Subrosa vendor files.
 Run `sr vendor --locked` to copy locked sources into the project. Review the directory and root `[vendor]` setting together.
 
 The destination still needs a compiler and system tools.

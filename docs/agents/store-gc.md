@@ -1,6 +1,6 @@
 # sr store gc
 
-Reclaim shared space with `sr --format json store gc` only after checking [the store path and usage](store-stats.md).
+Confirm [the store path and usage](store-stats.md) before you reclaim space with `sr --format json store gc`.
 
 Confirm deletion authority for the whole store. Other workspaces can need the inputs again.
 The default sweep removes unreferenced items and evicts older items toward the budget.
