@@ -1,0 +1,26 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 240" role="img" aria-labelledby="title description">
+  <title id="title">Subrosa v0.1 unchanged ripgrep builds</title>
+  <desc id="description">Elapsed milliseconds, one run per tool. Windows did not return a timing pair.</desc>
+  <rect width="700" height="240" rx="8" fill="#fff" />
+  <g font-family="system-ui, sans-serif" fill="#182530">
+    <text x="18" y="30" font-size="20">Unchanged ripgrep build · v0.1</text>
+    <text x="18" y="54" font-size="13">Elapsed time in milliseconds · one pair per host</text>
+    <text x="18" y="99" font-size="13">macOS Arm64</text>
+    <rect x="145" y="80" width="380.7" height="11" fill="#687582" />
+    <text x="533.7054992999999" y="90" font-size="12">Cargo 181.3 ms</text>
+    <rect x="145" y="99" width="30.2" height="11" fill="#165ac2" />
+    <text x="183.2060514" y="109" font-size="12">Subrosa 14.4 ms</text>
+    <text x="18" y="147" font-size="13">Linux x64</text>
+    <rect x="145" y="128" width="126.3" height="11" fill="#687582" />
+    <text x="279.286356" y="138" font-size="12">Cargo 60.1 ms</text>
+    <rect x="145" y="147" width="14.3" height="11" fill="#165ac2" />
+    <text x="167.2754766" y="157" font-size="12">Subrosa 6.8 ms</text>
+    <text x="18" y="195" font-size="13">Linux Arm64</text>
+    <rect x="145" y="176" width="119.1" height="11" fill="#687582" />
+    <text x="272.1468096" y="186" font-size="12">Cargo 56.7 ms</text>
+    <rect x="145" y="195" width="17.1" height="11" fill="#165ac2" />
+    <text x="170.0869902" y="205" font-size="12">Subrosa 8.1 ms</text>
+    <text x="18" y="226" font-size="12">Windows x64 · time limit reached before a pair completed.</text>
+  </g>
+</svg>

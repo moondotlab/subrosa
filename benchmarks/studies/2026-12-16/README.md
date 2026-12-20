@@ -1,45 +1,17 @@
-# Rust builds across worktrees on December 16, 2026
+# Subrosa v0.3 benchmark results
 
 This study compares [Subrosa `1599e04`](https://github.com/rebasedinc/subrosa/commit/1599e04704efbe613f89452ab94663b4d42a67a9) with Cargo on four native hosts.
 The study ran on December 15 and 16, 2026 UTC. Each verified pair measures each tool once.
 Of 304 planned pairs, 250 passed comparison. Of those, 116 have all resource readings.
 The ten-project release plan requires 760 pairs with all readings for full coverage.
 
-## Tokio worktrees
-
-We built the same Tokio commit in two worktrees on an Apple M1 Pro.
-Each tool had its own outputs. We timed the second build, then edited a source file in that worktree and built again.
-
-| Task | Cargo | Subrosa |
-| --- | ---: | ---: |
-| Build in a second worktree | 5.19 s | 0.22 s |
-| Rebuild after the first edit | 0.35 s | 0.55 s |
-
-### Eight builds at once
-
-We started eight Tokio builds together, each in a separate worktree with empty outputs and one job.
-Elapsed time ends when the last build finishes. CPU time adds up work across all eight builds.
-
-| Measurement | Cargo | Subrosa |
-| --- | ---: | ---: |
-| Elapsed time | 20.0 s | 13.4 s |
-| CPU time | 123.2 s | 15.6 s |
-| Peak memory | 3,216 MiB | 573 MiB |
-| Disk space after the builds | 1,189 MiB | 346 MiB |
-
-These are single observations. See the [measurement methods](../../../benches/README.md) and [machine settings](#inputs).
-
 ## Read the results
 
-<details>
-<summary>Download the original measurements</summary>
-
-[Elapsed time](../../raw/2026-12-16/timings.csv) · [Resource measurements](../../raw/2026-12-16/metrics.csv) · [Test conditions and status](../../raw/2026-12-16/commands.csv) · [Report data](report.json)
-
-The CSV files record time in nanoseconds and storage in bytes. Blank times mark missing or incomparable results.
-The report lists Cargo first and Subrosa second. It uses seconds and MiB.
-
-</details>
+- [Website data](report.json) lists Cargo first and Subrosa second. The samples give elapsed seconds, CPU seconds and peak memory in MiB.
+- [Elapsed time](timings.csv) gives one row per planned pair in nanoseconds. Missing or incomparable times stay blank.
+- [Raw measurements](metrics.csv) include the counters, differences, compilers, candidate and benchmark drivers. Memory and storage use bytes.
+- [Command inventory](commands.csv) includes every planned comparison. Check the reason before interpreting a missing value.
+- [Methods](../../../benches/README.md) describe the counters and comparison checks. The commands select workflows. Use the recorded inputs below for this study.
 
 A difference within 10% of Cargo's elapsed time counts as a tie.
 For a comparison across hosts, divide Cargo's time by Subrosa's time on each host.
