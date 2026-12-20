@@ -288,6 +288,36 @@ struct Ref {
     owner: u32,
 }
 
+/// `ty` as a diagnostic prints it: each path as its last name when `with_forced_trimmed_paths` prints each item of `ty`
+/// alone, else each path in full. For another item, such as a variant, a method of an impl, a constructor or a closure,
+/// the forced print asks for the trimmed paths of the crate, and rustc then ends a compile that emits no diagnostic with
+/// an internal error.
+fn printed<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
+    let alone = ty.walk().all(|arg| match arg.as_type().map(|part| *part.kind()) {
+        Some(
+            ty::FnDef(..)
+            | ty::Foreign(_)
+            | ty::Closure(..)
+            | ty::Coroutine(..)
+            | ty::CoroutineClosure(..)
+            | ty::CoroutineWitness(..),
+        ) => false,
+        Some(ty::Alias(_, alias)) => match alias.kind {
+            ty::AliasTyKind::Projection { def_id } => {
+                tcx.opt_item_name(def_id).is_some() && tcx.def_kind(tcx.parent(def_id)) == DefKind::Trait
+            }
+            ty::AliasTyKind::Opaque { .. } => true,
+            _ => false,
+        },
+        _ => true,
+    });
+    if alone {
+        with_forced_trimmed_paths!(ty.to_string())
+    } else {
+        with_no_trimmed_paths!(ty.to_string())
+    }
+}
+
 /// The kind name of a definition that a reader can list or show. Other kinds are only targets.
 fn named(kind: DefKind) -> Option<&'static str> {
     Some(match kind {
@@ -994,7 +1024,7 @@ impl<'tcx> Visitor<'tcx> for Facts<'tcx> {
                     (String::new(), self.typed(vec![0]))
                 } else {
                     let scope = Scope::Body(pat.hir_id.owner.to_def_id());
-                    (with_forced_trimmed_paths!(ty.to_string()), self.ty(ty, scope, 0))
+                    (printed(self.tcx, ty), self.ty(ty, scope, 0))
                 };
                 self.bindings.push((place, printed, typed));
             }

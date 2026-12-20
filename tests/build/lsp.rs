@@ -1479,7 +1479,8 @@ fn completion_lists_the_names_in_scope() {
 /// asks again, and a `.` in a comment lists nothing.
 /// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
 /// after a call or a field, a missing method of a primitive type or of a literal, a wrong group order, a new local with
-/// no type, and a list in a comment.
+/// no type, a list in a comment, and a check of the fixture that ends with an internal error of rustc: with no
+/// diagnostic, the forced trimmed print of a binding of a variant or a method item asks for the trimmed paths.
 /// Oracle: the visibility and method rules of the Rust reference applied by hand to the fixture, and the methods that
 /// the documentation of the standard library gives to `Vec`, `[T]`, `slice::Iter`, `String`, `str` and `u32`.
 #[test]
@@ -1494,7 +1495,9 @@ fn completion_lists_the_members_of_a_receiver() {
                names: Vec<String>,\n}\n\nimpl Pair {\n    fn total(&self) -> u32 {\n        self.left.area() + \
                self.names.len() as u32\n    }\n}\n\nfn main() {\n    let pair = Pair {\n        left: \
                shapes::Square::new(2),\n        names: vec![String::from(\"a\")],\n    };\n    let text = \
-               String::from(\"x\");\n    println!(\"{} {} {}\", pair.total(), pair.left.describe(), text.len());\n}\n";
+               String::from(\"x\");\n    let wrap = Some;\n    let make = shapes::Square::new;\n    \
+               println!(\"{} {} {} {:?} {}\", pair.total(), pair.left.describe(), text.len(), wrap(1), \
+               make(3).area());\n}\n";
     let (mut server, _) = saved_with_leaf(&root, app);
     let main = uri(&root, "one/src/main.rs");
     let body = "println!";
