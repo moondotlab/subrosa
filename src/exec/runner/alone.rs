@@ -490,26 +490,26 @@ impl Ran {
     }
 }
 
-/// Makes a new private temporary directory of a case process: `sr-<process>-<count>` in
-/// the temporary directory of subrosa, or `<count>` in the short root of macOS (`rt::short_temporary`). The path
-/// stays short, because the path of a Unix socket holds at most 104 bytes on macOS, and a test binds sockets in its
-/// temporary directory. A name that a directory of an earlier process, or of another process of the short root,
-/// holds takes the next count, up to 4096 names. The error names the directory.
+/// Limit the extra length of a Unix socket path to a slash and six hex digits.
+/// Start adjacent processes 4096 names apart. Only an exclusive create claims a name.
 pub(super) fn private_temporary() -> Result<PathBuf, (PathBuf, std::io::Error)> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     #[cfg(target_os = "macos")]
-    let short = rt::short_temporary()?;
+    let root = rt::short_temporary()?.unwrap_or_else(std::env::temp_dir);
     #[cfg(not(target_os = "macos"))]
-    let short: Option<PathBuf> = None;
+    let root = std::env::temp_dir();
+    #[cfg(unix)]
+    use std::os::unix::fs::DirBuilderExt;
+    let builder = &mut std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    let start = std::process::id() << 12;
     let mut remaining = 4096;
     loop {
         remaining -= 1;
-        let next = NEXT.fetch_add(1, Ordering::Relaxed);
-        let temporary = match &short {
-            Some(root) => root.join(format!("{next:x}")),
-            None => std::env::temp_dir().join(format!("sr-{:x}-{next:x}", std::process::id())),
-        };
-        match std::fs::create_dir(&temporary) {
+        let id = start.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) & 0xff_ffff;
+        let temporary = root.join(format!("{id:06x}"));
+        match builder.create(&temporary) {
             Ok(()) => return Ok(temporary),
             Err(error) if remaining > 0 && error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err((temporary, error)),

@@ -184,6 +184,8 @@ unsafe extern "C" {
     fn dlclose(handle: *mut c_void) -> c_int;
     fn getpid() -> c_int;
     fn mmap(address: *mut c_void, len: usize, protection: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
+    #[cfg(target_os = "linux")]
+    fn madvise(address: *mut c_void, len: usize, advice: c_int) -> c_int;
     fn munmap(address: *mut c_void, len: usize) -> c_int;
     fn ftruncate(fd: c_int, len: i64) -> c_int;
     fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
@@ -583,6 +585,13 @@ fn mapped(fd: c_int, new: bool) -> Option<(*mut u8, usize)> {
         real::close(fd);
         base
     }?;
+    // A short process often writes one page. Do not read ahead into the holes of its sparse record.
+    #[cfg(target_os = "linux")]
+    {
+        const MADV_RANDOM: c_int = 1;
+        // SAFETY: the mapping covers this range. A refused hint leaves the default read-ahead policy.
+        unsafe { madvise(base, size, MADV_RANDOM) };
+    }
     Some((base.cast(), size))
 }
 

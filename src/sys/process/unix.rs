@@ -372,18 +372,27 @@ const HELD: &str = "SUBROSA_START_";
 /// The variable that makes the start helper lead a new session, for a child with no terminal.
 const SESSION: &str = "SUBROSA_SESSION";
 
-/// The command that starts `spec` with the variables `env`, and whether the start helper starts it. A hook between fork
-/// and exec forces a fork, which copies the address space of subrosa and waits until the child executes. The helper
-/// leads a new session, joins the memory group, and registers the process group itself, so `posix_spawn` starts it with
-/// no such hook. It starts a child with null input when the program of subrosa is known and the child needs a write
-/// rule or its program is executable. The helper gets each variable of the loader and of the tracer under
-/// `SUBROSA_START_<name>`, so it loads and records nothing of its own.
-pub(super) fn starter(spec: &super::ProcessSpec, use_helper: bool) -> Option<&'static Path> {
-    let executable = |path: &Path| fs::metadata(path).is_ok_and(|file| file.is_file() && file.mode() & 0o111 != 0);
+/// A case with one implicit slot can register its scope and group before exec.
+/// Keep the helper for file access rules. Other children can use it to avoid a fork.
+pub(super) fn starter(
+    spec: &super::ProcessSpec,
+    use_helper: bool,
+    case: bool,
+) -> (Option<&'static Path>, crate::sys::rt::CaseStart) {
+    use crate::sys::rt::CaseStart;
     let ruled = !spec.writes.is_empty() || !spec.keeps.is_empty() || spec.read_policy.is_some();
-    (spec.stdin.is_none() && (ruled || use_helper && executable(&spec.program)))
+    if case && use_helper && !ruled && spec.stdin.is_none() {
+        return (None, CaseStart::Direct);
+    }
+    let executable = |path: &Path| fs::metadata(path).is_ok_and(|file| file.is_file() && file.mode() & 0o111 != 0);
+    let helper = (spec.stdin.is_none() && (ruled || use_helper && executable(&spec.program)))
         .then(super::program)
-        .flatten()
+        .flatten();
+    #[cfg(target_os = "macos")]
+    if case && helper.is_some() {
+        return (helper, CaseStart::Helper);
+    }
+    (helper, CaseStart::Ordinary)
 }
 
 /// The only injected loader entry names a link in the private report directory. Each image uses

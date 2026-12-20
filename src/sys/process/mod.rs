@@ -1210,21 +1210,7 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         return Err(io::Error::other("this host keeps no directory read-only to a child"));
     }
     use crate::sys::rt::CaseStart;
-    #[cfg(target_os = "macos")]
-    let (starter, case_start) = {
-        let helper = unix::starter(spec, workload.is_none());
-        if helper.is_some() && token.test_memory() {
-            if spec.writes.is_empty() && spec.keeps.is_empty() && spec.read_policy.is_none() {
-                // The pre-exec hook registers this group and its case scope before executing the test directly.
-                (None, CaseStart::Direct)
-            } else {
-                (helper, CaseStart::Helper)
-            }
-        } else {
-            (helper, CaseStart::Ordinary)
-        }
-    };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     let case_start = CaseStart::Ordinary;
     #[cfg(target_os = "linux")]
     let routed = supervise::route(spec);
@@ -1247,6 +1233,8 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
     } else {
         None
     };
+    #[cfg(unix)]
+    let (starter, case_start) = unix::starter(launch, workload.is_none(), token.test_memory());
     let environment = token.environment(context, &launch.env, case_start)?;
     #[cfg(unix)]
     let environment = {
@@ -1257,8 +1245,6 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         }
         environment
     };
-    #[cfg(target_os = "linux")]
-    let starter = unix::starter(launch, workload.is_none());
     #[cfg(unix)]
     if launch.read_policy.is_some() && starter.is_none() {
         return Err(io::Error::other("cannot start the team compiler under its read policy"));
@@ -1304,7 +1290,8 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         token.inherit(),
         workload,
         #[cfg(target_os = "linux")]
-        (_case && spec.terminal && helper && spec.writes.is_empty()).then_some((launch, &environment)),
+        (_case && spec.terminal && (case_start == CaseStart::Direct || helper && spec.writes.is_empty()))
+            .then_some((launch, &environment)),
     );
     #[cfg(windows)]
     let spawned = Tree::spawn(command, spec, &environment, context, token, workload)

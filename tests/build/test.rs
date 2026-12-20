@@ -2679,20 +2679,20 @@ fn machine_lease_a_junit_report_names_each_case_of_each_run() {
     assert_eq!(rows, failed, "{summary}");
 }
 
-/// Contract: each case process of a libtest binary runs with a private temporary directory, empty at its start, which
-/// goes when the case ends. So a test that names its files by a count of its process meets no file of another case, as
-/// all the tests of a binary share one process under `cargo test`. The process has an empty `RUSTC_WRAPPER`. Catches
-/// a temporary directory that the case processes share, and a directory that a case leaves. Catches a case with no
-/// `RUSTC_WRAPPER`: a Cargo that it starts then runs the `sccache` of the configuration of the user, whose new server
-/// keeps the directory that goes, and each later compile through that server fails. Oracle: the fixture by hand: each
-/// test makes the directory `t-<count>` with the count of its process, and leaves it. An empty `RUSTC_WRAPPER`
-/// overrides `build.rustc-wrapper` (the environment variables of the Cargo reference).
+/// Each case gets an empty directory that disappears on exit. Other Unix users have no access.
+/// The name and slash take at most seven bytes of a Unix socket path under an explicit temporary root.
+/// Both cases create `t-0`. Sharing the directory breaks the second create.
+/// An empty `RUSTC_WRAPPER` overrides Cargo's configured wrapper. Otherwise a nested Cargo can leave
+/// an sccache server using the directory after its removal.
 #[test]
 fn each_case_runs_with_a_private_temporary_directory() {
     let scratch = Scratch::new("private-temporary");
     let counted = "static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n\n\
                    fn counted() {\n    assert_eq!(std::env::var(\"RUSTC_WRAPPER\").as_deref(), Ok(\"\"));\n    \
                    let temporary = std::env::temp_dir();\n    \
+                   #[cfg(unix)] {\n        use std::os::unix::fs::MetadataExt;\n        \
+                   assert_eq!(temporary.metadata().unwrap().mode() & 0o077, 0);\n        \
+                   assert!(temporary.file_name().unwrap().len() <= 6);\n    }\n    \
                    assert_eq!(std::fs::read_dir(&temporary).unwrap().count(), 0, \"a new directory is empty\");\n    \
                    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n    \
                    std::fs::create_dir(temporary.join(format!(\"t-{next}\"))).unwrap();\n}\n\n\

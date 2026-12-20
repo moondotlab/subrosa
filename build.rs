@@ -33,6 +33,7 @@ const LIBC: [(&str, &[&str]); 6] = [
             "getsockname",
             "getsockopt",
             "lseek",
+            "madvise",
             "memmove",
             "memset",
             "mmap",

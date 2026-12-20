@@ -1087,14 +1087,14 @@ impl Jobserver {
     }
 }
 
-/// The ordinary child jobserver, or the private implicit place of a macOS case.
+/// The ordinary child jobserver, or the private implicit place of a Unix case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum CaseStart {
     #[default]
     Ordinary,
     #[cfg(target_os = "macos")]
     Helper,
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     Direct,
 }
 

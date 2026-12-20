@@ -49,7 +49,7 @@ impl Scope {
         let frame = admission::write(&Message::Delegation(exclusive, client.custody_endpoint()?))
             .expect("a checked delegation fits the frame");
         if case {
-            // On macOS the owner lock is advisory. The nested process opens the same file to read its frame.
+            // On Unix the owner lock is advisory. The nested process opens the same file to read its frame.
             (&*scope._owner).write_all(&frame)?;
         } else {
             File::options()

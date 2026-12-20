@@ -25,7 +25,7 @@ enum Jobserver {
     Pool(host::Pool, String),
     #[cfg(target_os = "macos")]
     Helper,
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     Pipe(std::io::PipeReader, std::io::PipeWriter, String),
 }
 
@@ -33,7 +33,7 @@ impl Jobserver {
     fn flags(&self) -> Option<&str> {
         match self {
             Self::Pool(_, flags) => Some(flags),
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             Self::Pipe(_, _, flags) => Some(flags),
             #[cfg(target_os = "macos")]
             Self::Helper => None,
@@ -79,7 +79,7 @@ impl Children {
         let (jobserver, lender) = match start {
             #[cfg(target_os = "macos")]
             super::CaseStart::Helper => (Jobserver::Helper, None),
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             super::CaseStart::Direct => {
                 use std::os::fd::AsRawFd;
                 let (read, write) = std::io::pipe()?;
@@ -112,7 +112,9 @@ impl Children {
             match &self.jobserver {
                 Jobserver::Pool(pool, _) => pool.cancel(),
                 #[cfg(target_os = "macos")]
-                Jobserver::Helper | Jobserver::Pipe(..) => {}
+                Jobserver::Helper => {}
+                #[cfg(unix)]
+                Jobserver::Pipe(..) => {}
             }
             return None;
         };
@@ -421,7 +423,7 @@ impl Token {
         let child = held.account.as_ref()?;
         let descriptors = match &child.jobserver {
             Jobserver::Pool(pool, _) => pool.descriptors(),
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             Jobserver::Pipe(read, write, _) => {
                 use std::os::fd::AsRawFd;
                 [read.as_raw_fd(), write.as_raw_fd()]
