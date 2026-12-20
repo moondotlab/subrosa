@@ -140,6 +140,28 @@ pub(crate) async fn draft_input(context: &Context) -> io::Result<rt::Bytes> {
     rt::request_io("sr-draft-input", move || budget.read(io::stdin().lock(), 0)).await
 }
 
+/// Only the caller owns the output streams. The worker has its own process group.
+fn worker(args: &[OsString], id: &str, stdin: Stdio) -> io::Result<tokio::process::Child> {
+    let mut command = tokio::process::Command::new(std::env::current_exe()?);
+    command
+        .arg(rt::coordinator::WORKER)
+        .arg(id)
+        .args(args)
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(false);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+    {
+        #[cfg(target_os = "macos")]
+        let _guard = exclude_start();
+        command.spawn()
+    }
+}
+
 /// Runs a private copy of this command in its own process group. Only the coordinator can cancel
 /// that worker. The worker never holds the editor's reply pipes.
 pub(crate) async fn coordinated(
@@ -158,34 +180,16 @@ pub(crate) async fn coordinated(
     } else {
         Stdio::inherit()
     };
-    let mut command = tokio::process::Command::new(std::env::current_exe()?);
-    command
-        .arg(rt::coordinator::WORKER)
-        .arg(id.to_string())
-        .args(args)
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(false);
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
-    let mut child = {
-        #[cfg(target_os = "macos")]
-        let _guard = exclude_start();
-        command.spawn()?
-    };
-    let (status, [stdout, stderr]) = capture_reply(context, &mut child)
+    let mut child = worker(args, &id.to_string(), stdin)?;
+    let memory = context.capture_buffers();
+    let mut captures = [Capture::new(memory)?, Capture::new(memory)?];
+    let status = worker_output(context, &mut child, |i, bytes| {
+        captures[i].append(bytes, context.spool())
+    })
         .await
         .map_err(|error| io::Error::new(error.kind(), format!("cannot capture the editor reply: {error}")))?;
-    let code = status
-        .code()
-        .and_then(|value| u8::try_from(value).ok())
-        .ok_or_else(|| io::Error::other(format!("the coordinator worker ended with {status}")))?;
-    if code == 130 {
-        return Err(io::Error::other("the coordinator stopped the worker"));
-    }
+    let code = worker_exit(status)?;
+    let [stdout, stderr] = captures;
     // Keep the interrupt and deadline active even when the editor stops reading.
     rt::request_io("sr-draft-reply", move || {
         let mut stdout = stdout.reader()?;
@@ -198,22 +202,24 @@ pub(crate) async fn coordinated(
         {
             return Err(error);
         }
-        Ok(std::process::ExitCode::from(code))
+        Ok(code)
     })
     .await
 }
 
-/// Keep the worker's complete reply under the usual memory and disk limits. A worker
-/// cannot tell a failed private file write from an editor that closed its output.
-async fn capture_reply(context: &Context, child: &mut tokio::process::Child) -> io::Result<(ExitStatus, [Capture; 2])> {
+/// Drain both streams until exit. A pipe that the worker passed to a child has a bounded drain.
+async fn worker_output(
+    context: &Context,
+    child: &mut tokio::process::Child,
+    mut keep: impl FnMut(usize, &[u8]) -> io::Result<()>,
+) -> io::Result<ExitStatus> {
     let mut pipes = output_pipes(child);
     let memory = context.capture_buffers();
-    let mut captures = [Capture::new(memory)?, Capture::new(memory)?];
     let mut chunk = memory.vec(CHUNK)?;
     chunk.resize(CHUNK, 0);
     let mut read = std::pin::pin!(poll_fn(|cx| -> Poll<io::Result<()>> {
-        for (pipe, capture) in pipes.iter_mut().zip(&mut captures) {
-            drain(cx, pipe, &mut chunk, |bytes| capture.append(bytes, context.spool()))?;
+        for (i, pipe) in pipes.iter_mut().enumerate() {
+            drain(cx, pipe, &mut chunk, |bytes| keep(i, bytes))?;
         }
         if pipes.iter().all(Option::is_none) {
             Poll::Ready(Ok(()))
@@ -235,7 +241,18 @@ async fn capture_reply(context: &Context, child: &mut tokio::process::Child) -> 
             status
         }
     };
-    Ok((status, captures))
+    Ok(status)
+}
+
+fn worker_exit(status: ExitStatus) -> io::Result<std::process::ExitCode> {
+    let code = status
+        .code()
+        .and_then(|value| u8::try_from(value).ok())
+        .ok_or_else(|| io::Error::other(format!("the coordinator worker ended with {status}")))?;
+    if code == 130 {
+        return Err(io::Error::other("the coordinator stopped the worker"));
+    }
+    Ok(std::process::ExitCode::from(code))
 }
 
 /// Runs `program` in place of subrosa: the program of `sr run`, or an extension. On Unix the

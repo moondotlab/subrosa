@@ -308,10 +308,10 @@ fn machine_lease_a_build_waits_only_for_a_compile_of_equal_inputs() {
     assert_eq!((check.status.code(), summary(&check)), compiled);
     assert_eq!(scratch.sr(&["query", "toolchain"]).status.code(), Some(0));
     // A build of the same worktree, and one of a worktree with the same files, each wait for the claim of `util`.
-    let second = Waiting::start(scratch.command(json));
+    let second = Waiting::start(scratch.command(json), "util");
     let mut worktree = scratch.command(json);
     worktree.current_dir(&two);
-    let worktree = Waiting::start(worktree);
+    let worktree = Waiting::start(worktree, "util");
     gate.open();
     let first = first.0.take().unwrap().wait_with_output().unwrap();
     let (second, second_records) = second.end();
@@ -466,7 +466,7 @@ fn an_action_gets_no_ring_so_its_record_misses_no_event() {
     );
 }
 
-/// A build with a JSON stream that waits for the claim of `util`, which another build holds.
+/// A build with a JSON stream that waits for a claim that another build holds.
 struct Waiting {
     child: reaped::Reaped,
     /// Each line of its stream up to the record of the wait.
@@ -477,8 +477,8 @@ struct Waiting {
 }
 
 impl Waiting {
-    /// Starts `command`, and reads its records up to the wait of `util` for its claim.
-    fn start(mut command: Command) -> Self {
+    /// Starts `command` and reads up to the wait of `krate` for its claim.
+    fn start(mut command: Command, krate: &str) -> Self {
         use std::io::BufRead;
         let piped = std::process::Stdio::piped;
         let mut child = reaped::Reaped(Some(command.stdout(piped()).stderr(piped()).spawn().unwrap()));
@@ -496,7 +496,7 @@ impl Waiting {
             let line = lines.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
             let record = Json::parse(&line);
             let waiting = record.get("event").text() == "wait"
-                && record.get("crate").text() == "util"
+                && record.get("crate").text() == krate
                 && record.get("reason").text() == "claim";
             records.push(line);
             if waiting {
@@ -588,7 +588,7 @@ fn compiles_of_equal_inputs_share_success_and_retry_a_failed_holder() {
         ));
         gate.reached();
         held_claim(&scratch);
-        let second = Waiting::start(scratch.command(args));
+        let second = Waiting::start(scratch.command(args), "util");
         if killed {
             first.0.as_mut().unwrap().kill().unwrap();
         } else {
