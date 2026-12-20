@@ -771,8 +771,8 @@ fn group(text: &str, tokens: &[(Kind, Range<usize>)], open: usize, close: usize)
 /// gives, a `bool` after `&&`, `||`, `!`, `if` or `while`, an `Option` or a `Result` before `?` or after
 /// `let Some(..) =` and `let Ok(..) =`, and a method when `(` follows the cursor.
 #[derive(Default)]
-struct Expected {
-    name: Option<String>,
+pub(super) struct Expected {
+    pub(super) name: Option<String>,
     boolean: bool,
     option: bool,
     result: bool,
@@ -795,9 +795,10 @@ impl Expected {
     }
 }
 
-/// What the receiver that starts at byte `start` expects, with the cursor at byte `end` of `text`, and `tokens`
-/// before the cursor.
-fn expected(text: &str, tokens: &[(Kind, Range<usize>)], start: usize, end: usize) -> Expected {
+/// What the receiver or path that starts at byte `start` expects, with the cursor at byte `end` of `text`, and `tokens`
+/// before the cursor. A type applies only when the member is the whole value: no `.`, comparison or arithmetic
+/// follows it.
+pub(super) fn expected(text: &str, tokens: &[(Kind, Range<usize>)], start: usize, end: usize) -> Expected {
     let first = tokens
         .iter()
         .position(|(_, range)| range.start == start)
@@ -821,13 +822,19 @@ fn expected(text: &str, tokens: &[(Kind, Range<usize>)], start: usize, end: usiz
     {
         wanted.name = Some(name.to_owned());
     }
+    // `&&` and `||` after the end of an operand: not a reference of a reference, and not the head of a closure.
+    let operand = matches!(
+        back(3),
+        Some((Kind::Ident | Kind::Literal(_), _) | (_, ")" | "]" | "?" | "self" | "true" | "false"))
+    );
     wanted.boolean = matches!(
         (back(2), back(1)),
-        (Some((_, "&")), Some((_, "&")))
-            | (Some((_, "|")), Some((_, "|")))
-            | (_, Some((_, "!" | "if" | "while")))
-            | (Some((_, "if" | "while")), Some((_, "(")))
-    );
+        (_, Some((_, "!" | "if" | "while"))) | (Some((_, "if" | "while")), Some((_, "(")))
+    ) || (operand
+        && matches!(
+            (back(2), back(1)),
+            (Some((_, "&")), Some((_, "&"))) | (Some((_, "|")), Some((_, "|")))
+        ));
     // `let Some(..) = receiver` and `let Ok(..) =` or `Err(..)`.
     if matches!(back(1), Some((_, "="))) && matches!(back(2), Some((_, ")"))) {
         let open = before
@@ -840,27 +847,34 @@ fn expected(text: &str, tokens: &[(Kind, Range<usize>)], start: usize, end: usiz
         wanted.option = variant == Some("Some");
         wanted.result = matches!(variant, Some("Ok" | "Err"));
     }
-    // The text after the cursor: the rest of a name, then a call, then `?`.
+    // The text after the cursor: the rest of a name, then a call, then what follows the member.
     let after = text.get(end..).unwrap_or_default();
-    let after = after.trim_start_matches(|letter: char| letter.is_alphanumeric() || letter == '_');
-    if after.starts_with('(') {
+    let mut rest = after.trim_start_matches(|letter: char| letter.is_alphanumeric() || letter == '_');
+    if rest.starts_with('(') {
         wanted.call = true;
         let mut depth = 0_usize;
-        for (at, letter) in after.char_indices().take(4096) {
+        for (at, letter) in rest.char_indices().take(4096) {
             match letter {
                 '(' => depth += 1,
                 ')' => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        if after.get(at + 1..).is_some_and(|rest| rest.starts_with('?')) {
-                            (wanted.option, wanted.result) = (true, true);
-                        }
+                        rest = rest.get(at + 1..).unwrap_or_default();
                         break;
                     }
                 }
                 _ => {}
             }
         }
+    }
+    let rest = rest.trim_start();
+    if rest.starts_with('?') {
+        (wanted.option, wanted.result) = (true, true);
+    } else if rest.starts_with(['.', '<', '>', '+', '-', '*', '/', '%', '['])
+        || rest.starts_with("==")
+        || rest.starts_with("!=")
+    {
+        (wanted.boolean, wanted.option, wanted.result) = (false, false, false);
     }
     wanted
 }

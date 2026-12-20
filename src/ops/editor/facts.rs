@@ -830,9 +830,21 @@ impl Facts {
         }
         let mut seen = BTreeSet::new();
         named.retain(|(_, completion)| seen.insert((completion.name.clone(), completion.kind)));
+        // A name that equals the `let` or the struct field that the path fills comes first.
+        let path_start = (segments.first())
+            .and_then(|first| text.get(..start).and_then(|before| before.rfind(first)))
+            .unwrap_or(start);
+        let before: Vec<(Kind, Range<usize>)> = (tree.root().tokens())
+            .take_while(|(_, range)| range.end <= path_start)
+            .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+            .collect();
+        let expected = members::expected(text, &before, path_start, start);
         let prefix = prefix.to_lowercase();
-        let mut found: Vec<((u8, u8), Completion)> = (named.into_iter())
-            .filter_map(|(group, completion)| Some(((rank(&prefix, &completion.name)?, group), completion)))
+        let mut found: Vec<((u8, bool, u8), Completion)> = (named.into_iter())
+            .filter_map(|(group, completion)| {
+                let other = expected.name.as_ref().is_some_and(|name| *name != completion.name);
+                Some(((rank(&prefix, &completion.name)?, other, group), completion))
+            })
             .collect();
         found.sort_by(|(a, x), (b, y)| (a, &x.name, x.kind).cmp(&(b, &y.name, y.kind)));
         let incomplete = missing || found.len() > COMPLETIONS;

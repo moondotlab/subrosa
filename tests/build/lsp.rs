@@ -1496,8 +1496,8 @@ fn completion_lists_the_names_in_scope() {
 /// asks again, and a `.` in a comment lists nothing. A receiver in parentheses has the type of the receiver in them,
 /// or `bool` for a comparison. A path after `Self::`, `self::` and `super::` lists the names of the self type of the
 /// `impl`, of the module of the cursor and of its parent, and a path after a primitive type lists its constants and
-/// functions. A member that fits the place comes first: its name equals the struct field that it fills, or its type is
-/// the `bool` that `if` expects.
+/// functions. A member that fits the place comes first: its name equals the struct field or the `let` that it fills,
+/// or its type is the `bool` that `if` or `||` after an operand expects. The `||` of a closure expects no `bool`.
 /// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
 /// after a call or a field, a missing method of a primitive type or of a literal, a wrong group order, a new local with
 /// no type, a list in a comment, a receiver after `:` or in parentheses with no type, a path head `Self`, `self`,
@@ -1572,6 +1572,9 @@ fn completion_lists_the_members_of_a_receiver() {
         (body, "let copy = Pair { left: pair.le", &[("left", 5)], false),
         (body, "if pair.", &[("ready", 2)], false),
         (body, "let copy = Pair { names: pair.", &[("names", 5)], false),
+        (body, "let flag = (pair.total() > 1) || pair.", &[("ready", 2)], false),
+        (body, "let total = || pair.", &[("left", 5)], false),
+        (body, "let area = shapes::Square::", &[("area", 2)], false),
         (body, "missing.", &[], true),
         (body, "// pair.", &[], false),
     ];
