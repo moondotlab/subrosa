@@ -924,6 +924,14 @@ pub(super) const CODES: &[Code] = &[
                       separate programs. If one program links both, change its dependencies to use the same owner.",
     },
     Code {
+        code: "SR4031",
+        summary: "incompatible deployment target",
+        explanation: "A Linux GNU baseline selects the newest glibc symbols that the program can require. \
+                      Use a suffix from .2.17 through .2.44 on aarch64-unknown-linux-gnu or x86_64-unknown-linux-gnu. \
+                      Remove a linker override for a glibc baseline. Verify the selected Rust distribution and the link inputs. \
+                      For an SDK target, supply the local SDK or configure the target linker. A universal2 build requires both Mac slices.",
+    },
+    Code {
         code: "SR5001",
         summary: "no store",
         explanation: "A build writes each output into the store, which the `store` configuration key names. Its \

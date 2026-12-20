@@ -149,7 +149,11 @@ pub(crate) async fn locked(cx: &mut Cx<'_>, root: &Root, outline: &project::Outl
 impl Locked {
     /// Adds the registry trees and Git revisions in `lock` that earlier locks did not name.
     pub(crate) fn extend(&mut self, lock: &crate::format::lock::Lock) -> Result<(), Failure> {
-        for package in &lock.packages {
+        for package in lock
+            .packages
+            .iter()
+            .chain(lock.tools.iter().flat_map(|tool| &tool.packages))
+        {
             let invalid = |field: &str| {
                 vec![Diagnostic::error(
                     "SR6007",

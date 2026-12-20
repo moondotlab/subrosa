@@ -108,7 +108,15 @@ const EXPLAIN: Opt = Opt {
 };
 
 /// The package, the table, and the condition of the entry of `sr add` and `sr remove`.
-const ENTRY: [Opt; 4] = [
+const ENTRY: [Opt; 5] = [
+    Opt {
+        long: "tool",
+        short: None,
+        value: None,
+        values: &[],
+        repeatable: false,
+        summary: "Select the root [tools] entry and its independent lock solution",
+    },
     Opt {
         long: "package",
         short: Some('p'),
@@ -144,11 +152,13 @@ const ENTRY: [Opt; 4] = [
 ];
 
 /// The options of `sr add`.
-const ADD: [Opt; 13] = [
+const ADD: [Opt; 15] = [
     ENTRY[0],
     ENTRY[1],
     ENTRY[2],
     ENTRY[3],
+    ENTRY[4],
+    RUN[10],
     Opt {
         long: "features",
         short: Some('F'),
@@ -268,6 +278,18 @@ pub(in crate::cli) const LOCKED: Opt = Opt {
 
 const RUST_PLAN: Opt = Opt {
     summary: "Show the release and check availability without installing or changing the selection",
+    ..CI[1]
+};
+const TOOL_PACKAGE: Arg = Arg {
+    name: "package",
+    summary: "The package that provides the executable",
+    required: true,
+    values: &[],
+    rest: false,
+    many: false,
+};
+const TOOL_PLAN: Opt = Opt {
+    summary: "Show the selection and effects without building or publishing tools",
     ..CI[1]
 };
 const CHANNEL: Arg = Arg {
@@ -1264,8 +1286,32 @@ pub(super) const COMMANDS: &[Command] = &[
         subcommands: &[],
     },
     Command {
+        name: "install",
+        summary: "Install a personal tool or prepare this checkout",
+        detail: "With a package, install its executable for this user. With no package, fetch the project and build its tools without publishing names.",
+        group: Group::Setup,
+        hidden: false,
+        options: &[LOCKED, RUN[10], TOOL_PLAN],
+        args: &[Arg {
+            required: false,
+            summary: "A package name, optionally followed by @ and a version requirement",
+            ..TOOL_PACKAGE
+        }],
+        subcommands: &[],
+    },
+    Command {
+        name: "uninstall",
+        summary: "Remove a personal tool and its previous version",
+        detail: "",
+        group: Group::Setup,
+        hidden: false,
+        options: &[TOOL_PLAN],
+        args: &[TOOL_PACKAGE],
+        subcommands: &[],
+    },
+    Command {
         name: "tool",
-        summary: "Run or install a project tool",
+        summary: "Run a tool or manage personal installations",
         detail: "Each tool builds for the host with its own locked dependencies.",
         group: Group::Build,
         hidden: false,
@@ -1274,11 +1320,11 @@ pub(super) const COMMANDS: &[Command] = &[
         subcommands: &[
             Command {
                 name: "run",
-                summary: "Run a project tool",
+                summary: "Run a declared tool or a disposable package",
                 detail: "",
                 group: Group::Build,
                 hidden: false,
-                options: &[LOCKED, RUN[10]],
+                options: &[LOCKED, RUN[10], TOOL_PLAN],
                 args: &[
                     Arg {
                         name: "package",
@@ -1300,12 +1346,42 @@ pub(super) const COMMANDS: &[Command] = &[
                 subcommands: &[],
             },
             Command {
+                name: "list",
+                summary: "List personal tools and their executable paths",
+                detail: "",
+                group: Group::Setup,
+                hidden: false,
+                options: &[],
+                args: &[],
+                subcommands: &[],
+            },
+            Command {
+                name: "update",
+                summary: "Update a personal tool",
+                detail: "Keep the original version requirement and executable name.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[TOOL_PLAN],
+                args: &[TOOL_PACKAGE],
+                subcommands: &[],
+            },
+            Command {
+                name: "rollback",
+                summary: "Restore the previous personal tool",
+                detail: "",
+                group: Group::Setup,
+                hidden: false,
+                options: &[TOOL_PLAN],
+                args: &[TOOL_PACKAGE],
+                subcommands: &[],
+            },
+            Command {
                 name: "install",
-                summary: "Link verified project tools into the store's bin directory",
-                detail: "With no package, install all declared tools.",
+                summary: "Copy project tools into the store's bin directory",
+                detail: "Legacy command. Use `sr install` for a checkout, or `sr install <package>` for a personal tool.",
                 group: Group::Build,
                 hidden: false,
-                options: &[LOCKED, RUN[10]],
+                options: &[LOCKED, RUN[10], TOOL_PLAN],
                 args: &[Arg {
                     name: "package",
                     summary: "The tool package, optionally followed by @ and an exact version",
@@ -1934,6 +2010,7 @@ pub(super) const COMMANDS: &[Command] = &[
         group: Group::Dependencies,
         hidden: false,
         options: &[
+            ENTRY[0],
             Opt {
                 long: "list",
                 short: None,
@@ -2244,7 +2321,7 @@ pub(super) const COMMANDS: &[Command] = &[
                 detail: "Show the host, installed targets, components, last use and reclaimable bytes. Inside a workspace, show which installation it selects.",
                 group: Group::Setup,
                 hidden: false,
-                options: &[OFFLINE],
+                options: &[],
                 args: &[],
                 subcommands: &[],
             },
@@ -2299,11 +2376,21 @@ pub(super) const COMMANDS: &[Command] = &[
                 detail: "Omit the channel to install the compiler and components of the current project.",
                 group: Group::Setup,
                 hidden: false,
-                options: &[RUST_PLAN, COMPONENT, RUST_TARGET, OFFLINE],
+                options: &[RUST_PLAN, COMPONENT, RUST_TARGET],
                 args: &[Arg {
                     required: false,
                     ..CHANNEL
                 }],
+                subcommands: &[],
+            },
+            Command {
+                name: "default",
+                summary: "Select the fallback Rust channel for this user",
+                detail: "Keep the exact release until `sr toolchain update --user`. A project selection takes precedence.",
+                group: Group::Setup,
+                hidden: false,
+                options: &[RUST_PLAN],
+                args: &[CHANNEL],
                 subcommands: &[],
             },
             Command {
@@ -2312,27 +2399,34 @@ pub(super) const COMMANDS: &[Command] = &[
                 detail: "Install the compiler before changing subrosa.toml and subrosa.lock.",
                 group: Group::Setup,
                 hidden: false,
-                options: &[RUST_PLAN, OFFLINE],
+                options: &[RUST_PLAN],
                 args: &[CHANNEL],
                 subcommands: &[],
             },
             Command {
                 name: "update",
-                summary: "Update the project compiler within stable or beta",
+                summary: "Update the selected compiler within stable or beta",
                 detail: "Keep all locked package versions. Use `pin` to change an exact release or dated nightly.",
                 group: Group::Setup,
                 hidden: false,
-                options: &[RUST_PLAN, OFFLINE],
+                options: &[
+                    RUST_PLAN,
+                    Opt {
+                        long: "user",
+                        summary: "Update the user default and leave the project unchanged",
+                        ..RUST_PLAN
+                    },
+                ],
                 args: &[],
                 subcommands: &[],
             },
             Command {
                 name: "run",
-                summary: "Run a tool from the project compiler installation",
+                summary: "Run a tool from the selected compiler installation",
                 detail: "Pass the tool's arguments after `--`. The shell keeps its current settings.",
                 group: Group::Setup,
                 hidden: false,
-                options: &[OFFLINE],
+                options: &[],
                 args: &[
                     Arg {
                         name: "tool",

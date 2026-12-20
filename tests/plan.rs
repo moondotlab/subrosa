@@ -233,6 +233,7 @@ fn a_plan_prints_its_units_and_actions_as_records() {
         lines,
         [util.to_owned(), app.to_owned(), library.clone(), binary.clone()]
     );
+    scratch.stdout(&["lock"]);
     // A member that the request does not name is no root, and its compile is not primary.
     let named: Vec<String> = scratch
         .stdout(&["build", "--plan", "--format", "json", "-p", "app"])
@@ -386,14 +387,11 @@ fn queries_take_a_built_in_target_and_list_the_capabilities() {
     assert!(stdout.contains(derived), "{stdout}");
 }
 
-/// Contract: each command that plans keeps the lock current. Plans and builds that write locks report
-/// moves before summaries, including failures after resolution. Replay reports no moves. External path
-/// packages use records with root-relative paths. A new bucket removes one record and adds one. A path to a member is
-/// no requirement. With `--locked`, a build whose lock needs a change is SR6008 and writes nothing. Catches stale
-/// plan locks, members resolved as path packages, and lost resolve moves, including after failed plans or builds.
-/// Also catches builds ignoring `--locked`. Oracle: the grammar of the lock, read by hand.
+/// A preview reports proposed lock changes without publishing them. A build publishes the changes.
+/// Catches a preview that changes the following locked build and a failed build that loses lock diagnostics.
+/// The path dependency changes buckets. The member path stays inside the workspace.
 #[test]
-fn each_plan_keeps_the_lock_current() {
+fn only_the_build_publishes_planned_lock_changes() {
     let scratch = Scratch::new("lock");
     let vendored =
         |version: &str| format!("[package]\nname = \"vendored\"\nversion = \"{version}\"\nedition = \"2021\"\n");
@@ -427,6 +425,8 @@ fn each_plan_keeps_the_lock_current() {
     let (code, stderr) = status(&["check", "--plan"]);
     let added = "Locked subrosa.lock: added vendored 0.1 (path vendor/v) 0.1.2\nFinished plan in ";
     assert_eq!((code, stderr.starts_with(added)), (Some(0), true), "{stderr}");
+    assert!(!scratch.0.join("subrosa.lock").exists());
+    scratch.stdout(&["lock"]);
     assert_eq!(scratch.read("subrosa.lock"), lock("0.1", "0.1.2"));
     let (code, stderr) = status(&["check", "--plan"]);
     assert_eq!(
@@ -446,8 +446,8 @@ fn each_plan_keeps_the_lock_current() {
     assert_eq!((code, stderr.starts_with(moved)), (Some(0), true), "{stderr}");
     assert_eq!(scratch.read("subrosa.lock"), lock("0.2", "0.2.0"));
 
-    // A plan and a build that fail after the resolve wrote the lock report its moves first.
-    let failing = [("0.2", "0.3", &["check", "--plan"][..]), ("0.3", "0.4", &["check"][..])];
+    // The failed preview leaves the original bucket for the next build.
+    let failing = [("0.2", "0.3", &["check", "--plan"][..]), ("0.2", "0.4", &["check"][..])];
     for (old, bucket, args) in failing {
         scratch.write("vendor/v/Cargo.toml", &vendored(&format!("{bucket}.0")));
         let (code, stderr) = status(&[args, &["--features", "nope"]].concat());

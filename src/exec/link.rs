@@ -455,10 +455,47 @@ impl Exec<'_> {
     /// `DEVELOPER_DIR` of the user, so the `xcrun` that it starts selects the developer directory of these tools. An
     /// entry of the root `[env]` wins.
     pub(super) fn xcode_vars(&self, index: usize) -> Vec<(String, Option<PathBuf>)> {
-        let (Some(xcode), (unit, run)) = (&self.xcode, self.lowering.unit(index)) else {
+        let (build, run) = self.lowering.unit(index);
+        let unit = if run {
+            self.lowering.runs[index - self.lowering.package.len()].1.index()
+        } else {
+            build
+        };
+        let target = &self.units.units[unit];
+        let macos = self.lowering.macos(target);
+        if run {
+            let names = self.names.read();
+            let triple = names.text(target.triple);
+            let code = &self.units.codegen[target.codegen.index()];
+            if triple == "aarch64-linux-android"
+                && let Some(linker) = code.linker.map(|id| Path::new(names.text(id)))
+                && linker.file_stem().is_some_and(|name| name == "clang")
+            {
+                return ["CC", "CXX", "AR"]
+                    .into_iter()
+                    .zip([
+                        "aarch64-linux-android21-clang",
+                        "aarch64-linux-android21-clang++",
+                        "llvm-ar",
+                    ])
+                    .zip(self.named)
+                    .map(|((name, driver), given)| {
+                        let ext = if cfg!(windows) && name != "AR" {
+                            ".cmd"
+                        } else {
+                            std::env::consts::EXE_SUFFIX
+                        };
+                        (
+                            format!("{name}_{triple}"),
+                            (!given).then(|| linker.with_file_name(format!("{driver}{ext}"))),
+                        )
+                    })
+                    .collect();
+            }
+        }
+        let Some(xcode) = &self.xcode else {
             return Vec::new();
         };
-        let macos = self.lowering.macos(&self.units.units[unit]);
         let sdk = ("SDKROOT".to_owned(), Some(xcode.sdk.clone()));
         if !run {
             let link = self.lowering.listing(self.units, index) == Some(Listing::Traced);
@@ -478,11 +515,14 @@ impl Exec<'_> {
         {
             vars.push((DEVELOPER_DIR.to_owned(), Some(selected.clone())));
         }
+        let triple = self.names.read().text(target.triple).to_owned();
         if macos {
-            let triple = self.names.read().text(self.units.units[unit].triple).to_owned();
             for (named, tool, path) in [(cc, "CC", &clang), (cxx, "CXX", &clangxx), (ar, "AR", &xcode.ar)] {
                 vars.push((format!("{tool}_{triple}"), given(named, path)));
             }
+        } else if triple.contains("-linux-") && !triple.ends_with("-android") {
+            vars.push((format!("CC_{triple}"), given(cc, &xcode.clang)));
+            vars.push((format!("CXX_{triple}"), given(cxx, &xcode.clangxx)));
         }
         vars
     }

@@ -1,4 +1,4 @@
-subrosa 0.3.0 — build and manage Rust projects
+subrosa 0.4.0 — build and manage Rust projects
 
 Usage: sr <command> [options]
 
@@ -12,7 +12,7 @@ Build
   build           Build the project
   check           Check the project
   run             Build a binary and run it
-  tool            Run or install a project tool
+  tool            Run a tool or manage personal installations
   test            Build the tests and run them
   bench           Build the benches and run each one alone
   fuzz            Fuzz each fuzz crate
@@ -48,6 +48,8 @@ Help
   report          Print a report of a problem and the link to file it
 
 Setup
+  install         Install a personal tool or prepare this checkout
+  uninstall       Remove a personal tool and its previous version
   self            Manage the installed sr executable
   skill           Manage the bundled migration skill
   completions     Print a shell completion script

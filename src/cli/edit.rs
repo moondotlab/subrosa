@@ -31,6 +31,7 @@ pub(super) async fn add(
     out: (&mut impl Write, &mut String),
 ) -> Result<(), Failed> {
     let add = Add {
+        bin: parsed.value("bin").map(str::to_owned),
         deps: (parsed.args.iter())
             .map(|dep| match dep.split_once('@') {
                 Some((name, requirement)) => (name.to_owned(), Some(requirement.to_owned())),
@@ -339,6 +340,35 @@ fn initialized(out: &mut impl Write, name: &str, path: Option<&str>, edited: &Ed
 
 /// The table of `--test` or `--build`, else `deps`. SR0005 for both.
 fn table(parsed: &Parsed) -> Result<&'static str, Failed> {
+    if parsed.flag("tool") {
+        if [
+            "package",
+            "test",
+            "build",
+            "when",
+            "features",
+            "no-default-features",
+            "optional",
+        ]
+        .iter()
+        .any(|option| parsed.flag(option))
+            || parsed.flag("bin") && parsed.args.len() != 1
+        {
+            return Err(usage(
+                "SR0005",
+                "the tool selection conflicts with the dependency options",
+                "use `--tool` with a source and at most one binary per tool",
+            ));
+        }
+        return Ok("tools");
+    }
+    if parsed.flag("bin") {
+        return Err(usage(
+            "SR0006",
+            "`--bin` needs `--tool`",
+            "use `sr add --tool <package> --bin <name>`",
+        ));
+    }
     match (parsed.flag("test"), parsed.flag("build")) {
         (true, true) => Err(usage(
             "SR0005",

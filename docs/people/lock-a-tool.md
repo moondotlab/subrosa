@@ -1,27 +1,24 @@
 # Lock a project tool
 
-Give developers and CI the same Rust tool without a global installation.
+Give developers and CI the same host tool. Start in a trusted Subrosa workspace with the 0.4.0 candidate.
 
-1. Declare the tool in the root `subrosa.toml`. This example uses a trusted binary package with `tools/report/Cargo.toml`.
+1. Run `sr add --tool ripgrep` from any member. For a library, use `sr add serde`.
+2. Check `[tools]` in the root `subrosa.toml` and `[tool.ripgrep]` in `subrosa.lock`. Commit both files.
+3. Run `sr tool run ripgrep --locked -- --version`. Subrosa runs the locked `rg` even if another copy is on `PATH`.
 
-   ```toml
-   [tools]
-   report = { path = "tools/report" }
-   ```
+If the package has several binaries, use `sr add --tool NAME --bin BINARY` to save the choice.
+Use `sr update --tool ripgrep` or `sr remove --tool ripgrep` to change only that tool.
 
-2. Run `sr lock`. Review `[tool.report]` and its packages in `subrosa.lock`.
-   Check the name carefully. Subrosa can look up an undeclared name separately, even with `--locked`.
-3. Pass arguments after `--`. Check the tool's output and exit status.
+## Link a tool version to a library
 
-   ```sh
-   sr tool run report --locked -- hello
-   ```
+Set `wasm-bindgen-cli = { version-from = "wasm-bindgen" }` under `[tools]`.
+Run `sr lock`. The lock must select exactly one version of `wasm-bindgen`.
 
-Commit both files and the local tool source. The lock records the version. Git records edits to the local source.
+## Use a local tool
 
-## Use a published tool
+For a package with `tools/report/Cargo.toml`, set `report = { path = "tools/report" }` under `[tools]`.
+Run `sr lock`, then `sr tool run report --locked -- hello`.
+Commit the source too. A local source edit can keep the same version.
 
-Set its version requirement under `[tools]`. Run `sr lock` to record the exact version and its dependencies.
-Use `version-from` when the tool must match one locked library exactly.
-
-For tools that ship with Rust, see [Manage Rust toolchains](manage-rust.md).
+Subrosa 0.3.0 can resolve undeclared tools even with `--locked`. Check the declaration before using that release.
+See [personal tools and target support](tools-and-targets.md).

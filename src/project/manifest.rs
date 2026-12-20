@@ -58,8 +58,8 @@ pub(super) struct Draft {
     pub(super) test: TestSettings,
     /// Whether `[format] engine` selects rustfmt, apart from `settings`, because only `sr fmt` reads it.
     pub(super) rustfmt: bool,
-    /// Each root tool requirement and the optional library that supplies its exact version.
-    pub(super) tools: Vec<(Requirement, Option<Sym>)>,
+    /// Each tool, the library that supplies its version, and the binary to run.
+    pub(super) tools: Vec<(Requirement, Option<Sym>, Option<Sym>)>,
     /// The default domain's requirements: `[workspace.deps]`, or a lone
     /// package's deps tables.
     pub(super) requirements: Vec<Requirement>,
@@ -508,7 +508,17 @@ const PATCH: &[ManifestKey] = &[
     key("from", "The registry to patch. The default is all registries."),
 ];
 const VERSION_FROM: ManifestKey = key("version-from", "The locked library whose exact version the tool takes.");
-const TOOL_REQUIREMENT: &[ManifestKey] = &[VERSION, REGISTRY_NAME, GIT, REV, TAG, BRANCH, PATH, VERSION_FROM];
+const TOOL_REQUIREMENT: &[ManifestKey] = &[
+    VERSION,
+    REGISTRY_NAME,
+    GIT,
+    REV,
+    TAG,
+    BRANCH,
+    PATH,
+    VERSION_FROM,
+    key("bin", "The executable to run from this package."),
+];
 /// Each key of an entry of a shared table: a requirement, and the use keys that each use takes.
 const SHARED: &[ManifestKey] = &[
     VERSION,
@@ -1557,7 +1567,7 @@ impl<'d, 'a> Cx<'d, 'a> {
     }
 
     /// Reads the source of each project tool. A registry tool can take its version from a locked library.
-    fn tools(&mut self, node: &'d Node<'a>) -> Vec<(Requirement, Option<Sym>)> {
+    fn tools(&mut self, node: &'d Node<'a>) -> Vec<(Requirement, Option<Sym>, Option<Sym>)> {
         let Some(table) = self.read.table(node, "tools") else {
             return Vec::new();
         };
@@ -1566,16 +1576,16 @@ impl<'d, 'a> Cx<'d, 'a> {
             if !self.read.name(&key.name, key.span) {
                 continue;
             }
-            let from = match &node.value {
-                Value::Table(table) => self.read.document.get(table, "version-from"),
-                _ => None,
+            let mut choice = |field| {
+                let Value::Table(table) = &node.value else { return None };
+                let entry = self.read.document.get(table, field)?;
+                let name = self.read.string(entry, field)?;
+                self.read.name(name, entry.span).then(|| self.sym(name)).flatten()
             };
-            let library = from.and_then(|from| {
-                let name = self.read.string(from, "version-from")?;
-                self.read.name(name, from.span).then(|| self.sym(name)).flatten()
-            });
+            let library = choice("version-from");
+            let binary = choice("bin");
             if let Some(requirement) = self.requirement(&key.name, node, TOOL_REQUIREMENT) {
-                tools.push((requirement, library));
+                tools.push((requirement, library, binary));
             }
         }
         tools

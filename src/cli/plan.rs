@@ -122,19 +122,18 @@ pub(super) fn request(parsed: &Parsed, mode: Mode) -> Result<plan::Request, Fail
 async fn planned(
     runtime: &rt::Context,
     parsed: &Parsed,
-    mode: Mode,
+    (mode, wanted): (Mode, &plan::Request),
     format: Format,
     environment: Environment,
     (stdout, stderr): (&mut impl Write, &mut String),
 ) -> Result<Planned, Failed> {
     let inputs = inputs(parsed)?;
-    let wanted = self::request(parsed, mode)?;
     let request = Request {
         locked: parsed.flag("locked"),
         ..inputs.request()
     };
     let operation = Operation::start("Planning", format, environment, &inputs.counts);
-    let answer = query::plan_since(runtime, &request, (&wanted, parsed.value("since")), mode).await;
+    let answer = query::plan_since(runtime, &request, (wanted, parsed.value("since")), mode).await;
     let elapsed = operation.end();
     for warning in answer
         .warnings
@@ -182,18 +181,52 @@ pub(super) async fn plan(
         };
         return contexts(runtime, (parsed, ci), set, format, environment, (stdout, stderr)).await;
     }
-    if !planning {
-        let mut wanted = self::request(parsed, mode)?;
-        wanted.selected = ci.and_then(|ci| ci.selected("check", None)).map(plan::Kept::new);
-        let what = (mode, wanted, After::Nothing);
-        return build(runtime, (parsed, ci), what, format, environment, (stdout, stderr))
-            .await
-            .map(drop);
+    let mut wanted = self::request(parsed, mode)?;
+    wanted.selected = ci.and_then(|ci| ci.selected("check", None)).map(plan::Kept::new);
+    let universal = wanted.target.as_deref() == Some(crate::exec::UNIVERSAL);
+    if universal && parsed.flag("edits") {
+        return Err(fail(
+            Diagnostic::error("SR0005", "verify candidate edits on each Mac architecture separately"),
+            EXIT_USAGE,
+        ));
     }
-    let explain = parsed.flag("explain");
-    let planned = planned(runtime, parsed, mode, format, environment, (stdout, stderr)).await?;
-    // A closed output ends the results. It is not a failure.
-    let _closed = print(stdout, &planned, explain, format);
+    let mut slices = Vec::new();
+    let targets = if universal { &crate::exec::SLICES[..] } else { &[""] };
+    for target in targets {
+        if universal {
+            wanted.target = Some((*target).to_owned());
+        }
+        if planning {
+            let planned = planned(runtime, parsed, (mode, &wanted), format, environment, (stdout, stderr)).await?;
+            // A closed output ends the results. It is not a failure.
+            let _closed = print(stdout, &planned, parsed.flag("explain"), format);
+        } else {
+            let slice = std::cell::Cell::new(Vec::new());
+            let what = (mode, wanted.clone(), After::Nothing(universal.then_some(&slice)));
+            build(runtime, (parsed, ci), what, format, environment, (stdout, stderr)).await?;
+            if universal {
+                slices.push(slice.into_inner());
+            }
+        }
+    }
+    if universal && !planning && mode == Mode::Build {
+        let combined = runtime
+            .blocking(0, move || crate::exec::universal(slices))
+            .await
+            .map_err(|error| {
+                fail(
+                    Diagnostic::error("SR4031", format!("cannot assemble universal2: {error}")),
+                    EXIT_FAILED,
+                )
+            })?;
+        for (item, path) in combined {
+            if format == Format::Json {
+                super::emit(stdout, records::artifact(&item, &path, &wanted.profile).as_bytes());
+            } else {
+                writeln!(stderr, "Built {}", path.display()).unwrap_or_default();
+            }
+        }
+    }
     Ok(())
 }
 
@@ -494,12 +527,27 @@ pub(super) async fn run(
     format: Format,
     environment: Environment,
     (stdout, stderr): (&mut impl Write, &mut String),
-) -> Result<Command, Failed> {
+) -> Result<super::Program, Failed> {
     let tool = parsed
         .args
         .first()
         .filter(|_| parsed.commands.first().is_some_and(|command| command.name == "tool"));
-    let program = executable(runtime, parsed, (tool, false), format, environment, (stdout, stderr)).await?;
+    let root = if let Some(selector) = tool {
+        super::tools::disposable(runtime, parsed, selector).await?
+    } else {
+        None
+    };
+    let Executable {
+        run: program, guard, ..
+    } = executable(
+        runtime,
+        parsed,
+        (tool.map(String::as_str), root.as_deref()),
+        format,
+        environment,
+        (stdout, stderr),
+    )
+    .await?;
     // The first argument of the program is its path below the working directory, as `cargo run` gives it. The path of
     // the program is real, so the base is the real path of the directory: a Windows directory can have a short name. A
     // bare name takes `./`, so no search of `PATH` finds another program.
@@ -524,26 +572,31 @@ pub(super) async fn run(
     command
         .args(&parsed.rest)
         .envs(program.vars(|name| std::env::var_os(name)));
-    Ok(command)
+    Ok(super::Program { command, guard })
+}
+
+pub(super) struct Executable {
+    pub(super) run: Run,
+    pub(super) artifact: Option<(String, B3, String)>,
+    pub(super) guard: Option<crate::sys::fs::Lock>,
 }
 
 /// Builds the selected binary. A project tool always builds for the host in the release profile.
-async fn executable(
+pub(super) async fn executable(
     runtime: &rt::Context,
     parsed: &Parsed,
-    (tool, install): (Option<&String>, bool),
+    (tool, root): (Option<&str>, Option<&Path>),
     format: Format,
     environment: Environment,
     out: (&mut impl Write, &mut String),
-) -> Result<Run, Failed> {
+) -> Result<Executable, Failed> {
     let named = Named {
         bin: parsed.value("bin").map(str::to_owned),
         example: parsed.value("example").map(str::to_owned),
-        install,
     };
     let mut plan = self::request(parsed, Mode::Build)?;
     if let Some(tool) = tool {
-        plan.tool = Some(tool.clone());
+        plan.tool = Some(tool.to_owned());
         plan.profile = "release".to_owned();
         plan.isolated = true;
         plan.once = true;
@@ -551,7 +604,7 @@ async fn executable(
     build(
         runtime,
         (parsed, None),
-        (Mode::Build, plan, After::Program(&named)),
+        (Mode::Build, plan, After::Program(&named, root)),
         format,
         environment,
         out,
@@ -563,57 +616,6 @@ async fn executable(
             EXIT_FAILED,
         )
     })
-}
-
-/// Installs one selected tool or each tool in the root declaration.
-pub(super) async fn install_tools(
-    runtime: &rt::Context,
-    parsed: &Parsed,
-    format: Format,
-    environment: Environment,
-    (stdout, stderr): (&mut impl Write, &mut String),
-) -> Result<(), Failed> {
-    let tools = if parsed.args.is_empty() {
-        let input = inputs(parsed)?;
-        let answer = query::tool_names(runtime, &input.request()).await;
-        super::reports(&answer.warnings, format, environment, (stdout, stderr));
-        answer.result.map_err(|errors| (errors, EXIT_FAILED))?
-    } else {
-        parsed.args.clone()
-    };
-    if tools.is_empty() {
-        match format {
-            Format::Human => writeln!(stderr, "No project tools to install.").unwrap_or_default(),
-            Format::Json => super::emit(stdout, b"{\"type\":\"installed-tools\",\"count\":0}\n"),
-        }
-    }
-    for tool in &tools {
-        let run = executable(
-            runtime,
-            parsed,
-            (Some(tool), true),
-            format,
-            environment,
-            (stdout, stderr),
-        )
-        .await?;
-        match format {
-            Format::Human => writeln!(stderr, "Installed `{tool}` at `{}`", run.path.display()).unwrap_or_default(),
-            Format::Json => {
-                let mut record = Writer::new();
-                record.object_start();
-                record.key("type");
-                record.string("installed-tool");
-                record.key("package");
-                record.string(tool);
-                record.key("path");
-                record.string(&run.path.to_string_lossy());
-                record.object_end();
-                super::emit_line(stdout, format_args!("{}", record.finish()));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// `sr test` and `sr bench`. `sr test` builds the tests and the examples of the request in the `test`
@@ -922,8 +924,8 @@ fn obligation(wanted: &plan::Request, tests: bool) -> &'static str {
 /// build.
 #[derive(Clone, Copy)]
 enum After<'n> {
-    Nothing,
-    Program(&'n Named),
+    Nothing(Option<&'n std::cell::Cell<Vec<crate::exec::Placed>>>),
+    Program(&'n Named, Option<&'n Path>),
     Tests(Class),
     Fuzz(&'n Fuzz),
     Bundle(&'n std::cell::Cell<Option<crate::exec::Bundle>>),
@@ -955,7 +957,7 @@ async fn build(
     format: Format,
     environment: Environment,
     (stdout, stderr): (&mut impl Write, &mut String),
-) -> Result<Option<Run>, Failed> {
+) -> Result<Option<Executable>, Failed> {
     let inputs = inputs(parsed)?;
     let edits = edits(runtime, parsed).await?;
     let request = Request {
@@ -1052,7 +1054,7 @@ async fn build(
     };
     let mut candidate = None;
     let (answer, program) = match (after, edits) {
-        (After::Nothing | After::Tests(_), Some(edits)) => {
+        (After::Nothing(_) | After::Tests(_), Some(edits)) => {
             let tests = match after {
                 After::Tests(class) => Some(tests(class)),
                 _ => None,
@@ -1066,7 +1068,7 @@ async fn build(
             });
             (answer, None)
         }
-        (After::Nothing, None) => (
+        (After::Nothing(_), None) => (
             query::execute(runtime, &request, (&wanted, since), mode, fail_fast, feed).await,
             None,
         ),
@@ -1102,11 +1104,22 @@ async fn build(
             let answer = query::test(runtime, &request, (&wanted, since), (fail_fast, feed), tests).await;
             (answer, None)
         }
-        (After::Program(named), _) => {
+        (After::Program(named, root), _) => {
+            let request = Request {
+                start: root.unwrap_or(request.start),
+                ..request
+            };
             let mut program = None;
             let answer = query::run(runtime, &request, &wanted, named, (fail_fast, feed)).await;
-            let answer = answer.map(|(build, found)| {
-                program = found;
+            let answer = answer.map(|(mut build, found)| {
+                program = found.map(|run| {
+                    let (version, guard) = build.tool.take().unzip();
+                    let artifact = build.placed.as_ref().and_then(|placed| {
+                        let first = placed.first()?;
+                        Some((first.krate.clone(), first.files.first()?.written?, version?))
+                    });
+                    Executable { run, artifact, guard }
+                });
                 build
             });
             (answer, program)
@@ -1118,6 +1131,11 @@ async fn build(
     }
     super::lock::report(&answer.resolved, false, format, environment, (stdout, stderr));
     let mut run = answer.result.map_err(|errors| (errors, EXIT_FAILED))?;
+    if let After::Nothing(Some(slice)) = after
+        && let Some(placed) = &run.placed
+    {
+        slice.set(placed.to_vec());
+    }
     // The build of a bundle ran no test, so it ends as a build.
     if let After::Bundle(held) = after {
         held.set(run.report.tests.take().and_then(|tests| tests.bundle));
@@ -1159,7 +1177,7 @@ async fn build(
         .collect();
     let page = run.page.clone();
     let name = match after {
-        After::Program(_) | After::Bundle(_) => "build",
+        After::Program(..) | After::Bundle(_) => "build",
         After::Tests(_) if parsed.flag("no-run") => "build",
         _ => environment
             .check
@@ -2515,7 +2533,15 @@ pub(super) async fn why(
     let (package, feature) = wanted
         .split_once('/')
         .map_or((None, wanted.as_str()), |(package, feature)| (Some(package), feature));
-    let planned = planned(runtime, parsed, Mode::Build, format, environment, (stdout, stderr)).await?;
+    let planned = planned(
+        runtime,
+        parsed,
+        (Mode::Build, &self::request(parsed, Mode::Build)?),
+        format,
+        environment,
+        (stdout, stderr),
+    )
+    .await?;
     let names = planned.names.read();
     let units = &planned.units;
     let mut found = false;

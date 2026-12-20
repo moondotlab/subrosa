@@ -79,6 +79,8 @@ pub(super) async fn change(
 ) -> Result<(), Failed> {
     let inputs = inputs(parsed)?;
     let action = match name {
+        "default" => toolchain::Action::User(Some(&parsed.args[0])),
+        "update" if parsed.flag("user") => toolchain::Action::User(None),
         "update" => toolchain::Action::Update,
         "pin" => toolchain::Action::Pin(&parsed.args[0]),
         _ => toolchain::Action::Install(parsed.args.first().map(String::as_str)),

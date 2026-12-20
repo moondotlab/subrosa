@@ -45,8 +45,7 @@ impl Query for Lowered {
         let units = cx.get::<Plan>(&Plan::key(root, request)).await?;
         let outline = cx.get::<Load>(root).await?;
         let selection = request.selection(cx, root).await?;
-        let platform =
-            toolchain::platform(cx, selection.clone(), (request.target.as_deref(), request.sanitizer)).await?;
+        let platform = toolchain::platform(cx, selection.clone(), (request.triple()?, request.sanitizer)).await?;
         let release = profile::chain(&outline.settings.profiles, &request.profile)
             .is_some_and(|(base, ..)| matches!(base, "release" | "bench" | "dist" | "profiling" | "fuzz"));
         let has =

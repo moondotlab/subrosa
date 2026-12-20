@@ -8,11 +8,11 @@ In [one Tokio comparison on an Apple M1 Pro](#macos-arm64), eight concurrent bui
 
 Try `sr test --locked` in a trusted Cargo workspace. Keep your `Cargo.toml` and `Cargo.lock`.
 
-[Install](#install) · [Try it](#try-it-in-a-cargo-workspace) · [For agents](#work-with-coding-agents) · [Migrate](#move-a-workspace-to-subrosa) · [CI](#run-the-same-checks-in-ci) · [Benchmarks](#benchmarks) · [Guides](docs/README.md) · [subrosa.sh](https://subrosa.sh)
+[Install](#install) · [Try it](#try-it-in-a-cargo-workspace) · [For agents](#work-with-coding-agents) · [Migrate](#move-a-workspace-to-subrosa) · [Tools](#manage-rust-and-project-tools) · [CI](#run-the-same-checks-in-ci) · [Benchmarks](#benchmarks) · [Guides](docs/README.md) · [subrosa.sh](https://subrosa.sh)
 
 ## Install
 
-Subrosa is in beta. These examples use [0.3.0](https://github.com/rebasedinc/subrosa/releases/tag/subrosa-v0.3.0).
+Subrosa is in beta. The latest signed release is [0.3.0](https://github.com/rebasedinc/subrosa/releases/tag/subrosa-v0.3.0).
 The installer verifies the [release archive](https://github.com/rebasedinc/subrosa/releases/latest) against a signed checksum. You can install without Cargo.
 
 **macOS on Apple silicon and Linux on x64 or Arm64** need `curl`, `tar`, and OpenSSH with `ssh-keygen`.
@@ -60,96 +60,17 @@ On `main` after 0.3.0, [find out why a test ran again](docs/people/explain-test-
 
 Subrosa 0.1.0 on Apple silicon with a warm store. We shortened the waits.
 
-### Reuse a test result after `sr clean`
-
-<details>
-<summary>Try a two-test example. Make one test fail without changing any Rust code.</summary>
-
-1. Start outside any workspace. Use Cargo to create a library with its default test.
-
-   ```sh
-   cargo new --lib --vcs none reuse_demo
-   cd reuse_demo
-   cargo generate-lockfile --offline
-   ```
-
-2. Append this test to `src/lib.rs`. Save `456` in `version.txt` beside `Cargo.toml`.
-
-   ```rust
-   #[test]
-   fn version_file() -> std::io::Result<()> {
-       let text = std::fs::read_to_string("version.txt")?;
-       assert_eq!(text.trim(), "456");
-       Ok(())
-   }
-   ```
-
-3. Run the tests, remove local outputs, and check what the shared store kept.
-
-   ```sh
-   sr test --locked
-   sr clean
-   sr test --locked
-   sr test --locked --verify-reuse
-   ```
-
-   Subrosa 0.3.0 printed these lines on an Apple silicon Mac. Times can vary.
-
-   ```text
-   test         passed    5.82s  2 units compiled · 2 tests passed
-   test         passed    124ms  2 units reused · 2 tests passed (2 reused from this machine)
-   Verified 2 reused passes · 0 differed
-   ```
-
-4. Change `456` to `457` in `version.txt`. Run `sr --format json test --locked`.
-   Expect a nonzero exit. Check for `"compiled":0`, a reused pass for `tests::it_works`, and a failure for `version_file`.
-5. Restore `456` and run `sr test --locked`. Both tests should pass.
-
-</details>
+[Change one test input](docs/people/change-a-test-input.md) to see which test runs again.
 
 **Starting a new project?** Run `sr new hello`, enter `hello`, and run `sr run`.
 Expect `Hello, world!`. Commit `subrosa.toml` and `subrosa.lock` with the source.
 
 ## Work with coding agents
 
-Paste this prompt into your agent in a trusted Cargo workspace with a current `Cargo.lock`.
+Ask your agent to run `sr test --locked --verify-reuse` in a trusted Cargo workspace.
+Have it report failed tests, verified results and file changes.
 
-```text
-Read project instructions.
-Check sr --version.
-Read sr help test.
-Leave Cargo files unchanged.
-Do not run sr import.
-
-Run this command twice.
-sr --format json test --locked
-
-Add --verify-reuse on run 3.
-
-Report all three exit codes.
-Compare test names and results.
-Flag warnings and omissions.
-Count reused build units.
-Count reused test passes.
-Report verification errors.
-```
-
-Read one JSON object per line. Check each exit status, even when a test passes.
-
-| Record | What to check |
-| --- | --- |
-| `diagnostic` | Report the severity and code. Flag unsupported Cargo settings before migration. |
-| `build` | `compiled` and `reused` count build units. |
-| `case` | Match the package, crate, kind, and test name. Check `outcome`. A non-null `reused` identifies a recorded pass. |
-| `tests` | Check `failed`, `ignored`, `filtered`, and `unstarted`. Compare `verified` and `differed` with the passes you expected to verify. |
-
-For [the two-test example](#reuse-a-test-result-after-sr-clean), `sr test -p reuse_demo test:tests::it_works` selects one test.
-Use `sr --format json test -p reuse_demo test:tests::it_works` to see one pass and one filtered test.
-
-After [migration](#move-a-workspace-to-subrosa), start with `sr query evidence`. It shows available compiler facts and missing checks without compiling.
-Use `sr check --since main...` for changes since the merge base with `main`. Test the affected packages. Run `sr ci --locked` on the combined change.
-
-[Project instructions for agents](skills/subrosa-migrate/assets/agents-section.md) · [JSON records and candidate edits](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/agent-workflows.md)
+[Agent commands](docs/README.md#for-agents) · [Project instructions](skills/subrosa-migrate/assets/agents-section.md)
 
 ## Share work across terminals and worktrees
 
@@ -167,90 +88,18 @@ Unrelated projects can [share a dependency](https://github.com/rebasedinc/subros
 A build script that reads the checkout path can run again. A check can stop after producing metadata. A build still needs code to link.
 To rerun every selected test after migration, set `reuse = false` under `[test]` in the root `subrosa.toml`.
 
-<details>
-<summary>Try a second Git worktree</summary>
-
-1. Start with a clean checkout and a committed `Cargo.lock`.
-2. Build the same commit in two worktrees.
-
-   ```sh
-   sr build --locked
-   git worktree add --detach ../second HEAD
-   cd ../second
-   sr build --locked
-   ```
-
-3. Check the second summary for reused units. Run `sr why rebuild <crate>` for a crate that compiled again.
-
-The store uses file clones or hard links when the file system supports them.
-
-</details>
-
-<details>
-<summary>Choose a command and set up your editor</summary>
-
-| What do you need? | Command |
-| --- | --- |
-| Check a package before linking | `sr check -p <package>` |
-| Build the executable you will run | `sr build -p <package>` |
-| Run failures and tests with no recorded outcome | `sr test --failed` |
-| Generate documentation with rustdoc | `sr doc` |
-| Run each benchmark alone under the Subrosa scheduler | `sr bench` |
-| Explain a rebuild | `sr why rebuild <crate>` |
-| See which actions ran or waited | `sr query timings` |
-| Inspect shared and reclaimable disk space | `sr store stats` |
-
-To [check on save](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/editors.md), set rust-analyzer's `check.overrideCommand` to `["sr", "editor", "check", "{saved_file}"]`.
-Subrosa checks the package that owns the file. Installing `sr` leaves your editor settings unchanged.
-
-</details>
+[Try a second worktree](docs/people/parallel-work.md) · [Check on save in Zed](docs/people/zed.md)
 
 [Five Zed worktrees, uv, and ripgrep · 53 seconds](assets/subrosa-demo.mp4) · [GIF](assets/subrosa-demo.gif) · [Transcript](assets/subrosa-demo.txt)
 
 ## Move a workspace to Subrosa
 
-Import when you want `subrosa.toml` to control the project.
-`sr import` translates manifests. The [migration skill](skills/subrosa-migrate/SKILL.md) also guides an agent through the comparison with Cargo.
+1. Run `sr import --check` in a clean worktree. Review the settings that need attention.
+2. Run `sr import` to write the native manifests and locks. Review changes to the Cargo files.
+3. Compare builds and test results. Run `sr export --check` before committing.
 
-### With an agent
+[Import by hand](docs/people/import-cargo.md) · [Migrate with an agent](docs/people/migrate-cargo.md) · [Check the Cargo export](docs/people/check-cargo-export.md)
 
-Install the skill at the repository root. The installer registers it in `AGENTS.md` or `CLAUDE.md`.
-
-| Agent | Install | Invoke |
-| --- | --- | --- |
-| Codex | `sr skill install` | `$subrosa-migrate` |
-| Claude Code | `sr skill install --agent claude-code` | `/subrosa-migrate` |
-
-Invoke the skill with this request.
-
-```text
-Migrate all Cargo workspaces.
-Record builds, artifacts, and
-named test outcomes in Cargo.
-Run a locked trial.
-Flag unsupported settings
-before changing manifests.
-Repeat the checks after import.
-Verify the Cargo export.
-Keep jobs that need Cargo.
-```
-
-### By hand
-
-<details>
-<summary>Compare Cargo and Subrosa before you commit</summary>
-
-1. Record each Cargo build, target, feature selection, and named test outcome. Include doctests and skipped tests.
-2. Run `sr import --check` in a clean worktree. Subrosa builds a private copy and reports settings that need review.
-3. Resolve the differences. Run `sr import` to write `subrosa.toml` and `subrosa.lock`. This step can rewrite Cargo files.
-4. Run `sr build --workspace --locked` and `sr test --workspace --locked`. Match the original targets and features. Compare artifacts and individual tests.
-5. Run `sr export --check` and repeat the original Cargo workflow. Review the changes before committing.
-
-For later changes, edit `subrosa.toml` and run `sr export` to regenerate the Cargo files.
-
-</details>
-
-In the [Bun migration](benchmarks/bun/README.md), the exported `Cargo.lock` matched the original byte for byte.
 [Watch the ast-grep migration](assets/ast-grep-migration.mp4)
 
 ## Compatibility
@@ -271,93 +120,23 @@ Both studies used development builds.
 
 ## Manage Rust and project tools
 
-Run `sr toolchain list --offline` to see the selected compiler.
-Subrosa [finds or installs Rust](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/concepts/toolchains.md) without changing your rustup installations or shell default.
+A build uses a matching Rust installation or prepares the selected compiler. Other shells keep their settings.
+Run `sr toolchain list --offline` to see the selection.
 
-<details>
-<summary>Install, update, pin, or remove a compiler</summary>
+With the **0.4.0 candidate**, use `sr install ripgrep` for yourself or `sr add --tool ripgrep` for a project.
+Run the project tool with `sr tool run ripgrep -- --version`.
+Build for ARM64 Linux with `sr build -r --target aarch64-unknown-linux-gnu.2.17`.
 
-| Task | Command |
-| --- | --- |
-| Install the project's compiler and components | `sr toolchain install` |
-| Add a target's standard library | `sr toolchain install --target wasm32-unknown-unknown` |
-| Check the compiler the project uses | `sr toolchain run rustc -- --version` |
-| Preview a stable or beta update without changing package versions | `sr toolchain update --plan` |
-| Preview a specific release | `sr toolchain pin 1.100.1 --plan` |
-| See how much space unused managed installations occupy | `sr toolchain remove --unused --plan` |
-
-Even a preview can require Rust distribution metadata. Omit `--plan` to apply the change.
-Review compiler changes in `subrosa.toml` and `subrosa.lock` together. Run `sr fetch` before you work offline.
-
-</details>
-
-[Pin a tool to its library](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/manifest.md#project-tools) in the root `subrosa.toml`.
-For example, set `wasm-bindgen-cli = { version-from = "wasm-bindgen" }` under `[tools]`.
-Run `sr lock` and commit `subrosa.lock`. The lock must contain exactly one version of `wasm-bindgen`.
-Developers and CI can now run the same tool with `sr tool run wasm-bindgen-cli --locked --bin wasm-bindgen -- --version`.
-
-## Check dependencies before they build
-
-Run `sr audit` to check licenses, sources, and advisories without executing project code.
-Use `sr audit --file Cargo.lock` for registry advisories alone. It skips workspace policy and yanked versions.
-
-<details>
-<summary>Enforce policy before a build, check, or test</summary>
-
-To enforce the checks, add `supply-chain` to the existing `required` list in the root `subrosa.toml`.
-This example keeps the default checks. The full lock includes optional dependencies and packages for other targets.
-
-```toml
-[policy]
-required = ["check", "test", "supply-chain"]
-
-[policy.supply-chain]
-scope = "full-lock"
-```
-
-Subrosa checks the policy before `sr build`, `sr check`, or `sr test` can run or reuse work.
-Review [license and source rules](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/supply-chain/policy.md) and [refresh the advisory data](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/supply-chain/advisories.md).
-Use `max-snapshot-age` in `[policy.supply-chain]` to limit the age of refreshed data.
-
-</details>
-
-<details>
-<summary>Find duplicate dependencies, unused features, and unreachable public items</summary>
-
-- Trace a dependency and its version with `sr why package <package>`.
-- Find what enabled a feature with `sr why feature <package>/<feature>`.
-- Find unused dependencies and private features with `sr check --all-contexts`. Check coverage with `sr query invariants`.
-- Find public items that other crates cannot reach. Set `unreachable_pub = "warn"` under `[lints]` and run `sr check --all-contexts`.
-
-By default, `duplicates = "deny-public"` rejects duplicate versions or sources behind public dependencies and warns about private duplicates.
-Use `duplicates = "deny"` under `[policy]` to reject both.
-
-</details>
+[Tool commands and target support](docs/people/tools-and-targets.md) · [Manage Rust](docs/people/manage-rust.md) · [Audit dependencies](docs/people/require-an-audit.md)
 
 ## Run the same checks in CI
 
 Run `sr ci --locked` locally. In a Cargo trial, it checks and tests every workspace member.
 In a native project, it runs the required checks and verifies tracked Cargo exports.
 
-Keep the Cargo job required while you compare results.
-Add this [Subrosa Action](https://github.com/marketplace/actions/subrosa-action) step after `actions/checkout` in a separate job.
+Keep the Cargo job until the results match. Use `sr ci --locked --verify-reuse` to rerun eligible tests.
 
-```yaml
-- uses: rebasedinc/subrosa-action@v0.3.0
-  with:
-    run: ci --locked
-```
-
-By default, the action restores a copy of the store from the GitHub Actions cache.
-Pushes to the default branch save the store. Set `run` to `ci --locked --verify-reuse` to check recorded passes against fresh runs.
-
-For reuse across machines, teams can [sign eligible release libraries](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/ci.md#share-a-protected-branchs-builds) in a protected job.
-Other machines verify the signature and files before reuse.
-
-A [shard](https://github.com/rebasedinc/subrosa/blob/subrosa-v0.3.0/docs/guides/ci.md#shards) is one job's share of a CI plan. Subrosa keeps each test binary together.
-Run `sr ci verify` with the plan and the job records to detect missing work.
-In the [ripgrep demo](assets/subrosa-demo.txt#L91-L127), two records covered 25 of 37 assignments. The third completed the plan.
-More shards can finish sooner and cost more. GitHub [rounds each job up](https://docs.github.com/en/billing/reference/actions-runner-pricing) to a whole minute.
+[Set up GitHub Actions](docs/people/run-ci.md) · [Split a CI run](docs/people/split-ci.md) · [Share signed builds](docs/people/share-builds.md)
 
 ## Benchmarks
 

@@ -60,7 +60,8 @@ pub(crate) fn protected_branch() -> bool {
 }
 
 impl Team {
-    pub(crate) fn new(setting: &str, required: bool, stage: Option<PathBuf>, net: Arc<Net>) -> io::Result<Self> {
+    /// Read the public trust policy without opening a store or creating a staging directory.
+    pub(crate) fn trust(setting: &str) -> io::Result<(&str, Key)> {
         let (url, key) = setting
             .rsplit_once(' ')
             .ok_or_else(|| io::Error::other("remote takes a storage endpoint and a signed-note verifier key"))?;
@@ -69,6 +70,11 @@ impl Team {
         if !crate::format::team::namespace_name(name) {
             return Err(invalid());
         }
+        Ok((url, verifier))
+    }
+
+    pub(crate) fn new(setting: &str, required: bool, stage: Option<PathBuf>, net: Arc<Net>) -> io::Result<Self> {
+        let (url, verifier) = Self::trust(setting)?;
         let records = objects::Objects::new(url, Arc::clone(&net))?;
         if matches!(records, objects::Objects::Oci(_)) {
             return Err(objects::Objects::record_error());

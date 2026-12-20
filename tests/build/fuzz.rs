@@ -297,7 +297,7 @@ fn the_nightly_role_records_once() {
         "{}",
         stderr(&refused)
     );
-    let recorded = sr(&sanitized);
+    let recorded = sr(&sanitized[..3]);
     assert_eq!(recorded.status.code(), Some(0), "{}", stderr(&recorded));
     let record = "\n[toolchain.nightly]\nchannel = \"nightly\"\nrelease = \"1.101.0-nightly\"\ndate = \"2026-10-15\"\n\
                   commit = \"7df81381d027710708209f36b98d11b1c88f8d2e\"\n\
@@ -317,7 +317,7 @@ fn the_nightly_role_records_once() {
         "subrosa.toml",
         &format!("[package]\nname = \"app\"\nedition = \"2021\"\n\n{channel}"),
     );
-    let nightly = sr(&sanitized);
+    let nightly = sr(&sanitized[..3]);
     assert_eq!(nightly.status.code(), Some(0), "{}", stderr(&nightly));
     assert!(!lock().contains("[toolchain.nightly]"), "{}", lock());
 }

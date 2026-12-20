@@ -1,10 +1,8 @@
 # sr tool install
 
-Use `sr --format json tool install [NAME[@VERSION]] --locked` to link verified executables into the machine store's `bin` directory.
+Legacy scripts can use `sr --format json tool install [NAME] --locked`.
+Subrosa 0.4.0 stages verified copies in the store's `bin` directory. Omitting the name selects all declared tools.
 
-Confirm permission to change shared links. Omitting the package selects all declared tools.
-Use `--bin NAME` for the desired binary. Check the [tool declaration and version](tool-run.md) before acting.
-
-Require exit 0 and one `installed-tool` record per requested tool. Verify `package` and `path` against the intended links.
-`installed-tools.count=0` means nothing installed. On failure, inspect earlier links before retrying.
-Use [sr tool run](tool-run.md) when no shared link is needed.
+Require exit 0 before using any copy. Check `scope=workspace`, `effect=copied`, `bin` and `path` on each `installed-tool`.
+On `SR5013`, inspect the destination. Do not replace another owner's file.
+Use [sr tool run](tool-run.md) to avoid shared names. Use [sr install](install-tools.md) for a persistent user copy.

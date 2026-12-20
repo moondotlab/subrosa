@@ -2807,14 +2807,7 @@ impl Exec<'_> {
                         .blocking(0, move || crate::sys::fs::relink(&source, &link, false))
                         .await?;
                 }
-                let files = facts.into_iter();
-                #[cfg(target_os = "macos")]
-                let files = files.chain(
-                    bundle_info
-                        .clone()
-                        .map(|path| (path, super::link::BUNDLE_INFO.to_owned())),
-                );
-                for (path, text) in files {
+                if let Some((path, text)) = facts {
                     runtime.blocking(text.len(), move || std::fs::write(path, text)).await?;
                 }
                 if let Some((top, out_dir)) = made {
@@ -2850,6 +2843,12 @@ impl Exec<'_> {
                     .await?
                 {
                     return Ok(result);
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(path) = bundle_info.clone() {
+                    runtime
+                        .blocking(0, move || std::fs::write(path, super::link::BUNDLE_INFO))
+                        .await?;
                 }
                 if let Some((path, text)) = file {
                     runtime.blocking(text.len(), move || std::fs::write(path, text)).await?;

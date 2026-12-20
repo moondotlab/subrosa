@@ -11,7 +11,7 @@ Record the revision, edits, directory, command, selected packages, features, too
 | --- | --- |
 | `-p NAME` or `--package NAME` | Repeat to select packages. Default is the current member or workspace defaults. |
 | `--workspace` | Select all members and ignore `-p`. Unavailable for `run`. |
-| `--target TRIPLE` | Default is the host. |
+| `--target TRIPLE` | Use the project default or host if omitted. In 0.4.0, Linux GNU x64 and ARM64 accept suffixes from `.2.17` through `.2.44`. Keep the full target in the output path. |
 | `--profile NAME` | Default is `dev` for build, check, run and doc, `test` for test and `bench` for bench. |
 | `-r` or `--release` | Select `release`. Combining with `--profile` gives `SR0005`. |
 | `-F LIST` or `--features LIST` | Repeat or use commas to add root features. `--all-features` enables all. `--no-default-features` disables root defaults. |
@@ -25,6 +25,10 @@ Where available, repeat `--kind` with `lib`, `bin`, `test`, `bench`, `example`, 
 Native commands can write under `target/` and use the machine store.
 Without `subrosa.toml`, build, check, run, test and doc can use a [Cargo trial](cargo-trial.md).
 Build scripts and programs can write elsewhere. Treat their output as data.
+
+For a Windows GNU x64 or gnullvm x64 or ARM64 cross-link, managed Rust supplies `rust-mingw` and `rust-lld`.
+An explicit linker takes precedence. MSVC cross-links need `VCToolsInstallDir`, `WindowsSdkDir` and `WindowsSDKVersion`.
+For Android ARM64, use a local NDK with `ANDROID_NDK_HOME`.
 
 ## Result
 

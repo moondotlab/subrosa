@@ -1667,6 +1667,9 @@ async fn selection(
             )
         })
         .unwrap_or_default();
+    for name in &mut std {
+        name.truncate(toolchain::portable::split(name)?.0.len());
+    }
     for list in [&mut std, &mut components] {
         list.sort_unstable();
         list.dedup();
@@ -1684,6 +1687,12 @@ async fn selection(
     }
     if selection.rustup.is_none() {
         selection.pin = crate::resolve::pinned(cx, root, selection.channel.as_deref()).await?;
+        if selection.channel.is_none()
+            && let Some(pin) = &selection.pin
+            && pin.channel != "stable"
+        {
+            selection.channel = Some(pin.channel.clone());
+        }
     }
     Ok(selection)
 }
@@ -1742,6 +1751,7 @@ pub const QUERIES: &[Kind] = &[
     Kind::of::<crate::resolve::Stable>(),
     Kind::of::<toolchain::Find>(),
     Kind::of::<toolchain::inventory::Borrowed>(),
+    Kind::of::<toolchain::inventory::User>(),
     Kind::of::<toolchain::Target>(),
     Kind::of::<toolchain::ArtifactName>(),
     Kind::of::<toolchain::Sysroot>(),
@@ -1973,7 +1983,7 @@ pub(crate) struct ProjectTools;
 impl Query for ProjectTools {
     const NAME: &'static str = "ProjectTools";
     type Key = Root;
-    type Value = Vec<(Requirement, Option<Sym>)>;
+    type Value = Vec<(Requirement, Option<Sym>, Option<Sym>)>;
 
     async fn compute(cx: &mut Cx<'_>, root: &Root) -> Result<Self::Value, Failure> {
         let key = (root.native(), PathBuf::new(), role(root, Path::new("")));

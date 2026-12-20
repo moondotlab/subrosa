@@ -1257,6 +1257,25 @@ fn sr_installs_the_toolchain_that_its_lock_records() {
     let (cross, _) = dist(manifest(false).replace(&held, &section("rust-std-b.tar.gz", b.digits(64))));
     let target = ["--target", musl];
     assert_ne!(unit("musl-a", &url, &target), unit("musl-b", &cross, &target));
+    // A Windows cross-link needs the import libraries even when the standard library is already in the store.
+    let windows = "x86_64-pc-windows-gnu";
+    let std = held.replace(musl, windows);
+    let runtime = section("rust-std-b.tar.gz", b.digits(64))
+        .replace(musl, windows)
+        .replace("rust-std.target", "rust-mingw.target");
+    let (win, requests) = dist(format!("{}\n{std}\n{runtime}", manifest(false)));
+    fs::create_dir_all(scratch.0.join("win")).unwrap();
+    fs::write(
+        scratch.0.join("win/subrosa.toml"),
+        format!("[package]\nname = \"c\"\n[toolchain]\nchannel = \"1.99.1\"\ntargets = [\"{windows}\"]\n"),
+    )
+    .unwrap();
+    text(&sr("win", "win-store", &win, &["fetch"]).output().unwrap());
+    assert!(
+        origin::taken(&requests)
+            .iter()
+            .any(|r| r == "/dist/2026-10-15/rust-std-b.tar.gz 200")
+    );
     // `sr check --msrv` records the toolchain of a `rust-version` from the channel manifest of the dist, and installs
     // it through the same owners. `--locked` refuses that change. A lock that holds it reads no manifest.
     fs::create_dir_all(scratch.0.join("minimum")).unwrap();
@@ -2127,4 +2146,32 @@ fn rust_installations_keep_the_project_lock_on_failure() {
     assert_eq!(preview.replace("reclaimable", "reclaimed"), removed);
     let after = run(&scratch.0, &["toolchain", "list"], 0);
     assert!(!after.contains("nightly-"), "{after}");
+
+    // A user switch publishes the exact release independently of the pinned workspace.
+    write("stable", &original);
+    let personal = run(&scratch.0, &["toolchain", "default", "stable"], 0);
+    assert!(personal.contains("stable") && personal.contains("1.99.1"), "{personal}");
+    let chosen = run(&scratch.0, &["toolchain", "list", "--offline"], 0);
+    assert!(chosen.contains("selected   user default"), "{chosen}");
+    let default_id = personal.trim().rsplit('/').next().unwrap();
+    assert!(run(&scratch.0, &["toolchain", "remove", default_id], 0).contains("kept for offline use"));
+    let unchanged = fs::read(&lock).unwrap();
+    write("stable", &updated);
+    let preview = run(&root, &["toolchain", "update", "--user", "--plan"], 0);
+    assert!(preview.contains("1.99.1 → 1.99.2"), "{preview}");
+    assert_eq!(
+        run(&scratch.0, &["toolchain", "run", "rustc", "--offline", "--", "-vV"], 0),
+        version
+    );
+    write("stable", &updated.replace("available = true", "available = false"));
+    let error = run(&scratch.0, &["toolchain", "update", "--user"], 1);
+    assert!(error.contains("error[SR"), "{error}");
+    assert_eq!(
+        run(&scratch.0, &["toolchain", "run", "rustc", "--offline", "--", "-vV"], 0),
+        version
+    );
+    write("stable", &updated);
+    let updated = run(&root, &["toolchain", "update", "--user"], 0);
+    assert!(updated.contains("1.99.1 → 1.99.2"), "{updated}");
+    assert_eq!(fs::read(&lock).unwrap(), unchanged);
 }

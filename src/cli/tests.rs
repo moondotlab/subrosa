@@ -385,7 +385,7 @@ fn surface_dump_is_the_whole_table() {
 }
 
 /// `sr debug reference` must preserve the reviewed output for commands, codes, keys and variables.
-/// The digests of the five reviewed files catch omissions and changes to the Markdown.
+/// The digests of the five reviewed files for 0.4.0 catch omissions and changes to the Markdown.
 #[test]
 fn the_reference_pages_hold_each_command_code_key_and_variable() {
     let help = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/cli/snapshots/help.txt");
@@ -400,15 +400,15 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
     for (page, expected) in [
         (
             "commands",
-            "b3:2a29d56a2952119757a18115e10a56cf5d229f1168871f6aa6b6ae958e6fbadb",
+            "b3:24a5ce6f1d0dfba73d8095022381d788f1d3ab562c1f11ea2a8abf3b284e136c",
         ),
         (
             "codes",
-            "b3:8bd1ff221d38c72a8d0b2df8ee05593cebefd977eb5652394820acd4565208ca",
+            "b3:cf2abeb2a7bafdfddd53bc3b9ea8b428ea0a5538d8e8365cda15484015aff2e3",
         ),
         (
             "manifest-keys",
-            "b3:e76c868bbe6d4e3f2594bdfe7c2a67611d94558af10f4f306361576c8792fb03",
+            "b3:ab290363b654a45cbe78a9b581beec747e9b288c01e11d0f1d76f4b1d1eefcb1",
         ),
         (
             "configuration",

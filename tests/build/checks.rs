@@ -249,8 +249,9 @@ fn evidence_reads_current_unit_results_and_names_missing_work() {
     scratch.write("app/src/main.rs", app);
     scratch.write("other/subrosa.toml", "[package]\nname = \"other\"\n");
     scratch.write("other/src/lib.rs", "pub fn other() -> u8 { 7 }\n");
-    let planned = scratch.sr(&["build", "--release", "--plan"]);
-    assert_eq!(planned.status.code(), Some(0));
+    assert_eq!(scratch.sr(&["lock"]).status.code(), Some(0));
+    // The preview probes target cfg before we trace the evidence query.
+    assert_eq!(scratch.sr(&["build", "--release", "--plan"]).status.code(), Some(0));
     let lock = fs::read(scratch.0.join("subrosa.lock")).unwrap();
     let trace = scratch.0.join("evidence.trace.json");
     let args = [

@@ -754,6 +754,20 @@ impl Cx<'_> {
         Ok(Some(value))
     }
 
+    /// Correct a fact that this revision already read. Only a correction invalidates earlier readers.
+    /// Saving a result for another build context leaves the completed build valid.
+    pub(crate) async fn replace<Q: Query>(
+        &mut self,
+        key: &Q::Key,
+        value: Q::Value,
+        since: Mark,
+    ) -> Result<(), Failure> {
+        self.remember::<Q>(key, value, since).await?;
+        // `remember` replaces the reads at the mark with their single result.
+        self.engine.unverify_readers(self.deps[since.0]);
+        Ok(())
+    }
+
     /// Keeps `value` as the value of `Q` at `key`, which this computation computed from each read after `since`.
     /// Those reads become the dependencies of the record, and the record takes their place in the reads of this
     /// computation. A later computation recalls the value while none of those reads changes ([`Cx::recall`]). An equal

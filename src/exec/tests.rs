@@ -4789,6 +4789,13 @@ fn a_build_that_reads_two_states_of_its_sources_places_nothing() {
     let gate = scratch.gate("mid", false, None);
     let mut scratch = Arc::new(scratch);
     scratch.plan(&root);
+    let (set, counts) = scratch.set();
+    let request = scratch.request(&other, &set, &counts);
+    rt::Runtime::new()
+        .unwrap()
+        .run(async |runtime| query::lock(runtime, &request).await)
+        .result
+        .unwrap();
     scratch.plan(&other);
     let program = |root: &Path| {
         root.join("target/debug")
@@ -7817,7 +7824,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (502, "7d12c8592b18e21398aff55d3cda6edb517138ca2733c6754b6064c88e976353");
+    const PINNED: (u32, &str) = (503, "8f6c23be46e1d9bf27351bd2b543442dcce130ed3eadceb2e9612b5b7aa6b3ee");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

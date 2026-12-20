@@ -1,0 +1,181 @@
+//! Deployment checks for little-endian ELF64 programs. Read the loader's tables, which survive stripping.
+//! The ELF gABI defines the segments and dynamic tags. The LSB defines Verneed and Vernaux.
+
+use super::{Broken, link::architectures};
+use std::io::{Read, Seek, SeekFrom};
+
+const INVALID: Broken = Broken("invalid ELF deployment metadata");
+
+fn read<const N: usize>(file: &mut (impl Read + Seek), at: u64) -> Result<[u8; N], Broken> {
+    let mut bytes = [0; N];
+    file.seek(SeekFrom::Start(at))
+        .and_then(|_| file.read_exact(&mut bytes))
+        .map_err(|_| INVALID)?;
+    Ok(bytes)
+}
+
+fn field<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], Broken> {
+    bytes
+        .get(at..at + N)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(INVALID)
+}
+
+fn long(bytes: &[u8], at: usize) -> Result<u64, Broken> {
+    Ok(u64::from_le_bytes(field(bytes, at)?))
+}
+
+fn number(bytes: &[u8], at: usize) -> Result<u64, Broken> {
+    Ok(u32::from_le_bytes(field(bytes, at)?).into())
+}
+
+/// Verify the machine, interpreter, shared dependencies and required glibc versions.
+/// A static musl program has neither an interpreter nor DT_NEEDED. Limit each table to 4096 rows.
+///
+/// # Errors
+///
+/// Reject malformed metadata, an unexpected loader or library, and a requirement above the requested floor.
+pub fn linux(file: &mut (impl Read + Seek), len: u64, machine: &str, glibc: Option<(&str, u8)>) -> Result<(), Broken> {
+    if architectures(file, len)?.0 != machine {
+        return Err(Broken("wrong ELF machine"));
+    }
+    let header = read::<64>(file, 0)?;
+    let start = long(&header, 32)?;
+    let count = u16::from_le_bytes(field(&header, 56)?);
+    if count == 0 || count > 128 || header[54..56] != [56, 0] {
+        return Err(INVALID);
+    }
+    let mut loads = Vec::new();
+    let mut dynamic = None;
+    let mut interpreted = false;
+    for i in 0..u64::from(count) {
+        let row = read::<56>(file, start.checked_add(i * 56).ok_or(INVALID)?)?;
+        let (at, size) = (long(&row, 8)?, long(&row, 32)?);
+        if at.checked_add(size).is_none_or(|end| end > len) {
+            return Err(INVALID);
+        }
+        match number(&row, 0)? {
+            1 => loads.push((long(&row, 16)?, at, size)),
+            2 if dynamic.replace((at, size)).is_some() => return Err(INVALID),
+            3 => {
+                let (loader, _) = glibc.ok_or(Broken("a static musl program has an interpreter"))?;
+                if interpreted || size != loader.len() as u64 + 1 || size > 256 {
+                    return Err(Broken("wrong ELF interpreter"));
+                }
+                let mut text = vec![0; loader.len() + 1];
+                file.seek(SeekFrom::Start(at))
+                    .and_then(|_| file.read_exact(&mut text))
+                    .map_err(|_| INVALID)?;
+                if text.strip_suffix(&[0]) != Some(loader.as_bytes()) {
+                    return Err(Broken("wrong ELF interpreter"));
+                }
+                interpreted = true;
+            }
+            _ => {}
+        }
+    }
+    if loads.is_empty() || interpreted != glibc.is_some() {
+        return Err(INVALID);
+    }
+    let Some((at, size)) = dynamic else {
+        return if glibc.is_none() { Ok(()) } else { Err(INVALID) };
+    };
+    if size > 4096 * 16 || size % 16 != 0 {
+        return Err(INVALID);
+    }
+    let (mut strings, mut length, mut versions, mut count) = (0, 0, 0, 0);
+    let mut needed = Vec::new();
+    let mut terminated = false;
+    for i in 0..size / 16 {
+        let row = read::<16>(file, at + i * 16)?;
+        let value = long(&row, 8)?;
+        match long(&row, 0)? {
+            0 => {
+                terminated = true;
+                break;
+            }
+            1 => needed.push(value),
+            5 => strings = value,
+            10 => length = value,
+            0x6fff_fffe => versions = value,
+            0x6fff_ffff => count = value,
+            _ => {}
+        }
+    }
+    if !terminated || count > 4096 {
+        return Err(INVALID);
+    }
+    let Some((_, floor)) = glibc else {
+        return if needed.is_empty() && count == 0 {
+            Ok(())
+        } else {
+            Err(Broken("a static musl program needs a shared library"))
+        };
+    };
+    let offset = |addr: u64, n: u64| {
+        loads
+            .iter()
+            .find_map(|&(base, at, bytes)| {
+                let delta = addr.checked_sub(base)?;
+                (delta.checked_add(n)? <= bytes).then(|| at + delta)
+            })
+            .ok_or(INVALID)
+    };
+    let string = offset(strings, length)?;
+    let name = |file: &mut _, index: u64| {
+        let size = length.checked_sub(index).ok_or(INVALID)?.min(256) as usize;
+        let mut text = vec![0; size];
+        Seek::seek(file, SeekFrom::Start(string + index))
+            .and_then(|_| Read::read_exact(file, &mut text))
+            .map_err(|_| INVALID)?;
+        text.truncate(text.iter().position(|&b| b == 0).ok_or(INVALID)?);
+        String::from_utf8(text).map_err(|_| INVALID)
+    };
+    let mut libc = false;
+    for index in needed {
+        match name(file, index)?.as_str() {
+            "libc.so.6" => libc = true,
+            "libgcc_s.so.1" | "libm.so.6" | "libpthread.so.0" | "libdl.so.2" | "librt.so.1" | "libutil.so.1"
+            | "libresolv.so.2" => {}
+            _ => return Err(Broken("unexpected shared library in a portable GNU program")),
+        }
+    }
+    if !libc || count == 0 {
+        return Err(Broken("missing glibc version requirements"));
+    }
+    let mut remaining = 4096_u64;
+    let mut found = false;
+    for i in 0..count {
+        let row = read::<16>(file, offset(versions, 16)?)?;
+        let aux = u64::from(u16::from_le_bytes(field(&row, 2)?));
+        remaining = remaining.checked_sub(aux).ok_or(INVALID)?;
+        let mut address = versions.checked_add(number(&row, 8)?).ok_or(INVALID)?;
+        for j in 0..aux {
+            let version = read::<16>(file, offset(address, 16)?)?;
+            let text = name(file, number(&version, 8)?)?;
+            if let Some(v) = text.strip_prefix("GLIBC_") {
+                let mut pieces = v.split('.');
+                let major = pieces.next();
+                let minor = pieces.next().and_then(|v| v.parse::<u8>().ok()).ok_or(INVALID)?;
+                if major != Some("2") || minor > floor || (minor == floor && pieces.next().is_some()) {
+                    return Err(Broken("a required symbol exceeds the glibc baseline"));
+                }
+                found = true;
+            }
+            let next = number(&version, 12)?;
+            if (next == 0) != (j + 1 == aux) {
+                return Err(INVALID);
+            }
+            address = address.checked_add(next).ok_or(INVALID)?;
+        }
+        let next = number(&row, 12)?;
+        if (next == 0) != (i + 1 == count) {
+            return Err(INVALID);
+        }
+        versions = versions.checked_add(next).ok_or(INVALID)?;
+    }
+    if !found {
+        return Err(INVALID);
+    }
+    Ok(())
+}

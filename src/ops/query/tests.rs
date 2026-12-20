@@ -2148,6 +2148,7 @@ fn a_requirement_of_a_member_keeps_its_bucket() {
     let both = ["leaf 1 1.0.0 []", "leaf 2 2.0.0 []", "mid 1 1.0.0 [leaf 2]"].map(str::to_owned);
     assert_eq!(locked(&scratch), (both.to_vec(), vec!["leaf 1".to_owned()]));
     let update = crate::resolve::Update {
+        tool: false,
         names: vec!["leaf".to_owned()],
         precise: None,
     };
@@ -2347,6 +2348,7 @@ fn an_update_moves_only_its_package_and_forced_versions() {
         publish(&scratch, packages, &mut mix());
         scratch.write("subrosa.lock", &locked);
         let update = crate::resolve::Update {
+            tool: false,
             names: vec![name.to_owned()],
             precise: None,
         };
@@ -2404,6 +2406,7 @@ fn locks_of_two_branches_merge_with_git() {
     let update = |from: &str, name: &str| {
         scratch.write("subrosa.lock", from);
         let update = crate::resolve::Update {
+            tool: false,
             names: vec![name.to_owned()],
             precise: None,
         };
@@ -2452,6 +2455,7 @@ fn a_clean_merge_into_records_that_no_resolve_chose_resolves() {
     let update = |from: &str, name: &str, precise: Option<&str>| {
         scratch.write("subrosa.lock", from);
         let update = crate::resolve::Update {
+            tool: false,
             names: vec![name.to_owned()],
             precise: precise.map(|version| {
                 crate::resolve::Precise::Version(crate::format::semver::Version::parse(version).unwrap())
@@ -2824,6 +2828,8 @@ fn a_plan_checks_each_edge_that_it_reads() {
     let edge = "`mid 1.1.0` requires `leaf ^2`, and `subrosa.lock` binds no record of `leaf` that it takes";
     assert_eq!(plan(&scratch, true), unsolved(&[edge]));
     plan(&scratch, false).unwrap();
+    assert_eq!(fs::read_to_string(scratch.root.join("subrosa.lock")).unwrap(), merged);
+    settle(&scratch);
     assert_eq!(fs::read_to_string(scratch.root.join("subrosa.lock")).unwrap(), clean);
     // Manifests in the store that the index does not state: a `links` value of two packages, and a newer Rust. The
     // Rust of the build toolchain itself is no contradiction.
@@ -2869,6 +2875,7 @@ fn a_plan_checks_each_edge_that_it_reads() {
     scratch.write("index/le/af/leaf", &(leaves + &line("leaf", "2.1.0-beta.1", "", '5')));
     scratch.write("subrosa.lock", &clean);
     let update = crate::resolve::Update {
+        tool: false,
         names: vec!["leaf".to_owned()],
         precise: Some(crate::resolve::Precise::Version(
             crate::format::semver::Version::parse("2.1.0-beta.1").unwrap(),

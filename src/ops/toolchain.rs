@@ -35,6 +35,13 @@ async fn inspect(runtime: &rt::Context, request: &Request<'_>, measure: bool) ->
     engine.lend(config::Settings(machine.settings.clone()));
     if let Some(store) = store {
         compiler_users(runtime, &store, request.env, &mut installs).await;
+        let default = store.toolchains("default");
+        for entry in &mut installs {
+            if entry.manifest.is_some() && default.join(entry.path.file_name().unwrap_or_default()).is_file() {
+                entry.selected = Some("user default".to_owned());
+                entry.retained = true;
+            }
+        }
         if measure {
             let views = installs
                 .iter()
@@ -112,6 +119,7 @@ pub(super) async fn workspace_selection(
 
 pub(crate) enum Action<'a> {
     Install(Option<&'a str>),
+    User(Option<&'a str>),
     Update,
     Pin(&'a str),
 }
@@ -163,7 +171,27 @@ pub(crate) async fn change(
     let mut root = None;
     let result = async {
         let store = Store::new(session.store("install Rust")?);
-        let mut selection = if let Action::Install(Some(channel)) = action {
+        let mut selection = if let Action::User(channel) = action {
+            let pin = (*session
+                .engine
+                .get::<inventory::User>(runtime, &store.toolchains("default"))
+                .await?)
+                .clone();
+            let channel = channel
+                .map(str::to_owned)
+                .or_else(|| pin.as_ref().map(|old| old.channel.clone()))
+                .ok_or_else(|| {
+                    vec![
+                        Diagnostic::error("SR2001", "no user compiler selected")
+                            .help("run `sr toolchain default stable`"),
+                    ]
+                })?;
+            Selection {
+                channel: Some(channel),
+                pin,
+                ..Selection::default()
+            }
+        } else if let Action::Install(Some(channel)) = action {
             Selection {
                 channel: Some(channel.to_owned()),
                 ..Selection::default()
@@ -179,7 +207,14 @@ pub(crate) async fn change(
         if let Action::Pin(channel) = action {
             selection.channel = Some(channel.to_owned());
         }
-        if matches!(action, Action::Update) && !matches!(selection.channel.as_deref(), None | Some("stable" | "beta")) {
+        let updating = matches!(action, Action::Update | Action::User(None));
+        if updating && !matches!(selection.channel.as_deref(), None | Some("stable" | "beta")) {
+            if matches!(action, Action::User(_)) {
+                return Err(vec![
+                    Diagnostic::error("SR2001", "the user default pins a Rust release")
+                        .help("run `sr toolchain default <channel>` to change the release"),
+                ]);
+            }
             return Err(vec![
                 Diagnostic::error("SR2001", "the project pins a Rust release")
                     .help("run `sr toolchain pin <channel>` to change the release"),
@@ -206,8 +241,8 @@ pub(crate) async fn change(
             .pin
             .as_ref()
             .ok_or_else(|| vec![Diagnostic::error("SR2001", "missing Rust release")])?;
-        if matches!(action, Action::Update)
-            && let Some(old) = old
+        if updating
+            && let Some(old) = &old
             && pin.release < old.release
         {
             return Err(vec![Diagnostic::error(
@@ -225,7 +260,13 @@ pub(crate) async fn change(
                 .engine
                 .get::<toolchain::Sysroot>(runtime, &(pin.manifest, components))
                 .await?;
-            if change && let Some(root) = &root {
+            if matches!(action, Action::User(_)) {
+                let (view, pin) = ((*view).clone(), pin.clone());
+                runtime
+                    .blocking(0, move || inventory::select(&store, &view, &pin, old.as_ref()))
+                    .await
+                    .map_err(store_error)?;
+            } else if change && let Some(root) = &root {
                 publish(runtime, &mut session, root, pin, matches!(action, Action::Pin(_))).await?;
             }
             (*view).clone()
@@ -301,10 +342,33 @@ pub(crate) async fn run(
     request: &Request<'_>,
     tool: &str,
 ) -> Answer<(Command, Option<crate::sys::fs::Lock>)> {
-    Session::found(runtime, request, async |session, root| {
-        let start = session.start_dir().to_path_buf();
-        let root = session.lower(runtime, (&start, request.locked), root.clone()).await?;
-        let mut selection = (*session.engine.get::<project::Selected>(runtime, &root).await?).clone();
+    let (mut session, start) = match Session::start(runtime, request).await {
+        Ok(open) => open,
+        Err(errors) => return Answer::failed(errors),
+    };
+    let mut root = None;
+    let result = async {
+        let mut selection = match project::find(runtime, &mut session.engine, &start).await {
+            Ok(found) => {
+                let found = session.lower(runtime, (&start, request.locked), found).await?;
+                root = Some(found.clone());
+                (*session.engine.get::<project::Selected>(runtime, &found).await?).clone()
+            }
+            Err(errors) if errors.iter().all(|error| error.code == "SR1001") => {
+                let store = Store::new(session.store("run a Rust tool")?);
+                let pin = (*session
+                    .engine
+                    .get::<inventory::User>(runtime, &store.toolchains("default"))
+                    .await?)
+                    .clone();
+                Selection {
+                    channel: pin.as_ref().map(|pin| pin.channel.clone()),
+                    pin,
+                    ..Selection::default()
+                }
+            }
+            Err(errors) => return Err(errors),
+        };
         let borrowed = session
             .engine
             .get::<toolchain::inventory::Borrowed>(runtime, &selection)
@@ -366,8 +430,11 @@ pub(crate) async fn run(
             .env("RUSTC", bin.join(toolchain::RUSTC))
             .env("RUSTUP_TOOLCHAIN", path);
         Ok((command, guard))
-    })
-    .await
+    }
+    .await;
+    session
+        .answer(runtime, root.as_deref(), request.explain, (result, Vec::new()))
+        .await
 }
 
 pub(crate) enum Cleanup<'a> {

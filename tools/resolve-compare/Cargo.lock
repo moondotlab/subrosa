@@ -3036,6 +3036,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsc-fmt"
+version = "0.1.0"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#2d309b34f3fa6784207b6b2894849145f415a00c"
+dependencies = [
+ "rsc-syntax",
+]
+
+[[package]]
+name = "rsc-syntax"
+version = "0.1.0"
+source = "git+https://github.com/rebasedinc/rsc?branch=main#2d309b34f3fa6784207b6b2894849145f415a00c"
+
+[[package]]
 name = "rscrypto"
 version = "0.15.0"
 source = "git+https://github.com/loadingalias/rscrypto?branch=main#c6fda5cac6e4d90c07344e46325493dfeffe3555"
@@ -3445,10 +3458,12 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "subrosa"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "rsasync",
+ "rsc-fmt",
+ "rsc-syntax",
  "rscrypto",
  "rscrypto-rustls",
  "rustls",

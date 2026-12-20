@@ -51,8 +51,8 @@ pub use feed::{Ended, Feed, Given, Header, Named, Sources};
 pub(crate) use fmt::{Configured, Formatted, holder, rewrite, text};
 pub use fmt::{Format, Formats};
 pub(crate) use layout::{CARGO_TESTS, Notice, TestLayout};
-pub(crate) use materialize::Packed;
 pub use materialize::{Materialized, Placed, Program, Run, libraries};
+pub(crate) use materialize::{Packed, SLICES, UNIVERSAL, universal};
 pub(crate) use runner::CaseReport;
 pub use runner::{
     Alone, Blob, Campaign, Case, Class, Entropy, Fresh, Fuzz, Harness, History, Minimized, Panic, Skipped, Tested,
@@ -648,15 +648,44 @@ async fn receipts(cx: &mut Cx<'_>, exec: &Exec<'_>, previous: Option<&Outcome>) 
 async fn view(
     cx: &mut Cx<'_>,
     (root, request): (&Root, &Request),
-    lowering: &Lowering,
+    (units, lowering): (&Units, &Lowering),
 ) -> Result<(PathBuf, PathBuf), Failure> {
     let selection = request.selection(cx, root).await?;
     let toolchain = cx.get::<crate::toolchain::Find>(&selection).await?;
     let outline = cx.get::<project::Load>(root).await?;
     let settings = outline.settings.toolchain.as_ref();
-    let tools = crate::toolchain::declared(cx, (&selection, &toolchain), settings).await?;
+    let mut mingw = None;
+    let link = if let Some(name) = request.target.as_deref()
+        && let Some((_, u)) = units.units.iter().enumerate().find(|(i, u)| {
+            u.role == crate::plan::Role::Target
+                && !lowering.checks(*i)
+                && (u.harness
+                    || u.crate_types
+                        .of(u.kind)
+                        .any(|kind| !matches!(kind, "lib" | "rlib" | "staticlib")))
+        }) {
+        let code = &units.codegen[u.codegen.index()];
+        if code.linker.is_none() && !project::selects_linker(code.flags(&cx.names().read())) {
+            crate::toolchain::portable::prerequisite(name, &toolchain.host)?;
+        }
+        if crate::toolchain::portable::mingw(name)
+            && code
+                .flags(&cx.names().read())
+                .any(|flag| flag == crate::toolchain::portable::SELF_CONTAINED)
+        {
+            mingw = Some(name);
+        }
+        Some(name)
+    } else {
+        None
+    };
+    let tools = crate::toolchain::declared(cx, (&selection, &toolchain), settings, mingw).await?;
     let targets = lowering.facts.iter().map(|(_, facts)| facts);
-    crate::toolchain::paths(cx, &toolchain, targets, &tools).await
+    let (rustc, sysroot) = crate::toolchain::paths(cx, &toolchain, targets, &tools).await?;
+    if let Some(name) = link {
+        crate::toolchain::portable::prepare(cx, &toolchain, &rustc, name).await?;
+    }
+    Ok((rustc, sysroot))
 }
 
 /// The executor of the plan `units` and its actions `lowering`, for `request` in the project at `root`, with its results
@@ -668,7 +697,7 @@ async fn executor<'p>(
 ) -> Result<Exec<'p>, Failure> {
     utf8(&project::real(cx, root).await?)?;
     let toolchain = request.toolchain(cx, root).await?;
-    let (rustc, sysroot) = view(cx, (root, request), lowering).await?;
+    let (rustc, sysroot) = view(cx, (root, request), (units, lowering)).await?;
     if lowering.clippy.as_ref().is_some_and(|clippy| !clippy.config) {
         let dir = Path::new(store).join(crate::store::EMPTY);
         let empty = move || -> std::io::Result<()> {
@@ -816,7 +845,7 @@ async fn scope<'p>(
     let mut xcode = crate::toolchain::xcode(cx).await?;
     // The `cc` crate takes a tool from the first of these variables that is set.
     let mut named = [false; 3];
-    if xcode.is_some() {
+    if xcode.is_some() || request.target.as_deref() == Some("aarch64-linux-android") {
         let triples: Vec<String> = (lowering.facts.iter())
             .map(|(triple, _)| cx.names().read().text(*triple).to_owned())
             .collect();

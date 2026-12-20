@@ -427,7 +427,7 @@ fn a_view_of_a_new_set_leaves_each_old_view_as_it_was() {
 }
 
 /// A restart repairs damaged component bytes and a published sysroot before the compiler can use either one.
-/// A same-length replacement catches a check that trusts the name or the size of the file.
+/// A same-length replacement catches a size-only check. The store must keep no copy of the damaged file.
 #[test]
 fn a_restart_repairs_the_component_and_its_published_view() {
     let scratch = Scratch::new("component-recovery");
@@ -439,9 +439,9 @@ fn a_restart_repairs_the_component_and_its_published_view() {
     let root = sysroot(&store, &dist, &set);
     let expected = b"the standard library of a\n";
     let relative = "lib/rustlib/a/lib/libstd-0a.rlib";
-    let blob = store
-        .join("toolchains-v1/files")
-        .join(super::file(&crate::digest::B3::of(expected), false));
+    let files = store.join("toolchains-v1/files");
+    let original = listed(&files);
+    let blob = files.join(super::file(&crate::digest::B3::of(expected), false));
     let damaged = vec![b'x'; expected.len()];
     for file in [&blob, &root.join(relative)] {
         fs::remove_file(file).unwrap();
@@ -451,6 +451,7 @@ fn a_restart_repairs_the_component_and_its_published_view() {
         fs::set_permissions(file, permissions).unwrap();
     }
     assert_eq!(sysroot(&store, &dist, &set), root);
+    assert_eq!(listed(&files), original);
     assert_eq!(fs::read(&blob).unwrap(), expected);
     assert_eq!(fs::read(root.join(relative)).unwrap(), expected);
     assert!(fs::metadata(&blob).unwrap().permissions().readonly());

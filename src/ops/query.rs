@@ -408,6 +408,8 @@ pub(crate) async fn plan_since(
     mode: crate::toolchain::Mode,
 ) -> Answer<Planned> {
     Session::found(runtime, request, async |session, root| {
+        // Keep proposed domain edits in this session. A preview cannot publish a project lock.
+        session.engine.lend(crate::resolve::UpdateEdits::default());
         session.lend_resolves(request.locked);
         let root = session
             .lower(runtime, (request.start, request.locked), root.clone())
@@ -619,6 +621,7 @@ pub(crate) async fn repair(runtime: &rt::Context, request: &Request<'_>, id: &st
             ]);
         }
         let update = crate::resolve::Update {
+            tool: false,
             names: vec![issue.package.clone()],
             precise: Some(crate::resolve::Precise::Advisory(Arc::new(issue.clone()))),
         };
@@ -736,12 +739,15 @@ pub async fn draft(runtime: &rt::Context, request: &Request<'_>) -> Answer<Vec<c
     .await
 }
 
-/// What `sr run` names: `--bin`, `--example`, or neither.
+/// The tools that the root manifest declares, in manifest order.
 pub async fn tool_names(runtime: &rt::Context, request: &Request<'_>) -> Answer<Vec<String>> {
     Session::found(runtime, request, async |session, root| {
         let tools = session.engine.get::<project::ProjectTools>(runtime, root).await?;
         let names = session.engine.names().read();
-        Ok(tools.iter().map(|(spec, _)| names.text(spec.name).to_owned()).collect())
+        Ok(tools
+            .iter()
+            .map(|(spec, ..)| names.text(spec.name).to_owned())
+            .collect())
     })
     .await
 }
@@ -749,8 +755,6 @@ pub async fn tool_names(runtime: &rt::Context, request: &Request<'_>) -> Answer<
 /// The binary or example that a run selects.
 #[derive(Debug, Default)]
 pub struct Named {
-    /// Publishes a hard link to the selected tool in the store's bin directory.
-    pub install: bool,
     /// The binary to run.
     pub bin: Option<String>,
     /// The example to run.

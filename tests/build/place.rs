@@ -631,6 +631,7 @@ fn a_library_of_a_build_script_and_a_binary_compiles_once() {
         seen.len()
     };
     assert_eq!(metadata(&[]), 1);
+    assert_eq!(scratch.sr(&["lock"]).status.code(), Some(0));
     // The compile, the build script, its run, and `app`: `shared` compiles once, and its second action takes the result.
     let built = scratch.sr(&["build"]);
     assert_eq!(summary(&built), "profile=dev · 4 compiled, 1 reused\n");

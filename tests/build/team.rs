@@ -401,7 +401,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
         if system.to_string() == "b3:0f11d45c417e61aeb5a0f34aa1e8d0eac4a02c7f2e341b797585fe3cf911f7d4" {
             assert_eq!(
                 action,
-                "b3:fca6ef4527cc8c046761650993639d6dac112ab60f468112a3c1364ca2bc078c"
+                "b3:59555450b56b9798136e2b335866f3588ae899bc642c39f6a1d672938a719d35"
             );
         } else {
             eprintln!("Team release fixture on {system}: {action} {tree}");
@@ -597,4 +597,69 @@ fn registry_paths_survive_a_fresh_team_restore() {
     let fresh = checkout("team-registry-fresh");
     let hit = output(&mut build(&fresh), 0);
     assert!(hit.contains("\"compiled\":0,\"reused\":2"), "{hit}");
+}
+
+/// A tool verifies actual bytes even above 1 MiB, where an ordinary final link names its output by action.
+/// A signed hit in a fresh checkout must execute those bytes. Damaged team data must never trigger a local fallback.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_large_tool_checks_the_signed_artifact_before_launch() {
+    use super::sources::{registry_line, registry_tree};
+    let (url, objects, _) = bucket();
+    let checkout = |name| {
+        let s = Scratch::new(name);
+        s.root(&["util"], "\n[tools]\nprobe = '1'\n");
+        s.write("util/subrosa.toml", "[package]\nname='util'\n");
+        s.write("util/src/lib.rs", "");
+        let pin = include_str!("../../subrosa.lock")
+            .split_once("[member.subrosa]")
+            .unwrap()
+            .0;
+        s.write("subrosa.lock", &format!("{pin}[member.util]\ndir=\"util\"\n"));
+        s.write("registry/config.json", r#"{"dl":"https://static.crates.io/crates"}"#);
+        s.write("registry/pr/ob/probe", &registry_line("probe", "", '1'));
+        let tree = registry_tree("probe", '1');
+        s.write(
+            &format!("{tree}/Cargo.toml"),
+            "[package]\nname='probe'\nversion='1.0.0'\nedition='2021'\n",
+        );
+        s.write(&format!("{tree}/src/main.rs"),
+            "static DATA: [u8; 2 << 20] = [37; 2 << 20];\nfn main() { println!(\"probe {}\", std::hint::black_box(&DATA)[0]); }\n");
+        s
+    };
+    let first = checkout("team-tool");
+    let setting = format!("{url} {}", verifier(&first));
+    let compiler = compiler(&first);
+    let run = |s: &Scratch| {
+        let index = format!("index={}", s.0.join("registry").display());
+        let mut cmd = s.command(&[
+            "--set", &compiler, "--set", &index, "tool", "run", "probe", "--format", "json",
+        ]);
+        cmd.env("SUBROSA_REMOTE", &setting);
+        cmd
+    };
+    let built = output(
+        protected(&mut run(&first)).env("SUBROSA_REMOTE_STAGE", first.0.join("handoff")),
+        0,
+    );
+    assert!(built.contains("probe 37"), "{built}");
+    assert_eq!(
+        output(&mut signer(&first, &setting), 0).trim(),
+        "Published 1 team build records",
+        "{built}"
+    );
+    let fresh = checkout("team-tool-new");
+    let hit = output(&mut run(&fresh), 0);
+    assert!(
+        hit.contains("\"type\":\"remote-cache\",\"hits\":1") && hit.contains("probe 37"),
+        "{hit}"
+    );
+    {
+        let mut objects = objects.lock().unwrap();
+        let (_, blob) = objects.iter_mut().find(|(name, _)| name.contains("/blobs/")).unwrap();
+        blob[0] ^= 1;
+    }
+    let damaged = checkout("team-tool-corrupt");
+    let refusal = output(&mut run(&damaged), 1);
+    assert!(refusal.contains("SR5080") && !refusal.contains("probe 37"), "{refusal}");
 }

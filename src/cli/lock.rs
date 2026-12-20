@@ -31,6 +31,13 @@ pub(super) async fn run(
     let inputs = inputs(parsed)?;
     let advisory = parsed.value("advisory");
     let list = parsed.flag("list");
+    let tool = parsed.flag("tool");
+    if tool && (list || advisory.is_some() || parsed.args.len() != 1) {
+        return Err(super::fail(
+            Diagnostic::error("SR0006", "use `sr update --tool <package>`"),
+            EXIT_USAGE,
+        ));
+    }
     if (list || advisory.is_some()) && (!parsed.args.is_empty() || parsed.value("precise").is_some())
         || list && advisory.is_some()
     {
@@ -82,6 +89,7 @@ pub(super) async fn run(
         true if let Some(id) = advisory => query::repair(runtime, &request, id).await,
         true => {
             let update = Update {
+                tool,
                 names: parsed.args.clone(),
                 precise,
             };

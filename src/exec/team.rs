@@ -1,4 +1,4 @@
-//! The execution contract for a portable library. Only a compiler in an enforced input snapshot can stage a result.
+//! The execution contract for portable libraries and tools. Only a compiler in an enforced input snapshot can stage a result.
 
 use super::{
     Done,
@@ -33,6 +33,9 @@ use std::{
 pub(super) struct Policy {
     pub(super) remote: Arc<Team>,
     host: Option<B3>,
+    /// The team key and compiler identity, further restricted to one locked tool graph.
+    tool: Option<(B3, Arc<Vec<PathBuf>>)>,
+    offline: bool,
     sample: std::num::NonZeroU32,
     tools: Arc<Vec<PathBuf>>,
     #[cfg(windows)]
@@ -67,6 +70,7 @@ pub(super) async fn policy(
         .ok_or_else(|| vec![Diagnostic::error("SR5080", "the team store has no network client")])?
         .net
         .clone();
+    let offline = net.offline();
     let remote = Team::new(setting, required, stage.as_deref().map(PathBuf::from), net)
         .map_err(|e| vec![Diagnostic::error("SR1016", e.to_string())])?;
     let sample = cx.get::<config::Machine>(&"verify-sample".to_owned()).await?;
@@ -163,14 +167,81 @@ pub(super) async fn policy(
             "team builds need a locked distribution compiler and a supported native runtime. Building locally",
         ));
     }
+    let tool = if let (Some(host), Some(selector)) = (host, &request.tool) {
+        let lock = cx
+            .get::<crate::resolve::ToolSolution>(&(root.clone(), selector.clone()))
+            .await?;
+        let mut key = Encoder::new(Domain::Fingerprint);
+        key.str("team tool v1");
+        key.digest(&host);
+        key.str(&crate::format::lock::write(&lock));
+        tool_inputs(
+            cx,
+            key,
+            sysroot
+                .join("lib/rustlib")
+                .join(&compiler.host)
+                .join("bin/rust-objcopy"),
+        )
+        .await?
+    } else {
+        None
+    };
     Ok(Some(Policy {
         remote: Arc::new(remote),
+        tool,
+        offline,
         host,
         sample,
         tools: Arc::new(tools),
         #[cfg(windows)]
         image: None,
     }))
+}
+
+/// The protected tool link uses the SDK and the native linker directly. Give it no compiler driver or shell.
+async fn tool_inputs(
+    cx: &mut Cx<'_>,
+    mut key: Encoder<crate::digest::Hashing>,
+    objcopy: PathBuf,
+) -> Result<Option<(B3, Arc<Vec<PathBuf>>)>, Failed> {
+    let Some(xcode) = crate::toolchain::xcode(cx).await? else {
+        return Ok(None);
+    };
+    let linker = xcode.clang.with_file_name("ld");
+    let lib = linker.with_file_name("../lib");
+    let sdk = xcode.sdk.join("usr/lib");
+    // Only the first two entries can execute. rustc uses its own objcopy to strip the binary.
+    let mut inputs = vec![linker, objcopy, xcode.sdk.join("SDKSettings.json")];
+    for file in ["libLTO", "libtapi", "libswiftDemangle", "libcodedirectory"] {
+        inputs.push(lib.join(format!("{file}.dylib")));
+    }
+    for file in ["libSystem", "libc", "libm", "libiconv", "libresolv", "libobjc"] {
+        inputs.push(sdk.join(format!("{file}.tbd")));
+    }
+    let system = sdk.join("system");
+    let entries = cx.get::<DirEntries>(&system).await?;
+    let Some(entries) = entries.as_ref() else {
+        return Ok(None);
+    };
+    if entries.len() > 256 {
+        return Ok(None);
+    }
+    for entry in entries {
+        if Path::new(entry.name).extension().is_some_and(|ext| ext == "tbd") {
+            inputs.push(system.join(entry.name));
+        }
+    }
+    for path in &inputs {
+        let Some(digest) = *cx.get::<Digest>(path).await? else {
+            return Ok(None);
+        };
+        key.bytes(&native::bytes(
+            path.file_name().expect("each tool input has a file name"),
+        ));
+        key.digest(&digest);
+    }
+    Ok(Some((key.finish(), Arc::new(inputs))))
 }
 
 /// Bind the host runtime separately from the distribution. The Linux loader gets only the named files.
@@ -251,6 +322,8 @@ pub(super) struct Build {
     stage: PathBuf,
     namespace: String,
     notices: rt::Notices,
+    #[cfg(target_os = "macos")]
+    link: Option<Arc<Vec<PathBuf>>>,
     #[cfg(unix)]
     tools: Arc<Vec<PathBuf>>,
     #[cfg(windows)]
@@ -325,17 +398,30 @@ fn snapshot(
 
 impl Exec<'_> {
     pub(super) fn team_host(&self, names: &Interner, index: usize) -> Option<B3> {
-        let host = self.team.as_ref()?.host?;
+        let policy = self.team.as_ref()?;
         if index >= self.lowering.len() || self.candidate.is_some() {
             return None;
         }
         let (unit, run) = self.lowering.unit(index);
         let u = &self.units.units[unit];
         let code = &self.units.codegen[u.codegen.index()];
+        let tool = self.tool == Some(index) && u.kind == CrateKind::Bin;
+        let host = if tool {
+            let mut key = Encoder::new(Domain::Fingerprint);
+            key.digest(&policy.tool.as_ref()?.0);
+            key.str(names.text(u.krate));
+            key.finish()
+        } else {
+            if u.kind != CrateKind::Lib
+                || self.lowering.final_link(self.units, index)
+                || !u.crate_types.of(u.kind).all(|kind| matches!(kind, "lib" | "rlib"))
+            {
+                return None;
+            }
+            policy.host?
+        };
         let plain = !run
             && names.text(u.triple) == self.toolchain_host
-            && u.kind == CrateKind::Lib
-            && u.crate_types.of(u.kind).all(|kind| matches!(kind, "lib" | "rlib"))
             && !u.harness
             && u.set.is_none()
             && self.lowering.run_of[unit].is_none()
@@ -347,7 +433,7 @@ impl Exec<'_> {
             && code.rustflags.is_empty()
             && !code.coverage
             && self.entries.is_empty()
-            && !self.lowering.final_link(self.units, index)
+            && (!tool || code.linker.is_none())
             && crate::toolchain::lower::package_dir(names, u, None).0 != crate::toolchain::Symbol::ExternalRoot;
         plain.then_some(host)
     }
@@ -415,7 +501,7 @@ impl Exec<'_> {
         action.digest(&tree);
         let key = action.finish();
         let mut expected = None;
-        if remote.available() {
+        if !policy.offline && remote.available() {
             let transfer = operation.file("team-transfer");
             let lookup = remote.restore(cx.runtime(), &key, &transfer).await;
             if matches!(lookup, Ok(Lookup::Incomplete) | Err(_)) {
@@ -429,6 +515,20 @@ impl Exec<'_> {
                     .map_err(failed)?;
             }
             match lookup {
+                Ok(Lookup::Hit(manifest, _))
+                    if self.tool == Some(index) && {
+                        let mut artifacts = manifest.files.iter().filter(|file| file.artifact);
+                        !artifacts
+                            .next()
+                            .is_some_and(|file| file.executable || cfg!(windows) && file.name.ends_with(".exe"))
+                            || artifacts.next().is_some()
+                    } =>
+                {
+                    return Err(vec![Diagnostic::error(
+                        "SR5080",
+                        "the team receipt does not identify one executable",
+                    )]);
+                }
                 Ok(Lookup::Hit(manifest, _))
                     if remote.stage.is_some()
                         && u32::from_le_bytes(key.as_bytes()[..4].try_into().expect("BLAKE3 has 32 bytes"))
@@ -599,6 +699,12 @@ impl Exec<'_> {
             stage: stage.clone(),
             namespace: remote.namespace().to_owned(),
             notices: cx.runtime().notices(),
+            #[cfg(target_os = "macos")]
+            link: policy
+                .tool
+                .as_ref()
+                .filter(|_| self.tool == Some(index))
+                .map(|(_, files)| Arc::clone(files)),
             #[cfg(unix)]
             tools: Arc::clone(&policy.tools),
             #[cfg(windows)]
@@ -838,10 +944,29 @@ impl Build {
             value.push(to);
             spec.args.push(value);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(link) = &self.link {
+            let mut arg = std::ffi::OsString::from("-Clinker=");
+            arg.push(&link[0]);
+            // rustc probes SDKROOT before passing it to ld. The policy grants the physical SDK paths.
+            for (name, value) in &mut spec.env {
+                if name == "SDKROOT" {
+                    *value = fs::canonicalize(&*value)?.into_os_string();
+                }
+            }
+            spec.args.extend([arg, "-Clinker-flavor=ld".into()]);
+        }
         let file = super::action::argument_file(op, &mut spec.args);
         let argfile = file.as_ref().map(|(path, _)| path.as_path());
         #[cfg(target_os = "macos")]
         {
+            fn literal(path: &Path) -> io::Result<String> {
+                let text = path
+                    .to_str()
+                    .filter(|s| !s.chars().any(char::is_control))
+                    .ok_or_else(|| io::Error::other("a team input path has no portable spelling"))?;
+                Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
+            }
             let quote = |path: &Path| -> io::Result<String> {
                 let path = match fs::canonicalize(path) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound && Some(path) == argfile => {
@@ -850,11 +975,7 @@ impl Build {
                     }
                     result => result?,
                 };
-                let text = path
-                    .to_str()
-                    .filter(|s| !s.chars().any(char::is_control))
-                    .ok_or_else(|| io::Error::other("a team input path has no portable spelling"))?;
-                Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
+                literal(&path)
             };
             let (src, tmp, dst, compiler, tools) = (
                 quote(&self.cwd)?,
@@ -865,7 +986,37 @@ impl Build {
             );
             let mut files = String::new();
             let mut parents = String::new();
-            for path in self.tools.iter().chain(deps).map(PathBuf::as_path).chain(argfile) {
+            let link = self.link.as_deref().map_or(&[][..], Vec::as_slice);
+            let child = match link {
+                [ld, objcopy, ..] => {
+                    let mut rules = format!(
+                        "(allow process-fork)(allow process-exec (literal {}) (literal {}))",
+                        quote(ld)?,
+                        quote(objcopy)?
+                    );
+                    for path in link {
+                        if fs::symlink_metadata(path)?.is_symlink() {
+                            // A symlink has its own metadata before the kernel checks its destination.
+                            let parent = path.parent().ok_or_else(crate::format::team::invalid)?;
+                            let alias = fs::canonicalize(parent)?
+                                .join(path.file_name().ok_or_else(crate::format::team::invalid)?);
+                            use std::fmt::Write as _;
+                            write!(rules, "(allow file-read-metadata (literal {}))", literal(&alias)?)
+                                .expect("writing a String succeeds");
+                        }
+                    }
+                    rules
+                }
+                _ => String::new(),
+            };
+            for path in self
+                .tools
+                .iter()
+                .chain(link)
+                .chain(deps)
+                .map(PathBuf::as_path)
+                .chain(argfile)
+            {
                 let name = quote(path)?;
                 use std::fmt::Write as _;
                 write!(files, " (literal {name})").expect("writing a String succeeds");
@@ -879,7 +1030,7 @@ impl Build {
             }
             spec.read_policy = Some(format!(
                 r#"(version 1)(deny default)(import "dyld-support.sb")
-(allow process-exec (literal {compiler}))(allow sysctl-read)(allow signal (target self))
+(allow process-exec (literal {compiler})){child}(allow sysctl-read)(allow signal (target self))
 (allow file-map-executable (literal {compiler}){files})
 (allow file-read* (literal {compiler}) (subpath {src}) (subpath {dst}) (subpath {tmp}) (literal "/dev/null"){files})
 (allow file-read-metadata file-test-existence (path-ancestors {src} {dst} {tmp} {tools} {compiler}{parents}))

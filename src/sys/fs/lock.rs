@@ -20,7 +20,7 @@ pub(crate) const WORKSPACE_LOCK: &str = "subrosa.lock";
 pub(crate) const WORKSPACE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A synchronous rollback has no async cancellation task. Use the same deadline as a workspace command.
-pub(super) fn wait_workspace(file: fs::File, holder: &[u8]) -> io::Result<Lock> {
+pub(crate) fn wait_workspace(file: fs::File, holder: &[u8]) -> io::Result<Lock> {
     let deadline = std::time::Instant::now() + WORKSPACE_WAIT;
     let mut delay = std::time::Duration::from_millis(1);
     loop {

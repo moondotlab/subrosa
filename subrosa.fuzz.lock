@@ -252,8 +252,8 @@ deps = [
  "libc",
 ]
 
-[package."subrosa 0.3 (path .)"]
-version = "0.3.0"
+[package."subrosa 0.4 (path .)"]
+version = "0.4.0"
 requires = [
  { key = "deps.libc", version = "=0.2.191", when = "cfg(unix)" },
  { key = "deps.rsasync", git = "https://github.com/loadingalias/rsasync", branch = "main", features = ["std"], default-features = false },

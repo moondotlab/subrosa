@@ -16,3 +16,4 @@ pub mod since;
 pub mod store;
 pub mod timings;
 pub(crate) mod toolchain;
+pub(crate) mod tools;

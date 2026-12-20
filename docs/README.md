@@ -42,6 +42,7 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 
 ## Tools and storage
 
+- [Tools and deployment targets in Subrosa 0.4.0](people/tools-and-targets.md)
 - [Lock a project tool](people/lock-a-tool.md)
 - [Prepare an offline build](people/build-offline.md)
 - [Inspect disk use](people/disk-use.md)
@@ -103,6 +104,7 @@ Build and test Rust projects with Subrosa. Try it in a Cargo workspace before yo
 - [sr query invariants](agents/query-invariants.md)
 - [sr fix](agents/fix.md)
 - [sr fmt](agents/fmt.md)
+- [sr install and personal tools](agents/install-tools.md)
 - [sr tool run](agents/tool-run.md)
 - [sr tool install](agents/tool-install.md)
 - [sr query toolchain](agents/query-toolchain.md)

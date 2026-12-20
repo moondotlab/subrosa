@@ -109,6 +109,9 @@ pub(super) fn target(parsed: &Parsed) -> Result<Option<&str>, Failed> {
             .help("subrosa does not read a target specification file yet");
         return Err(fail(diagnostic, EXIT_USAGE));
     }
+    if let Some(name) = target {
+        crate::toolchain::portable::split(name).map_err(|errors| (errors, EXIT_FAILED))?;
+    }
     Ok(target)
 }
 

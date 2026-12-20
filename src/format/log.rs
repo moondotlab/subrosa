@@ -2,6 +2,9 @@
 //! subrosa entries and lookups. A proof of the log lives here too. It does no I/O: it names each tile that it needs, and
 //! computes a root of the tree from the tiles that it holds.
 
+/// ELF deployment requirements.
+pub mod elf;
+
 /// Signed final link inventories and compiler evidence.
 pub mod link;
 

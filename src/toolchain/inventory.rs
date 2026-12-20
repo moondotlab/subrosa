@@ -13,6 +13,7 @@ use crate::{
         Cx, Engine, Failure, Query,
         inputs::{Home, Probe},
     },
+    format::lock,
     project::config::Setting,
     store::Store,
     sys::rt,
@@ -29,6 +30,77 @@ impl Query for Borrowed {
     async fn compute(cx: &mut Cx<'_>, selection: &Selection) -> Result<Self::Value, Failure> {
         Ok(discover::local_or_rustup(cx, selection).await?.map(|tool| tool.sysroot))
     }
+}
+
+/// The default directory contains one compiler record named by its managed view ID.
+/// Reading the directory and the record invalidates a warm selection after a switch.
+pub(crate) struct User;
+
+impl Query for User {
+    const NAME: &'static str = "UserRust";
+    type Key = PathBuf;
+    type Value = Option<lock::Toolchain>;
+
+    async fn compute(cx: &mut Cx<'_>, dir: &PathBuf) -> Result<Self::Value, Failure> {
+        let entries = cx.get::<crate::engine::inputs::DirEntries>(dir).await?;
+        let Some(entries) = entries.as_ref() else {
+            return Ok(None);
+        };
+        let mut entries = entries.into_iter();
+        let invalid = || {
+            vec![
+                Diagnostic::error("SR2001", "invalid user compiler selection")
+                    .help("inspect the user default in the toolchain store"),
+            ]
+        };
+        let path = dir.join(entries.next().ok_or_else(invalid)?.name);
+        if !view_name(&path) || entries.next().is_some() {
+            return Err(invalid());
+        }
+        let bytes = cx.read(&path).await?.ok_or_else(invalid)?;
+        let Ok(lock::Read::One(record)) = lock::read(&bytes) else {
+            return Err(invalid());
+        };
+        record.build.map(|pin| Some(*pin)).ok_or_else(invalid)
+    }
+}
+
+/// Publish a complete selection only after the corresponding view exists.
+pub(crate) fn select(
+    store: &Store,
+    view: &Path,
+    pin: &lock::Toolchain,
+    old: Option<&lock::Toolchain>,
+) -> io::Result<()> {
+    let _guard = store.try_run_lock()?;
+    let dir = store.toolchains("default");
+    let id = view.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let encode = |pin: &lock::Toolchain| {
+        lock::write(&lock::Lock {
+            build: Some(Box::new(pin.clone())),
+            ..lock::Lock::default()
+        })
+    };
+    let bytes = encode(pin);
+    if !matches!(lock::read(bytes.as_bytes()), Ok(lock::Read::One(lock)) if lock.build.as_deref() == Some(pin))
+        || !view_name(view)
+        || !view.is_dir()
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if let Some(old) = old {
+        let mut entries = std::fs::read_dir(&dir)?;
+        let path = entries.next().ok_or(io::ErrorKind::InvalidData)??.path();
+        if entries.next().is_some() || !view_name(&path) || std::fs::read(path)? != encode(old).as_bytes() {
+            return Err(io::Error::other("the user compiler changed during installation"));
+        }
+    } else if dir.try_exists()? {
+        return Err(io::Error::other("another command set the user compiler"));
+    }
+    crate::sys::fs::publish_directory(&dir, &store.toolchains("switch"), |stage| {
+        std::fs::create_dir(stage)?;
+        std::fs::write(stage.join(id), bytes)
+    })
 }
 
 /// One immutable component set or one external compiler directory.
@@ -223,7 +295,7 @@ pub(crate) fn paths(store: &Store, views: &[PathBuf]) -> io::Result<Vec<Vec<Path
 
 /// Keep an explicitly retained view and the files that the offline installer verifies.
 pub(crate) fn protect(store: &Store, roots: &mut crate::store::Roots) -> io::Result<()> {
-    for area in ["retained", "running"] {
+    for area in ["retained", "running", "default"] {
         let entries = match std::fs::read_dir(store.toolchains(area)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,

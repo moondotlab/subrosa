@@ -684,7 +684,12 @@ impl Extract {
                     self.store.hold(&target);
                     if !matches_file(&self.store, &target, executable, &digest).map_err(Refused::Io)? {
                         let missing = !target.try_exists().map_err(Refused::Io)?;
-                        if let Err(error) = crate::sys::fs::rename_over(at, &target)
+                        // Two components can publish the same file. Never move a shared name aside on Windows.
+                        #[cfg(windows)]
+                        let published = crate::sys::fs::replace_readonly(at, &target);
+                        #[cfg(unix)]
+                        let published = crate::sys::fs::rename_over(at, &target);
+                        if let Err(error) = published
                             && !matches_file(&self.store, &target, executable, &digest).map_err(Refused::Io)?
                         {
                             return Err(Refused::Io(error));
@@ -981,7 +986,7 @@ impl Query for Requested {
                 pin,
                 &discover::named(pin),
                 &host,
-                &selection.std,
+                selection.std.iter().map(String::as_str),
                 &selection.components,
             )
             .await?,

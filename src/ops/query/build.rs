@@ -11,6 +11,8 @@ use std::{path::PathBuf, sync::Arc};
 /// What a build of a plan did: the outcome of each action, and what this run ran and printed.
 #[derive(Debug)]
 pub struct Build {
+    /// A tool keeps its workspace active through the child process or personal publication.
+    pub(crate) tool: Option<(String, crate::sys::fs::Lock)>,
     /// The outcome, or the errors of the build. An empty list means that rustc reported each error.
     pub outcome: Result<crate::engine::Value<crate::exec::Outcome>, Vec<Diagnostic>>,
     /// The final files of a build that succeeded, in `target/`. `None` for a check or a failed build.

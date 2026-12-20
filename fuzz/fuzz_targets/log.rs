@@ -31,6 +31,12 @@ fn run(data: &[u8]) {
     if choice == b'L' {
         use subrosa::format::log::link::{Calls, Link, apple_map, architectures, inventory, lld_map};
         drop(apple_map(rest, "aarch64-apple-darwin"));
+        let _deployment = subrosa::format::log::elf::linux(
+            &mut std::io::Cursor::new(rest),
+            rest.len() as u64,
+            "aarch64-unknown-linux",
+            Some(("/lib/ld-linux-aarch64.so.1", 17)),
+        );
         let _image = architectures(&mut std::io::Cursor::new(rest), rest.len() as u64);
         if let Ok(text) = std::str::from_utf8(rest) {
             signed(text, |s| Link::parse(s).is_ok());

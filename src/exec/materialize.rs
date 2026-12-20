@@ -62,7 +62,7 @@ pub struct Final {
     /// Its file in the store, relative to the store.
     source: String,
     /// The value of `Written` once subrosa wrote it.
-    written: Option<B3>,
+    pub(crate) written: Option<B3>,
 }
 
 /// Files may share their sealed storage. A packed debug bundle publishes one complete directory.
@@ -133,6 +133,16 @@ impl Query for Materialized {
             .map(|file| (&file.path, file))
             .collect();
         let store = Store::new(store.clone());
+        // A custom musl linker can deliberately select a dynamic runtime.
+        let deployment = request.target.as_deref().filter(|name| {
+            !name.ends_with("-linux-musl") || {
+                let names = cx.names().read();
+                units.codegen.iter().any(|code| {
+                    code.flags(&names)
+                        .any(|flag| flag == crate::toolchain::portable::SELF_CONTAINED)
+                })
+            }
+        });
         let mut crates = Vec::new();
         let scratch;
         {
@@ -260,6 +270,15 @@ impl Query for Materialized {
                 if let Some(owner) = owner {
                     crates[at].0.shared.push(owner);
                     continue;
+                }
+                if main
+                    && matches!(
+                        crates[at].0.kind,
+                        CrateKind::Bin | CrateKind::Test | CrateKind::Example | CrateKind::Bench
+                    )
+                    && let Some(name) = deployment
+                {
+                    crate::toolchain::portable::verify(cx.runtime(), name, store.path(&source)).await?;
                 }
                 owners.insert(path.clone(), at);
                 firsts.entry(fold.clone()).or_insert_with(|| path.clone());
@@ -578,3 +597,93 @@ persist!(Run {
 });
 
 persist!(Final { path, source, written });
+
+pub(crate) const UNIVERSAL: &str = "universal2-apple-darwin";
+pub(crate) const SLICES: [&str; 2] = ["x86_64-apple-darwin", "aarch64-apple-darwin"];
+
+/// Only combine matching final products. Keep each thin binary and its own deployment load commands intact.
+pub(crate) fn universal(slices: Vec<Vec<Placed>>) -> io::Result<Vec<(Placed, PathBuf)>> {
+    let [intel, arm]: [_; 2] = slices.try_into().map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut combined = Vec::new();
+    for mut item in intel {
+        if !matches!(item.kind, CrateKind::Bin | CrateKind::Example | CrateKind::Cdylib) {
+            continue;
+        }
+        let other = arm
+            .iter()
+            .find(|p| p.package == item.package && p.kind == item.kind && p.krate == item.krate)
+            .ok_or_else(|| io::Error::other("the Mac builds have different products"))?;
+        let path = |p: &Placed| {
+            p.files
+                .first()
+                .map(|f| f.path.clone())
+                .ok_or(io::ErrorKind::InvalidData)
+        };
+        let files = [path(&item)?, path(other)?];
+        let base = files[0]
+            .ancestors()
+            .find(|part| part.file_name().is_some_and(|name| name == SLICES[0]))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let relative = files[0].strip_prefix(base).map_err(io::Error::other)?;
+        if files[1] != base.with_file_name(SLICES[1]).join(relative) {
+            return Err(io::Error::other("the Mac builds have different output paths"));
+        }
+        let target = base.with_file_name(UNIVERSAL).join(relative);
+        std::fs::create_dir_all(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        let next = sys::fs::unique(&target);
+        let output = std::fs::File::options()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&next)?;
+        if let Err(error) = write_mach(output, &files).and_then(|()| sys::fs::rename_over(&next, &target)) {
+            // Preserve the publication error if the temporary file also disappeared.
+            drop(std::fs::remove_file(next));
+            return Err(error);
+        }
+        item.triple = UNIVERSAL.to_owned();
+        combined.push((item, target));
+    }
+    if combined.is_empty() {
+        return Err(io::Error::other("universal2 needs a Mac executable or dynamic library"));
+    }
+    Ok(combined)
+}
+
+/// The 32-bit fat header stores both offsets in big endian. Align both slices on 16 KiB pages.
+fn write_mach(mut out: std::fs::File, files: &[PathBuf; 2]) -> io::Result<()> {
+    use crate::format::log::link::architectures;
+    use io::{Read as _, Seek as _, SeekFrom, Write as _};
+    let invalid = io::ErrorKind::InvalidData;
+    out.write_all(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2])?;
+    let mut end = 48u32;
+    for (i, (path, arch)) in files.iter().zip(SLICES).enumerate() {
+        let (mut source, meta) = sys::fs::open_regular(path)?.ok_or(invalid)?;
+        if architectures(&mut source, meta.len()).map_err(|_| invalid)? != (arch, None) {
+            return Err(invalid.into());
+        }
+        source.seek(SeekFrom::Start(4))?;
+        let mut fields = [0; 8];
+        source.read_exact(&mut fields)?;
+        let at = end.checked_next_multiple_of(16384).ok_or(invalid)?;
+        let len = u32::try_from(meta.len()).map_err(|_| invalid)?;
+        end = at.checked_add(len).ok_or(invalid)?;
+        out.seek(SeekFrom::Start(8 + 20 * i as u64))?;
+        for field in fields.as_chunks::<4>().0 {
+            out.write_all(&u32::from_le_bytes(*field).to_be_bytes())?;
+        }
+        for value in [at, len, 14] {
+            out.write_all(&value.to_be_bytes())?;
+        }
+        out.seek(SeekFrom::Start(u64::from(at)))?;
+        source.rewind()?;
+        if io::copy(&mut source.take(meta.len()), &mut out)? != meta.len() {
+            return Err(invalid.into());
+        }
+        out.set_permissions(meta.permissions())?;
+    }
+    if architectures(&mut out, u64::from(end)).map_err(|_| invalid)? != (SLICES[0], Some(SLICES[1])) {
+        return Err(invalid.into());
+    }
+    Ok(())
+}

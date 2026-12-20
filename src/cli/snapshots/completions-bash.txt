@@ -10,7 +10,7 @@ _sr() {
             -*) ;;
             *)
                 case "$path $word" in
-                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr tool"|"sr tool run"|"sr tool install"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr audit"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why reuse"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr skill"|"sr skill install"|"sr completions"|"sr clean"|"sr toolchain"|"sr toolchain list"|"sr toolchain keep"|"sr toolchain remove"|"sr toolchain install"|"sr toolchain pin"|"sr toolchain update"|"sr toolchain run"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify"|"sr cargo"|"sr cargo metadata"|"sr cargo locate-project"|"sr cargo version"|"sr cargo build"|"sr cargo rustc") path="$path $word" ;;
+                    "sr init"|"sr new"|"sr import"|"sr export"|"sr build"|"sr check"|"sr run"|"sr install"|"sr uninstall"|"sr tool"|"sr tool run"|"sr tool list"|"sr tool update"|"sr tool rollback"|"sr tool install"|"sr test"|"sr bench"|"sr fuzz"|"sr doc"|"sr fmt"|"sr fix"|"sr audit"|"sr ci"|"sr ci verify"|"sr preinstantiate"|"sr self"|"sr self update"|"sr self rollback"|"sr query"|"sr query evidence"|"sr query invariants"|"sr query config"|"sr query toolchain"|"sr query inventory"|"sr query timings"|"sr why"|"sr why feature"|"sr why lock"|"sr why package"|"sr why reuse"|"sr why rebuild"|"sr editor"|"sr editor project"|"sr editor check"|"sr lock"|"sr update"|"sr add"|"sr remove"|"sr fetch"|"sr vendor"|"sr package"|"sr publish"|"sr yank"|"sr help"|"sr explain"|"sr report"|"sr skill"|"sr skill install"|"sr completions"|"sr clean"|"sr toolchain"|"sr toolchain list"|"sr toolchain keep"|"sr toolchain remove"|"sr toolchain install"|"sr toolchain default"|"sr toolchain pin"|"sr toolchain update"|"sr toolchain run"|"sr store"|"sr store gc"|"sr store stats"|"sr store publish"|"sr store verify"|"sr cargo"|"sr cargo metadata"|"sr cargo locate-project"|"sr cargo version"|"sr cargo build"|"sr cargo rustc") path="$path $word" ;;
                 esac ;;
         esac
     done
@@ -85,7 +85,7 @@ _sr() {
     esac
     local words=
     case "$path" in
-        "sr") words="init new import export build check run tool test bench fuzz doc fmt fix audit ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain report skill completions clean toolchain store cargo --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr") words="init new import export build check run install uninstall tool test bench fuzz doc fmt fix audit ci preinstantiate self query why editor lock update add remove fetch vendor package publish yank help explain report skill completions clean toolchain store cargo --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr init") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr new") words="--lib --name --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr import") words="--check --trial --apply-fixes --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
@@ -93,9 +93,14 @@ _sr() {
         "sr build") words="--package -p --workspace --kind --target --profile --release -r --features -F --all-features --no-default-features --isolated --plan --explain --fail-fast --locked --since --sanitize --deps --message-format --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr check") words="--package -p --workspace --kind --target --profile --release -r --features -F --all-features --no-default-features --isolated --plan --explain --fail-fast --locked --since --sanitize --all-contexts --msrv --edits --accept --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr run") words="--package -p --target --profile --release -r --features -F --all-features --no-default-features --isolated --fail-fast --locked --bin --example --sanitize --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr tool") words="run install --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr tool run") words="--locked --bin --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr tool install") words="--locked --bin --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr install") words="--locked --bin --plan --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr uninstall") words="--plan --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr tool") words="run list update rollback install --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr tool run") words="--locked --bin --plan --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr tool list") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr tool update") words="--plan --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr tool rollback") words="--plan --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr tool install") words="--locked --bin --plan --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr test") words="--package -p --workspace --target --profile --release -r --features -F --all-features --no-default-features --isolated --fail-fast --locked --no-capture --no-run --since --junit --failed --seed --unset-env --verify-reuse --edits --accept --bless --plan --shards --weights --partition --plan-file --record --coverage --sanitize --bundle --run-bundle --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr bench") words="--package -p --workspace --target --profile --release -r --features -F --all-features --no-default-features --isolated --fail-fast --locked --sanitize --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr fuzz") words="--package -p --target --profile --features -F --all-features --no-default-features --fail-fast --locked --sanitize --runs --seconds --seed --input --minimize --no-capture --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
@@ -126,9 +131,9 @@ _sr() {
         "sr editor project") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr editor check") words="--timeout-ms --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr lock") words="--locked --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr update") words="--list --advisory --precise --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr add") words="--package -p --test --build --when --features -F --no-default-features --optional --registry --path --git --rev --tag --branch --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr remove") words="--package -p --test --build --when --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr update") words="--tool --list --advisory --precise --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr add") words="--tool --package -p --test --build --when --bin --features -F --no-default-features --optional --registry --path --git --rev --tag --branch --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr remove") words="--tool --package -p --test --build --when --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr fetch") words="--locked --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr vendor") words="--locked --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr package") words="--package -p --registry --list --no-verify --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
@@ -141,14 +146,15 @@ _sr() {
         "sr skill install") words="--agent --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr completions") words="bash zsh fish powershell --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr clean") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr toolchain") words="list keep remove install pin update run --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr toolchain list") words="--offline --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr toolchain") words="list keep remove install default pin update run --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr toolchain list") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr toolchain keep") words="--release --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr toolchain remove") words="--unused --plan --component --target --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr toolchain install") words="--plan --component --target --offline --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr toolchain pin") words="--plan --offline --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr toolchain update") words="--plan --offline --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
-        "sr toolchain run") words="cargo rustc rustfmt clippy-driver cargo-clippy rust-analyzer --offline --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr toolchain install") words="--plan --component --target --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr toolchain default") words="--plan --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr toolchain pin") words="--plan --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr toolchain update") words="--plan --user --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
+        "sr toolchain run") words="cargo rustc rustfmt clippy-driver cargo-clippy rust-analyzer --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr store") words="gc stats publish verify --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr store gc") words="--ci --help -h --version -V --format --color --set --offline --jobs -j --trace" ;;
         "sr store stats") words="--help -h --version -V --format --color --set --offline --jobs -j --trace" ;;

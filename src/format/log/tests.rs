@@ -503,3 +503,58 @@ fn lld_maps_keep_the_inputs_for_the_selected_image() {
         lld_map(&map, !windows).unwrap_err();
     }
 }
+
+/// A stored executable can name newer glibc symbols even with the right machine and interpreter.
+/// The ELF64 layout below has no sections. DT_VERNEED names GLIBC_2.18 through a mapped virtual address.
+#[test]
+fn deployment_reads_loader_tables_and_rejects_an_excess_version() {
+    let mut image = [0u8; 480];
+    image[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    image[16] = 3;
+    image[18] = 183;
+    image[32] = 64;
+    image[54] = 56;
+    image[56] = 3;
+    for (row, kind, offset, size) in [(64, 1u8, 0u64, 480u64), (120, 3, 240, 27), (176, 2, 272, 96)] {
+        image[row] = kind;
+        image[row + 8..row + 16].copy_from_slice(&offset.to_le_bytes());
+        image[row + 16..row + 24].copy_from_slice(&(offset + 4096).to_le_bytes());
+        image[row + 32..row + 40].copy_from_slice(&size.to_le_bytes());
+    }
+    let loader = "/lib/ld-linux-aarch64.so.1";
+    image[240..266].copy_from_slice(loader.as_bytes());
+    for (at, tag, value) in [
+        (272, 1u64, 1u64),
+        (288, 5, 4096 + 368),
+        (304, 10, 32),
+        (320, 0x6fff_fffe, 4096 + 400),
+        (336, 0x6fff_ffff, 1),
+    ] {
+        image[at..at + 8].copy_from_slice(&tag.to_le_bytes());
+        image[at + 8..at + 16].copy_from_slice(&value.to_le_bytes());
+    }
+    image[369..390].copy_from_slice(b"libc.so.6\0GLIBC_2.18\0");
+    image[400] = 1;
+    image[402] = 1;
+    image[404] = 1;
+    image[408] = 16;
+    image[424] = 11;
+    let check = |bytes: &[u8], floor| {
+        super::elf::linux(
+            &mut std::io::Cursor::new(bytes),
+            bytes.len() as u64,
+            "aarch64-unknown-linux",
+            Some((loader, floor)),
+        )
+    };
+    assert_eq!(check(&image, 18), Ok(()));
+    assert_eq!(
+        check(&image, 17),
+        Err(Broken("a required symbol exceeds the glibc baseline"))
+    );
+    image[244] = b'X';
+    assert_eq!(check(&image, 18), Err(Broken("wrong ELF interpreter")));
+    image[244] = b'/';
+    image[424] = 32;
+    assert_eq!(check(&image, 18), Err(Broken("invalid ELF deployment metadata")));
+}

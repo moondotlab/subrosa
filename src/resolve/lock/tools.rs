@@ -10,7 +10,7 @@ pub(super) struct Declaration {
 }
 
 impl Declaration {
-    pub(super) fn new(spec: &project::Requirement, from: Option<Sym>, names: &Interner) -> Self {
+    pub(super) fn new(spec: &project::Requirement, from: Option<Sym>, binary: Option<Sym>, names: &Interner) -> Self {
         let name = names.text(spec.name).to_owned();
         let from = from.map(|symbol| names.text(symbol).to_owned());
         let mut parts = Vec::new();
@@ -20,6 +20,9 @@ impl Declaration {
             parts.push(format!("version = {}", toml::quote(&version.to_string())));
         }
         source_parts(&spec.source, &mut parts);
+        if let Some(binary) = binary {
+            parts.push(format!("bin = {}", toml::quote(names.text(binary))));
+        }
         Self {
             name,
             spec: spec.clone(),
@@ -158,6 +161,22 @@ pub(super) async fn solve_tool<'e>(
 #[derive(Debug)]
 pub(crate) struct ToolSolution;
 
+impl ToolSolution {
+    /// The package that owns the executable, from the same solution that selected its source.
+    pub(crate) fn root<'a>(lock: &'a Lock, selector: &str) -> Result<&'a Package, Failure> {
+        lock.members
+            .first()
+            .and_then(|member| member.deps.first())
+            .and_then(|id| lock.packages.iter().find(|package| &package.identity == id))
+            .ok_or_else(|| {
+                vec![Diagnostic::error(
+                    "SR6007",
+                    format!("tool `{selector}` has no valid root package"),
+                )]
+            })
+    }
+}
+
 /// A tool's external dependencies bind within its solution, including root source patches.
 #[derive(Debug)]
 pub(crate) struct ToolBindings;
@@ -198,7 +217,7 @@ impl Query for ToolSolution {
                     .help("give a package name or a package name followed by @ and an exact version"),
             ]);
         }
-        let app = cx.get::<Locked>(&(root.clone(), 0)).await?;
+        let app = cx.get::<Replayed>(&(root.clone(), 0)).await?;
         let tool = if let Some(tool) = app.tools.iter().find(|tool| tool.name == name) {
             let entry = tool.packages.iter().find(|package| package.identity == tool.root);
             if let Some(version) = exact
@@ -231,7 +250,7 @@ impl Query for ToolSolution {
                 features: Vec::new(),
                 default_features: None,
             };
-            let declaration = Declaration::new(&spec, None, &cx.names().read());
+            let declaration = Declaration::new(&spec, None, None, &cx.names().read());
             let base = cx.get::<Request>(&(root.clone(), 0)).await?;
             let selection = cx.get::<project::Selected>(root).await?;
             let compiler = cx.get::<crate::toolchain::Find>(&selection).await?;

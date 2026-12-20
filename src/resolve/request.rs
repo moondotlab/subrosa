@@ -32,11 +32,16 @@ impl Query for Request {
             .map_or(&[][..], |toolchain| &toolchain.targets);
         let selection = cx.get::<project::Selected>(root).await?;
         let mut facts = Vec::with_capacity(targets.len());
+        let mut triples = Vec::with_capacity(targets.len());
         for target in targets {
-            facts.push(
-                cx.get::<toolchain::Target>(&((*selection).clone(), target.clone(), None))
-                    .await?,
-            );
+            let triple = toolchain::portable::split(target)?.0.to_owned();
+            if !triples.contains(&triple) {
+                facts.push(
+                    cx.get::<toolchain::Target>(&((*selection).clone(), triple.clone(), None))
+                        .await?,
+                );
+                triples.push(triple);
+            }
         }
         let host = host_reachable(&packages);
         let table = match domain {
@@ -98,7 +103,7 @@ impl Query for Request {
                     settings.min_publish_age.unwrap_or(7 * 86_400),
                 )
             },
-            targets: targets.to_vec(),
+            targets: triples,
             registries: settings.registries.clone(),
             indexes: super::indexes(&settings.registries),
         };

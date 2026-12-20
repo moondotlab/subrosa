@@ -40,6 +40,7 @@ pub(crate) mod surface;
 pub mod term;
 mod timings;
 mod toolchain;
+mod tools;
 mod width_table;
 
 use std::{
@@ -86,7 +87,7 @@ pub(crate) struct Output {
     pub(crate) program: Option<Program>,
 }
 
-/// A child process and the optional lock that keeps its Rust installation in the store.
+/// A child process and the optional lock that keeps its tool or Rust installation in the store.
 #[derive(Debug)]
 pub struct Program {
     command: process::Command,
@@ -664,10 +665,12 @@ async fn respond(
         ["test"] => boxed!(plan::test, (parsed, None), Class::Shared),
         ["bench"] => boxed!(plan::test, (parsed, None), Class::Exclusive),
         ["fuzz"] => boxed!(plan::fuzz, parsed),
-        ["tool", "install"] => boxed!(plan::install_tools, parsed),
+        ["install"] if parsed.args.is_empty() => boxed!(tools::prepare, parsed, false),
+        ["tool", "install"] => boxed!(tools::prepare, parsed, true),
+        ["install" | "uninstall"] | ["tool", "list" | "update" | "rollback"] => boxed!(tools::personal, parsed),
+        ["tool", "run"] if parsed.flag("plan") => boxed!(tools::preview, parsed),
         ["run"] | ["tool", "run"] => Box::pin(async move {
-            let command = plan::run(runtime, parsed, format, environment, (stdout, stderr)).await?;
-            *program = Some(Program { command, guard: None });
+            *program = Some(plan::run(runtime, parsed, format, environment, (stdout, stderr)).await?);
             Ok(())
         }),
         #[cfg(feature = "toolchain")]
@@ -698,7 +701,7 @@ async fn respond(
         ["publish"] => boxed!(publish::publish, parsed),
         ["yank"] => boxed!(publish::yank, parsed),
         ["clean"] => boxed!(store::clean, parsed),
-        ["toolchain", action @ ("install" | "pin" | "update")] => boxed!(toolchain::change, parsed, action),
+        ["toolchain", action @ ("install" | "default" | "pin" | "update")] => boxed!(toolchain::change, parsed, action),
         ["toolchain", "run"] => Box::pin(async move {
             *program = Some(toolchain::run(runtime, parsed, format, environment, (stdout, stderr)).await?);
             Ok(())
@@ -757,13 +760,16 @@ async fn boundary(runtime: &rt::Context, command: &[&str], parsed: &Parsed) -> R
             | "cargo" | "tool" | "toolchain",
         ]
         | ["self" | "skill" | "store" | "debug", ..]
-        | ["toolchain", "list" | "install" | "run" | "keep" | "remove"]
+        | ["toolchain", "list" | "install" | "default" | "run" | "keep" | "remove"]
         | ["query", "config" | "timings"]
         | ["why", "rebuild" | "reuse"]
         | ["ci", "verify"]
         | ["editor", _] => Ok(()),
         #[cfg(feature = "toolchain")]
         ["lint"] | ["query", "syntax" | "code"] => Ok(()),
+        ["toolchain", "update"] if parsed.flag("user") => Ok(()),
+        ["install"] if !parsed.args.is_empty() => Ok(()),
+        ["uninstall"] | ["tool", "list" | "update" | "rollback"] => Ok(()),
         ["ci"] if !ci::sharded(parsed) => Ok(()),
         ["fmt"] if parsed.flag("stdin") => Ok(()),
         ["query"] if parsed.value("view") == Some("skeleton") => Ok(()),

@@ -1,0 +1,11 @@
+[workspace]
+members = []
+
+[package]
+name = "mobile"
+version = "0.1.0"
+edition = "2021"
+
+[crates.mobile]
+kind = "cdylib"
+path = "src/lib.rs"

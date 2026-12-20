@@ -696,6 +696,7 @@ impl Session {
         let report = self.engine.reclaim::<crate::exec::Report>().unwrap_or_default();
         let covered = crate::exec::unbundled(&units, &report);
         Ok(Build {
+            tool: None,
             outcome,
             placed: None,
             warnings: super::reuse::publish(runtime, dir, &report, &key.1.profile)
@@ -963,6 +964,7 @@ impl Session {
             None => Vec::new(),
         };
         Ok(Build {
+            tool: None,
             outcome,
             placed,
             report: report.ordered(),
@@ -1126,8 +1128,17 @@ impl Session {
         (plan, named, store): (&crate::plan::Request, &Named, PathBuf),
         (fail_fast, feed): (bool, Option<Arc<crate::exec::Feed>>),
     ) -> Result<(Build, Option<crate::exec::Run>), Vec<Diagnostic>> {
-        let (kind, name) = if plan.tool.is_some() {
-            (CrateKind::Bin, named.bin.clone())
+        let (kind, name) = if let Some(selector) = &plan.tool {
+            let (bin, _) = crate::ops::tools::choice(
+                runtime,
+                &mut self.engine,
+                root,
+                selector,
+                named.bin.as_deref(),
+                (request.locked, false),
+            )
+            .await?;
+            (CrateKind::Bin, bin)
         } else {
             let (project, _) = project::load_in(runtime, &mut self.engine, root).await?;
             let packages = members(&project, &plan.packages)?;
@@ -1140,7 +1151,7 @@ impl Session {
             ..plan.clone()
         };
         let mode = crate::toolchain::Mode::Build;
-        let build = self
+        let mut build = self
             .build(
                 runtime,
                 request,
@@ -1152,30 +1163,22 @@ impl Session {
         if build.placed.is_none() {
             return Ok((build, None));
         }
-        let destination = named.install.then(|| store.join("bin"));
+        if let Some(selector) = &plan.tool {
+            let lock = self
+                .engine
+                .get::<crate::resolve::ToolSolution>(runtime, &(root.clone(), selector.clone()))
+                .await?;
+            let version = crate::resolve::ToolSolution::root(&lock, selector)?.version.to_string();
+            let state = store.join("state").join(crate::store::workspace(&root.dir));
+            let guard = runtime
+                .blocking(0, move || crate::store::activity(&state))
+                .await
+                .map_err(|error| vec![crate::ops::store::failed(&error)])?;
+            build.tool = Some((version, guard));
+        }
         let key = (root.clone(), plan, (mode, store));
         match (*self.engine.get::<crate::exec::Program>(runtime, &key).await?).clone() {
-            Some(mut program) => {
-                if let Some(dir) = destination {
-                    let placed =
-                        build.placed.as_ref().and_then(|placed| placed.first()).ok_or_else(|| {
-                            vec![Diagnostic::error("SR4006", "the tool has no executable to install")]
-                        })?;
-                    let target = dir.join(format!("{}{}", placed.krate, std::env::consts::EXE_SUFFIX));
-                    let (from, to) = (program.path, target.clone());
-                    runtime
-                        .blocking(0, move || crate::sys::fs::install_link(&from, &to))
-                        .await
-                        .map_err(|error| {
-                            vec![Diagnostic::error(
-                                "SR5013",
-                                format!("cannot install `{}`: {error}", target.display()),
-                            )]
-                        })?;
-                    program.path = target;
-                }
-                Ok((build, Some(program)))
-            }
+            Some(program) => Ok((build, Some(program))),
             None => {
                 let name = name.as_deref().unwrap_or("the selected tool");
                 let message =
@@ -1281,7 +1284,7 @@ impl Session {
         if let Some(update) = update
             && let Some(mut report) = self.engine.reclaim::<crate::resolve::Report>()
         {
-            report.update = Some(update.names.clone());
+            report.update = (!update.tool).then(|| update.names.clone());
             self.engine.lend(report);
         }
         let (mut locks, mut errors) = (Vec::new(), Vec::new());
@@ -1302,8 +1305,14 @@ impl Session {
                 Some(crate::resolve::Precise::Advisory(issue)) => Some(issue),
                 _ => None,
             };
-            let held =
-                |name: &String| advisory.is_some() || locks.iter().any(|(_, lock)| crate::resolve::holds(lock, name));
+            let holds = |lock: &crate::format::lock::Lock, name: &str| {
+                if update.tool {
+                    lock.tools.iter().any(|tool| tool.name == name)
+                } else {
+                    crate::resolve::holds(lock, name)
+                }
+            };
+            let held = |name: &String| advisory.is_some() || locks.iter().any(|(_, lock)| holds(lock, name));
             for name in update.names.iter().filter(|name| !held(name)) {
                 let error = Diagnostic::error("SR6012", format!("no lock holds a record of `{name}`"));
                 errors.push(error.help("name a package of a lock, or run `sr update` with no name"));
@@ -1321,9 +1330,7 @@ impl Session {
             for (domain, (_, lock)) in locks.iter_mut().enumerate() {
                 let touched = match advisory {
                     Some(issue) => lock.records().any(|p| issue.matches_record(p)),
-                    None => {
-                        update.names.is_empty() || update.names.iter().any(|name| crate::resolve::holds(lock, name))
-                    }
+                    None => update.names.is_empty() || update.names.iter().any(|name| holds(lock, name)),
                 };
                 if !known || !touched {
                     continue;

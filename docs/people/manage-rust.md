@@ -19,6 +19,10 @@ Subrosa can download a missing compiler into its own store. Your shell keeps its
 Run `sr toolchain install` for the project or `sr toolchain install stable` for the stable channel.
 Add `--target wasm32-unknown-unknown` to include that target's standard library.
 
+With 0.4.0, use `sr toolchain default stable` to set a personal fallback outside a project.
+Run `sr toolchain update --user --plan` to preview an update. Omit `--plan` to apply it.
+An explicit compiler selection takes precedence over the project. The project takes precedence over the fallback.
+
 ## Change a project's compiler
 
 Start in a Subrosa project with a current `subrosa.lock`. A preview can fetch release metadata.

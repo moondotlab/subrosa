@@ -41,11 +41,11 @@ pub(crate) use lock::wait_until;
 pub use lock::{Lock, lock_file};
 pub(crate) use lock::{
     LockFile, WORKSPACE_LOCK, WORKSPACE_WAIT, held, lock, open_lock, operation_lock, released, try_lock, wait_lock,
-    wait_lock_until, waited, workspace_lock,
+    wait_lock_until, wait_workspace, waited, workspace_lock,
 };
 #[cfg(windows)]
 use lock::{TRY_EXCLUSIVE, lock_byte};
-pub(crate) use materialize::{Holder, install_link, materialize, materialize_directory, publish_directory, share};
+pub(crate) use materialize::{Holder, materialize, materialize_directory, publish_directory, recover_directory, share};
 use metadata::kind;
 use metadata::tuple;
 pub use metadata::{EntryKind, Metadata, Stat, Tuple};

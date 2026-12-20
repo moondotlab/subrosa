@@ -191,7 +191,7 @@ components = ["clippy", "llvm-tools", "rustc-dev", "rustfmt", "rust-analyzer", "
 
 [package]
 name = "subrosa"
-version = "0.3.0"
+version = "0.4.0"
 
 [features]
 toolchain = ["dep:rsc-analysis", "dep:rsc-lint"]

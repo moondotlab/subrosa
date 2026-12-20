@@ -540,3 +540,111 @@ fn a_build_takes_the_rustup_sysroot_of_the_locked_release() {
     let found = ["origin", "name", "sysroot"].map(|key| found.get(key).text().to_owned());
     assert_eq!(found, ["local", pin, pinned::sysroot()]);
 }
+
+/// A glibc floor must exist for the requested architecture. A bad floor used to reach compiler discovery
+/// as part of the triple and could start a download before the failure.
+#[test]
+fn invalid_glibc_floors_stop_before_acquisition() {
+    let scratch = Scratch::new("bad-floor");
+    scratch.write(
+        "subrosa.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    scratch.write("src/main.rs", "fn main() {}\n");
+    for target in [
+        "aarch64-unknown-linux-gnu.2.16",
+        "x86_64-unknown-linux-gnu.2.45",
+        "aarch64-unknown-linux-gnu.2.17.1",
+        "riscv64gc-unknown-linux-gnu.2.17",
+    ] {
+        let failed = scratch.sr(&["build", "--offline", "--target", target]);
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert!(
+            stderr.starts_with(&format!("error[SR4031]: unsupported glibc baseline in `{target}`\n")),
+            "{stderr}"
+        );
+        assert!(!scratch.0.join("subrosa.lock").exists());
+    }
+}
+
+/// A preview leaves the lock absent. The following build must still publish it and run the build script.
+#[test]
+fn preview_does_not_publish_or_execute_the_project() {
+    let scratch = Scratch::new("plan-lock");
+    scratch.write(
+        "subrosa.toml",
+        &format!("[package]\nname='app'\n[toolchain]\nchannel='{}'\n", pinned::channel()),
+    );
+    scratch.write("src/main.rs", r#"fn main() { println!("{}", env!("GREETING")); }"#);
+    scratch.write(
+        "build.rs",
+        "fn main() { println!(\"cargo:rustc-env=GREETING=ready\"); }\n",
+    );
+    let lock = scratch.0.join("subrosa.lock");
+    let preview = scratch.sr(&["build", "--plan"]);
+    assert_eq!(
+        preview.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    assert!(!lock.exists());
+    let exe = scratch
+        .0
+        .join(format!("target/debug/app{}", std::env::consts::EXE_SUFFIX));
+    assert!(!exe.exists());
+    let build = scratch.sr(&["build"]);
+    assert_eq!(
+        build.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(fs::read_to_string(lock).unwrap().contains("[member.app]"));
+    assert_eq!(Command::new(exe).output().unwrap().stdout, b"ready\n");
+}
+
+/// Each Linux lane links both deployment floors with its own Rust distribution. A restored executable must
+/// still start on the host, run its constructors and read file metadata through the selected libc ABI.
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn glibc_floors_keep_independent_runnable_outputs() {
+    let scratch = Scratch::new("glibc");
+    let arch = std::env::consts::ARCH;
+    let first = format!("{arch}-unknown-linux-gnu.2.17");
+    let last = format!("{arch}-unknown-linux-gnu.2.44");
+    scratch.write("src/main.rs", include_str!("../fixtures/portable/src/main.rs"));
+    scratch.write(
+        "subrosa.toml",
+        &format!(
+            "default-target = '{first}'\n{}\n[toolchain]\ntargets = ['{first}', '{last}']\nchannel = '{}'\n",
+            include_str!("../fixtures/portable/subrosa.toml"),
+            pinned::channel()
+        ),
+    );
+    let build = |args: &[&str]| {
+        let result = scratch.sr(args);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    let program = |target: &str| scratch.0.join("target").join(target).join("release/portable");
+    build(&["build", "-r", "--offline"]);
+    let bytes = fs::read(program(&first)).unwrap();
+    fs::remove_dir_all(scratch.0.join("target")).unwrap();
+    build(&["build", "-r", "--locked", "--offline"]);
+    build(&["build", "-r", "--locked", "--offline", "--target", &last]);
+    assert_eq!(fs::read(program(&first)).unwrap(), bytes);
+    for target in [&first, &last] {
+        let run = Command::new(program(target)).output().unwrap();
+        assert_eq!(run.status.code(), Some(0), "{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(run.stdout, format!("linux {arch}\n").as_bytes());
+    }
+}

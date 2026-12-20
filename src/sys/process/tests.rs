@@ -1389,7 +1389,9 @@ const PARENT: &str = "SUBROSA_PROCESS_TEST_PARENT";
 /// then writes the CPU time that the system counted for the descendant. The tree holds at least that. Load changes
 /// the wall time of the loop, not its CPU time. A sleep uses almost none of its wall time.
 #[test]
-fn the_cpu_time_of_a_tree_holds_its_descendants() {
+fn machine_lease_the_cpu_time_of_a_tree_holds_its_descendants() {
+    // Two clients run CPU-bound descendants together. Reserve the runner before starting their deadlines.
+    let scratch = crate::scratch::Scratch::new("process-cpu").unwrap();
     #[cfg(unix)]
     let (busy, idle) = (
         shell("(i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done); times"),
@@ -1422,7 +1424,7 @@ fn the_cpu_time_of_a_tree_holds_its_descendants() {
         workload.cpu
     );
     assert_eq!(workload.memory.measure, crate::format::admission::Measure::Unknown);
-    let trace = std::env::temp_dir().join(format!("sr-process-cpu-{}.json", std::process::id()));
+    let trace = scratch.join("trace.json");
     for (spec, busy) in [(busy, true), (idle, false)] {
         let started = Instant::now();
         let result = Runtime::new().unwrap().run(async |context| {
@@ -1450,7 +1452,6 @@ fn the_cpu_time_of_a_tree_holds_its_descendants() {
         let micros = (span.args.iter()).find_map(|(key, value)| (key == "cpu").then_some(value.as_str()));
         assert_eq!(micros, Some(cpu.as_micros().to_string().as_str()));
     }
-    fs::remove_file(&trace).unwrap();
 }
 
 /// A script that starts a 600-second grandchild, which shares the stdout pipe of the child. With `pid`, it also writes

@@ -25,6 +25,18 @@ pub(crate) fn materialize_directory(source: &Path, target: &Path, staging: &Path
     publish_directory(target, staging, |next| super::copy_stored(source, source, next))
 }
 
+/// Restore a directory after an interrupted exchange. Call only with the publication lock.
+pub(crate) fn recover_directory(target: &Path, staging: &Path) -> io::Result<()> {
+    let old = staging.join("previous");
+    if !target.try_exists()? && old.try_exists()? {
+        if !fs::symlink_metadata(staging)?.is_dir() || !fs::symlink_metadata(&old)?.is_dir() {
+            return Err(io::Error::other("the previous installation is not a directory"));
+        }
+        super::rename_unheld(&old, target)?;
+    }
+    Ok(())
+}
+
 /// Builds a directory in private and replaces its target. The caller holds the target lock through publication.
 pub(crate) fn publish_directory(
     target: &Path,
@@ -38,10 +50,7 @@ pub(crate) fn publish_directory(
     let (next, old) = (staging.join("new"), staging.join("previous"));
     match fs::create_dir(staging) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && fs::symlink_metadata(staging)?.is_dir() => {
-            // A writer can die after moving its target aside on a volume without an exchange.
-            if old.try_exists()? && !target.try_exists()? {
-                fs::rename(&old, target)?;
-            }
+            recover_directory(target, staging)?;
             super::remove_protected(staging)?;
             fs::create_dir(staging)?;
         }
@@ -71,9 +80,9 @@ fn replace_directory(next: &Path, target: &Path, old: &Path) -> io::Result<()> {
         Err(error) if matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL | libc::ENOSYS)) => {}
         Err(error) => return Err(error),
     }
-    fs::rename(target, old)?;
-    if let Err(error) = fs::rename(next, target) {
-        fs::rename(old, target).map_err(|restore| {
+    super::rename_unheld(target, old)?;
+    if let Err(error) = super::rename_unheld(next, target) {
+        super::rename_unheld(old, target).map_err(|restore| {
             io::Error::other(format!(
                 "cannot publish the directory: {error}. Its previous version is at `{}`: {restore}",
                 old.display()
@@ -82,14 +91,6 @@ fn replace_directory(next: &Path, target: &Path, old: &Path) -> io::Result<()> {
         return Err(error);
     }
     Ok(())
-}
-
-/// Publishes a tool executable in one rename. The install directory holds only links to verified files.
-pub(crate) fn install_link(source: &Path, target: &Path) -> io::Result<()> {
-    if same(source, target) {
-        return Ok(());
-    }
-    place_final(source, target, None, |temporary| fs::hard_link(source, temporary))
 }
 
 /// Who uses a file of the store that [`share`] places.

@@ -186,6 +186,8 @@ impl Query for Drafted {
 /// What `sr update` relaxes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Update {
+    /// Relax only the named tool solution.
+    pub tool: bool,
     /// The names of the packages whose versions move. Each package moves when it is empty.
     pub names: Vec<String>,
     /// `--precise`: a version of the one named package, or the revision of its git source.
@@ -247,7 +249,7 @@ impl Query for Updated {
     }
 }
 
-persist!(Update { names, precise });
+persist!(Update { tool, names, precise });
 
 /// The dependencies that one `sr add` adds with no requirement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -440,6 +442,7 @@ enum Settle<'u> {
 async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) -> Result<Lock, Failure> {
     let relaxed = match how {
         Settle::Add(addition) => Some(Update {
+            tool: false,
             names: addition.names.clone(),
             precise: None,
         }),
@@ -514,7 +517,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         tools.extend(
             declared
                 .iter()
-                .map(|(spec, library)| tools::Declaration::new(spec, *library, &names)),
+                .map(|(spec, library, bin)| tools::Declaration::new(spec, *library, *bin, &names)),
         );
         tools.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     }
@@ -580,7 +583,8 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
     }
     let runtime = cx.runtime();
     let default = bounded(&request, release.as_ref());
-    let mut prefer = preferences(read.as_ref(), cx.names(), update, Some(&default)).map_err(resource)?;
+    let application = update.filter(|change| !change.tool);
+    let mut prefer = preferences(read.as_ref(), cx.names(), application, Some(&default)).map_err(resource)?;
     prefer.choose_first(matches!(how, Settle::Add(_)) || prefer.repair.is_some());
     let mut prefer = Arc::new(prefer);
     let (mut metadata, now) = service(cx, root, &members, &outline.settings.registries);
@@ -670,7 +674,10 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
             &tool_request,
             &declaration,
             read.as_ref(),
-            (update, now),
+            (
+                update.filter(|change| !change.tool || change.names.contains(&declaration.name)),
+                now,
+            ),
         )
         .await?;
         new.tools.push(tool);
@@ -686,7 +693,7 @@ async fn settle(cx: &mut Cx<'_>, root: &Root, domain: usize, how: Settle<'_>) ->
         (root, &outline, domain),
         (&request, &file),
         (&reached, read.as_ref()),
-        (update, now),
+        (application, now),
         (&mut new, &mut entering),
     )
     .await?;
@@ -897,14 +904,18 @@ fn precise_update(update: Option<&Update>, file: &str, lock: &Lock) -> Result<()
     // A pin that no requirement takes changes nothing, so it fails.
     if let Some(Update {
         names,
+        tool,
         precise: Some(precise),
     }) = update
     {
         let named = names.join(" ");
         let packages = || {
-            lock.packages
-                .iter()
-                .chain(lock.tools.iter().flat_map(|tool| &tool.packages))
+            lock.packages.iter().filter(|_| !tool).chain(
+                lock.tools
+                    .iter()
+                    .filter(|entry| !tool || names.contains(&entry.name))
+                    .flat_map(|entry| &entry.packages),
+            )
         };
         let refused = match precise {
             Precise::Version(version) => (!packages().any(|p| holds_one(p, names) && p.version == *version))
@@ -1068,6 +1079,10 @@ async fn write<'e>(
     let (_, proof) = path_inputs(cx, root, None, new, policy).await?;
     let note = store.cloned().zip(completed);
     // The proof certifies these bytes and their inputs, even if the caller later declines publication.
+    // A later build must resolve again if the preview did not publish this lock.
+    if cx.lent::<UpdateEdits>().is_some() {
+        cx.get::<Drift>(&path).await?;
+    }
     if let Some(edits) = cx.lent::<UpdateEdits>() {
         if let Some(store) = store {
             store.check(&proof_key(digest, proof));
@@ -2928,7 +2943,6 @@ pub(crate) async fn pinned(
     root: &Root,
     channel: Option<&str>,
 ) -> Result<Option<lock::Toolchain>, Failure> {
-    let role = Role::Build(channel.unwrap_or("stable"));
     let file = file(0, "");
     let read = read_lock(cx, &root.native().join(&file))
         .await?
@@ -2936,10 +2950,19 @@ pub(crate) async fn pinned(
         .map(|bytes| lock::read(bytes));
     // `Locked` reports a lock that does not read.
     let sides = sides(read.as_ref().and_then(|read| read.as_ref().ok()));
-    match role.held(&sides) {
-        Some(held) => Ok(Some(held)),
-        None => role.published(cx, (root, &file), &sides).await,
+    let role = Role::Build(channel.unwrap_or("stable"));
+    if let Some(held) = role.held(&sides) {
+        return Ok(Some(held));
     }
+    if channel.is_none()
+        && let Some(store) = cx.store()
+    {
+        let dir = Store::new(store.to_path_buf()).toolchains("default");
+        if let Some(pin) = cx.get::<crate::toolchain::inventory::User>(&dir).await?.as_ref() {
+            return Ok(Some(pin.clone()));
+        }
+    }
+    role.published(cx, (root, &file), &sides).await
 }
 
 fn sides(read: Option<&Read>) -> Vec<&Lock> {

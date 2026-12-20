@@ -3049,7 +3049,9 @@ impl<'p> Exec<'p> {
                         let released = (self.released[index].as_ref())
                             .filter(|released| released.dir == miss.dir)
                             .map(|released| (released.name.clone(), released.digest));
-                        let named = (self.lowering.final_link(self.units, index)
+                        // A tool verifies its executable bytes on each launch, including files larger than one leaf.
+                        let named = (self.tool != Some(index)
+                            && self.lowering.final_link(self.units, index)
                             && !matches!(observed.1, store::Purity::Impure(_)))
                         .then(|| store::key(&invocation, &digest));
                         let publication = Publication::new(

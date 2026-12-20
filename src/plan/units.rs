@@ -169,6 +169,15 @@ impl<T> fmt::Debug for Listed<T> {
 }
 
 impl Request {
+    /// The compiler, target libraries and platform conditions share one Rust triple.
+    pub(crate) fn triple(&self) -> Result<Option<&str>, Failure> {
+        self.target
+            .as_deref()
+            .map(toolchain::portable::split)
+            .transpose()
+            .map(|target| target.map(|(triple, _)| triple))
+    }
+
     /// The selected package names. An empty result takes every member. A request with the scope of `project_defaults`
     /// takes `member`, the member that holds its start directory, else the default members of the root.
     pub(crate) fn root_packages(
@@ -233,7 +242,7 @@ impl Request {
     /// The errors of the selection. For an MSRV context, SR2001 with no such toolchain, and SR2006 for a toolchain of
     /// another release: a newer compiler proves no minimum. The errors of [`nightly`].
     pub(crate) async fn selection(&self, cx: &mut Cx<'_>, root: &Root) -> Result<Selection, Failure> {
-        let target = self.target.as_deref();
+        let target = self.triple()?;
         if self.sanitizer.is_some() {
             return nightly(cx, root, target).await;
         }
@@ -937,7 +946,7 @@ impl Query for Plan {
                 .lent::<toolchain::Installing>()
                 .is_some_and(|installing| installing.0.is_some());
         let selection = request.selection(cx, root).await?;
-        let (target, msrv) = (request.target.as_deref(), request.msrv.as_ref());
+        let (target, msrv) = (request.triple()?, request.msrv.as_ref());
         let mut walk = match installing {
             true => Walk::first(cx, root, (&selection, None), request.tool.is_none()).await?,
             false => {
@@ -1011,7 +1020,11 @@ impl Query for Plan {
                 Ok(()) => {
                     let unique_dwo = toolchain::unique_dwo(&walk.release, walk.date.as_deref());
                     let classes = (&classes, base == "fuzz", unique_dwo);
-                    let targets = profile::targets(cx, classes, &outline.settings.targets, &walk.facts)?;
+                    let mut targets = profile::targets(cx, classes, &outline.settings.targets, &walk.facts)?;
+                    if let Some(name) = request.target.as_deref() {
+                        let toolchain = cx.get::<toolchain::Find>(&selection).await?;
+                        toolchain::portable::configure(cx, &toolchain, name, &mut targets[1]).await?;
+                    }
                     let deferred = profile::deferred(&outline.settings.profiles, &request.profile);
                     let units = walk.units(cx, (&request.profile, &packages, deferred), targets, &roots)?;
                     return Ok(if request.deps { units.third_party() } else { units });
@@ -1028,7 +1041,16 @@ impl Query for Plan {
                 for &domain in &domains {
                     let key = (root.clone(), domain);
                     let read = cx.get::<resolve::Replayed>(&key).await?;
-                    moved |= *cx.get::<resolve::Locked>(&key).await? != *read;
+                    let since = cx.mark();
+                    let repaired = cx.get::<resolve::Locked>(&key).await?;
+                    if repaired != read {
+                        moved = true;
+                        // A preview leaves the old lock on disk. Share the repair with every domain walk.
+                        if cx.lent::<resolve::UpdateEdits>().is_some() {
+                            cx.replace::<resolve::Replayed>(&key, (*repaired).clone(), since)
+                                .await?;
+                        }
+                    }
                 }
                 resolved = true;
             }
@@ -1509,12 +1531,7 @@ impl Walk {
                 format!("tool `{selector}` has no valid root package"),
             )]
         };
-        let record = lock
-            .members
-            .first()
-            .and_then(|member| member.deps.first())
-            .and_then(|id| lock.packages.iter().find(|package| &package.identity == id))
-            .ok_or_else(malformed)?;
+        let record = resolve::ToolSolution::root(&lock, selector)?;
         let (name, _, source) = resolve::identity_of(&record.identity).ok_or_else(malformed)?;
         let registry_tree = |registry: &str| -> Result<Tree, Failure> {
             let checksum = record.checksum.ok_or_else(malformed)?;
@@ -3454,6 +3471,12 @@ impl Walk {
         let facts = (self.facts.iter()).find(|facts| facts.target == names.text(unit.triple));
         e.option(facts.and_then(|facts| facts.library.as_ref()), |e, library| {
             library.archives.gzip.hash.encode(e);
+            // The pinned manifest also identifies the companion rust-mingw archive.
+            if toolchain::portable::mingw(&library.target)
+                && let Some(pin) = &self.selection.pin
+            {
+                pin.manifest.encode(e);
+            }
         });
         e.seq(&unit.inputs, |e, input| match *input {
             Input::Link { name, unit } => {
@@ -3484,7 +3507,11 @@ impl Walk {
 /// SR4005 when `triple`, a target of the target role, is outside the declared target set `targets`: the
 /// lock may lack its requirements. An empty set is open.
 fn declared(targets: &[String], triple: &str) -> Result<(), Failure> {
-    if targets.is_empty() || targets.iter().any(|target| target == triple) {
+    if targets.is_empty()
+        || targets
+            .iter()
+            .any(|target| toolchain::portable::split(target).is_ok_and(|(base, _)| base == triple))
+    {
         return Ok(());
     }
     let message = format!("`{triple}` is not in `[toolchain] targets`");

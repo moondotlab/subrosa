@@ -5,7 +5,7 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use crate::support::{cargo, git, origin, pinned, reaped, scratch};
@@ -134,21 +134,49 @@ fn locked_tools_use_independent_solutions() {
     assert_eq!(scratch.read("project/subrosa.lock"), kept);
 }
 
-/// Two worktrees share a single production build for one locked tool. Each tool receives the original arguments.
-/// Offline reuse starts no compile and makes no registry request. An unsuccessful acquisition preserves the installed link.
+/// A member edits the root tool solution. Updating a tool must not move a library of the same name.
 #[test]
-fn a_locked_tool_runs_from_verified_bytes() {
-    use std::process::Stdio;
-
-    let scratch = Scratch::new("run-locked-tool", "");
-    let project = scratch.0.join("project");
-    let second = scratch.0.join("second");
-    let manifest = format!(
-        "[package]\nname='app'\n[toolchain]\nchannel='{}'\n[tools]\nprobe='1'\n",
-        pinned::channel()
+fn tool_edits_preserve_the_library_and_member() {
+    let scratch = Scratch::new("tool-edits", "");
+    let member = "[package]\nname='app'\n[deps]\nalpha='1'\n";
+    scratch.write("project/app/subrosa.toml", member);
+    scratch.write(
+        "project/subrosa.toml",
+        "[workspace]\nmembers=['app']\n[tools]\n# Keep this comment.\n",
     );
-    scratch.write("project/subrosa.toml", &manifest);
-    scratch.write("project/src/lib.rs", "");
+    let index = scratch.read("registry/al/ph/alpha");
+    scratch.write("registry/al/ph/alpha", index.split_inclusive('\n').next().unwrap());
+    let run = |args: &[&str]| {
+        let result = scratch
+            .command("registry", args)
+            .current_dir(scratch.0.join("project/app"))
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(0), "{}", text(&result.stderr));
+        scratch.read("project/subrosa.lock")
+    };
+    let base = run(&["lock"]);
+    let with_tools = base.replacen("version = \"1.0\"", "version = \"1.2\"", 1);
+    let first = run(&["add", "--tool", "alpha@1", "--bin", "other"]);
+    let (app, tool) = first.split_once("\n[tool.alpha]").unwrap();
+    assert_eq!(app, with_tools);
+    assert!(tool.contains("version = \"1.0.0\""), "{tool}");
+    let manifest = scratch.read("project/subrosa.toml");
+    assert!(
+        manifest.contains("# Keep this comment.") && manifest.contains("bin = \"other\""),
+        "{manifest}"
+    );
+    scratch.write("registry/al/ph/alpha", &index);
+    let next = run(&["update", "--tool", "alpha"]);
+    let (app, tool) = next.split_once("\n[tool.alpha]").unwrap();
+    assert_eq!(app, with_tools);
+    assert!(tool.contains("version = \"1.1.0\""), "{tool}");
+    assert_eq!(scratch.read("project/subrosa.toml"), manifest);
+    assert_eq!(run(&["remove", "--tool", "alpha"]), base);
+    assert_eq!(scratch.read("project/app/subrosa.toml"), member);
+}
+
+fn probe_registry(scratch: &Scratch) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     let (url, hits) = sparse(scratch.0.join("registry"));
     scratch.write(
         "registry/config.json",
@@ -158,22 +186,133 @@ fn a_locked_tool_runs_from_verified_bytes() {
         (
             "1.2.3",
             "25f16bf5c9f6411e5f5837f42cec2b6289a25c8fb5070d376db87c05111d4e3a",
-            include_bytes!("fixtures/gzip/probe-1.2.3.crate").as_slice(),
         ),
         (
             "2.0.0",
             "2e5606be84e25c02a58e7da478f20cf180c9ee54d7d733c7d3822a1241eb92d6",
-            include_bytes!("fixtures/gzip/probe-2.0.0.crate").as_slice(),
         ),
     ];
     let mut index = String::new();
-    for (version, digest, _) in &versions {
+    for (version, digest) in &versions {
         writeln!(index,r#"{{"name":"probe","vers":"{version}","deps":[],"cksum":"{digest}","features":{{}},"yanked":false,"pubtime":"2025-01-01T00:00:00Z"}}"#).unwrap();
     }
     scratch.write("registry/pr/ob/probe", &index);
     let download = scratch.0.join("registry/dl");
     fs::create_dir_all(&download).unwrap();
-    fs::write(download.join("probe-1.2.3.crate"), versions[0].2).unwrap();
+    fs::write(
+        download.join("probe-1.2.3.crate"),
+        include_bytes!("fixtures/gzip/probe-1.2.3.crate"),
+    )
+    .unwrap();
+    (url, hits)
+}
+
+/// Personal installs ignore a broken checkout. A failed update, a cache loss and rollback preserve working tools.
+#[test]
+fn personal_tools_keep_their_own_solution() {
+    let scratch = Scratch::new("personal-tools", "");
+    let (url, hits) = probe_registry(&scratch);
+    let index = scratch.read("registry/pr/ob/probe");
+    scratch.write("registry/pr/ob/probe", index.split_inclusive('\n').next().unwrap());
+    scratch.write("project/subrosa.toml", "not a manifest");
+    let home = scratch.0.join("home");
+    fs::create_dir(&home).unwrap();
+    let install = |args: &[&str]| {
+        let mut command = scratch.command(&url, &[]);
+        command
+            .env("HOME", &home)
+            .env("APPDATA", &home)
+            .env("XDG_CONFIG_HOME", &home)
+            .args(["--set", &format!("toolchains.stable={}", pinned::sysroot())])
+            .args(args);
+        command
+    };
+    let run = |args: &[&str], expected| {
+        let out = install(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(expected), "{args:?} {out:?}");
+        text(if expected == 0 { &out.stdout } else { &out.stderr })
+    };
+    let plan = run(&["install", "probe", "--plan", "--format", "json"], 0);
+    assert!(
+        plan.contains(r#""scope":"user""#) && plan.contains(r#""type":"tool-plan""#),
+        "{plan}"
+    );
+    assert!(origin::taken(&hits).is_empty());
+    let mut concurrent = reaped::Reaped(Some(
+        install(&["install", "probe"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+    let first = run(&["install", "probe"], 0);
+    let other = concurrent.0.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(other.status.code(), Some(0), "{}", text(&other.stderr));
+    let bin = PathBuf::from(first.trim_end().rsplit_once("  ").unwrap().1);
+    assert!(text(&other.stdout).contains(&bin.display().to_string()));
+    assert!(bin.starts_with(&home), "{first}");
+    let version = || text(&Command::new(&bin).output().unwrap().stdout);
+    assert_eq!(version(), "1.2.3 []\n");
+    assert!(run(&["tool", "list", "--format", "json"], 0).contains(r#""version":"1.2.3""#));
+    assert!(!scratch.0.join("project/subrosa.lock").exists());
+    origin::taken(&hits);
+    assert!(run(&["install", "probe", "--offline"], 0).starts_with("unchanged"));
+    assert!(origin::taken(&hits).is_empty());
+    scratch.write("registry/pr/ob/probe", &index);
+    scratch.write("registry/dl/probe-2.0.0.crate", "corrupt archive");
+    assert!(run(&["tool", "update", "probe"], 1).contains("error[SR"));
+    assert_eq!(version(), "1.2.3 []\n");
+    fs::write(
+        scratch.0.join("registry/dl/probe-2.0.0.crate"),
+        include_bytes!("fixtures/gzip/probe-2.0.0.crate"),
+    )
+    .unwrap();
+    run(&["tool", "update", "probe"], 0);
+    assert_eq!(version(), "2.0.0 []\n");
+    fs::rename(scratch.0.join("store"), scratch.0.join("old-store")).unwrap();
+    run(&["tool", "rollback", "probe", "--offline"], 0);
+    assert_eq!(version(), "1.2.3 []\n");
+    let outside = home.join("scratch");
+    fs::create_dir(&outside).unwrap();
+    let once = install(&["tool", "run", "probe@1.2.3", "--", "tmp"])
+        .current_dir(&outside)
+        .output()
+        .unwrap();
+    assert_eq!(text(&once.stdout), "1.2.3 [\"tmp\"]\n", "{}", text(&once.stderr));
+    assert_eq!(version(), "1.2.3 []\n");
+    assert!(!outside.join("subrosa.lock").exists());
+    // An interrupted directory replacement can leave the active set in the staging directory.
+    let dir = bin.parent().unwrap();
+    let stage = dir.with_file_name("tool-owners").join("staging");
+    fs::create_dir(&stage).unwrap();
+    fs::rename(dir, stage.join("previous")).unwrap();
+    assert!(run(&["tool", "list"], 0).contains("probe 1.2.3"));
+    assert_eq!(version(), "1.2.3 []\n");
+    let original = fs::read(&bin).unwrap();
+    fs::write(&bin, b"foreign").unwrap();
+    assert!(run(&["uninstall", "probe"], 1).contains("SR5013"));
+    assert_eq!(fs::read(&bin).unwrap(), b"foreign");
+    fs::write(&bin, original).unwrap();
+    run(&["uninstall", "probe"], 0);
+    assert!(!bin.exists());
+    assert_eq!(run(&["tool", "list"], 0), "");
+}
+
+/// Two worktrees share a single production build for one locked tool. Each tool receives the original arguments.
+/// Offline reuse starts no compile and makes no registry request. An unsuccessful acquisition preserves the installed copy.
+#[test]
+fn a_locked_tool_runs_from_verified_bytes() {
+    let scratch = Scratch::new("run-locked-tool", "");
+    let project = scratch.0.join("project");
+    let second = scratch.0.join("second");
+    let manifest = format!(
+        "[package]\nname='app'\n[toolchain]\nchannel='{}'\n[tools]\nprobe='1'\n",
+        pinned::channel()
+    );
+    scratch.write("project/subrosa.toml", &manifest);
+    scratch.write("project/src/lib.rs", "");
+    let (url, hits) = probe_registry(&scratch);
+    let download = scratch.0.join("registry/dl");
     let good = |output: Output| {
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
         text(&output.stdout)
@@ -203,8 +342,19 @@ fn a_locked_tool_runs_from_verified_bytes() {
         reaped::Reaped(Some(command.spawn().unwrap()))
     };
     let finish = |mut child: reaped::Reaped| good(child.0.take().unwrap().wait_with_output().unwrap());
-    let first = invoke(&project, "cold-a", false);
-    let other = invoke(&second, "cold-b", false);
+    good(scratch.sr(&url, &["fetch", "--locked"]));
+    assert!(
+        origin::taken(&hits)
+            .iter()
+            .any(|path| path.contains("probe-1.2.3.crate"))
+    );
+    let preview = good(scratch.sr(
+        &url,
+        &["tool", "run", "probe", "--locked", "--plan", "--format", "json"],
+    ));
+    assert!(preview.contains(r#""version":"1.2.3""#), "{preview}");
+    let first = invoke(&project, "cold-a", true);
+    let other = invoke(&second, "cold-b", true);
     let expected = "1.2.3 [\"two words\", \"--flag\"]\n";
     assert_eq!(finish(first), expected);
     assert_eq!(finish(other), expected);
@@ -216,10 +366,19 @@ fn a_locked_tool_runs_from_verified_bytes() {
             .count()
     };
     assert_eq!(compiles("cold-a") + compiles("cold-b"), 1);
-    origin::taken(&hits);
+    assert!(origin::taken(&hits).is_empty());
+    for selector in ["absent", "probe@2.0.0"] {
+        let refused = scratch.sr(&url, &["tool", "run", selector, "--locked"]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(text(&refused.stderr).contains("SR6008"), "{}", text(&refused.stderr));
+        assert!(origin::taken(&hits).is_empty());
+    }
     assert_eq!(finish(invoke(&second, "warm", true)), expected);
     assert_eq!(compiles("warm"), 0);
     assert!(origin::taken(&hits).is_empty());
+    let prepared = good(scratch.sr(&url, &["install", "--locked", "--offline"]));
+    let artifact = PathBuf::from(prepared.trim_end().rsplit_once("  ").unwrap().1);
+    assert!(!scratch.0.join("store/bin").exists());
     good(scratch.sr(&url, &["tool", "install", "--locked", "--offline"]));
     let installed = scratch
         .0
@@ -236,20 +395,40 @@ fn a_locked_tool_runs_from_verified_bytes() {
     assert_eq!(refused.status.code(), Some(1));
     assert!(text(&refused.stderr).contains("error[SR"), "{}", text(&refused.stderr));
     assert_eq!(good(Command::new(&installed).output().unwrap()), "1.2.3 []\n");
-    fs::write(download.join("probe-2.0.0.crate"), versions[1].2).unwrap();
+    fs::write(
+        download.join("probe-2.0.0.crate"),
+        include_bytes!("fixtures/gzip/probe-2.0.0.crate"),
+    )
+    .unwrap();
     assert_eq!(
         finish(invoke(&second, "v2", false)),
         "2.0.0 [\"two words\", \"--flag\"]\n"
     );
+    let collision = scratch
+        .command(&url, &["tool", "install", "probe", "--offline"])
+        .current_dir(&second)
+        .output()
+        .unwrap();
+    assert!(
+        text(&collision.stderr).contains("SR5013"),
+        "{}",
+        text(&collision.stderr)
+    );
+    assert_eq!(good(Command::new(&installed).output().unwrap()), "1.2.3 []\n");
     assert_eq!(finish(invoke(&project, "v1", true)), expected);
-    let mut permissions = fs::metadata(&installed).unwrap().permissions();
+    fs::write(&installed, b"damaged copy").unwrap();
+    assert_eq!(finish(invoke(&project, "still-valid", true)), expected);
+    let refused = scratch.sr(&url, &["tool", "install", "--locked", "--offline"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(fs::read(&installed).unwrap(), b"damaged copy");
+    let mut permissions = fs::metadata(&artifact).unwrap().permissions();
     #[expect(
         clippy::permissions_set_readonly_false,
-        reason = "the fixture damages its installed executable"
+        reason = "the fixture damages the stored executable"
     )]
     permissions.set_readonly(false);
-    fs::set_permissions(&installed, permissions).unwrap();
-    fs::write(&installed, b"damaged tool").unwrap();
+    fs::set_permissions(&artifact, permissions).unwrap();
+    fs::write(&artifact, b"damaged tool").unwrap();
     let refused = scratch.sr(&url, &["tool", "run", "probe", "--locked", "--offline"]);
     assert_eq!(refused.status.code(), Some(1));
     assert!(text(&refused.stderr).contains("SR5081"), "{}", text(&refused.stderr));
@@ -4372,7 +4551,7 @@ fn an_optional_patch_joins_the_lock_only_after_activation() {
     };
     tools("");
     let stable = format!("toolchains.stable={}", pinned::sysroot());
-    let partial = scratch.sr("absent", &["--set", &stable, "build", "--plan", "-p", "app"]);
+    let partial = scratch.sr("absent", &["--set", &stable, "build", "-p", "app"]);
     assert_eq!(partial.status.code(), Some(0), "{}", text(&partial.stderr));
     assert!(!scratch.0.join("project/subrosa.tools.lock").exists());
     let root = scratch.read("project/subrosa.lock");
@@ -6267,4 +6446,60 @@ fn a_patched_member_joins_the_bound_of_a_package_that_names_it() {
         "{}",
         text(&replay.stderr)
     );
+}
+
+/// A fresh fetch includes each tool-only Git revision. A failed last link must leave every shared name unpublished.
+/// The selected binary survives the loss of both origins and the original store.
+#[test]
+fn git_tools_prepare_offline_and_publish_as_a_set() {
+    let scratch = Scratch::new("git-tools", "");
+    scratch.write("project/src/lib.rs", "");
+    scratch.write(
+        "project/subrosa.toml",
+        &format!("[package]\nname='app'\n[toolchain]\nchannel='{}'\n", pinned::channel()),
+    );
+    let run = |args: &[&str]| {
+        let result = scratch.sr("registry", args);
+        assert_eq!(result.status.code(), Some(0), "{}", text(&result.stderr));
+        text(&result.stdout)
+    };
+    for (name, source) in [
+        ("gprobe", "fn main() { println!(\"selected\"); }"),
+        ("zbad", "compile_error!(\"last tool failed\"); fn main() {}"),
+    ] {
+        let dir = scratch.0.join("origins").join(name);
+        scratch.write(
+            &format!("origins/{name}/Cargo.toml"),
+            &format!("[package]\nname='{name}'\nversion='1.0.0'\nedition='2021'\n"),
+        );
+        scratch.write(&format!("origins/{name}/src/bin/{name}.rs"), "fn main() {}");
+        scratch.write(&format!("origins/{name}/src/bin/greet.rs"), source);
+        git::run(&dir, &["init", "-q"]);
+        git::run(&dir, &["add", "."]);
+        git::run(&dir, &["commit", "-qm", name]);
+        let rev = git::run(&dir, &["rev-parse", "HEAD"]);
+        run(&[
+            "add",
+            "--tool",
+            name,
+            "--git",
+            &git::file_url(&dir),
+            "--rev",
+            &rev,
+            "--bin",
+            "greet",
+        ]);
+    }
+    fs::rename(scratch.0.join("store"), scratch.0.join("before")).unwrap();
+    run(&["fetch", "--locked"]);
+    fs::rename(scratch.0.join("origins"), scratch.0.join("gone")).unwrap();
+    let failed = scratch.sr("registry", &["tool", "install", "--locked", "--offline"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(
+        text(&failed.stderr).contains("last tool failed"),
+        "{}",
+        text(&failed.stderr)
+    );
+    assert!(!scratch.0.join("store/bin").exists());
+    assert_eq!(run(&["tool", "run", "gprobe", "--locked", "--offline"]), "selected\n");
 }

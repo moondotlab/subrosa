@@ -44,6 +44,8 @@ use crate::{
 /// What `sr add` writes.
 #[derive(Debug)]
 pub struct Add {
+    /// The executable of a tool with more than one binary.
+    pub bin: Option<String>,
     /// Each dependency: its name, and the requirement after `@` as written.
     pub deps: Vec<(String, Option<String>)>,
     /// The package of `-p`. Else the member of the start directory, else the root package.
@@ -136,6 +138,13 @@ struct Package {
 pub async fn add(runtime: &rt::Context, request: &Request<'_>, add: &Add) -> Answer<Edited> {
     edit(runtime, request, async |session, start| {
         let root = project::find(runtime, &mut session.engine, start).await?;
+        if add.table == "tools" {
+            let mut document = Document::read(runtime, session, (&root, Path::new(""))).await?;
+            for (name, version) in &add.deps {
+                entry(add, (name, version.as_deref(), None), &mut document)?;
+            }
+            return Ok((Some(root), document.plan()));
+        }
         let (package, mut document) = package(runtime, session, (&root, start), add.package.as_deref()).await?;
         let drafted = drafted(runtime, session, (&root, &package), add, &document).await?;
         for (name, requirement) in &add.deps {
@@ -158,7 +167,13 @@ pub async fn add(runtime: &rt::Context, request: &Request<'_>, add: &Add) -> Ans
 pub async fn remove(runtime: &rt::Context, request: &Request<'_>, remove: &Remove) -> Answer<Edited> {
     edit(runtime, request, async |session, start| {
         let root = project::find(runtime, &mut session.engine, start).await?;
-        let (_, mut document) = package(runtime, session, (&root, start), remove.package.as_deref()).await?;
+        let mut document = if remove.table == "tools" {
+            Document::read(runtime, session, (&root, Path::new(""))).await?
+        } else {
+            package(runtime, session, (&root, start), remove.package.as_deref())
+                .await?
+                .1
+        };
         for name in &remove.names {
             document.remove_entry(&[remove.table], name, remove.when.as_ref())?;
         }
@@ -2230,6 +2245,9 @@ fn entry(
             .into_iter()
             .collect();
         keys.extend(keys_of(&add.source));
+        if let Some(bin) = &add.bin {
+            keys.push(("bin", toml::quote(bin)));
+        }
         if features.0 {
             keys.push(("features", toml::string_array(&features.1)));
         }
@@ -2256,6 +2274,7 @@ fn entry(
     };
     drop(parsed);
     let version = match (version, drafted) {
+        (None, None) if add.table == "tools" && matches!(add.source, Source::Registry(_)) => Some("*".to_owned()),
         (None, Some(drafted)) => {
             let Some(version) = drafted else {
                 let message = format!("the requirements of the project take no version of `{name}`");
@@ -2399,6 +2418,9 @@ fn origin<'d, 'a>(parsed: &'d toml::Document<'a>, node: &toml::Node<'a>) -> [Opt
 fn keys(add: &Add, version: Option<&str>, features: &[String]) -> Vec<(&'static str, String)> {
     let mut keys: Vec<(&str, String)> = version.map(|text| ("version", toml::quote(text))).into_iter().collect();
     keys.extend(keys_of(&add.source));
+    if let Some(bin) = &add.bin {
+        keys.push(("bin", toml::quote(bin)));
+    }
     if !features.is_empty() {
         keys.push(("features", toml::string_array(features)));
     }
@@ -2881,9 +2903,10 @@ impl Document {
         let mut features = Vec::new();
         let features_table = parsed.table(parsed.root(), "features").ok().flatten();
         if let Some(entries) = features_table.filter(|_| {
-            !["deps", "build-deps"]
-                .iter()
-                .any(|other| *other != table && holds(other))
+            table != "tools"
+                && !["deps", "build-deps"]
+                    .iter()
+                    .any(|other| *other != table && holds(other))
         }) {
             for (key, node) in parsed.entries(entries) {
                 let Value::Array(array) = &node.value else {
