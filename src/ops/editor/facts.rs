@@ -866,31 +866,15 @@ impl Facts {
             let macros = ancestors.map(|definition| named(&definition.name, definition.kind, &definition.path));
             groups.push(sorted(names.chain(macros).collect()));
         }
-        // A crate without the `std` that rustc injects is `no_std`.
-        let std = holders.is_empty()
-            || holding().any(|collected| {
-                (collected.definitions.iter())
-                    .any(|definition| definition.local && definition.kind == "crate" && definition.name == "std")
-            });
-        let prelude = if std { "std" } else { "core" };
+        let (std, prelude) = self.prelude(holders, edition);
         let crates = (holders.iter())
             .filter_map(|&(unit, _)| self.externs.get(unit))
             .flatten()
             .filter(|(name, _)| !matches!(name.as_str(), "alloc" | "proc_macro") && (std || name != "std"))
             .map(|(name, _)| named(name, "crate", ""));
         groups.push(sorted(crates.collect()));
-        let api = (self.externs.iter().flatten())
-            .find(|(name, _)| name == prelude)
-            .and_then(|(_, file)| self.api.get(file));
-        match api.and_then(|api| root(api, prelude)) {
-            Some(root) => {
-                let year = match edition {
-                    Edition::E2015 => "rust_2015",
-                    Edition::E2018 => "rust_2018",
-                    Edition::E2021 => "rust_2021",
-                    Edition::E2024 => "rust_2024",
-                };
-                let module = self.descend(Some((root.id, root.path.clone())), &["prelude", year]);
+        match prelude {
+            Some((root, module)) => {
                 let names = module.map(|(id, path)| self.children(&id, &path)).unwrap_or_default();
                 // The `std` that rustc injects is `#[macro_use]`, so each macro of its root is in scope.
                 let macros = (self.children(&root.id, &root.path).into_iter())
@@ -938,6 +922,37 @@ impl Facts {
                 .collect(),
             incomplete,
         )
+    }
+
+    /// Whether the crate of the results `holders` has the `std` that rustc injects, and the root of that crate or of
+    /// `core` with the prelude module of `edition`. A crate without that `std` is `no_std`. `None` when the store lacks
+    /// the public names of the standard library.
+    fn prelude(&self, holders: &[(usize, u32)], edition: Edition) -> (bool, Option<Prelude<'_>>) {
+        let std = holders.is_empty()
+            || (holders.iter())
+                .filter_map(|&(unit, _)| self.known.get(unit)?.collected())
+                .any(|collected| {
+                    (collected.definitions.iter())
+                        .any(|definition| definition.local && definition.kind == "crate" && definition.name == "std")
+                });
+        let name = if std { "std" } else { "core" };
+        let api = (self.externs.iter().flatten())
+            .find(|(extern_name, _)| extern_name == name)
+            .and_then(|(_, file)| self.api.get(file));
+        let root = api.and_then(|api| root(api, name));
+        let year = match edition {
+            Edition::E2015 => "rust_2015",
+            Edition::E2018 => "rust_2018",
+            Edition::E2021 => "rust_2021",
+            Edition::E2024 => "rust_2024",
+        };
+        let prelude = root.map(|root| {
+            (
+                root,
+                self.descend(Some((root.id, root.path.clone())), &["prelude", year]),
+            )
+        });
+        (std, prelude)
     }
 
     /// The module of the crate whose body holds byte `at` of the saved file that `holders` hold: the innermost one, else
@@ -1146,6 +1161,8 @@ fn rank(query: &str, name: &str) -> Option<u8> {
 
 /// The crates that each unit of a plan can name, with the file of their public names.
 type Externs = Vec<Vec<(String, PathBuf)>>;
+/// The root of a crate of the standard library, and the `DefPathHash` and path of its prelude module of an edition.
+type Prelude<'f> = (&'f Definition, Option<([u8; 16], String)>);
 /// The decoded public names of each file.
 type Decoded = BTreeMap<PathBuf, Arc<Collected>>;
 
