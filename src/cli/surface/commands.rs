@@ -301,7 +301,7 @@ const RUST_TARGET: Opt = Opt {
 };
 
 /// The options of `sr ci`.
-const CI: [Opt; 9] = [
+const CI: [Opt; 10] = [
     LOCKED,
     Opt {
         long: "plan",
@@ -351,9 +351,19 @@ const CI: [Opt; 9] = [
         repeatable: false,
         summary: "Also write the shard record of `--partition` to this file",
     },
+    UNSET_ENV,
     VERIFY_REUSE,
     SINCE,
 ];
+
+const UNSET_ENV: Opt = Opt {
+    long: "unset-env",
+    short: None,
+    value: Some("name"),
+    values: &[],
+    repeatable: true,
+    summary: "Remove an inherited test variable before the project and runner set theirs. Repeat or use `[test] unset-env`",
+};
 
 /// Test execution for a required check that verifies each recorded pass.
 const VERIFY_REUSE: Opt = Opt {
@@ -725,7 +735,7 @@ const EVIDENCE: [Opt; 12] = [
 /// The options of `sr test`: those of a build request but `--kind`, `--plan`, and `--explain`, those of
 /// a candidate, and those of the plans and the shards of `sr ci` for the obligation `test`.
 /// The profile is `test` when none.
-const TEST: [Opt; 31] = [
+const TEST: [Opt; 32] = [
     PLAN[0],
     PLAN[1],
     PLAN[3],
@@ -781,6 +791,7 @@ const TEST: [Opt; 31] = [
         repeatable: false,
         summary: "Seed the entropy of each test with this value of 1 to 16 hex digits",
     },
+    UNSET_ENV,
     VERIFY_REUSE,
     CANDIDATE[0],
     CANDIDATE[1],
@@ -1835,7 +1846,7 @@ pub(super) const COMMANDS: &[Command] = &[
             Command {
                 name: "reuse",
                 summary: "Explain test reuse in the last recorded selection",
-                detail: "Use a test name or the selectors of `sr test` to identify one case. With no selector, show every decision. The report uses the inputs at execution time.",
+                detail: "Use a test name or the selectors of `sr test` to identify one case. With no selector, show every decision. The report uses the inputs at execution time. It groups added, removed and changed variable names when available. It shows no values.",
                 group: Group::Inspect,
                 hidden: false,
                 options: &[],

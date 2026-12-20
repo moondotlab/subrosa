@@ -972,7 +972,7 @@ pub(super) fn format(root: &Format) -> String {
 /// for another case. A reused pass names its origin, the time in seconds since the Unix epoch at which its run began,
 /// and the microseconds of that run. `reused` is `null` for another case. `seed` is the seed of
 /// the entropy of a case that ran traced, or of the run of a reused pass, in 16 hex digits, else `null`.
-pub(super) fn case(w: &mut Writer, tested: &Tested, case: CaseReport<'_>, verifying: bool) {
+pub(super) fn case(w: &mut Writer, tested: &Tested, case: CaseReport<'_>, verifying: bool, counts: &reuse::Summary) {
     let CaseReport {
         name,
         outcome,
@@ -1034,7 +1034,7 @@ pub(super) fn case(w: &mut Writer, tested: &Tested, case: CaseReport<'_>, verify
         w.null();
     } else {
         w.object_start();
-        reuse::decision(w, &case, verifying);
+        reuse::decision(w, &case, verifying, counts);
         w.object_end();
     }
 }

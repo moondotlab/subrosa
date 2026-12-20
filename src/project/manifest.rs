@@ -369,7 +369,7 @@ pub(crate) const TOP: &[ManifestKey] = &[
     ),
     key(
         "test",
-        "The settings of the tests that `sr test` runs: limits, retries, reuse, and groups.",
+        "The test limits, retries, reuse policy, inherited environment and groups for `sr test`.",
     ),
 ];
 /// The keys of `TOP` that only the root manifest takes.
@@ -760,6 +760,10 @@ const TEST: &[ManifestKey] = &[
     key(
         "reuse",
         "Whether a pass that the store holds for the inputs of a test stands for its run. The default is `true`.",
+    ),
+    key(
+        "unset-env",
+        "A list of variables that tests do not inherit. For example, use `unset-env = [\"SSH_CONNECTION\"]`. The build keeps its inputs. The project and runner can still set these variables.",
     ),
     key("groups", "Each group of tests, by name, with its settings."),
 ];
@@ -2939,8 +2943,7 @@ impl<'d, 'a> Cx<'d, 'a> {
         engine.is_some_and(|(_, node)| self.read.choice(node, "engine", ENGINES) == Some("rustfmt"))
     }
 
-    /// `[test]`: `timeout` and `slow`, each a whole number of seconds above 0, `retries`, a
-    /// count, and `groups`. SR1003 for another value.
+    /// The root test settings. SR1003 reports an invalid limit or variable name.
     fn test(&mut self, node: &'d Node<'a>) -> TestSettings {
         let mut test = TestSettings::default();
         let Some(table) = self.read.table(node, "test") else {
@@ -2949,6 +2952,18 @@ impl<'d, 'a> Cx<'d, 'a> {
         for (key, node) in self.entries(table, TEST, "[test]") {
             match &*key.name {
                 "groups" => test.groups = self.groups(node),
+                "unset-env" => {
+                    let names = self.read.strings(node, "unset-env").unwrap_or_default();
+                    for (name, span) in &names {
+                        if !crate::sys::process::variable_name(name) {
+                            let message = "each entry in `unset-env` must be a variable name".to_owned();
+                            self.read
+                                .push(self.read.error("SR1003", *span, message, "invalid name"));
+                        }
+                    }
+                    self.read.distinct(&names, format_args!("`unset-env`"));
+                    test.unset_env = texts(names);
+                }
                 "reuse" => test.reuse = self.read.boolean(node, "reuse").unwrap_or(test.reuse),
                 name => {
                     let value = self.limit(node, name);
@@ -3631,8 +3646,7 @@ fn reserved(name: &str) -> bool {
         "TMPDIR",
     ];
     let upper = name.to_ascii_uppercase();
-    name.is_empty()
-        || name.contains(['=', '\0'])
+    !crate::sys::process::variable_name(name)
         || upper.starts_with("CARGO") && !matches!(upper.as_str(), "CARGO_WORKSPACE_DIR" | "CARGO_WORKSPACE_ROOT_DIR")
         || upper.starts_with("DEP_")
         || upper.starts_with("SUBROSA_")

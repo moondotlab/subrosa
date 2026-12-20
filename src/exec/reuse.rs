@@ -3,7 +3,7 @@
 //! Tests can change each other's fixtures, so their runtime samples never enter the build query graph.
 
 use std::{
-    borrow::Cow,
+    cell::{Cell, OnceCell, RefCell},
     ffi::{OsStr, OsString},
     io,
     path::{Path, PathBuf},
@@ -17,7 +17,7 @@ use crate::{
         Cx,
         inputs::{DENIED, NOTED, kind_value, rights},
     },
-    format::native,
+    format::{native, state},
     model::hash::FastMap,
     store::{self, Look, Observed, Operation, Purity, Recorded, Store},
     sys::{
@@ -28,8 +28,8 @@ use crate::{
 };
 
 /// The launch inputs common to the cases of a run unit: the observation version, the toolchain, and the program, the
-/// directory, and the arguments of the process. A case keys each variable that it read, and its whole environment when
-/// an image of it read that ([`Inputs::values`]).
+/// directory, and the arguments of the process. A case keys the variables that it read or the whole environment
+/// when any image could read it directly ([`Inputs::values`]).
 pub(super) fn context(toolchain: &B3, spec: &ProcessSpec) -> B3 {
     let mut e = Encoder::new(Domain::Case);
     // A pass recorded under another version of the key can describe another run.
@@ -69,7 +69,6 @@ pub(super) struct Traced {
     pub(super) operation: Arc<Operation>,
     pub(super) root: PathBuf,
     pub(super) top: Option<PathBuf>,
-    pub(super) workspace: Arc<str>,
     /// A seed can require tracing even when the command forbids reuse.
     pub(super) forced: Option<Reason>,
 }
@@ -142,6 +141,9 @@ reasons! {
     Omitted => "omitted", "Compile-fail inputs unchanged";
 }
 
+/// Names added, removed and changed, in that order. A common miss shares these lists across cases.
+pub(crate) type Changes = [Vec<String>; 3];
+
 /// What qualified before execution, why a process ran, and what the new outcome permits.
 #[derive(Clone, Debug)]
 pub(crate) struct Decision {
@@ -150,6 +152,7 @@ pub(crate) struct Decision {
     pub(crate) execution: Reason,
     pub(crate) result: Reason,
     pub(crate) input: Option<Box<str>>,
+    pub(crate) changes: Option<Arc<Changes>>,
 }
 
 impl Decision {
@@ -160,6 +163,7 @@ impl Decision {
             execution: reason,
             result: reason,
             input: None,
+            changes: None,
         }
     }
 
@@ -170,6 +174,7 @@ impl Decision {
             execution: reason,
             result: Reason::Untraced,
             input,
+            changes: None,
         }
     }
 }
@@ -184,6 +189,7 @@ impl From<Reason> for Decision {
 pub(super) struct Check {
     pub(super) first: B3,
     pub(super) history: Result<B3, Reason>,
+    pub(super) explain: bool,
     pub(super) timeout: Option<u32>,
 }
 
@@ -281,44 +287,204 @@ fn saved(
 /// A failed read supplies no sample. An absent input supplies a sample with no digest.
 type Samples = FastMap<Look, FastMap<OsString, Option<Option<B3>>>>;
 
-/// The inputs of the cases of one run unit: the root that names each path, and the environment of its case processes,
-/// which gives each value of a variable and the `PATH` of a search.
+/// Only these names point to the private directory. Other temporary variables pass through unchanged.
+pub(super) const TEMPORARY: &[&str] = if cfg!(windows) { &["TMP", "TEMP"] } else { &["TMPDIR"] };
+
+fn temporary(name: &str) -> bool {
+    TEMPORARY.iter().any(|key| same_variable(name, key))
+}
+
+/// A traced test gets its own directory and an empty wrapper.
+pub(super) fn private_variable(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| same_variable(name, "RUSTC_WRAPPER") || temporary(name))
+}
+
+/// Only the launch inputs can outlive a lookup batch. Each fresh execution needs new filesystem samples.
+pub(super) struct Environment {
+    root: PathBuf,
+    workspace: Arc<str>,
+    temporary: PathBuf,
+    whole: OnceCell<OsString>,
+    noted: Cell<bool>,
+    named: RefCell<Variables>,
+}
+
+type Variables = FastMap<String, Option<OsString>>;
+
+impl Environment {
+    pub(super) fn new(exec: &Exec<'_>) -> Self {
+        Self {
+            root: exec.root.clone(),
+            workspace: exec.test_workspace(),
+            temporary: std::env::temp_dir(),
+            whole: OnceCell::new(),
+            noted: Cell::new(false),
+            named: RefCell::default(),
+        }
+    }
+
+    pub(super) fn inputs<'a>(&'a self, spec: &'a ProcessSpec) -> Inputs<'a> {
+        Inputs {
+            environment: self,
+            env: &spec.env,
+        }
+    }
+}
+
+/// The immutable variables of the launch, after the project, runner and harness supplied their settings.
+#[derive(Clone, Copy)]
 pub(super) struct Inputs<'i> {
-    pub(super) root: &'i Path,
-    pub(super) workspace: &'i Arc<str>,
-    pub(super) env: &'i [(OsString, OsString)],
+    env: &'i [(OsString, OsString)],
+    environment: &'i Environment,
 }
 
 impl Inputs<'_> {
-    /// The value of the variable `name`, or `None` when it is unset. The whole environment ([`ENVIRONMENT`]) has the
-    /// hex digest of each variable with its value, but those that no trace keys (`trace::keyed`): subrosa sets each
-    /// of them for each process, so the value that its own parent gave it is no input. The endpoint of the PDB server
-    /// of Windows has another value in each command of a subrosa that starts this one. `PATH` stays, because an
-    /// image that reads its whole environment sees it.
-    fn value(&self, name: &str) -> Option<Cow<'_, OsStr>> {
-        if name == ENVIRONMENT {
-            let seen = (self.env.iter()).filter(|(key, _)| {
-                key.to_str()
-                    .is_none_or(|key| trace::keyed(key) || same_variable(key, "PATH"))
-            });
-            return Some(Cow::Owned(super::environment_key(seen).hex().digits(64).into()));
+    fn variable(&self, name: &str) -> Option<&OsStr> {
+        if temporary(name) {
+            return Some(self.environment.temporary.as_os_str());
         }
-        (self.env.iter())
+        self.env
+            .iter()
             .find(|(key, _)| key.to_str().is_some_and(|key| same_variable(key, name)))
-            .map(|(_, value)| Cow::Borrowed(value.as_os_str()))
+            .map(|(_, value)| value.as_os_str())
     }
 
-    /// Each variable that the images of `trace` read and that a trace keys (`trace::keyed`), with its value, sorted by
-    /// name. An image that read its whole environment keys that too ([`ENVIRONMENT`]).
-    pub(super) fn values(&self, trace: &trace::Trace) -> Vec<(String, Option<OsString>)> {
-        let whole = trace.asked.environ.then_some(ENVIRONMENT);
-        let mut values: Vec<(String, Option<OsString>)> = (trace.variables.iter().map(String::as_str))
-            .filter(|name| trace::keyed(name))
-            .chain(whole)
-            .map(|name| (name.to_owned(), self.value(name).map(Cow::into_owned)))
+    /// A process can inspect the complete block, including PATH, without a call to getenv.
+    /// Each private directory has a stable parent. Its suffix belongs to one execution.
+    fn entries(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.env
+            .iter()
+            .filter_map(|(name, value)| (!private_variable(name)).then_some((name.as_os_str(), value.as_os_str())))
+            .chain(
+                TEMPORARY
+                    .iter()
+                    .map(|name| (OsStr::new(name), self.environment.temporary.as_os_str())),
+            )
+    }
+
+    fn whole(&self) -> &OsStr {
+        self.environment.whole.get_or_init(|| {
+            let mut key = Encoder::new(Domain::Fingerprint);
+            for (name, value) in self.entries() {
+                key.bytes(&native::bytes(name));
+                key.bytes(&native::bytes(value));
+            }
+            key.finish().hex().digits(64).into()
+        })
+    }
+
+    /// Bind each fingerprint to its name and workspace. A note also binds it to its complete environment.
+    fn fingerprint(&self, salt: &str, name: &str, value: &OsStr) -> B3 {
+        let mut key = Encoder::new(Domain::Fingerprint);
+        key.str(&self.environment.workspace);
+        key.str(salt);
+        key.str(name);
+        key.bytes(&native::bytes(value));
+        key.finish()
+    }
+
+    fn named<'a>(&self, name: &str, known: &'a mut Variables) -> Option<&'a OsStr> {
+        if !known.contains_key(name) {
+            let digest = self
+                .variable(name)
+                .map(|value| self.fingerprint("", name, value).hex().digits(64).into());
+            known.insert(name.to_owned(), digest);
+        }
+        known[name].as_deref()
+    }
+
+    fn values(&self, trace: &mut trace::Trace) -> Vec<(String, Option<OsString>)> {
+        if trace.asked.environ {
+            return vec![(String::new(), Some(self.whole().to_owned()))];
+        }
+        let mut known = self.environment.named.borrow_mut();
+        let mut values: Vec<_> = trace
+            .variables
+            .drain()
+            .filter(|name| !name.is_empty() && !same_variable(name, "RUSTC_WRAPPER"))
+            .map(|name| {
+                let value = self.named(&name, &mut known).map(OsStr::to_owned);
+                (name, value)
+            })
             .collect();
-        values.sort();
+        values.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         values
+    }
+
+    /// One optional note per environment, outside every case record. The store checks its key and checksum.
+    fn note(&self) -> Option<(String, Vec<u8>)> {
+        let digest = self.whole().to_str()?;
+        let entries = self
+            .entries()
+            .map(|(name, value)| Some((name.to_str()?, value)))
+            .collect::<Option<Vec<_>>>()?;
+        let bytes = state::bounded(Vec::new(), store::ENVIRONMENT_BOUND, |w| {
+            w.seq(&entries, |w, (name, value)| {
+                w.str(name);
+                w.digest(&self.fingerprint(digest, name, value));
+            });
+        })?;
+        Some((format!("{} {digest}", self.environment.workspace), bytes))
+    }
+
+    /// Only a proven miss reaches this comparison. No missing or damaged note changes the verdict.
+    async fn changes(&self, runtime: &rt::Context, store: &Store, old: &OsStr) -> Option<Arc<Changes>> {
+        let digest = old.to_str()?;
+        let key = format!("{} {digest}", self.environment.workspace);
+        let store = store.clone();
+        let bytes = runtime
+            .blocking(store::ENVIRONMENT_BOUND, move || {
+                store.note(store::Notes::Environment, &key)
+            })
+            .await?;
+        let mut reader = state::Decoder::new(&bytes);
+        let mut was = FastMap::default();
+        for _ in 0..reader.count()? {
+            let name = reader.str()?;
+            if !crate::sys::process::variable_name(name) || was.insert(name, reader.digest()?).is_some() {
+                return None;
+            }
+        }
+        if !reader.rest().is_empty() {
+            return None;
+        }
+        let mut changes = Changes::default();
+        let [added, removed, changed] = &mut changes;
+        for (name, value) in self.entries() {
+            let name = name.to_str()?;
+            match was.remove(name) {
+                Some(tag) if tag == self.fingerprint(digest, name, value) => {}
+                Some(_) => changed.push(name.to_owned()),
+                None => added.push(name.to_owned()),
+            }
+        }
+        removed.extend(was.into_keys().map(str::to_owned));
+        for names in &mut changes {
+            names.sort_unstable();
+        }
+        changes.iter().any(|names| !names.is_empty()).then(|| Arc::new(changes))
+    }
+
+    /// Named observations distinguish an absent variable from an empty value without a diagnostic note.
+    fn named_miss(&self, observed: &Observed, reason: Reason) -> Option<Decision> {
+        let mut known = self.environment.named.borrow_mut();
+        let mut miss = None;
+        for (name, old) in &observed.env {
+            let value = self.named(name, &mut known);
+            if value != old.as_deref() {
+                let (_, [added, removed, changed]) = miss.get_or_insert_with(|| (name, Changes::default()));
+                match (old, value) {
+                    (None, _) => added.push(name.clone()),
+                    (_, None) => removed.push(name.clone()),
+                    _ => changed.push(name.clone()),
+                }
+            }
+        }
+        let (name, changes) = miss?;
+        let mut decision = Decision::miss(Reason::Variable, Some(reason), Some(name.as_str().into()));
+        decision.changes = Some(Arc::new(changes));
+        Some(decision)
     }
 
     /// Sample each distinct observation once before this batch starts any test process.
@@ -340,8 +506,12 @@ impl Inputs<'_> {
             return known;
         }
         let reader = Reader {
-            root: self.root.to_path_buf(),
-            dirs: self.value("PATH").unwrap_or_default().into_owned(),
+            root: self.environment.root.clone(),
+            dirs: if known.contains_key(&Look::Search) {
+                self.variable("PATH").unwrap_or_default().to_owned()
+            } else {
+                OsString::new()
+            },
         };
         let read = move |(name, look): (OsString, Look)| {
             let state = reader.state(&name, look).ok();
@@ -377,22 +547,48 @@ impl Inputs<'_> {
             .filter_map(|check| Some((check.history.ok()?, check.first, check.timeout)))
             .collect();
         let held = store.clone();
-        let workspace = Arc::clone(self.workspace);
+        let workspace = Arc::clone(&self.environment.workspace);
         // Validate records on their file workers. Keep only the observations that the launch can use.
         let read = move |(key, first, timeout)| saved(&held, &workspace, key, first, timeout);
         let mut records = each_read((runtime, "records"), keys, read).await.into_iter();
-        let saved: Vec<_> = checks
+        // Reject a changed launch before collecting any paths. Other records may still need the same paths.
+        let mut misses = FastMap::<OsString, Vec<usize>>::default();
+        let mut saved: Vec<_> = checks
             .into_iter()
-            .map(|check| {
+            .enumerate()
+            .map(|(at, check)| {
                 check.history?;
-                records.next().expect("one read per history key")
+                let (origin, mut observed, reason) = records.next().expect("one read per history key")?;
+                if let [(name, old)] = observed.env.as_mut_slice()
+                    && name == ENVIRONMENT
+                {
+                    if old.as_deref() != Some(self.whole()) {
+                        if check.explain
+                            && let Some(old) = old.take()
+                        {
+                            misses.entry(old).or_default().push(at);
+                        }
+                        return Err(Decision::miss(Reason::Environment, Some(reason), None));
+                    }
+                } else if let Some(miss) = self.named_miss(&observed, reason) {
+                    return Err(miss);
+                }
+                Ok((origin, observed, reason))
             })
             .collect();
+        for (old, indices) in misses {
+            if let Some(changes) = self.changes(runtime, store, &old).await {
+                for at in indices {
+                    if let Err(miss) = &mut saved[at] {
+                        miss.changes = Some(Arc::clone(&changes));
+                    }
+                }
+            }
+        }
         let paths = saved.iter().flatten().flat_map(|(_, observed, _)| &observed.paths);
         let known = self
             .observe((runtime, store), paths.map(|(name, look, _)| (name, *look)))
             .await;
-        let mut variables = FastMap::default();
         saved
             .into_iter()
             .map(|record| {
@@ -418,18 +614,6 @@ impl Inputs<'_> {
                         Decision::miss(why, Some(reason), Some(name.to_string_lossy().into())),
                         Verdict::Trace,
                     );
-                }
-                for (name, old) in &observed.env {
-                    if !variables.contains_key(name) {
-                        variables.insert(name.clone(), self.value(name));
-                    }
-                    if variables[name].as_deref() != old.as_deref() {
-                        let (why, input) = match name.as_str() {
-                            ENVIRONMENT => (Reason::Environment, None),
-                            name => (Reason::Variable, Some(name.into())),
-                        };
-                        return (Decision::miss(why, Some(reason), input), Verdict::Trace);
-                    }
                 }
                 if reason != Reason::Pass {
                     let mut decision = Decision::miss(reason, Some(reason), None);
@@ -458,6 +642,7 @@ impl Inputs<'_> {
                         execution,
                         result,
                         input: None,
+                        changes: None,
                     },
                     action,
                 )
@@ -475,7 +660,7 @@ impl Inputs<'_> {
     ) -> Result<(B3, Observed), Reason> {
         let mut observed = Observed {
             paths: Vec::with_capacity(trace.paths.len()),
-            env: self.values(&trace),
+            env: self.values(&mut trace),
         };
         let paths = std::mem::take(&mut trace.paths);
         let read = paths.iter().filter(|(_, look)| !matches!(look, Look::Metadata(_)));
@@ -504,7 +689,7 @@ impl Inputs<'_> {
         // process.
         let timed = |look: &Look| !matches!(look, Look::Search | Look::Metadata(_));
         let paths: Vec<(PathBuf, Look)> = (observed.paths.iter().filter(|(_, look, _)| timed(look)))
-            .map(|(name, look, _)| (super::trace::path(self.root, name), *look))
+            .map(|(name, look, _)| (super::trace::path(&self.environment.root, name), *look))
             .collect();
         let late = move |(path, look): (PathBuf, Look)| {
             let stat = crate::sys::fs::metadata(&path).ok();
@@ -525,7 +710,7 @@ impl Inputs<'_> {
             return Err(Reason::Recent);
         }
         let first = invocation(first, reason);
-        let key = store::local(&store::key(&first, &observed.digest()), self.workspace);
+        let key = store::local(&store::key(&first, &observed.digest()), &self.environment.workspace);
         // The lookup already validated and held this record. A matching fresh trace needs no second publication.
         if passed && verifying == Some(key) {
             return Ok((key, observed));
@@ -535,7 +720,16 @@ impl Inputs<'_> {
             runtime.blocking(0, move || store.forget(&key)).await;
             return Ok((key, observed));
         }
+        let note = if trace.asked.environ && !self.environment.noted.replace(true) {
+            self.note()
+        } else {
+            None
+        };
+        let bytes = note.as_ref().map_or(0, |(_, bytes)| bytes.len());
         let write = move || {
+            if let Some((key, bytes)) = note {
+                store.write_note(store::Notes::Environment, &key, &bytes);
+            }
             let purity = if reason == Reason::Eligible {
                 Purity::Tracked.in_workspace()
             } else {
@@ -546,7 +740,7 @@ impl Inputs<'_> {
                 .record(&store, (&key, &first), record)
                 .map(|(saved, _)| saved.observed)
         };
-        let observed = runtime.blocking(0, write).await.map_err(|_| Reason::Storage)?;
+        let observed = runtime.blocking(bytes, write).await.map_err(|_| Reason::Storage)?;
         Ok((key, observed))
     }
 }
@@ -697,7 +891,7 @@ fn absent(error: &io::Error) -> bool {
 
 impl Exec<'_> {
     /// All test pass keys use the identity of their working root, including its earlier cached passes.
-    pub(super) fn test_workspace(&self) -> Arc<str> {
+    fn test_workspace(&self) -> Arc<str> {
         let id = if self.root == self.project.dir.as_ref() {
             &self.workspace
         } else {
@@ -720,7 +914,6 @@ impl Exec<'_> {
             operation,
             root: self.root.clone(),
             top: self.checkout(cx).await,
-            workspace: self.test_workspace(),
             forced: None,
         })
     }

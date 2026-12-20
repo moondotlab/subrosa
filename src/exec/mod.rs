@@ -82,16 +82,6 @@ use crate::{
     toolchain::{Found, Lowering, Mode, lower::Lints},
 };
 
-/// The digest of the environment of a test process in launch order, which the first key of each of its cases holds.
-fn environment_key<'e>(variables: impl IntoIterator<Item = &'e (OsString, OsString)>) -> B3 {
-    let mut key = digest::Encoder::new(digest::Domain::Fingerprint);
-    for (name, value) in variables {
-        key.bytes(&crate::format::native::bytes(name));
-        key.bytes(&crate::format::native::bytes(value));
-    }
-    key.finish()
-}
-
 /// The outcome of the actions of a plan in one mode, with the root of the store that holds their results.
 #[derive(Debug)]
 pub(crate) struct Built;

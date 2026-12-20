@@ -226,7 +226,7 @@ pub(crate) struct Observed {
     /// Paths in observation order, absolute or root-relative with `/`, each by its exact name. An absent path has no
     /// digest.
     pub(crate) paths: Vec<(OsString, Look, Option<B3>)>,
-    /// Each variable that the run read and that the invocation does not key, with its exact value, by name.
+    /// Variables outside the invocation key, by name. Tests store digests. Build actions store exact values.
     pub(crate) env: Vec<(String, Option<OsString>)>,
 }
 
@@ -1084,6 +1084,8 @@ const LOG_NOTES: &str = "logs-v1";
 const LIST_NOTES: &str = "lists-v1";
 
 const HISTORY_NOTES: &str = "history-v4";
+const ENVIRONMENT_NOTES: &str = "test-env-v1";
+pub(crate) const ENVIRONMENT_BOUND: usize = 1 << 20;
 
 /// The most bytes of the payload of a history note: about 160,000 cases of 100 bytes.
 const HISTORY_BOUND: usize = 16 << 20;
@@ -1180,6 +1182,8 @@ pub(crate) enum Notes {
     /// The list of each test binary.
     List,
     History,
+    /// Diagnostic names and fingerprints. Only a result record can supply a pass.
+    Environment,
 }
 
 impl Notes {
@@ -1191,13 +1195,14 @@ impl Notes {
             Self::Log => (LOG_NOTES, usize::MAX),
             Self::List => (LIST_NOTES, crate::format::MAX_BYTES),
             Self::History => (HISTORY_NOTES, HISTORY_BOUND),
+            Self::Environment => (ENVIRONMENT_NOTES, ENVIRONMENT_BOUND),
         }
     }
 
     fn key(self, key: &str) -> std::borrow::Cow<'_, str> {
         match self {
             Self::Fetch => format!("index-v{} {key}", INDEX.1).into(),
-            Self::CargoLock | Self::Log | Self::List | Self::History => key.into(),
+            Self::CargoLock | Self::Log | Self::List | Self::History | Self::Environment => key.into(),
         }
     }
 }

@@ -4,15 +4,59 @@
 use super::{Answer, Request, Session};
 use crate::{
     diagnostic::Diagnostic,
-    exec::{Case, CaseReport, Report, Tested, reuse::Reason},
+    exec::{
+        Case, CaseReport, Report, Tested,
+        reuse::{Changes, Reason},
+    },
     format::json::{self, Writer},
     project::Selector,
     sys::{fs, rt},
 };
-use std::{borrow::Cow, collections::BTreeMap, io, path::PathBuf};
+use std::{borrow::Cow, collections::BTreeMap, io, path::PathBuf, sync::Arc};
 
 const REPORT: &str = "test reuse";
 const LIMIT: usize = crate::format::MAX_BYTES;
+
+const KINDS: [&str; 3] = ["added", "removed", "changed"];
+
+/// A group number is local to one selection. Its names occur once in the report.
+pub(crate) struct Group {
+    pub(crate) id: u64,
+    pub(crate) cases: u64,
+    pub(crate) changes: Arc<Changes>,
+}
+
+impl Group {
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.object_start();
+        w.key("id");
+        w.u64(self.id);
+        w.key("cases");
+        w.u64(self.cases);
+        for (kind, names) in KINDS.into_iter().zip(self.changes.iter()) {
+            w.key(kind);
+            w.strings(names);
+        }
+        w.object_end();
+    }
+
+    fn read(r: &mut json::Reader<'_>, event: json::Event<'_>) -> Option<Self> {
+        if event != json::Event::ObjectStart || r.next_key()?? != "id" {
+            return None;
+        }
+        let id = r.next_u64()?;
+        let cases = (r.next_key()?? == "cases").then(|| r.next_u64())??;
+        let mut changes = Changes::default();
+        for (kind, names) in KINDS.into_iter().zip(&mut changes) {
+            *names = (r.next_key()?? == kind).then(|| r.next_strings())??;
+        }
+        r.next_key()?.is_none().then(|| Self {
+            id,
+            cases,
+            changes: Arc::new(changes),
+        })
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Summary {
@@ -24,6 +68,8 @@ pub(crate) struct Summary {
     pub(crate) verified: usize,
     pub(crate) differed: usize,
     pub(crate) reasons: BTreeMap<Reason, usize>,
+    ids: BTreeMap<Arc<Changes>, usize>,
+    pub(crate) groups: Vec<Group>,
 }
 
 impl Summary {
@@ -36,6 +82,20 @@ impl Summary {
         if case.origin.is_some() {
             self.reused += 1;
             return;
+        }
+        if case.outcome != Case::Filtered
+            && let Some(changes) = &case.decision.changes
+        {
+            let index = *self.ids.entry(Arc::clone(changes)).or_insert_with(|| {
+                let index = self.groups.len();
+                self.groups.push(Group {
+                    id: index as u64 + 1,
+                    cases: 0,
+                    changes: Arc::clone(changes),
+                });
+                index
+            });
+            self.groups[index].cases += 1;
         }
         let ran = matches!(case.outcome, Case::Passed | Case::Failed);
         self.executed += usize::from(ran);
@@ -84,10 +144,26 @@ impl Summary {
             w.u64(*count as u64);
         }
         w.object_end();
+        if !self.groups.is_empty() {
+            w.key("environment_changes");
+            w.array_start();
+            for group in &self.groups {
+                group.write(w);
+            }
+            w.array_end();
+        }
     }
 }
 
-fn write(w: &mut Writer, run: &Tested, case: &CaseReport<'_>, operation: &str, profile: &str, verifying: bool) {
+fn write(
+    w: &mut Writer,
+    run: &Tested,
+    case: &CaseReport<'_>,
+    operation: &str,
+    profile: &str,
+    verifying: bool,
+    counts: &Summary,
+) {
     for (key, text) in [
         ("type", "reuse"),
         ("operation", operation),
@@ -109,10 +185,10 @@ fn write(w: &mut Writer, run: &Tested, case: &CaseReport<'_>, operation: &str, p
         w.key(key);
         w.string(text);
     }
-    decision(w, case, verifying);
+    decision(w, case, verifying, counts);
 }
 
-pub(crate) fn decision(w: &mut Writer, case: &CaseReport<'_>, verifying: bool) {
+pub(crate) fn decision(w: &mut Writer, case: &CaseReport<'_>, verifying: bool, counts: &Summary) {
     let verification = match case.verified {
         Some(comparison) if comparison.differed.is_some() => "differed",
         Some(_) => "matched",
@@ -146,6 +222,10 @@ pub(crate) fn decision(w: &mut Writer, case: &CaseReport<'_>, verifying: bool) {
         Some(name) => w.string(name),
         None => w.null(),
     }
+    if let Some(changes) = &case.decision.changes {
+        w.key("environment_group");
+        w.u64(counts.groups[counts.ids[changes]].id);
+    }
 }
 
 /// Keep a single bounded copy of the command's JSON Lines output beside its event logs.
@@ -158,7 +238,15 @@ fn snapshot(report: &Report, profile: &str) -> io::Result<Vec<u8>> {
             for case in run.reports().filter(|case| case.outcome != Case::Filtered) {
                 counts.add(&case);
                 json::line(&mut bytes, &mut w, |w| {
-                    write(w, run, &case, &report.log.operation, profile, tests.verify_reuse)
+                    write(
+                        w,
+                        run,
+                        &case,
+                        &report.log.operation,
+                        profile,
+                        tests.verify_reuse,
+                        &counts,
+                    )
                 })?;
                 if bytes.len() > LIMIT {
                     return Err(io::Error::other("test reuse report exceeds 64 MiB"));
@@ -214,6 +302,7 @@ pub(crate) struct Explanation<'a> {
     pub(crate) verification: Cow<'a, str>,
     pub(crate) recorded: Option<Reason>,
     pub(crate) input: Option<Cow<'a, str>>,
+    pub(crate) group: Option<u64>,
 }
 
 impl<'a> Explanation<'a> {
@@ -245,8 +334,19 @@ impl<'a> Explanation<'a> {
                 None => None,
             },
             input: (r.next_key()?? == "input").then(|| r.next_nullable())??,
+            group: match r.next_key()?.as_deref() {
+                Some("environment_group") => {
+                    let id = r.next_u64()?;
+                    if r.next_key()?.is_some() {
+                        return None;
+                    }
+                    Some(id)
+                }
+                None => None,
+                _ => return None,
+            },
         };
-        (r.next_key()?.is_none() && r.next_event().ok()?.is_none()).then_some(entry)
+        r.next_event().ok()?.is_none().then_some(entry)
     }
 }
 
@@ -255,11 +355,26 @@ pub(crate) fn missing() -> Diagnostic {
         .help("run `sr test` with the same store and workspace")
 }
 
-fn select(bytes: Vec<u8>, selector: Option<Selector>) -> Result<Vec<u8>, Diagnostic> {
+/// Reports before the first environment note have no groups.
+pub(crate) fn groups(bytes: &[u8]) -> Option<Vec<Group>> {
+    let last = bytes.trim_ascii_end().rsplit(|&byte| byte == b'\n').next()?;
+    let mut r = json::object(last)?;
+    while let Some(key) = r.next_key()? {
+        if key == "environment_changes" {
+            return (r.next_event().ok()?? == json::Event::ArrayStart).then(|| r.array(Group::read))?;
+        }
+        r.skip_value().ok()?;
+    }
+    Some(Vec::new())
+}
+
+fn select(bytes: Vec<u8>, selector: Option<Selector>) -> Result<(Vec<u8>, Option<Group>), Diagnostic> {
     if bytes.is_empty() {
         return Err(missing());
     }
-    let Some(selector) = selector else { return Ok(bytes) };
+    let Some(selector) = selector else {
+        return Ok((bytes, None));
+    };
     let mut found = None;
     for line in json::lines(&bytes) {
         if json::record_type(line.bytes).as_deref() == Some("reuse-summary") {
@@ -271,17 +386,29 @@ fn select(bytes: Vec<u8>, selector: Option<Selector>) -> Result<Vec<u8>, Diagnos
                 return Err(Diagnostic::error("SR5083", "more than one recorded test matches")
                     .help("specify `package:NAME crate:NAME kind:KIND test:FULL_NAME`"));
             }
-            found = Some(line.bytes);
+            found = Some((line.bytes, case.group));
         }
     }
-    let Some(line) = found else {
+    let Some((line, group)) = found else {
         return Err(Diagnostic::error("SR5083", "no test in the last selection matches")
             .help("check the selector or list the selection with `sr why reuse`"));
     };
-    Ok([line, b"\n"].concat())
+    let group = match group {
+        Some(id) => Some(
+            groups(&bytes)
+                .and_then(|groups| groups.into_iter().find(|group| group.id == id))
+                .ok_or_else(missing)?,
+        ),
+        None => None,
+    };
+    Ok(([line, b"\n"].concat(), group))
 }
 
-pub(crate) async fn last(runtime: &rt::Context, request: &Request<'_>, selector: Option<Selector>) -> Answer<Vec<u8>> {
+pub(crate) async fn last(
+    runtime: &rt::Context,
+    request: &Request<'_>,
+    selector: Option<Selector>,
+) -> Answer<(Vec<u8>, Option<Group>)> {
     Session::stored(runtime, request, "explain test reuse", async |_, root, store| {
         let dir = store.join("state").join(crate::store::workspace(&root.dir));
         runtime

@@ -43,7 +43,7 @@ pub(super) fn noted_cases(payload: &[u8]) -> Option<Vec<(String, Case)>> {
         .collect()
 }
 
-/// A binary keys its list directly. A rustdoc list starts with the 32 raw bytes of its observation key.
+/// A binary keys its list directly. Rustdoc and runners prefix their lists with a 32-byte observation key.
 /// Both lists then hold one UTF-8 name per line.
 pub(super) fn list_note(cases: &[(String, Case)], observation: Option<B3>) -> Vec<u8> {
     let mut bytes = Vec::new();

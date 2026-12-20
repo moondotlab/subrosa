@@ -27,6 +27,7 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
         '--example' = @()
         '--junit' = @()
         '--seed' = @()
+        '--unset-env' = @()
         '--shards' = @()
         '--weights' = @()
         '--partition' = @()
@@ -97,14 +98,14 @@ Register-ArgumentCompleter -Native -CommandName sr -ScriptBlock {
             'sr tool' { @('run', 'install', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr tool run' { @('--locked', '--bin', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr tool install' { @('--locked', '--bin', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
-            'sr test' { @('--package', '-p', '--workspace', '--target', '--profile', '--release', '-r', '--features', '-F', '--all-features', '--no-default-features', '--isolated', '--fail-fast', '--locked', '--no-capture', '--no-run', '--since', '--junit', '--failed', '--seed', '--verify-reuse', '--edits', '--accept', '--bless', '--plan', '--shards', '--weights', '--partition', '--plan-file', '--record', '--coverage', '--sanitize', '--bundle', '--run-bundle', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
+            'sr test' { @('--package', '-p', '--workspace', '--target', '--profile', '--release', '-r', '--features', '-F', '--all-features', '--no-default-features', '--isolated', '--fail-fast', '--locked', '--no-capture', '--no-run', '--since', '--junit', '--failed', '--seed', '--unset-env', '--verify-reuse', '--edits', '--accept', '--bless', '--plan', '--shards', '--weights', '--partition', '--plan-file', '--record', '--coverage', '--sanitize', '--bundle', '--run-bundle', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr bench' { @('--package', '-p', '--workspace', '--target', '--profile', '--release', '-r', '--features', '-F', '--all-features', '--no-default-features', '--isolated', '--fail-fast', '--locked', '--sanitize', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr fuzz' { @('--package', '-p', '--target', '--profile', '--features', '-F', '--all-features', '--no-default-features', '--fail-fast', '--locked', '--sanitize', '--runs', '--seconds', '--seed', '--input', '--minimize', '--no-capture', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr doc' { @('--package', '-p', '--workspace', '--target', '--profile', '--release', '-r', '--features', '-F', '--all-features', '--no-default-features', '--isolated', '--plan', '--explain', '--fail-fast', '--locked', '--no-deps', '--document-private-items', '--open', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr fmt' { @('--check', '--stdin', '--workspace', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr fix' { @('--package', '-p', '--workspace', '--target', '--profile', '--release', '-r', '--baseline', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr audit' { @('--refresh', '--file', '--binary', '--advisory-verifier', '--link-verifier', '--sign-link', '--link-receipt', '--review-verifier', '--sign-review', '--publish-advisories', '--deny-exit-code', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
-            'sr ci' { @('verify', '--locked', '--plan', '--shards', '--weights', '--partition', '--plan-file', '--record', '--verify-reuse', '--since', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
+            'sr ci' { @('verify', '--locked', '--plan', '--shards', '--weights', '--partition', '--plan-file', '--record', '--unset-env', '--verify-reuse', '--since', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr ci verify' { @('--base', '--native', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr preinstantiate' { @('--output', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }
             'sr self' { @('update', 'rollback', '--help', '-h', '--version', '-V', '--format', '--color', '--set', '--offline', '--jobs', '-j', '--trace') }

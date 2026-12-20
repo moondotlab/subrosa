@@ -9,7 +9,7 @@ function __sr_path
             continue
         end
         switch $word
-            case --format --color --set --jobs -j --trace --name --package -p --kind --target --profile --features -F --since --sanitize --message-format --edits --bin --example --junit --seed --shards --weights --partition --plan-file --record --coverage --bundle --run-bundle --runs --seconds --input --stdin --file --binary --advisory-verifier --link-verifier --sign-link --link-receipt --review-verifier --sign-review --publish-advisories --output --crate --field --view --out --advisory --precise --when --registry --path --git --rev --tag --branch --token --base --mode --fact --lock --timeout-ms --agent --component --verifier --site --format-version --manifest-path
+            case --format --color --set --jobs -j --trace --name --package -p --kind --target --profile --features -F --since --sanitize --message-format --edits --bin --example --junit --seed --unset-env --shards --weights --partition --plan-file --record --coverage --bundle --run-bundle --runs --seconds --input --stdin --file --binary --advisory-verifier --link-verifier --sign-link --link-receipt --review-verifier --sign-review --publish-advisories --output --crate --field --view --out --advisory --precise --when --registry --path --git --rev --tag --branch --token --base --mode --fact --lock --timeout-ms --agent --component --verifier --site --format-version --manifest-path
                 set skip 1
             case '-*'
             case '*'
@@ -41,6 +41,7 @@ complete -c sr -l bin -x -a ''
 complete -c sr -l example -x -a ''
 complete -c sr -l junit -x -a ''
 complete -c sr -l seed -x -a ''
+complete -c sr -l unset-env -x -a ''
 complete -c sr -l shards -x -a ''
 complete -c sr -l weights -x -a ''
 complete -c sr -l partition -x -a ''
@@ -298,6 +299,7 @@ complete -c sr -n 'test (__sr_path) = \'sr test\'' -l since -d 'Run only the wor
 complete -c sr -n 'test (__sr_path) = \'sr test\'' -l junit -d 'Write a JUnit report of each run to this file, also when a run failed'
 complete -c sr -n 'test (__sr_path) = \'sr test\'' -l failed -d 'Run only the tests that failed last time or have no recorded outcome'
 complete -c sr -n 'test (__sr_path) = \'sr test\'' -l seed -d 'Seed the entropy of each test with this value of 1 to 16 hex digits'
+complete -c sr -n 'test (__sr_path) = \'sr test\'' -l unset-env -d 'Remove an inherited test variable before the project and runner set theirs. Repeat or use `[test] unset-env`'
 complete -c sr -n 'test (__sr_path) = \'sr test\'' -l verify-reuse -d 'Run each test whose recorded pass would stand for its run, and compare the two outcomes'
 complete -c sr -n 'test (__sr_path) = \'sr test\'' -l edits -d 'Check a candidate: the project with the edit set of this JSON Lines file (`-` for standard input)'
 complete -c sr -n 'test (__sr_path) = \'sr test\'' -l accept -d 'Write the edit set into the project when the candidate passes'
@@ -439,6 +441,7 @@ complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l weights -d 'Weigh each item 
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l partition -d 'Run shard k of n of the plan of `--plan-file`. A shard past the plan is empty'
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l plan-file -d 'The JSON output of `sr ci --plan` that `--partition` runs'
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l record -d 'Also write the shard record of `--partition` to this file'
+complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l unset-env -d 'Remove an inherited test variable before the project and runner set theirs. Repeat or use `[test] unset-env`'
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l verify-reuse -d 'Run each test whose recorded pass would stand for its run, and compare the two outcomes'
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l since -d 'Run only the work that the changes since this revision can affect (`<revision>...` for the merge base)'
 complete -c sr -n 'test (__sr_path) = \'sr ci\'' -l help -d 'Show help'

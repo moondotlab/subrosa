@@ -327,6 +327,8 @@ fn environment(tests: &Tests, run: &Run, spec: &mut ProcessSpec, doctest: bool) 
     if doctest && !env.iter().any(ice) {
         env.push(("RUSTC_ICE".into(), "0".into()));
     }
+    // Order the final names. An overlay has the same position whether it replaced an inherited value or added one.
+    env.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     env
 }
 
@@ -384,8 +386,7 @@ struct Launch<'r> {
     target: PathBuf,
     /// The launch inputs shared by the cases of this run unit.
     context: B3,
-    real: PathBuf,
-    workspace: Arc<str>,
+    environment: reuse::Environment,
     /// The inputs of the corpus of a fuzz crate, which are its cases, and the campaign of `sr fuzz`.
     inputs: Option<Result<Vec<String>, String>>,
     campaign: Option<Fuzzing>,
@@ -515,6 +516,19 @@ impl<'r> Launch<'r> {
             .as_ref()
             .filter(|selector| !doctest || selector.names_tests() || !selector.takes(&of_case(&identities, None)));
         spec.env = environment(tests, &run, &mut spec, doctest);
+        if runtime.tokens().machine_enabled() {
+            // The token replaces these inputs even when a project removes or sets the inherited names.
+            spec.env
+                .retain(|(name, _)| name.to_str().is_none_or(|name| !Token::jobserver_variable(name)));
+            if let Some(root) = rt::chosen_root() {
+                spec.env.push((rt::ADMISSION_ROOT.into(), root.into_os_string()));
+            }
+        }
+        #[cfg(windows)]
+        spec.env.retain(|(name, _)| {
+            name.to_str()
+                .is_none_or(|name| !same_variable(name, crate::sys::process::PDB_ENDPOINT))
+        });
         let holds = |flags: &[&str]| (tests.args.iter()).any(|arg| flags.iter().any(|flag| arg == *flag));
         let (exact, captured) = (holds(&["--exact"]), holds(&["--nocapture", "--no-capture"]));
         let words: Vec<String> = (tests.args.iter().filter_map(|arg| arg.to_str()))
@@ -592,8 +606,7 @@ impl<'r> Launch<'r> {
             affected: tests.affected,
             target: exec.target.clone(),
             context,
-            real: exec.root.clone(),
-            workspace: exec.test_workspace(),
+            environment: reuse::Environment::new(exec),
             inputs,
             campaign,
             bless: tests.bless,
@@ -764,8 +777,9 @@ impl<'r> Launch<'r> {
 
     /// Lists and selects cases. A valid saved pass releases the slot without starting a process.
     async fn cases(&mut self, mut slot: TestSlot, started: Instant) -> Result<(), Done> {
+        let runner = self.identified.as_ref().is_some_and(|(_, runner)| runner.is_some());
         let identity = self.identity(started).await?;
-        let listed = self.list(&mut slot, identity.as_deref(), started).await?;
+        let listed = self.list(&mut slot, identity.as_deref(), runner, started).await?;
         let earlier = self.earlier().await;
         let missing = earlier.as_ref().err().copied().unwrap_or(Reason::History);
         let earlier = earlier.ok();
@@ -897,18 +911,21 @@ impl<'r> Launch<'r> {
         })
     }
 
-    /// A binary has a content identity. Rustdoc expands source, so its list also requires the inputs of that expansion.
-    async fn inventory(&self, key: String, docs: Option<B3>) -> Option<Vec<(String, Case)>> {
+    /// Rustdoc and runners can change the list without changing the binary. Check their observed inputs.
+    async fn inventory(&self, key: String, observed: Option<B3>) -> Option<Vec<(String, Case)>> {
         let store = self.store.clone();
         let bytes = self
             .runtime
             .blocking(0, move || store.note(crate::store::Notes::List, &key))
             .await?;
-        let Some(first) = docs else { return noted_cases(&bytes) };
+        let Some(first) = observed else {
+            return noted_cases(&bytes);
+        };
         let (key, names) = bytes.split_first_chunk::<32>()?;
         let check = Check {
             first,
             history: Ok(B3::from_bytes(*key)),
+            explain: false,
             timeout: self.settings.timeout,
         };
         let (_, verdict) = self
@@ -923,7 +940,13 @@ impl<'r> Launch<'r> {
     }
 
     /// Gets cases from a saved harness list, from the fuzz corpus, or by running the harness.
-    async fn list(&mut self, slot: &mut TestSlot, identity: Option<&str>, started: Instant) -> Result<Listed, Done> {
+    async fn list(
+        &mut self,
+        slot: &mut TestSlot,
+        identity: Option<&str>,
+        runner: bool,
+        started: Instant,
+    ) -> Result<Listed, Done> {
         let note = identity.map(str::to_owned).filter(|_| self.harness == Harness::Libtest);
         let listed = self.harness != Harness::Custom;
         // Each case takes its settings from the groups of `[test]`. A run unit that no group can take checks no name of
@@ -936,11 +959,22 @@ impl<'r> Launch<'r> {
             && self.selector.is_none()
             && !(self.failed_only || self.selects || self.shown)
             && candidates.is_empty();
-        let docs = (self.doctest && !unlisted && self.reusing)
-            .then(|| reuse::first(&self.context, "rustdoc --list", &self.listing, &[]));
-        let inventory = note.clone().or_else(|| docs.map(|first| format!("rustdoc {first}")));
+        let dynamic = (runner && note.is_some()) || (self.doctest && !unlisted);
+        let observed = (dynamic && self.reusing).then(|| {
+            reuse::first(
+                &self.context,
+                note.as_deref().unwrap_or("rustdoc --list"),
+                &self.listing,
+                &[],
+            )
+        });
+        let inventory = if dynamic {
+            observed.map(|first| format!("list {first}"))
+        } else {
+            note.clone()
+        };
         let noted = match &inventory {
-            Some(key) => self.inventory(key.clone(), docs).await,
+            Some(key) => self.inventory(key.clone(), observed).await,
             None => None,
         };
         if let Some(cases) = noted {
@@ -960,11 +994,11 @@ impl<'r> Launch<'r> {
         } else if listed && !unlisted {
             let mut list = self.spec.clone();
             list.args.extend_from_slice(&self.listing);
-            let mut tree = match docs {
+            let mut tree = match observed {
                 Some(first) => self
                     .tracer(true, started)
                     .await?
-                    .map(|traced| Tree::new((traced, first, None), self.tested.named())),
+                    .map(|traced| Tree::new(Some((traced, first, None)), self.tested.named())),
                 None => None,
             };
             let began = Instant::now();
@@ -976,7 +1010,7 @@ impl<'r> Launch<'r> {
                     .is_ok_and(|r| r.status == Status::Exited(0) && r.stdout.complete() && !r.leaked);
                 let ran = (complete, rt::elapsed(began), false, None);
                 let (key, _, reason, _) = tree
-                    .end((self.runtime, &self.store, &self.spec.env), ran, complete)
+                    .end((self.runtime, &self.store, self.inputs()), ran, complete)
                     .await;
                 if reason == Reason::Eligible {
                     observation = key;
@@ -985,7 +1019,7 @@ impl<'r> Launch<'r> {
             let result = result?;
             match listed_cases(&result.stdout, self.doctest) {
                 Some(cases) if result.status == Status::Exited(0) => {
-                    if let Some(key) = inventory.filter(|_| docs.is_none() || observation.is_some()) {
+                    if let Some(key) = inventory.filter(|_| !dynamic || observation.is_some()) {
                         let payload = list_note(&cases, observation);
                         let store = self.store.clone();
                         self.runtime
@@ -1211,11 +1245,7 @@ impl<'r> Launch<'r> {
     }
 
     fn inputs(&self) -> reuse::Inputs<'_> {
-        reuse::Inputs {
-            root: &self.real,
-            workspace: &self.workspace,
-            env: &self.spec.env,
-        }
+        self.environment.inputs(&self.spec)
     }
 
     /// Match the selected cases to their history once. A complete hit starts no process and writes no history.
@@ -1277,6 +1307,7 @@ impl<'r> Launch<'r> {
                 Check {
                     first,
                     history,
+                    explain: true,
                     timeout,
                 }
             })
@@ -1428,6 +1459,7 @@ impl<'r> Launch<'r> {
         let check = Check {
             first,
             history,
+            explain: true,
             timeout: run.timeout.map(|(seconds, _)| seconds),
         };
         let mode = (self.verifying, self.affected, given.is_some());
@@ -1603,9 +1635,12 @@ impl<'r> Launch<'r> {
 
     /// Runs each chosen case in a process of its own, on `held`.
     async fn alone(&mut self, (held, chosen, checked): (Grant, Chosen, Checked), started: Instant) {
+        // Remove the overwritten values once, before each case clones the launch.
+        self.spec.env.retain(|(name, _)| !reuse::private_variable(name));
         let lone = Lone {
             admission: self.admission,
             spec: &self.spec,
+            inputs: self.environment.inputs(&self.spec),
             named: chosen.named,
             exact: self.exact,
             settings: &self.settings,
@@ -1675,8 +1710,9 @@ impl<'r> Launch<'r> {
         // A run of one process is one start, of the recorded peak of its run.
         let peak = earlier.and_then(|earlier| earlier.peak);
         let memory = self.admission.room(&self.room, peak, (held.tokens.len(), self.jobs));
-        // A traced tree runs with a private temporary directory, which the trace leaves out.
-        let mut tree = tree.map(|tree| Tree::new(tree, self.tested.named()));
+        // A clock or entropy exclusion saves the trace. It must keep the same private environment.
+        let mut tree = (tree.is_some() || self.tested.decision.execution == Reason::Untraced)
+            .then(|| Tree::new(tree, self.tested.named()));
         let process_context = (self.runtime, self.stop, &held.tokens[0], memory);
         let (ran, slowest) = match self.harness {
             Harness::Fuzz => {
@@ -1729,7 +1765,7 @@ impl<'r> Launch<'r> {
                 verifying.as_ref().map(|check| check.origin.key),
             );
             let (key, entropy, reason, observed) =
-                (tree.end((self.runtime, &self.store, &self.spec.env), ran, finished.is_some())).await;
+                (tree.end((self.runtime, &self.store, self.inputs()), ran, finished.is_some())).await;
             self.tested.decision.result = if !self.tested.flaky.is_empty() {
                 Reason::Flaky
             } else if !passed && reason == Reason::Eligible {

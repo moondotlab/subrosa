@@ -385,7 +385,7 @@ fn surface_dump_is_the_whole_table() {
 }
 
 /// `sr debug reference` must preserve the reviewed output for commands, codes, keys and variables.
-/// The digests of the five reviewed files at 283cd8e catch omissions and changes to the Markdown.
+/// The digests of the five reviewed files catch omissions and changes to the Markdown.
 #[test]
 fn the_reference_pages_hold_each_command_code_key_and_variable() {
     let help = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/cli/snapshots/help.txt");
@@ -400,7 +400,7 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
     for (page, expected) in [
         (
             "commands",
-            "b3:437e3407506d32aeef95e4530244eb4908dcec34353a4f489d8eb03749aec91c",
+            "b3:2a29d56a2952119757a18115e10a56cf5d229f1168871f6aa6b6ae958e6fbadb",
         ),
         (
             "codes",
@@ -408,7 +408,7 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
         ),
         (
             "manifest-keys",
-            "b3:f5ad05cb5d62e772dac760c5c84a4d94b9b1a3a857d4472cc616a186298459f8",
+            "b3:e76c868bbe6d4e3f2594bdfe7c2a67611d94558af10f4f306361576c8792fb03",
         ),
         (
             "configuration",

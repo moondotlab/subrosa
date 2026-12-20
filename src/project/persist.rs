@@ -634,7 +634,8 @@ persist!(TestSettings {
     slow,
     retries,
     groups,
-    reuse
+    reuse,
+    unset_env
 });
 
 impl Persist for TestGroup {

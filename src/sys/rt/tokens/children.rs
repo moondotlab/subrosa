@@ -340,6 +340,18 @@ impl Token {
         Ok(())
     }
 
+    /// Machine admission supplies these variables to each child. A local runtime passes them through.
+    pub(crate) fn jobserver_variable(name: &str) -> bool {
+        [
+            "MAKEFLAGS",
+            "CARGO_MAKEFLAGS",
+            crate::format::trace::JOBSERVER_VARIABLE,
+            machine::ROOT,
+        ]
+        .iter()
+        .any(|key| crate::sys::process::same_variable(name, key))
+    }
+
     pub(crate) fn environment<'e>(
         &self,
         context: &Context,
@@ -365,15 +377,19 @@ impl Token {
         }
         let child = paying.account.as_ref().expect("the child account is initialized");
         let variable = crate::format::trace::JOBSERVER_VARIABLE;
-        let mut result = environment.to_vec();
-        result.retain(|(name, _)| name != "MAKEFLAGS" && name != "CARGO_MAKEFLAGS" && name != variable);
+        let mut result = Vec::with_capacity(environment.len() + 4);
+        result.extend(
+            environment
+                .iter()
+                .filter(|(key, _)| key.to_str().is_none_or(|name| !Self::jobserver_variable(name)))
+                .cloned(),
+        );
         if let Some(flags) = child.jobserver.flags() {
             result.push(("MAKEFLAGS".into(), flags.into()));
             result.push(("CARGO_MAKEFLAGS".into(), flags.into()));
         }
         result.push((variable.into(), child.scope.dir.clone().into_os_string()));
         // A nested subrosa joins the admission root of its caller, where its scope is.
-        result.retain(|(name, _)| name != machine::ROOT);
         if let Some(root) = machine::chosen_root() {
             result.push((machine::ROOT.into(), root.into_os_string()));
         }

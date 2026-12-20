@@ -389,6 +389,11 @@ pub(crate) fn running(process: &mut Detached) -> io::Result<bool> {
     }
 }
 
+/// A process variable has a nonempty name, separate from its value.
+pub(crate) fn variable_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['=', '\0'])
+}
+
 /// Whether two environment names match under the current host rule.
 #[cfg(not(windows))]
 pub(crate) fn same_variable(left: &str, right: &str) -> bool {

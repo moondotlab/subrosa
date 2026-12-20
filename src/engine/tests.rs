@@ -262,7 +262,7 @@ fn a_save_writes_the_version_22_layout() {
         let file = |generation: u8, revision: u8| {
             let boot = crate::sys::fs::boot().unwrap_or_default();
             [
-                &b"sr-state\x16\x04test"[..],
+                &b"sr-state\x17\x04test"[..],
                 &[u8::try_from(boot.len()).unwrap()],
                 boot.as_bytes(),
                 &[generation, revision],

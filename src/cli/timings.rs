@@ -101,6 +101,22 @@ pub(super) async fn rebuild(
     Ok(())
 }
 
+pub(super) fn environment_changes(text: &mut String, group: &query::reuse::Group, aggregate: bool) {
+    if aggregate {
+        let noun = if group.cases == 1 { "test" } else { "tests" };
+        writeln!(text, "  Environment #{} · {} {noun}", group.id, group.cases).unwrap_or_default();
+    }
+    for (label, names) in ["Added", "Removed", "Changed"].into_iter().zip(group.changes.iter()) {
+        if !names.is_empty() {
+            let names = names
+                .iter()
+                .map(|name| name.escape_debug().to_string())
+                .collect::<Vec<_>>();
+            writeln!(text, "    {label:<9}{}", names.join(", ")).unwrap_or_default();
+        }
+    }
+}
+
 /// Show the recorded decision without sampling the inputs of the test again.
 pub(super) async fn reuse(
     runtime: &rt::Context,
@@ -113,25 +129,60 @@ pub(super) async fn reuse(
     let inputs = inputs(parsed)?;
     let operation = Operation::start("Querying", format, environment, &inputs.counts);
     let answer = query::reuse::last(runtime, &inputs.request(), selector).await;
-    let (bytes, elapsed) = operation.answer(answer, (stdout, stderr))?;
+    let ((bytes, selected), elapsed) = operation.answer(answer, (stdout, stderr))?;
     if format == Format::Json {
-        super::emit(stdout, &bytes);
+        if let Some(group) = selected {
+            // Keep a selected case self-contained, without repeating its names in the stored report.
+            let mut w = Writer::new();
+            group.write(&mut w);
+            super::emit(
+                stdout,
+                bytes
+                    .strip_suffix(b"}\n")
+                    .ok_or_else(|| fail(query::reuse::missing(), EXIT_FAILED))?,
+            );
+            super::emit(stdout, b",\"environment\":");
+            super::emit(stdout, w.text().as_bytes());
+            super::emit(stdout, b"}\n");
+        } else {
+            super::emit(stdout, &bytes);
+        }
     } else {
-        for line in crate::format::json::lines(&bytes) {
+        if selected.is_none() {
+            let groups = query::reuse::groups(&bytes).ok_or_else(|| fail(query::reuse::missing(), EXIT_FAILED))?;
+            let mut text = String::new();
+            for group in &groups {
+                environment_changes(&mut text, group, true);
+            }
+            super::emit(stdout, text.as_bytes());
+        }
+        for (index, line) in crate::format::json::lines(&bytes).enumerate() {
             if crate::format::json::record_type(line.bytes).as_deref() == Some("reuse-summary") {
                 break;
             }
             let case = query::reuse::Explanation::read(line.bytes)
                 .ok_or_else(|| fail(query::reuse::missing(), EXIT_FAILED))?;
-            let mut text = format!(
-                "Last recorded selection  {}  {}\n{}::{}/{}  {}  ({})",
-                case.operation, case.profile, case.package, case.kind, case.krate, case.name, case.scope
-            );
+            let mut text = String::new();
+            if index == 0 {
+                writeln!(text, "Last recorded selection  {}  {}", case.operation, case.profile).unwrap_or_default();
+            }
+            write!(
+                text,
+                "{}::{}/{}  {}  ({})",
+                case.package, case.kind, case.krate, case.name, case.scope
+            )
+            .unwrap_or_default();
             if let Some(recorded) = case.recorded.filter(|&reason| reason != case.previous) {
                 write!(text, "\n  Recorded   {}", recorded.label()).unwrap_or_default();
             }
             write!(text, "\n  Previous   {}", case.previous.label()).unwrap_or_default();
-            if let Some(input) = case.input {
+            if let Some(group) = &selected {
+                text.push('\n');
+                environment_changes(&mut text, group, false);
+                text.pop();
+            } else if let Some(id) = case.group {
+                write!(text, "  (environment #{id})").unwrap_or_default();
+            } else if let Some(input) = case.input {
                 write!(text, "  {input}").unwrap_or_default();
             }
             if case.execution == case.previous && matches!(case.outcome.as_ref(), "passed" | "failed") {

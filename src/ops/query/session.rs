@@ -667,7 +667,7 @@ impl Session {
         store: PathBuf,
         (fail_fast, feed, mut tests): (bool, Option<Arc<crate::exec::Feed>>, crate::exec::Tests),
     ) -> Result<Build, Vec<Diagnostic>> {
-        tests.settings = (*self.engine.get::<project::TestTable>(runtime, root).await?).clone();
+        tests.configure(&*self.engine.get::<project::TestTable>(runtime, root).await?);
         self.hold_target(runtime, root, true).await?;
         let dir = store.join("state").join(crate::store::workspace(&root.dir));
         self.hold_state(runtime, &dir)
@@ -750,7 +750,7 @@ impl Session {
         if let Some(tests) =
             (tests.as_mut()).filter(|tests| tests.class == crate::exec::Class::Shared && tests.fuzz.is_none())
         {
-            tests.settings = (*self.engine.get::<project::TestTable>(runtime, root).await?).clone();
+            tests.configure(&*self.engine.get::<project::TestTable>(runtime, root).await?);
             if tests
                 .settings
                 .groups

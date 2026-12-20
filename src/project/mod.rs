@@ -960,6 +960,8 @@ pub struct TestSettings {
     pub groups: Vec<TestGroup>,
     /// `reuse`: whether a pass that the store holds for the inputs of a case stands for its run. It is on by default.
     pub reuse: bool,
+    /// Inherited variables to remove before the test runner supplies its environment.
+    pub unset_env: Vec<String>,
 }
 
 impl Default for TestSettings {
@@ -970,6 +972,7 @@ impl Default for TestSettings {
             retries: 0,
             groups: Vec::new(),
             reuse: true,
+            unset_env: Vec::new(),
         }
     }
 }

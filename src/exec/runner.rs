@@ -68,7 +68,7 @@ pub struct Tests {
     pub env: Vec<(String, OsString)>,
     /// The admission class of each run unit.
     pub class: Class,
-    /// The root `[test]` of `sr test`: timeouts, slow runs, and retries.
+    /// The root test settings, including the environment policy and group limits.
     pub settings: TestSettings,
     /// `--no-capture`: each libtest harness prints the output of each test, and the output of each run prints.
     pub no_capture: bool,
@@ -110,6 +110,15 @@ pub struct Tests {
 }
 
 impl Tests {
+    /// Apply the root policy once, before thread selection, inventory and execution.
+    pub(crate) fn configure(&mut self, settings: &TestSettings) {
+        if !settings.unset_env.is_empty() {
+            self.env
+                .retain(|(name, _)| !settings.unset_env.iter().any(|key| same_variable(name, key)));
+        }
+        self.settings.clone_from(settings);
+    }
+
     /// Whether this request can omit a verified compile-fail comparison on a qualified host.
     pub(crate) fn compare_ui(&self) -> bool {
         let fresh = self.bless

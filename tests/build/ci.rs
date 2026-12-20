@@ -1867,6 +1867,7 @@ fn checks(stdout: &str) -> Vec<u64> {
 
 /// Cargo CI checks every member, including members outside Cargo's default selection.
 /// A clean checkout with a warm store must use its Cargo files and verify eligible passes on request.
+/// The test process must never inherit a variable that the CI command removes.
 /// A changed test input must fail CI. The two named cases and the tracked files give the expected results.
 #[test]
 fn cargo_ci_checks_every_member_and_verifies_cached_passes() {
@@ -1888,14 +1889,16 @@ fn cargo_ci_checks_every_member_and_verifies_cached_passes() {
         );
         scratch.write(
             &format!("ws/{name}/src/main.rs"),
-            "fn main() {}\n#[test]\nfn answer() { assert_eq!(include_str!(\"answer\"), \"yes\"); }\n",
+            "fn main() {}\n#[test]\nfn answer() { assert_eq!(include_str!(\"answer\"), \"yes\"); \
+             assert!(std::env::var_os(\"CI_SLOT\").is_none()); }\n",
         );
         scratch.write(&format!("ws/{name}/src/answer"), "yes");
     }
     let run = |flags: &[&str], code: i32| {
         let output = scratch
-            .command(&["--offline", "--format", "json", "ci"])
+            .command(&["--offline", "--format", "json", "ci", "--unset-env", "CI_SLOT"])
             .args(flags)
+            .env("CI_SLOT", "private")
             .env("CI", "true")
             .current_dir(&ws)
             .output()

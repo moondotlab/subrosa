@@ -80,6 +80,19 @@ The program prints `Hello, world!`. Commit `subrosa.toml` and `subrosa.lock` wit
 Run `sr check`, `sr test`, and `sr build` in separate terminals. The commands share a CPU and memory budget.
 One compilation can serve several commands. While one action waits for the result, independent actions can run.
 
+Use `sr why reuse` to see which inputs changed in the last test run.
+On Linux a process can read the entire environment directly. A new SSH session can therefore invalidate a pass.
+If your tests and their child processes can run without the session variables, remove them before launch.
+
+```sh
+sr test --unset-env SSH_CLIENT --unset-env SSH_CONNECTION --unset-env XDG_SESSION_ID
+```
+
+The same options work with `sr ci` and `sr test --verify-reuse`.
+To keep the policy after import, add `unset-env = ["SSH_CLIENT", "SSH_CONNECTION", "XDG_SESSION_ID"]` under `[test]` in the root `subrosa.toml`.
+The options add to this list. The build keeps its inputs. The project and runner can still set their own values.
+Cargo does not apply this policy after `sr export`.
+
 Even unrelated workspaces can share a dependency if the compiler, backend, target, profile, features, and observed inputs match.
 A build script that reads the checkout path can run again. A check can stop after producing metadata. A build still needs compiled code to link.
 
@@ -133,6 +146,10 @@ sr --format json test -p reuse_demo test:tests::it_works
 1. Read one JSON object per line. In `build`, compare `compiled` and `reused`.
 2. Find the `case` for `tests::it_works`. Check that `outcome` is `passed`. A non-null `reused` field identifies a recorded pass.
 3. Read `tests` for failed, ignored, filtered, and unstarted cases. Check the process exit status even if a case passed.
+
+For an environment change, match `case.reuse.environment_group` to an `id` in `tests.environment_changes`.
+Each group lists the added, removed, and changed names. `sr --format json why reuse test:NAME` includes the group under `environment`.
+Subrosa omits these fields without evidence. The local store keeps names and fingerprints. A reader can check guesses about values.
 
 After [import](#move-a-workspace-to-subrosa), give agents these instructions for everyday changes.
 

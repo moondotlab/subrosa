@@ -1093,7 +1093,11 @@ fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
         lines.push(left_out(
             root,
             "`[test]`",
-            "Cargo has no timeout, slow test, retry, or test group.",
+            if inputs.test.unset_env.is_empty() {
+                "Cargo has no timeout, slow test, retry, or test group."
+            } else {
+                "Cargo ignores these test settings and inherits the variables in `unset-env`."
+            },
         ));
     }
     if let Some(toolchain) = &settings.toolchain {

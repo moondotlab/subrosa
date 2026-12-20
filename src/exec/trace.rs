@@ -1027,11 +1027,11 @@ pub(super) fn read(
                     }
                 }
                 // No action gets a variable whose name is not UTF-8 (`Variables`), so a read of one finds it unset in
-                // each run, and keys nothing. The jobserver and the admission root of a nested subrosa name where its
-                // CPU comes from, not an input.
+                // each run. The test launch decides which variables the jobserver supplies.
                 Event::Variable(name)
-                    if name != trace::JOBSERVER_VARIABLE.as_bytes()
-                        && name != crate::sys::rt::ADMISSION_ROOT.as_bytes() =>
+                    if matches!(scope, Scope::Test)
+                        || (name != trace::JOBSERVER_VARIABLE.as_bytes()
+                            && name != crate::sys::rt::ADMISSION_ROOT.as_bytes()) =>
                 {
                     if let Ok(name) = std::str::from_utf8(name)
                         && !seen.variables.contains(name)

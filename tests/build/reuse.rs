@@ -136,7 +136,9 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     scratch.write("util/cases.rs", REUSE_CASES);
     scratch.write("util/input.txt", "ok one\n");
     // The runner starts the program of its arguments after the first, and exits as that program exits.
-    let wrap = "fn main() {\n    let args: Vec<_> = std::env::args_os().skip(2).collect();\n    \
+    let wrap = "fn main() {\n    let mut args: Vec<_> = std::env::args_os().skip(2).collect();\n    \
+                if args.iter().any(|arg| arg == \"--list\") && std::env::var_os(\"OMIT_INPUT\").is_some() {\n        \
+                    args.extend([\"--skip\", \"reads_input\"].map(std::ffi::OsString::from));\n    }\n    \
                 let status = std::process::Command::new(&args[0]).args(&args[1..]).status().unwrap();\n    \
                 std::process::exit(status.code().unwrap_or(1));\n}\n";
     scratch.write("wrap/src/main.rs", wrap);
@@ -198,6 +200,7 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     };
     assert_eq!(reused(&[], Some("set")), changed("reads_variable"));
     let changed_env = explain(&scratch, "test:reads_variable");
+    assert_eq!(changed_env.get("environment").get("added").texts(), ["REUSE_VALUE"]);
     assert_eq!(
         changed_env.get("previous").text(),
         if cfg!(target_os = "linux") {
@@ -278,6 +281,22 @@ fn a_second_test_run_reuses_each_clean_pass_and_runs_each_changed_case() {
     assert_eq!(reused(&[], Some("set")), but(&[]));
     runner("b");
     assert_eq!(reused(&[], Some("set")), but(&clean));
+    // Only the runner reads OMIT_INPUT, and only for the list. A static inventory still runs reads_input.
+    let listed = scratch
+        .command(&["--format", "json", "test", "-p", "util"])
+        .env("REUSE_VALUE", "set")
+        .env("OMIT_INPUT", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(listed.stdout).unwrap();
+    let names: Vec<_> = records(&text, "case")
+        .into_iter()
+        .map(|line| Json::parse(line).get("name").text().to_owned())
+        .collect();
+    assert!(
+        names.contains(&"reads_variable".to_owned()) && !names.contains(&"reads_input".to_owned()),
+        "{text}"
+    );
 }
 
 /// The seed of a test run. Each traced run of a case gets a new seed, and the command that SR5077 gives for its
@@ -1324,18 +1343,180 @@ fn a_case_keeps_its_pass_when_the_directory_of_an_absent_path_gains_an_entry() {
     }
 }
 
+/// A failing selection still reports the reused pass. A fresh verification must never count as reuse.
+#[test]
+fn a_mixed_failure_reports_the_reused_pass() {
+    let scratch = reuse_cases(
+        "mixed-summary",
+        r#"
+#[test] fn chosen_pass() {}
+#[test] fn chosen_fresh() { let _ = std::time::SystemTime::now(); }
+#[test] fn chosen_failure() { panic!("expected"); }
+#[test] fn other() {}
+"#,
+    );
+    let run = |args: &[&str]| {
+        let output = scratch.sr(&[&["test", "test:chosen_*"][..], args].concat());
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(run(&[]).contains("1 test failed · 2 passed"));
+    let summary = run(&[]);
+    assert!(
+        summary.contains("1 test failed · 2 passed (1 reused from this machine)"),
+        "{summary}"
+    );
+    let checked = run(&["--verify-reuse"]);
+    assert!(checked.contains("1 ran for verification · 1 matched"), "{checked}");
+    assert!(!checked.contains("reused from this machine"), "{checked}");
+}
+
+/// A test sees an empty wrapper and its own jobserver. The caller's copies cannot invalidate a pass.
+#[test]
+fn only_effective_test_inputs_invalidate_an_enumeration() {
+    let scratch = reuse_cases(
+        "effective-env",
+        r#"
+#[test] fn effective() {
+    let vars: Vec<_> = std::env::vars_os().collect();
+    assert!(vars.iter().any(|(name, value)| name == "RUSTC_WRAPPER" && value.is_empty()));
+    assert!(vars.iter().all(|(name, value)| {
+        !(name == "MAKEFLAGS" || name == "CARGO_MAKEFLAGS") || !value.to_string_lossy().starts_with("caller")
+    }));
+}
+"#,
+    );
+    for (value, expected) in [("caller1", false), ("caller2", true)] {
+        let output = scratch
+            .command(&["--format", "json", "test"])
+            .env("RUSTC_WRAPPER", value)
+            .env("MAKEFLAGS", value)
+            .env("CARGO_MAKEFLAGS", value)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{text}");
+        let case = Json::parse(records(&text, "case")[0]);
+        assert_eq!(*case.get("reused") != Json::Null, expected, "{text}");
+    }
+}
+
+/// A private temporary directory replaces only the host's own names. The other names remain test inputs.
+#[test]
+fn an_inherited_temporary_variable_can_turn_a_pass_into_a_failure() {
+    let scratch = reuse_cases(
+        "inherited-temp",
+        r#"
+#[test] fn reads_inherited() {
+    let key = if cfg!(windows) { "TMPDIR" } else { "TMP" };
+    assert_eq!(std::env::var(key).unwrap(), "before");
+}
+"#,
+    );
+    let key = if cfg!(windows) { "TMPDIR" } else { "TMP" };
+    for (value, code) in [("before", 0), ("after", 1)] {
+        let output = scratch
+            .command(&["--format", "json", "test"])
+            .env(key, value)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{text}");
+        let case = Json::parse(records(&text, "case")[0]);
+        assert_eq!(
+            case.get("outcome").text(),
+            if code == 0 { "passed" } else { "failed" },
+            "{text}"
+        );
+    }
+}
+
+/// A saved clock exclusion skips tracing. It must still give a shared process its private directory and empty wrapper.
+#[test]
+fn an_untraced_shared_test_keeps_its_private_environment() {
+    let scratch = reuse_cases(
+        "shared-environment",
+        r#"
+#[test] fn clock() {
+    let _ = std::time::SystemTime::now();
+    assert_eq!(std::env::var("RUSTC_WRAPPER").as_deref(), Ok(""));
+    assert!(std::env::temp_dir().is_dir());
+}
+"#,
+    );
+    let mut manifest = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+    manifest.push_str("\n[test.groups.cases]\ntests = [\"crate:cases\"]\nprocess = \"shared\"\n");
+    scratch.write("subrosa.toml", &manifest);
+    for execution in ["missing-history", "untraced"] {
+        let output = scratch
+            .command(&["--format", "json", "test"])
+            .env("RUSTC_WRAPPER", "caller")
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{text}");
+        let case = Json::parse(records(&text, "case")[0]);
+        assert_eq!(case.get("reuse").get("execution").text(), execution, "{text}");
+    }
+}
+
+/// Only the grandchild checks the session. A stale pass would hide its failure after a new login.
+#[test]
+fn a_grandchild_observes_a_changed_session() {
+    let scratch = reuse_cases(
+        "session-tree",
+        r#"
+#[test] fn login() {
+    use std::{env, process::Command};
+    let next = match env::var("DEPTH").as_deref() {
+        Err(env::VarError::NotPresent) => "child",
+        Ok("child") => "grandchild",
+        Ok("grandchild") => {
+            assert_eq!(env::var("SSH_CONNECTION").unwrap(), "first");
+            return;
+        }
+        other => panic!("{other:?}"),
+    };
+    let status = Command::new(env::current_exe().unwrap()).args(["--exact", "login"])
+        .env("DEPTH", next).status().unwrap();
+    assert!(status.success());
+}
+"#,
+    );
+    for (value, outcome, reused) in [
+        ("first", "passed", false),
+        ("first", "passed", true),
+        ("second", "failed", false),
+    ] {
+        let output = scratch
+            .command(&["--format", "json", "test"])
+            .env("SSH_CONNECTION", value)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let case = Json::parse(records(&text, "case")[0]);
+        assert_eq!(
+            (case.get("outcome").text(), *case.get("reused") != Json::Null),
+            (outcome, reused),
+            "{text}"
+        );
+    }
+}
+
 /// A case can read an inherited variable by enumerating the environment.
 /// A cached pass must fail when the variable changes and the assertion becomes false.
-/// The fixture asserts the inherited value is `before`. A reused pass would conceal the changed value.
+/// When a fixture also changes, the recorded decision must identify the environment before it samples the file.
 #[test]
 fn a_case_that_enumerates_its_environment_sees_a_changed_value() {
     let cases = r#"#[test]
 fn reads_environment() {
-    let value = std::env::vars_os().find(|(name, _)| name == "SR_CASE_VALUE").unwrap().1;
+    let _ = std::fs::read("fixture").unwrap();
+    let value = std::env::vars_os().find(|(name, _)| name == "SSH_CLIENT").unwrap().1;
     assert_eq!(value, "before");
 }
 "#;
     let scratch = reuse_cases("test-enumerated-variable", cases);
+    scratch.write("util/fixture", "first");
     let manifest = scratch.0.join("subrosa.toml");
     let mut text = fs::read_to_string(&manifest).unwrap();
     text.push_str("\n[profile.test]\ndebug = \"none\"\n");
@@ -1344,7 +1525,9 @@ fn reads_environment() {
     let run = |value, code, outcome| {
         let ran = scratch
             .command(&["--format", "json", "test", "-p", "util", "test:reads_environment"])
-            .env("SR_CASE_VALUE", value)
+            .env("SSH_CLIENT", value)
+            .env("SSH_CONNECTION", value)
+            .env("XDG_SESSION_ID", value)
             .output()
             .unwrap();
         let stdout = String::from_utf8(ran.stdout).unwrap();
@@ -1359,7 +1542,106 @@ fn reads_environment() {
     };
     run("before", 0, "passed");
     run("before", 0, "passed");
+    assert_eq!(explain(&scratch, "reads_environment").get("execution").text(), "reused");
+    scratch.write("util/fixture", "second");
     run("after", 1, "failed");
+    let why = explain(&scratch, "reads_environment");
+    assert_eq!(why.get("previous").text(), "environment-changed");
+    assert_eq!(why.get("result").text(), "failed");
+    let names = ["SSH_CLIENT", "SSH_CONNECTION", "XDG_SESSION_ID"];
+    assert_eq!(why.get("environment").get("changed").texts(), names);
+    let human = scratch.sr(&["why", "reuse", "reads_environment"]);
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains(&names.join(", ")), "{text}");
+    assert!(!text.contains("before") && !text.contains("after"), "{text}");
+}
+
+/// The manifest and CLI together remove inherited values before launch. No case can see one through enumeration.
+/// A changed native value must invalidate both passes. The last report explains the change even after the notes go.
+#[test]
+fn session_controls_and_historical_changes_share_one_environment() {
+    let scratch = reuse_cases(
+        "test-sessions",
+        r#"
+#[test] fn one() {
+    for key in ["SSH_CLIENT", "SSH_CONNECTION", "XDG_SESSION_ID"] {
+        assert_eq!(std::env::var_os(key), None);
+    }
+    assert!(!std::env::vars_os().any(|(key, _)| key == "SSH_CLIENT"));
+}
+#[test] fn two() { one(); }
+"#,
+    );
+    let manifest = fs::read_to_string(scratch.0.join("subrosa.toml")).unwrap();
+    scratch.write(
+        "subrosa.toml",
+        &format!("{manifest}\n[test]\nunset-env = [\"SSH_CLIENT\"]\n"),
+    );
+    age(&scratch.0);
+    let run = |session: &str, phase: u8, extra: &[&str]| {
+        let args = [
+            "--format",
+            "json",
+            "test",
+            "--unset-env",
+            "SSH_CONNECTION",
+            "--unset-env",
+            "XDG_SESSION_ID",
+        ];
+        let mut command = scratch.command(&[&args[..], extra].concat());
+        let client = if cfg!(windows) { "ssh_client" } else { "SSH_CLIENT" };
+        for key in [client, "SSH_CONNECTION", "XDG_SESSION_ID"] {
+            command.env(key, session);
+        }
+        #[cfg(unix)]
+        let value = {
+            use std::os::unix::ffi::OsStringExt as _;
+            std::ffi::OsString::from_vec(vec![0xff, phase])
+        };
+        #[cfg(windows)]
+        let value = format!("native-{phase}");
+        command
+            .env("RAW", value)
+            .env(if phase == 1 { "OLD" } else { "NEW" }, "");
+        let output = command.env("PRIVATE", "secret-87f32").output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{text}");
+        assert!(!text.contains("secret-87f32"), "{text}");
+        Json::parse(records(&text, "tests")[0])
+    };
+    assert_eq!(*run("first", 1, &[]).get("executed"), Json::Number(2));
+    assert_eq!(*run("second", 1, &[]).get("reused"), Json::Number(2));
+    let notes = || {
+        fs::read_dir(scratch.0.join("store/test-env-v1"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+    };
+    let files: Vec<_> = notes().collect();
+    let [only] = files.as_slice() else { panic!("{files:?}") };
+    assert!(!String::from_utf8_lossy(&fs::read(only).unwrap()).contains("secret-87f32"));
+    let misses = run("third", 2, &[]);
+    let expected = Json::parse(r#"[{"id":1,"cases":2,"added":["NEW"],"removed":["OLD"],"changed":["RAW"]}]"#);
+    assert_eq!(misses.get("environment_changes"), &expected, "{misses:?}");
+    for file in notes() {
+        fs::write(file, b"corrupt").unwrap();
+    }
+    let report = scratch.sr(&["--format", "json", "why", "reuse"]);
+    let text = String::from_utf8(report.stdout).unwrap();
+    let summary = Json::parse(records(&text, "reuse-summary")[0]);
+    assert_eq!(summary.get("environment_changes"), &expected);
+    assert_eq!(explain(&scratch, "one").get("environment"), &expected.items()[0]);
+    let human = String::from_utf8(scratch.sr(&["why", "reuse"]).stdout).unwrap();
+    assert_eq!(human.matches("RAW").count(), 1, "{human}");
+    assert!(human.contains("Environment #1 · 2 tests"), "{human}");
+    let unknown = run("fourth", 3, &[]);
+    assert_eq!(
+        *unknown.get("executed_by_reason").get("environment-changed"),
+        Json::Number(2)
+    );
+    assert_eq!(*unknown.get("environment_changes"), Json::Null);
+    let verified = run("fifth", 3, &["--verify-reuse"]);
+    assert_eq!(*verified.get("matched"), Json::Number(2));
+    assert_eq!(*verified.get("reused"), Json::Number(0));
 }
 
 /// A case keys each variable that it reads, and its whole environment only when it reads that. Another value of a

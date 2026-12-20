@@ -648,6 +648,7 @@ fn unrun(parsed: &Parsed) -> Result<(), Failed> {
         "junit",
         "failed",
         "seed",
+        "unset-env",
         "verify-reuse",
         "bless",
         "coverage",
@@ -1004,10 +1005,28 @@ async fn build(
         && !parsed.flag("verify-reuse")
         && !parsed.flag("no-capture")
         && parsed.rest.is_empty();
+    let unset: Vec<_> = parsed.values("unset-env").collect();
+    if unset.iter().any(|name| !crate::sys::process::variable_name(name)) {
+        let error =
+            Diagnostic::error("SR0004", "`--unset-env` takes a variable name").help("give a name such as `SSH_CLIENT`");
+        return Err(fail(error, EXIT_USAGE));
+    }
     let tests = |class| {
-        let text = (inputs.env.vars.iter()).map(|(name, value)| (name.clone(), OsString::from(value)));
-        let mut env: Vec<_> = text.chain(inputs.env.unreadable.iter().cloned()).collect();
-        env.sort_unstable();
+        let text = inputs
+            .env
+            .vars
+            .iter()
+            .map(|(name, value)| (name, std::ffi::OsStr::new(value)));
+        let native = inputs
+            .env
+            .unreadable
+            .iter()
+            .map(|(name, value)| (name, value.as_os_str()));
+        let env = text
+            .chain(native)
+            .filter(|(name, _)| !unset.iter().any(|key| crate::sys::process::same_variable(name, key)))
+            .map(|(name, value)| (name.clone(), value.to_owned()))
+            .collect();
         // `cargo bench` gives each bench `--bench` first, and criterion reads it.
         let bench = (class == Class::Exclusive).then(|| OsString::from("--bench"));
         // The query sets the root `[test]` of the project.
@@ -1425,6 +1444,11 @@ fn finished(
     for case in ran_tests.iter().flat_map(|tested| tested.reports()) {
         reuse.add(&case);
     }
+    let reused_passes = |detail: &mut String| {
+        if reuse.reused > 0 {
+            write!(detail, " ({} reused from this machine)", reuse.reused).unwrap_or_default();
+        }
+    };
     let counts = reuse.cases;
     let has_failed_test = ran_tests.iter().any(|tested| tested.failed());
     if let Some(github) = environment.github {
@@ -1468,6 +1492,9 @@ fn finished(
                     };
                     writeln!(stderr, "  {count:>5}  {label}").unwrap_or_default();
                 }
+                for group in &reuse.groups {
+                    super::timings::environment_changes(stderr, group, true);
+                }
             }
             if verifying {
                 let (passes, differed) = (reuse.verified, reuse.differed);
@@ -1507,6 +1534,7 @@ fn finished(
                 let mut detail = format!("{} failed", count(failed, noun));
                 if passed > 0 {
                     write!(detail, " · {passed} passed").unwrap_or_default();
+                    reused_passes(&mut detail);
                 }
                 super::term::outcome(stderr, name, "failed", elapsed, &detail);
             }
@@ -1536,7 +1564,7 @@ fn finished(
             for tested in &ran_tests {
                 for case in tested.reports() {
                     drop(records::line(stdout, &mut line, |w| {
-                        records::case(w, tested, case, verifying)
+                        records::case(w, tested, case, verifying, &reuse)
                     }));
                 }
                 super::emit(stdout, records::test(tested).as_bytes());
@@ -1625,11 +1653,7 @@ fn finished(
                         detail.push_str(" · ");
                     }
                     write!(detail, "{} passed", count(passed, noun)).unwrap_or_default();
-                    // A reused pass names its origin.
-                    let reused = reuse.reused;
-                    if reused > 0 {
-                        write!(detail, " ({reused} reused from this machine)").unwrap_or_default();
-                    }
+                    reused_passes(&mut detail);
                     for (n, what) in [(ignored, "ignored"), (filtered, "filtered"), (omitted, "omitted")] {
                         if n > 0 {
                             write!(detail, ", {n} {what}").unwrap_or_default();

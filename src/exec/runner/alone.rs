@@ -17,7 +17,7 @@ use crate::{
     project::{CaseSettings, TestSettings},
     store::{Observed, Operation, Store},
     sys::{
-        process::{self, ProcessSpec, Status, same_variable},
+        process::{self, ProcessSpec, Status},
         rt::{self, Token},
     },
 };
@@ -47,6 +47,7 @@ use std::{
 pub(super) struct Lone<'s> {
     pub(super) admission: TestAdmission<'s>,
     pub(super) spec: &'s ProcessSpec,
+    pub(super) inputs: reuse::Inputs<'s>,
     pub(super) named: Vec<String>,
     pub(super) exact: bool,
     pub(super) settings: &'s TestSettings,
@@ -489,9 +490,6 @@ impl Ran {
     }
 }
 
-/// The variables that name the temporary directory of a process, as `std::env::temp_dir` reads them on this host.
-const TEMPORARY: &[&str] = if cfg!(windows) { &["TMP", "TEMP"] } else { &["TMPDIR"] };
-
 /// Makes a new private temporary directory of a case process: `sr-<process>-<count>` in
 /// the temporary directory of subrosa, or `<count>` in the short root of macOS (`rt::short_temporary`). The path
 /// stays short, because the path of a Unix socket holds at most 104 bytes on macOS, and a test binds sockets in its
@@ -658,7 +656,7 @@ async fn attempts_alone(
             let passed = ran.case == Case::Passed && ran.flaky.is_none() && matches!(ran.status, Ok(Status::Exited(0)));
             let micros = crate::sys::rt::micros(ran.duration);
             let (keyed, host, reason) = keyed(
-                (runtime, &store, &lone.spec.env),
+                (runtime, &store, lone.inputs),
                 (traced, first, prefix),
                 (passed, micros, ran.leaked, verified.map(|(origin, _)| origin.key)),
                 (started, temporary),
@@ -703,12 +701,8 @@ async fn attempts_alone(
 /// server of such a wrapper (`sccache`) outlives the process and keeps `temporary`, which subrosa removes, and each
 /// later compile of the user through that server then fails.
 fn with_temporary(spec: &mut ProcessSpec, temporary: &Path) {
-    spec.env.retain(|(key, _)| {
-        key.to_str()
-            .is_none_or(|key| !TEMPORARY.iter().any(|name| same_variable(key, name)))
-    });
     spec.env.extend(
-        TEMPORARY
+        reuse::TEMPORARY
             .iter()
             .map(|name| (OsString::from(name), temporary.as_os_str().to_owned())),
     );
@@ -733,14 +727,13 @@ fn trace_case(
     (prefix, seed)
 }
 
-/// The traced process tree of a run of one process: its tracer, its first key, its private temporary
+/// A shared process keeps its private environment when a saved exclusion omits the trace.
+/// Its tree holds the optional tracer, the first key, the private temporary
 /// directory, the seed that it is given, and its name in a sentence, which keys its entropy. It keeps the prefix of
 /// the records, the seed, and the start of its last process.
 pub(super) struct Tree {
-    traced: reuse::Traced,
-    first: B3,
+    trace: Option<(reuse::Traced, B3, Option<u64>)>,
     temporary: Option<PathBuf>,
-    given: Option<u64>,
     unit: String,
     last: Option<(PathBuf, Option<u64>, i64)>,
 }
@@ -820,11 +813,9 @@ impl Verifying {
 }
 
 impl Tree {
-    pub(super) fn new((traced, first, given): (reuse::Traced, B3, Option<u64>), unit: String) -> Self {
+    pub(super) fn new(trace: Option<(reuse::Traced, B3, Option<u64>)>, unit: String) -> Self {
         Self {
-            traced,
-            first,
-            given,
+            trace,
             unit,
             temporary: None,
             last: None,
@@ -837,14 +828,14 @@ impl Tree {
     /// why it keys none. Its temporary directory goes.
     pub(super) async fn end(
         self,
-        (runtime, store, env): (&rt::Context, &Store, &[(OsString, OsString)]),
+        (runtime, store, inputs): (&rt::Context, &Store, reuse::Inputs<'_>),
         ran: (bool, u64, bool, Option<B3>),
         ended: bool,
     ) -> (Option<B3>, Option<Entropy>, Reason, Result<Observed, Reason>) {
-        let found = match (&self.last, &self.temporary, ended) {
-            (Some((prefix, seed, started)), Some(temporary), true) => {
-                let held = (&self.traced, self.first, prefix.as_path());
-                let (keyed, host, reason) = keyed((runtime, store, env), held, ran, (*started, temporary)).await;
+        let found = match (&self.trace, &self.last, &self.temporary, ended) {
+            (Some((traced, first, _)), Some((prefix, seed, started)), Some(temporary), true) => {
+                let held = (traced, *first, prefix.as_path());
+                let (keyed, host, reason) = keyed((runtime, store, inputs), held, ran, (*started, temporary)).await;
                 let entropy = seed.map(|seed| Entropy {
                     seed,
                     failed: None,
@@ -886,8 +877,12 @@ pub(super) async fn start(
         }
     };
     let mut run = spec.clone();
+    run.env.retain(|(name, _)| !reuse::private_variable(name));
     with_temporary(&mut run, temporary);
-    let (prefix, seed) = trace_case(&tree.traced, &mut run, temporary, (tree.given, &tree.unit));
+    let Some((traced, _, given)) = &tree.trace else {
+        return executed((runtime, stop, token), &run, (true, draft)).await;
+    };
+    let (prefix, seed) = trace_case(traced, &mut run, temporary, (*given, &tree.unit));
     let started = crate::sys::fs::changes_from();
     let result = executed((runtime, stop, token), &run, (true, draft)).await;
     tree.last = Some((prefix, seed, started));
@@ -896,7 +891,7 @@ pub(super) async fn start(
 
 /// Save only evidence that the next execution can check. A missing observation requires a fresh trace.
 async fn keyed(
-    (runtime, store, env): (&rt::Context, &Store, &[(OsString, OsString)]),
+    (runtime, store, inputs): (&rt::Context, &Store, reuse::Inputs<'_>),
     (traced, first, prefix): (&reuse::Traced, B3, &Path),
     (passed, micros, leaked, verifying): (bool, u64, bool, Option<B3>),
     (started, temporary): (i64, &Path),
@@ -912,11 +907,6 @@ async fn keyed(
         Reason::Clock | Reason::Entropy if passed => {}
         _ => return (Err(reason), host, reason),
     }
-    let inputs = reuse::Inputs {
-        root: &traced.root,
-        workspace: &traced.workspace,
-        env,
-    };
     let held = (runtime, store, &traced.operation);
     let key = inputs
         .record(held, (first, trace, verifying), (started, micros, passed, reason))
