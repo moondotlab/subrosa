@@ -745,6 +745,7 @@ impl Facts {
             .map(|collected| &**collected);
         let (first, rest) = segments.split_first().ok_or_else(|| declined("the path has no name"))?;
         let mut missing = false;
+        let tree = rsc_syntax::parse(bytes, project::syntax(self.edition(file)));
         let holder = match *first {
             "crate" => local.and_then(|local| {
                 let root = (local.definitions.iter())
@@ -768,13 +769,10 @@ impl Facts {
                 module.map(|module| (module.id, module.path.clone()))
             }
             // The name of the self type, which the head of the `impl` names in the saved file.
-            "Self" => {
-                let tree = rsc_syntax::parse(bytes, project::syntax(self.edition(file)));
-                match members::implemented(&tree, text, start) {
-                    Some(name) => self.resolved(runtime, local, (file, index), &name).await,
-                    None => None,
-                }
-            }
+            "Self" => match members::implemented(&tree, text, start) {
+                Some(name) => self.resolved(runtime, local, (file, index), &name).await,
+                None => None,
+            },
             name => match externs.iter().find(|(extern_name, _)| extern_name == name) {
                 Some((_, file)) => match self.api.get(file) {
                     Some(api) => root(api, name).map(|root| (root.id, root.path.clone())),
@@ -786,22 +784,57 @@ impl Facts {
                 None => self.resolved(runtime, local, (file, index), name).await,
             },
         };
-        let Some((id, path)) = self.descend(holder, rest) else {
-            return Ok(Answer::Completions(Vec::new(), missing));
+        // A primitive type, such as `u32::`, is no definition.
+        let primitive = match (*first, rest) {
+            ("str", []) => Some(members::Ty::Str),
+            (name, []) => (INTEGERS.iter().chain(&PRIMITIVES))
+                .find(|primitive| **primitive == name)
+                .copied()
+                .map(members::Ty::Primitive),
+            _ => None,
         };
+        let (ty, children) = match (self.descend(holder, rest), primitive) {
+            (Some((id, path)), _) => {
+                let kind = (self.api.values().map(|api| &**api).chain(self.collected()))
+                    .flat_map(|collected| &collected.definitions)
+                    .find(|definition| definition.id == id)
+                    .map(|definition| definition.kind);
+                let ty = matches!(kind, Some("struct" | "enum" | "union")).then(|| members::Ty::Adt(id, Vec::new()));
+                (ty, self.children(&id, &path))
+            }
+            (None, Some(primitive)) => (Some(primitive), Vec::new()),
+            (None, None) => return Ok(Answer::Completions(Vec::new(), missing)),
+        };
+        // After a type: its variants and `new`, its other constructors, other functions and constants, then methods.
+        // The items of the type come from its impls, which check visibility. After a module in a function body: its
+        // functions first.
+        let mut named = match &ty {
+            Some(ty) => self.type_items(runtime, holders, (file, text), start, ty).await,
+            None => Vec::new(),
+        };
+        let body = bodies(&tree).any(|(_, block)| block.range().start < start && start < block.range().end);
+        for (name, definition) in children {
+            let group = match (definition.kind, &ty) {
+                ("variant", Some(_)) => 0,
+                ("method" | "function" | "constant", Some(_)) => continue,
+                (_, Some(_)) => 3,
+                ("function" | "macro", None) if body => 0,
+                (_, None) => u8::from(body),
+            };
+            let completion = Completion {
+                name: name.to_owned(),
+                kind: definition.kind,
+                detail: definition.path.clone(),
+            };
+            named.push((group, completion));
+        }
+        let mut seen = BTreeSet::new();
+        named.retain(|(_, completion)| seen.insert((completion.name.clone(), completion.kind)));
         let prefix = prefix.to_lowercase();
-        let mut found: Vec<(u8, Completion)> = (self.children(&id, &path).into_iter())
-            .filter_map(|(name, definition)| {
-                let completion = Completion {
-                    name: name.to_owned(),
-                    kind: definition.kind,
-                    detail: definition.path.clone(),
-                };
-                Some((rank(&prefix, name)?, completion))
-            })
+        let mut found: Vec<((u8, u8), Completion)> = (named.into_iter())
+            .filter_map(|(group, completion)| Some(((rank(&prefix, &completion.name)?, group), completion)))
             .collect();
         found.sort_by(|(a, x), (b, y)| (a, &x.name, x.kind).cmp(&(b, &y.name, y.kind)));
-        found.dedup_by(|(_, a), (_, b)| a.name == b.name && a.kind == b.kind);
         let incomplete = missing || found.len() > COMPLETIONS;
         let found = found.into_iter().take(COMPLETIONS).map(|(_, completion)| completion);
         Ok(Answer::Completions(found.collect(), incomplete))

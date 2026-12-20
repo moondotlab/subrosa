@@ -261,8 +261,8 @@ pub struct Impl {
     pub types: Vec<(String, u32)>,
     /// The traits that bound the self type, when it is a generic parameter.
     pub bounds: Vec<u32>,
-    /// The methods of an inherent impl.
-    pub methods: Vec<u32>,
+    /// The functions and constants of an inherent impl.
+    pub items: Vec<u32>,
 }
 
 /// The facts of one compile.
@@ -452,7 +452,7 @@ impl Collected {
                 this: typed(d)?,
                 types: d.seq(|d| Some((d.str()?.to_owned(), typed(d)?)))?,
                 bounds: d.seq(def)?,
-                methods: d.seq(def)?,
+                items: d.seq(def)?,
             })
         })?;
         let valid = (references.iter()).all(|reference| match reference.target {
@@ -503,7 +503,7 @@ impl Collected {
                     + (implementation.types.iter())
                         .map(|(name, _)| name.capacity())
                         .sum::<usize>()
-                    + (implementation.bounds.capacity() + implementation.methods.capacity()) * size_of::<u32>()
+                    + (implementation.bounds.capacity() + implementation.items.capacity()) * size_of::<u32>()
             })
             .sum::<usize>();
         text + lines.sum::<usize>()

@@ -57,7 +57,7 @@
 //! definition, its type and its visibility. A visibility is `0` for public, else the definition of the module that can
 //! see the item, plus one. An impl has `0` or its trait plus one, its self type, a count and each associated type (its
 //! name and its type), a count and each trait that bounds its self type when that type is a generic parameter, then a
-//! count and each method of an inherent impl. The types of a signature, a field or an impl name the generic parameters
+//! count and each function and constant of an inherent impl. The types of a signature, a field or an impl name the generic parameters
 //! of that item by index.
 //!
 //! With the variable [`API`], which names crates separated by `,`, the collector writes only the public names of each
@@ -256,14 +256,14 @@ struct Facts<'tcx> {
     implemented: HashSet<DefId>,
 }
 
-/// An impl: its trait, its self type, its associated types, the traits that bound a generic self type, and the methods
-/// of an inherent impl.
+/// An impl: its trait, its self type, its associated types, the traits that bound a generic self type, and the
+/// functions and constants of an inherent impl.
 struct Impl {
     of: Option<u32>,
     this: u32,
     types: Vec<(String, u32)>,
     bounds: Vec<u32>,
-    methods: Vec<u32>,
+    items: Vec<u32>,
 }
 
 /// How a type names a generic parameter: a signature by its index, a body by the bounds of the parameter there.
@@ -601,7 +601,7 @@ impl<'tcx> Facts<'tcx> {
     }
 
     /// Records the impl `id`. With `public`, an impl of a trait or for a type that another crate cannot name stays out,
-    /// and so does a method that it cannot name. A negative impl stays out.
+    /// and so does an item that it cannot name. A negative impl stays out.
     fn implementation(&mut self, id: DefId, public: bool) {
         let tcx = self.tcx;
         if !self.implemented.insert(id) {
@@ -620,12 +620,15 @@ impl<'tcx> Facts<'tcx> {
         {
             return;
         }
-        let (mut types, mut methods) = (Vec::new(), Vec::new());
+        let (mut types, mut items) = (Vec::new(), Vec::new());
         for &item in tcx.associated_item_def_ids(id) {
             match tcx.def_kind(item) {
                 DefKind::AssocFn if of.is_none() && (!public || self.nameable(item)) => {
                     self.function(item);
-                    methods.push(self.def(item));
+                    items.push(self.def(item));
+                }
+                DefKind::AssocConst { .. } if of.is_none() && (!public || self.nameable(item)) => {
+                    items.push(self.def(item));
                 }
                 // A synthetic associated type, such as the type of an `impl Trait` in a trait, has no name.
                 DefKind::AssocTy if of.is_some() => {
@@ -652,7 +655,7 @@ impl<'tcx> Facts<'tcx> {
         }
         let this = self.ty(this, Scope::Signature, 0);
         let of = of.map(|of| self.def(of));
-        self.impls.push(Impl { of, this, types, bounds, methods });
+        self.impls.push(Impl { of, this, types, bounds, items });
     }
 
     /// The index of the type `record`, which it gets when the table lacks it.
@@ -966,7 +969,7 @@ impl<'tcx> Facts<'tcx> {
                 w.u64(u64::from(*ty));
             }
             w.seq(&implementation.bounds);
-            w.seq(&implementation.methods);
+            w.seq(&implementation.items);
         }
         w.0
     }

@@ -11,10 +11,10 @@
 
 use std::{ops::Range, path::Path};
 
-use rsc_analysis::Locals;
+use rsc_analysis::{INTEGERS, Locals};
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
-use super::{Answer, COMPLETIONS, Completion, Facts, bodies, common, name_start, rank, root};
+use super::{Answer, COMPLETIONS, Completion, Facts, PRIMITIVES, bodies, common, name_start, rank, root};
 use crate::{
     evidence::collected::{Collected, Definition, Function, Target, Type},
     model::hash::FastMap,
@@ -36,7 +36,7 @@ const NESTED: usize = 16;
 
 /// A type, with each definition by its [`Id`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Ty {
+pub(super) enum Ty {
     Unknown,
     Param(u32),
     Adt(Id, Vec<Ty>),
@@ -451,7 +451,7 @@ impl<'f> Index<'f> {
             for (collected, implementation, binds) in self.applying(&step, DEPTH) {
                 match implementation.of {
                     None => {
-                        for &def in &implementation.methods {
+                        for &def in &implementation.items {
                             let Some(function) = function(collected, def) else {
                                 continue;
                             };
@@ -566,6 +566,10 @@ enum Atom {
     /// A call of the macro of this name.
     Macro(Range<usize>),
     Literal(Literal),
+    /// A receiver in parentheses.
+    Group(Box<Chain>),
+    /// A value of a primitive type: a comparison or a logical operator in parentheses, or a cast to that type.
+    Primitive(&'static str),
 }
 
 /// A link after the atom of a receiver.
@@ -636,7 +640,10 @@ fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Cha
         let (kind, range) = tokens.get(at)?.clone();
         match kind {
             Kind::Punct(b')') => {
-                let mut callee = opening(tokens, at, (b'(', b')'))?.checked_sub(1)?;
+                let open = opening(tokens, at, (b'(', b')'))?;
+                let Some(mut callee) = open.checked_sub(1) else {
+                    break (group(text, tokens, open, at)?, open);
+                };
                 // A turbofish, as in `collect::<Vec<_>>()`.
                 if punct(callee, b'>') {
                     callee = opening(tokens, callee, (b'<', b'>'))?.checked_sub(3)?;
@@ -645,7 +652,10 @@ fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Cha
                     let name = callee.checked_sub(1)?;
                     break (Atom::Macro(word(name)?), name);
                 }
-                let name = word(callee)?;
+                // Parentheses after no name, such as after `if` or an operator, hold a group.
+                let Some(name) = word(callee) else {
+                    break (group(text, tokens, open, at)?, open);
+                };
                 if dot(tokens, callee.checked_sub(1)) {
                     links.push(Link::Method(name));
                     at = callee.checked_sub(2)?;
@@ -691,7 +701,10 @@ fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Cha
                     continue;
                 }
                 // A path to a constant or a static has no type in the facts.
-                if at.checked_sub(1).is_some_and(|before| punct(before, b':')) {
+                if at
+                    .checked_sub(2)
+                    .is_some_and(|before| punct(before, b':') && punct(before + 1, b':'))
+                {
                     return None;
                 }
                 break (Atom::Name(name), at);
@@ -704,6 +717,54 @@ fn chain(text: &str, tokens: &[(Kind, Range<usize>)], last: usize) -> Option<Cha
         links,
         start: tokens.get(first)?.1.start,
     })
+}
+
+/// The atom of the parentheses from token `open` to token `close`: the receiver that they hold after `*`, `&` or
+/// `mut`, a `bool` for `!` before it or for a comparison or a logical operator outside inner groups, or the primitive
+/// type after an `as` outside inner groups.
+fn group(text: &str, tokens: &[(Kind, Range<usize>)], open: usize, close: usize) -> Option<Atom> {
+    let inner = tokens.get(open + 1..close)?;
+    let token = |at: usize| inner.get(at).and_then(|(_, range)| text.get(range.clone()));
+    let mut first = 0;
+    while matches!(token(first), Some("*" | "&" | "mut" | "-")) {
+        first += 1;
+    }
+    if token(first) == Some("!") {
+        return Some(Atom::Primitive("bool"));
+    }
+    let last = close.checked_sub(1)?;
+    if let Some(chain) =
+        chain(text, tokens, last).filter(|chain| Some(chain.start) == inner.get(first).map(|(_, range)| range.start))
+    {
+        return Some(Atom::Group(Box::new(chain)));
+    }
+    // The operators and casts outside inner groups. A `<` after `::` opens the generic arguments of a turbofish, and
+    // its `>` closes them. A `>` after `-` is an arrow.
+    let (mut depth, mut angles) = (0_usize, 0_usize);
+    for (at, (kind, _)) in inner.iter().enumerate() {
+        let before = at.checked_sub(1).and_then(token);
+        match (kind, token(at), token(at + 1)) {
+            (Kind::Punct(b'(' | b'[' | b'{'), ..) => depth += 1,
+            (Kind::Punct(b')' | b']' | b'}'), ..) => depth = depth.saturating_sub(1),
+            (_, Some("<"), _) if before == Some(":") => angles += 1,
+            (_, Some(">"), _) if angles > 0 => angles -= 1,
+            (_, Some("&"), Some("&")) | (_, Some("|"), Some("|")) | (_, Some("=" | "!" | "<" | ">"), Some("="))
+                if depth == 0 =>
+            {
+                return Some(Atom::Primitive("bool"));
+            }
+            (_, Some("<" | ">"), _) if depth == 0 && before != Some("-") => return Some(Atom::Primitive("bool")),
+            (Kind::Keyword, Some("as"), Some(name)) if depth == 0 => {
+                let primitive = INTEGERS
+                    .iter()
+                    .chain(&PRIMITIVES)
+                    .find(|primitive| **primitive == name)?;
+                return Some(Atom::Primitive(primitive));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// What a receiver of one request needs.
@@ -778,23 +839,11 @@ impl Facts {
             module: None,
             prelude: None,
         };
-        let module = context.saved(chain.start).and_then(|at| self.module(holders, at));
+        // A byte of new text takes the module of the first changed byte.
+        let module = self.cursor(runtime, holders, (file, text), chain.start).await;
         let (_, prelude) = self.prelude(holders, edition);
-        let mut traits: Vec<Id> = Vec::new();
         let prelude = prelude.and_then(|(_, module)| module);
-        for (id, path) in module
-            .map(|module| (&module.id, &module.path))
-            .into_iter()
-            .chain(prelude.as_ref().map(|(id, path)| (id, path)))
-        {
-            let named = self
-                .children(id, path)
-                .into_iter()
-                .filter(|(_, definition)| definition.kind == "trait");
-            traits.extend(named.map(|(_, definition)| definition.id));
-        }
-        traits.sort_unstable();
-        traits.dedup();
+        let traits = self.traits(module, prelude.as_ref());
         context.scope = Scope {
             module: module.map(|module| module.path.as_str()),
             traits,
@@ -822,6 +871,90 @@ impl Facts {
         Answer::Completions(found.collect(), incomplete)
     }
 
+    /// The traits in scope in `module`: each trait that it binds, and each trait of the `prelude` module.
+    fn traits(&self, module: Option<&Definition>, prelude: Option<&([u8; 16], String)>) -> Vec<Id> {
+        let mut traits: Vec<Id> = Vec::new();
+        let modules = module.map(|module| (&module.id, &module.path)).into_iter();
+        for (id, path) in modules.chain(prelude.map(|(id, path)| (id, path))) {
+            let named = (self.children(id, path).into_iter()).filter(|(_, definition)| definition.kind == "trait");
+            traits.extend(named.map(|(_, definition)| definition.id));
+        }
+        traits.sort_unstable();
+        traits.dedup();
+        traits
+    }
+
+    /// The functions and constants after the type `ty` in a path at byte `at` of `file`, whose open text is `text`, that
+    /// the cursor can name: each one of the inherent impls of `ty`, and each function of a trait in scope that `ty`
+    /// implements. Each one comes with its group in the order of a list: 0 for `new` when it returns `ty`, as for a
+    /// variant, 1 for a constant or another function that returns `ty`, 3 for another function, 4 for a method that takes
+    /// `self`.
+    pub(super) async fn type_items(
+        &self,
+        runtime: &rt::Context,
+        holders: &[(usize, u32)],
+        (file, text): (&Path, &str),
+        at: usize,
+        ty: &Ty,
+    ) -> Vec<(u8, Completion)> {
+        let module = self.cursor(runtime, holders, (file, text), at).await;
+        let (_, prelude) = self.prelude(holders, self.edition(file));
+        let prelude = prelude.and_then(|(_, module)| module);
+        let scope = Scope {
+            module: module.map(|module| module.path.as_str()),
+            traits: self.traits(module, prelude.as_ref()),
+        };
+        let index = Index::new((self.api.values().map(|api| &**api)).chain(self.collected()).collect());
+        let head = ty.head();
+        let named = |collected: &Collected, def: u32| {
+            let definition = &collected.definitions[def as usize];
+            let group = match function(collected, def) {
+                None => 1,
+                Some(function) if function.method => 4,
+                Some(function) => {
+                    let output = Ty::of(collected, function.output, 0).subst(&[Some(ty.clone())]);
+                    match (output.head() == head, definition.name == "new") {
+                        (true, true) => 0,
+                        (true, false) => 1,
+                        (false, _) => 3,
+                    }
+                }
+            };
+            let completion = Completion {
+                name: definition.name.clone(),
+                kind: definition.kind,
+                detail: definition.path.clone(),
+            };
+            (group, completion)
+        };
+        let (mut found, mut implemented) = (Vec::new(), Vec::new());
+        for (collected, implementation, _) in index.applying(ty, DEPTH) {
+            match implementation.of {
+                None => {
+                    let visible = |def: &&u32| {
+                        function(collected, **def).is_none_or(|function| scope.sees(collected, function.visibility))
+                    };
+                    found.extend(
+                        (implementation.items.iter())
+                            .filter(visible)
+                            .map(|&def| named(collected, def)),
+                    );
+                }
+                Some(trait_def) => {
+                    let of = collected.definitions[trait_def as usize].id;
+                    if scope.traits.contains(&of) && !implemented.contains(&of) {
+                        implemented.push(of);
+                    }
+                }
+            }
+        }
+        for of in implemented {
+            let items = index.methods.get(&of).map_or(&[][..], Vec::as_slice);
+            found.extend(items.iter().map(|&(source, def)| named(index.sources[source], def)));
+        }
+        found
+    }
+
     /// The type of the receiver `chain`. A local takes the type of its value through at most `values` locals.
     fn receiver(&self, context: &Context<'_>, index: &Index<'_>, chain: &Chain, values: usize) -> Ty {
         let mut ty = match &chain.atom {
@@ -840,6 +973,9 @@ impl Facts {
             Atom::Literal(Literal::Str | Literal::RawStr) => Ty::Ref(false, Box::new(Ty::Str)),
             Atom::Literal(Literal::Char) => Ty::Primitive("char"),
             Atom::Literal(_) => Ty::Unknown,
+            Atom::Group(chain) => self.receiver(context, index, chain, values),
+            Atom::Primitive("str") => Ty::Str,
+            Atom::Primitive(name) => Ty::Primitive(name),
         };
         for link in &chain.links {
             ty = match link {

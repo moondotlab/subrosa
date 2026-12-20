@@ -1324,9 +1324,11 @@ fn saved_with_leaf(root: &Scratch, app: &str) -> (Server, String) {
 /// Contract: after a saved check, completion after a path lists the public names of a crate of the store, a module, an
 /// enum and a type of it, a module of the standard library, the inherent methods of a type that the saved file imports,
 /// and each name that the root module of the crate binds after `crate::`, also its private import (task 14a, D2 step 2
-/// and V5 step 1). The names come from the metadata of each library, with no second check of its source. Catches a
-/// missing crate, a private or `#[doc(hidden)]` name of another crate, a name of another holder, a wrong kind, and a
-/// path whose first name the saved file resolves to nothing.
+/// and V5 step 1). The names come from the metadata of each library, with no second check of its source. After a type,
+/// the list has its variants and `new`, its other constructors, its other functions with the functions of the traits in
+/// scope that it implements, then its methods. After a module in a function body, its functions come first. Catches a
+/// missing crate, a private or `#[doc(hidden)]` name of another crate, a name of another holder, a wrong kind or order,
+/// and a path whose first name the saved file resolves to nothing.
 /// Oracle: the items that the sources of the fixture declare, `HashMap::with_capacity` of the standard library, and
 /// the rule of the Rust reference that each module of a crate can name a private import of its root.
 #[test]
@@ -1337,17 +1339,32 @@ fn completion_lists_the_public_names_of_a_path() {
     let (mut server, _) = saved_with_leaf(&root, app);
     let main = uri(&root, "one/src/main.rs");
     for (version, typed, expected) in [
-        (2, "leaf::", &[("inner", 9), ("value", 3)][..]),
+        (2, "leaf::", &[("value", 3), ("inner", 9)][..]),
         (3, "leaf::inner::", &[("Shape", 13), ("Thing", 22)]),
-        (4, "leaf::inner::Shape::", &[("Round", 20), ("Square", 20)]),
-        (5, "leaf::inner::Thing::", &[("new", 2)]),
+        (
+            4,
+            "leaf::inner::Shape::",
+            &[
+                ("Round", 20),
+                ("Square", 20),
+                ("from", 2),
+                ("try_from", 2),
+                ("into", 2),
+                ("try_into", 2),
+            ],
+        ),
+        (
+            5,
+            "leaf::inner::Thing::",
+            &[("new", 2), ("from", 2), ("try_from", 2), ("into", 2), ("try_into", 2)],
+        ),
         (6, "std::coll", &[("collections", 9)]),
         (
             7,
             "HashMap::with_capacity",
             &[("with_capacity", 2), ("with_capacity_and_hasher", 2)],
         ),
-        (8, "crate::", &[("HashMap", 22), ("helper", 3), ("main", 3)]),
+        (8, "crate::", &[("helper", 3), ("main", 3), ("HashMap", 22)]),
     ] {
         // The name goes on a new line of `main`, which the saved check never saw.
         let text = app.replacen("    println!", &format!("    {typed}\n    println!"), 1);
@@ -1476,11 +1493,14 @@ fn completion_lists_the_names_in_scope() {
 /// scope that the type implements, through each `Deref` step. The type of the receiver comes from the saved facts of a
 /// local, a parameter or `self`, and from the signatures, fields and impls of the facts for a call, a field, a method of
 /// the standard library or of a dependency, and the value of a new local. A receiver with no type lists nothing and
-/// asks again, and a `.` in a comment lists nothing. A path after `Self::`, `self::` and `super::` lists the names of
-/// the self type of the `impl`, of the module of the cursor and of its parent.
+/// asks again, and a `.` in a comment lists nothing. A receiver in parentheses has the type of the receiver in them,
+/// or `bool` for a comparison. A path after `Self::`, `self::` and `super::` lists the names of the self type of the
+/// `impl`, of the module of the cursor and of its parent, and a path after a primitive type lists its constants and
+/// functions.
 /// Catches a private field or method of another module or crate, a missing trait method or `Deref` step, a wrong type
 /// after a call or a field, a missing method of a primitive type or of a literal, a wrong group order, a new local with
-/// no type, a list in a comment, a path head `Self`, `self` or `super` that names nothing, and a check of the fixture
+/// no type, a list in a comment, a receiver after `:` or in parentheses with no type, a path head `Self`, `self`,
+/// `super` or a primitive type that names nothing, a private function of another module after a type, and a check of the fixture
 /// that ends with an internal error of rustc: with no diagnostic, the forced trimmed print of a binding of a variant or
 /// a method item asks for the trimmed paths.
 /// Oracle: the visibility and method rules of the Rust reference applied by hand to the fixture, and the methods that
@@ -1524,19 +1544,30 @@ fn completion_lists_the_members_of_a_receiver() {
         (body, "pair.total().pow", &[("pow", 2)], false),
         (body, "let fresh = String::new(); fresh.ca", &[("capacity", 2)], false),
         (body, "leaf::inner::Thing::new().", &[("into", 2)], false),
-        (area, "Self::", &[("area", 2), ("new", 2), ("secret", 2)], false),
+        (area, "Self::", &[("new", 2), ("from", 2), ("try_from", 2)], false),
         (
             area,
             "super::",
-            &[("Describe", 8), ("Pair", 22), ("main", 3), ("shapes", 9)],
+            &[("main", 3), ("Describe", 8), ("Pair", 22), ("shapes", 9)],
             false,
         ),
         (
             body,
             "self::",
-            &[("Describe", 8), ("Pair", 22), ("main", 3), ("shapes", 9)],
+            &[("main", 3), ("Describe", 8), ("Pair", 22), ("shapes", 9)],
             false,
         ),
+        (body, "u32::MA", &[("MAX", 21)], false),
+        (body, "String::fr", &[("from", 2)], false),
+        (body, "shapes::Square::", &[("new", 2), ("from", 2)], false),
+        (
+            body,
+            "(pair.left).",
+            &[("side", 5), ("area", 2), ("describe", 2)],
+            false,
+        ),
+        (body, "(pair.total() > 1).th", &[("then", 2), ("then_some", 2)], false),
+        (body, "let copy = Pair { left: pair.le", &[("left", 5)], false),
         (body, "missing.", &[], true),
         (body, "// pair.", &[], false),
     ];
