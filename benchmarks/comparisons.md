@@ -15,7 +15,7 @@ We excluded 12 fresh locks because the tools selected different dependency graph
 | Warm | 16 / 0 / 0 | 16 / 0 / 0 | 16 / 0 / 0 | 48 / 0 / 0 |
 | **All** | 29 / 21 / 10 | 31 / 26 / 3 | 30 / 18 / 12 | 90 / 65 / 25 |
 
-[Elapsed time ratios](../README.md#benchmarks) · [Mac timings](../README.md#macos-arm64) · [Platform coverage](studies/2026-12-17/README.md) · [Individual timings](studies/2026-12-17/timings.csv)
+[Elapsed time ratios](studies/2026-12-17/README.md#workflow-comparisons) · [Mac timings](studies/2026-12-17/README.md#macos-arm64) · [Platform coverage](studies/2026-12-17/README.md) · [Individual timings](studies/2026-12-17/timings.csv)
 
 ## Subrosa v0.2 compared with Cargo
 

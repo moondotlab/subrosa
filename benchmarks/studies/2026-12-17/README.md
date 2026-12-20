@@ -19,14 +19,69 @@ We excluded 12 fresh locks because the tools selected different dependency graph
 
 Each verified pair measures each tool once. The timer covers the command. It excludes setup and output verification.
 A difference within 10% of Cargo’s elapsed time counts as a tie.
-The [Mac table](../../../README.md#macos-arm64) shows the individual times in milliseconds.
+The [Mac table](#macos-arm64) shows the individual times in milliseconds.
 
-The [main table](../../../README.md#benchmarks) divides Cargo’s time by Subrosa’s time on each platform.
+The [workflow table](#workflow-comparisons) divides Cargo’s time by Subrosa’s time on each platform.
 It shows the geometric mean only when all four pairs pass verification.
 
 70 verified pairs have all resource readings.
 A short command can finish before the first memory or storage sample. A missing counter leaves the elapsed time usable.
 One observation per pair gives no estimate of variation.
+
+## Workflow comparisons
+
+For each workflow, we divided Cargo's time by Subrosa's time on macOS Arm64, Linux x64, Linux Arm64, and Windows x64.
+Each cell shows the geometric mean of the four ratios. **Above 1× means Subrosa took less time.**
+A dash marks different dependency graphs. Cold runs start with empty output directories. Warm runs repeat a command without edits.
+
+| Group | Workflow | Tokio | ripgrep | Oxc |
+| --- | --- | ---: | ---: | ---: |
+| Cold | Build | 0.92× | 1.00× | 1.02× |
+|  | Check | 0.95× | 1.02× | 0.91× |
+|  | Test | 0.96× | 1.00× | 0.97× |
+|  | Documentation | 0.95× | 1.04× | 0.97× |
+|  | Release build | 0.96× | 0.99× | 0.99× |
+| Edits | Application edit | 1.08× | 1.30× | 1.22× |
+|  | Dependency edit | 0.84× | 1.17× | 0.92× |
+|  | Check after an edit | 1.23× | 1.26× | 1.70× |
+|  | Test after an edit | 1.19× | 1.19× | 1.07× |
+| Lock | Create a lock | — (0/4) | — (0/4) | — (0/4) |
+|  | Check the existing lock | 5.46× | 3.47× | 4.09× |
+|  | Update one package | 1.07× | 0.81× | 0.64× |
+| Warm | Build | 3.87× | 5.90× | 7.43× |
+|  | Check | 3.59× | 5.56× | 6.02× |
+|  | Test | 4.04× | 3.00× | 3.10× |
+|  | Documentation | 5.31× | 5.51× | 5.96× |
+| **All** | **Verified pairs** | 60/64 | 60/64 | 60/64 |
+|  | **Faster / tie / slower** | 29 / 21 / 10 | 31 / 26 / 3 | 30 / 18 / 12 |
+
+## macOS Arm64
+
+On an Apple M1 Pro with 16 GiB of memory, each tool could use eight jobs.
+Subrosa finished faster in 25 comparisons, tied in 17, and took longer in 3.
+
+Each cell shows **Cargo / Subrosa** elapsed time in milliseconds. We rounded the times to one decimal place.
+The three new lockfiles produced different dependency graphs.
+
+| Group | Workflow | Tokio | ripgrep | Oxc |
+| --- | --- | ---: | ---: | ---: |
+| Cold | Build | 4,347.1 / 4,544.2 | 4,426.0 / 4,608.3 | 14,889.3 / 16,527.4 |
+|  | Check | 3,661.6 / 3,793.5 | 2,449.7 / 2,460.2 | 12,301.9 / 14,237.9 |
+|  | Test | 6,466.4 / 6,957.6 | 5,399.1 / 5,506.7 | 13,772.6 / 14,561.4 |
+|  | Documentation | 3,846.8 / 4,021.2 | 2,571.4 / 2,519.0 | 12,950.8 / 14,181.7 |
+|  | Release build | 4,429.4 / 4,639.5 | 9,749.0 / 10,070.2 | 25,017.7 / 24,182.4 |
+| Edits | Application edit | 258.2 / 208.1 | 588.0 / 552.1 | 363.2 / 184.5 |
+|  | Dependency edit | 961.8 / 1,170.3 | 614.5 / 621.4 | 4,123.8 / 4,448.3 |
+|  | Check after an edit | 227.3 / 167.3 | 254.3 / 167.5 | 317.9 / 167.8 |
+|  | Test after an edit | 628.5 / 502.2 | 1,061.3 / 784.3 | 1,663.7 / 1,526.5 |
+| Lock | Create a lock | — | — | — |
+|  | Check the existing lock | 134.9 / 11.3 | 93.9 / 10.6 | 505.2 / 80.1 |
+|  | Update one package | 232.7 / 138.2 | 88.4 / 74.2 | 517.8 / 345.3 |
+| Warm | Build | 130.6 / 46.1 | 121.2 / 11.4 | 289.5 / 56.7 |
+|  | Check | 130.6 / 45.1 | 122.2 / 11.3 | 304.4 / 58.0 |
+|  | Test | 287.0 / 33.2 | 376.7 / 38.1 | 278.5 / 89.2 |
+|  | Documentation | 136.5 / 13.3 | 124.7 / 11.6 | 290.4 / 60.4 |
+| **All** | **Faster / tie / slower** | 9 / 5 / 1 | 8 / 7 / 0 | 8 / 5 / 2 |
 
 ## Read the records
 

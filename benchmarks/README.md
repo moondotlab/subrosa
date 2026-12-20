@@ -15,7 +15,7 @@ We excluded 12 fresh locks because the tools selected different dependency graph
 | Windows x64 | 45/48 | 20 | 3 | 19 | 11 | 15 |
 | **All** | 180/192 | 70 | 12 | 90 | 65 | 25 |
 
-[Mac timings](../README.md#macos-arm64) · [Study and inputs](studies/2026-12-17/README.md) · [Workflow comparisons](comparisons.md) · [Timings](studies/2026-12-17/timings.csv) · [Raw measurements](studies/2026-12-17/metrics.csv) · [Report data](raw/v0.3/report.json)
+[Mac timings](studies/2026-12-17/README.md#macos-arm64) · [Study and inputs](studies/2026-12-17/README.md) · [Workflow comparisons](comparisons.md) · [Timings](studies/2026-12-17/timings.csv) · [Raw measurements](studies/2026-12-17/metrics.csv) · [Report data](raw/v0.3/report.json)
 
 ## Four-project study of December 16, 2026
 

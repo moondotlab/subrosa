@@ -13,7 +13,9 @@ The ten-project release plan requires 760 pairs with all readings for full cover
 - [Command inventory](commands.csv) includes every planned comparison. Check the reason before interpreting a missing value.
 - [Methods](../../../benches/README.md) describe the counters and comparison checks. The commands select workflows. Use the recorded inputs below for this study.
 
-A difference within 10% of Cargo's elapsed time counts as a tie. The root README divides Cargo's time by Subrosa's time and takes the geometric mean across all four hosts.
+A difference within 10% of Cargo's elapsed time counts as a tie.
+For a comparison across hosts, divide Cargo's time by Subrosa's time on each host.
+Take the geometric mean of the four ratios.
 Each platform has equal weight. A missing platform leaves the mean unavailable. Each verified pair still counts toward the platform totals.
 
 A short command can finish before the first storage or memory sample. Missing counters do not invalidate verified elapsed times.
