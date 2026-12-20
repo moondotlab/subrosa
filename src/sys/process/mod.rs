@@ -59,17 +59,40 @@ use windows::{Tree, spool};
 
 use crate::sys::rt::{self, Budget, Charge, Context, Mutex, Reservation, Token};
 
+/// Check after 1, 2, 4, 8 and then at most 16 ms. Linux can scan all of /proc on each check.
+/// Even a busy scheduler makes at most ten more checks during the 100 ms linger.
+struct Backoff {
+    deadline: Instant,
+    delay: Duration,
+}
+
+impl Backoff {
+    fn new(bound: Duration) -> Self {
+        Self {
+            deadline: Instant::now() + bound,
+            delay: Duration::from_millis(1),
+        }
+    }
+
+    fn next(&mut self) -> Instant {
+        let next = self.deadline.min(Instant::now() + self.delay);
+        self.delay = (2 * self.delay).min(Duration::from_millis(16));
+        next
+    }
+}
+
 impl Tree {
     /// Waits up to one second for the process tree to have no live members.
     async fn wait_empty(&mut self) -> bool {
-        for _ in 0..100 {
-            if self.empty() {
-                return true;
+        let mut wait = Backoff::new(Duration::from_secs(1));
+        while !self.empty() {
+            if Instant::now() >= wait.deadline {
+                return false;
             }
             self.kill();
-            sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep_until(wait.next()).await;
         }
-        false
+        true
     }
 }
 
@@ -1387,7 +1410,7 @@ async fn start_for<'c, S: Future<Output = ()>, L: FnMut(&[u8])>(
         deadline: spec.deadline.is_some(),
         ending: None,
         exited: None,
-        lingering: false,
+        linger: None,
         leaked: false,
         killed: spec.observation.as_ref().map(|observation| {
             let mut killed = observation.prefix.as_os_str().to_owned();
@@ -1611,7 +1634,7 @@ struct Supervisor<'c, S> {
     ending: Option<Status>,
     exited: Option<ExitStatus>,
     /// The child exited on its own, and its tree still held a process, which can end within [`LINGER`].
-    lingering: bool,
+    linger: Option<Backoff>,
     /// A process of the tree ran past [`LINGER`] after the child exited, so the tree killed it.
     leaked: bool,
     /// The file beside the records of a traced child that names each process that the tree killed at the end of the
@@ -1691,13 +1714,13 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
             // The child is gone. What it left behind after an exit of its own can end within the linger time.
             // Then the tree kills it, so its pipes close.
             self.exited = Some(exit?);
-            self.lingering = self.ending.is_none() && !tree.empty();
-            match self.lingering {
-                true => self.timer.as_mut().reset(Instant::now() + LINGER),
-                false => {
-                    tree.kill();
-                    self.timer.as_mut().reset(Instant::now() + DRAIN);
-                }
+            if self.ending.is_none() && !tree.empty() {
+                let mut linger = Backoff::new(LINGER);
+                self.timer.as_mut().reset(linger.next());
+                self.linger = Some(linger);
+            } else {
+                tree.kill();
+                self.timer.as_mut().reset(Instant::now() + DRAIN);
             }
         }
         // `stop` is polled only until some ending starts, so a completed future is never polled again.
@@ -1711,9 +1734,15 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
         }
         if self.timer.as_mut().poll(cx).is_ready() {
             match (self.exited, self.ending) {
-                (Some(_), _) if self.lingering => {
-                    self.lingering = false;
-                    self.leaked = !tree.empty();
+                (Some(_), _) if let Some(linger) = &mut self.linger => {
+                    let live = !tree.empty();
+                    if live && Instant::now() < linger.deadline {
+                        self.timer.as_mut().reset(linger.next());
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                    self.linger = None;
+                    self.leaked = live;
                     let members = tree.members();
                     tree.kill();
                     // The record of a process that the kill ends has no end, and it can still hold each event of the
@@ -1742,7 +1771,7 @@ impl<S: Future<Output = ()>> Supervisor<'_, S> {
             }
         }
         match self.exited {
-            Some(exit) if !self.lingering && pipes.iter().all(Option::is_none) => Poll::Ready(Ok(exit)),
+            Some(exit) if self.linger.is_none() && pipes.iter().all(Option::is_none) => Poll::Ready(Ok(exit)),
             _ => Poll::Pending,
         }
     }
