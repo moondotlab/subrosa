@@ -498,8 +498,8 @@ pub struct Lowering {
     pub(crate) debugged: Vec<bool>,
     /// The driver of each Clippy compile, in check mode where a member runs Clippy.
     pub(crate) clippy: Option<Clippy>,
-    /// The key of the fact collector that each check of a member loads (`evidence::collected`). Check mode on a nightly
-    /// toolchain with `rustc-dev` has one.
+    /// The key of the fact collector that each check of a member loads (`evidence::collected`). Check mode on a
+    /// toolchain with `rustc-dev` has one. A stable compiler loads it with `RUSTC_BOOTSTRAP` for that crate alone.
     pub(crate) collector: Option<B3>,
     /// Each entry of the root `[env]` that names the deployment target of an OS of Apple ([`DEPLOYMENT`]), with its
     /// value.
@@ -892,8 +892,15 @@ impl Lowering {
             out.option("--cap-lints", &["allow"]);
         }
         // The fact collector gives each method of the backend to the LLVM backend. Its option changes only the crate hash.
+        // A stable compiler takes the option for this crate alone. Each `#![feature]` of the crate still fails: an unstable
+        // feature is not allowed, and a stable one is a denied lint.
         if self.collects(units, names, unit) {
             out.arg_at(&["-Zcodegen-backend="], Symbol::Collector, &[]);
+            if !self.nightly {
+                out.arg(&["-Zallow-features="]);
+                out.option("-D", &["stable_features"]);
+                out.var("RUSTC_BOOTSTRAP", &[&krate]);
+            }
         }
         // rustc names each file below the root of a compile-fail case after the marker, which its run replaces with the
         // root, so its diagnostics name each such file as Cargo gives it, and its result serves each worktree.

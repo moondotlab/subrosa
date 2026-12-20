@@ -180,7 +180,6 @@ impl Query for Lowered {
             collector: (cfg!(feature = "toolchain")
                 && *mode == Mode::Check
                 && request.docs.is_none()
-                && platform.toolchain.nightly()
                 && has("rustc-dev"))
             .then(|| crate::evidence::collected::key(&platform.toolchain.identity.digest())),
             deployment: (outline.settings.env.iter())

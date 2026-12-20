@@ -76,10 +76,13 @@ pub(super) async fn library(
     let mut search = OsString::from("-L");
     search.push(sysroot.join("lib"));
     args.extend([search, "-o".into(), built.clone().into(), source.into()]);
+    // The collector uses the compiler crates, which a stable compiler gives only with `RUSTC_BOOTSTRAP`.
+    let mut env = host.to_vec();
+    env.push(("RUSTC_BOOTSTRAP".into(), "1".into()));
     let spec = ProcessSpec {
         stdout: false,
         deadline: Some(DEADLINE),
-        ..ProcessSpec::new(rustc.to_path_buf(), args, host.to_vec(), private.clone())
+        ..ProcessSpec::new(rustc.to_path_buf(), args, env, private.clone())
     };
     let ran = match runtime.tokens().acquire().await {
         Ok(token) => process::run(runtime, &spec, &token, std::future::pending(), |_| {}).await,

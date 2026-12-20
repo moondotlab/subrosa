@@ -27,8 +27,9 @@
 //! the binding at the target minus that count. A binding has the place of its name and its type, which is empty when
 //! the type holds an error. The references and the bindings come in the order of their places.
 //!
-//! Subrosa builds this file with `rustc --crate-type dylib -L <sysroot>/lib` once for each toolchain.
-#![feature(rustc_private)]
+//! Subrosa builds this file with `rustc --crate-type dylib -L <sysroot>/lib` once for each toolchain. It compiles
+//! against the compiler API of 1.100 and later: `cfg(version("1.102"))` selects each form that changed in 1.102.
+#![feature(rustc_private, cfg_version)]
 extern crate rustc_codegen_llvm;
 extern crate rustc_codegen_ssa;
 extern crate rustc_driver;
@@ -53,8 +54,11 @@ use rustc_hir::{
     intravisit::{self, Visitor},
 };
 use rustc_metadata::{EncodedMetadata, creader::MetadataLoaderDyn};
+#[cfg(version("1.102"))]
+use rustc_middle::dep_graph::IncrCompSession;
+#[cfg(not(version("1.102")))]
+use rustc_middle::dep_graph::WorkProductMap;
 use rustc_middle::{
-    dep_graph::IncrCompSession,
     hir::nested_filter,
     ty::{
         self, TyCtxt, TypeVisitableExt, TypeckResults,
@@ -62,11 +66,13 @@ use rustc_middle::{
     },
     util::Providers,
 };
+#[cfg(not(version("1.102")))]
+use rustc_session::IncrCompSession;
 use rustc_session::{
     CodegenBackendInit, EarlySession, Session,
     config::{OutputFilenames, PrintRequest},
 };
-use rustc_span::{Ident, RelativeBytePos, SourceFile, Span};
+use rustc_span::{Ident, RelativeBytePos, SourceFile, Span, fatal_error::catch_fatal_errors};
 use rustc_structures::CrateType;
 
 /// The most definitions, references and bindings of one crate. A larger crate writes no facts.
@@ -76,12 +82,19 @@ const LIMIT: usize = 1 << 22;
 static ANALYSIS: OnceLock<for<'tcx> fn(TyCtxt<'tcx>, ())> = OnceLock::new();
 
 /// Runs the required analysis. Then writes the facts of the crate, also when it has an error: the compiler stops after
-/// this query. The query runs in each compile, also an incremental one. Each query of the visitor gives no answer, and
-/// does not stop the compiler, for a node that type checking did not type.
+/// this query. Before 1.102 the query stops the compiler itself with a fatal error, which waits for the facts. A panic of
+/// rustc goes on at once. The query runs in each compile, also an incremental one. Each query of the visitor gives no
+/// answer, and does not stop the compiler, for a node that type checking did not type.
 fn analysis(tcx: TyCtxt<'_>, (): ()) {
-    if let Some(original) = ANALYSIS.get() {
-        original(tcx, ());
+    let stop = ANALYSIS.get().and_then(|original| catch_fatal_errors(|| original(tcx, ())).err());
+    facts(tcx);
+    if let Some(stop) = stop {
+        stop.raise();
     }
+}
+
+/// Writes the facts of the crate of `tcx`, after its analysis.
+fn facts(tcx: TyCtxt<'_>) {
     let mut facts = Facts {
         tcx,
         typeck: None,
@@ -491,6 +504,7 @@ impl CodegenBackend for Backend {
     fn codegen_crate<'tcx>(&self, tcx: TyCtxt<'tcx>) -> Box<dyn Any> {
         self.0.codegen_crate(tcx)
     }
+    #[cfg(version("1.102"))]
     fn join_codegen(
         &self,
         ongoing: Box<dyn Any>,
@@ -500,8 +514,40 @@ impl CodegenBackend for Backend {
     ) -> CompiledModules {
         self.0.join_codegen(ongoing, sess, incr, info)
     }
+    #[cfg(not(version("1.102")))]
+    fn join_codegen(
+        &self,
+        ongoing: Box<dyn Any>,
+        sess: &Session,
+        incr: Option<&IncrCompSession>,
+        outputs: &OutputFilenames,
+        info: &CrateInfo,
+    ) -> (CompiledModules, WorkProductMap) {
+        self.0.join_codegen(ongoing, sess, incr, outputs, info)
+    }
+    #[cfg(version("1.102"))]
     fn init(&mut self, sess: &EarlySession) -> (CodegenBackendInit, TargetConfig) {
         self.0.init(sess)
+    }
+    #[cfg(not(version("1.102")))]
+    fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
+        self.0.init(sess)
+    }
+    #[cfg(not(version("1.102")))]
+    fn target_config(&self, sess: &EarlySession) -> TargetConfig {
+        self.0.target_config(sess)
+    }
+    #[cfg(not(version("1.102")))]
+    fn print_pass_timings(&self) {
+        self.0.print_pass_timings()
+    }
+    #[cfg(not(version("1.102")))]
+    fn print_statistics(&self) {
+        self.0.print_statistics()
+    }
+    #[cfg(not(version("1.102")))]
+    fn print_statistics_json(&self) -> String {
+        self.0.print_statistics_json()
     }
     fn print(&self, req: &PrintRequest, out: &mut String, sess: &Session) {
         self.0.print(req, out, sess)
@@ -526,9 +572,14 @@ impl CodegenBackend for Backend {
     }
     fn provide(&self, providers: &mut Providers) {
         self.0.provide(providers);
-        ANALYSIS.get_or_init(|| providers.queries.required_analysis);
-        providers.queries.required_analysis = analysis;
+        #[cfg(version("1.102"))]
+        let query = &mut providers.queries.required_analysis;
+        #[cfg(not(version("1.102")))]
+        let query = &mut providers.queries.analysis;
+        ANALYSIS.get_or_init(|| *query);
+        *query = analysis;
     }
+    #[cfg(version("1.102"))]
     fn post_codegen_metrics(&self, sess: &Session, outputs: &OutputFilenames) {
         self.0.post_codegen_metrics(sess, outputs)
     }

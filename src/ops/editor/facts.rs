@@ -327,7 +327,7 @@ impl Facts {
                 declined("no current check result holds this file").help("save the file, or run `sr check`")
             } else {
                 declined("the check of this file gave no compiler facts")
-                    .help("facts need a nightly toolchain with `rustc-dev`")
+                    .help("facts need rustc 1.100 or later with `rustc-dev`")
             });
         }
         let Some(&(collected, place, target)) = found.first() else {
