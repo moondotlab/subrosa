@@ -1029,7 +1029,7 @@ impl Session {
         let Some(tests) = report.tests.as_ref() else {
             return Ok(());
         };
-        let ran: Vec<&crate::exec::Tested> = tests.ran.iter().map(|(_, tested)| tested).collect();
+        let ran: Vec<&crate::exec::Tested> = tests.ran.iter().map(|(_, tested)| tested.as_ref()).collect();
         let unplanned =
             (tests.skipped.iter()).any(|skipped| skipped.kind == CrateKind::Fuzz && named.contains(&skipped.krate));
         if unplanned || ran.iter().any(|tested| tested.failed()) {

@@ -4384,19 +4384,18 @@ fn a_build_and_its_tests_finish_while_names_are_interned() {
         if let Some(writer) = writer {
             writer.join().unwrap();
         }
-        let mut build = answer.result.unwrap();
+        let build = answer.result.unwrap();
         build.outcome.unwrap();
         let mut cases: Vec<_> = build
             .report
             .tests
-            .take()
             .unwrap()
             .ran
-            .into_iter()
+            .iter()
             .flat_map(|(_, run)| {
                 run.cases
-                    .into_iter()
-                    .map(move |(name, case)| (run.package.clone(), name.replace('\\', "/"), case))
+                    .iter()
+                    .map(move |(name, case)| (run.package.clone(), name.replace('\\', "/"), *case))
             })
             .collect();
         cases.sort_by(|left, right| left.1.cmp(&right.1));

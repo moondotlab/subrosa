@@ -105,7 +105,7 @@ pub struct Tests {
     /// What the merge of the counter files of an instrumented run gave.
     pub merged: Option<super::Merged>,
     /// What each run unit gave, by its place among the run units of the plan.
-    pub ran: Vec<(usize, Tested)>,
+    pub ran: Vec<(usize, Arc<Tested>)>,
     /// Each crate of a root package that did not run, because the request does not enable each feature that its
     /// `requires` names.
     pub skipped: Vec<Skipped>,
@@ -2141,7 +2141,7 @@ pub(super) async fn note_sets(cx: &mut Cx<'_>, exec: &Exec<'_>, from: usize) {
 pub(super) fn keep(cx: &mut Cx<'_>, test: usize, tested: Tested) {
     report(cx, |report| {
         if let Some(tests) = &mut report.tests {
-            tests.ran.push((test, tested));
+            tests.ran.push((test, Arc::new(tested)));
         }
     });
 }

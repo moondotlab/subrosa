@@ -1394,9 +1394,9 @@ fn counters(campaign: &Campaign) -> String {
 
 /// The run units of `report`, in the order of the plan.
 fn runs(report: &Report) -> Vec<&Tested> {
-    let mut ran: Vec<&(usize, Tested)> = report.tests.iter().flat_map(|tests| &tests.ran).collect();
+    let mut ran: Vec<_> = report.tests.iter().flat_map(|tests| &tests.ran).collect();
     ran.sort_unstable_by_key(|(test, _)| *test);
-    ran.into_iter().map(|(_, tested)| tested).collect()
+    ran.into_iter().map(|(_, tested)| tested.as_ref()).collect()
 }
 
 /// Reports what the run of a plan in `profile` did: SR5005 for each action that built another tree, the
