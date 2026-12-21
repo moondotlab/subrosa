@@ -475,15 +475,12 @@ pub(crate) fn holder<T: Borrow<Format>>(
     }
     let mut best: Option<T> = None;
     if let Ok(relative) = path.strip_prefix(dir) {
-        let file = slashed(relative);
         for root in roots {
             let format = root.borrow();
-            if format.path == file {
+            if relative == Path::new(&format.path) {
                 return Ok(root);
             }
-            let dir = parent(format);
-            let holds = dir.is_empty() || file.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-            if holds && best.as_ref().is_none_or(|old| rank(old.borrow()) <= rank(format)) {
+            if relative.starts_with(parent(format)) && best.as_ref().is_none_or(|old| rank(old.borrow()) <= rank(format)) {
                 best = Some(root);
             }
         }

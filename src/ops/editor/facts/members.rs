@@ -14,7 +14,7 @@ use std::{ops::Range, path::Path};
 use rsc_analysis::{INTEGERS, Locals};
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
-use super::{Answer, COMPLETIONS, Completion, Facts, PRIMITIVES, bodies, name_start, rank, root};
+use super::{Answer, COMPLETIONS, Completion, Edition, Facts, PRIMITIVES, bodies, rank, root};
 use crate::{
     evidence::collected::{Collected, Definition, Function, Target, Type},
     model::hash::FastMap,
@@ -907,18 +907,17 @@ impl Context<'_> {
 }
 
 impl Facts {
-    /// The members of the receiver before the `.` before byte `at` of `file`, whose open text is `text`, in the order of
+    /// The members of the receiver before `.` and the prefix at `start..end`, in the order of
     /// [`Index::members`], with a better match of the typed letters first. A receiver whose type the facts do not give
     /// lists nothing, and the list misses names.
     pub(super) async fn members(
         &self,
         runtime: &rt::Context,
         (file, text): (&Path, &str),
-        at: usize,
+        Range { start, end }: Range<usize>,
+        edition: Edition,
         tree: &SyntaxTree<'_>,
     ) -> Answer {
-        let end = at.min(text.len());
-        let start = name_start(text.as_bytes(), end);
         let prefix = text.get(start..end).unwrap_or_default().to_lowercase();
         let tokens = significant(tree, start);
         // A `.` in a comment or a literal, or the point of a number, has no receiver.
@@ -932,7 +931,7 @@ impl Facts {
         let index = Index::new(sources);
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
         let (module, saved) = self.cursor(runtime, holders, (file, text), chain.start).await;
-        let (_, prelude) = self.prelude(holders, self.edition(file));
+        let (_, prelude) = self.prelude(holders, edition);
         let prelude = prelude.and_then(|(_, module)| module);
         let context = Context {
             text,
@@ -940,10 +939,7 @@ impl Facts {
             tokens,
             saved,
             holders,
-            scope: Scope {
-                module: module.map(|module| module.path.as_str()),
-                traits: self.traits(module, prelude.as_ref()),
-            },
+            scope: self.scope(module, prelude.as_ref()),
             module,
             prelude,
         };
@@ -970,8 +966,8 @@ impl Facts {
         Answer::Completions(found.collect(), incomplete)
     }
 
-    /// The traits in scope in `module`: each trait that it binds, and each trait of the `prelude` module.
-    fn traits(&self, module: Option<&Definition>, prelude: Option<&([u8; 16], String)>) -> Vec<Id> {
+    /// The current module and the traits that it or its prelude binds.
+    fn scope<'a>(&self, module: Option<&'a Definition>, prelude: Option<&(Id, String)>) -> Scope<'a> {
         let mut traits: Vec<Id> = Vec::new();
         let modules = module.map(|module| (&module.id, &module.path)).into_iter();
         for (id, path) in modules.chain(prelude.map(|(id, path)| (id, path))) {
@@ -980,29 +976,20 @@ impl Facts {
         }
         traits.sort_unstable();
         traits.dedup();
-        traits
+        Scope { module: module.map(|module| module.path.as_str()), traits }
     }
 
-    /// The functions and constants after the type `ty` in a path at byte `at` of `file`, whose open text is `text`, that
-    /// the cursor can name: each one of the inherent impls of `ty`, and each function of a trait in scope that `ty`
-    /// implements. Each one comes with its group in the order of a list: 0 for `new` when it returns `ty`, as for a
-    /// variant, 1 for a constant or another function that returns `ty`, 3 for another function, 4 for a method that takes
-    /// `self`.
-    pub(super) async fn type_items(
+    /// List visible items of `ty`. Constructors come first, then constants, other functions and methods.
+    pub(super) fn type_items(
         &self,
-        runtime: &rt::Context,
         holders: &[(usize, u32)],
-        (file, text): (&Path, &str),
-        at: usize,
+        edition: Edition,
+        module: Option<&Definition>,
         ty: &Ty,
     ) -> Vec<(u8, Completion)> {
-        let (module, _) = self.cursor(runtime, holders, (file, text), at).await;
-        let (_, prelude) = self.prelude(holders, self.edition(file));
+        let (_, prelude) = self.prelude(holders, edition);
         let prelude = prelude.and_then(|(_, module)| module);
-        let scope = Scope {
-            module: module.map(|module| module.path.as_str()),
-            traits: self.traits(module, prelude.as_ref()),
-        };
+        let scope = self.scope(module, prelude.as_ref());
         let index = Index::new((self.api.values().map(|api| &**api)).chain(self.collected()).collect());
         let head = ty.head();
         let named = |collected: &Collected, def: u32| {

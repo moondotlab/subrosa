@@ -734,13 +734,14 @@ impl Facts {
         let tree = document
             .and_then(|doc| doc.items(bytes, edition))
             .unwrap_or_else(|| rsc_syntax::parse(bytes, project::syntax(edition)));
-        let start = name_start(bytes, at.min(bytes.len()));
+        let end = at.min(bytes.len());
+        let start = name_start(bytes, end);
         let before = |back: usize| start.checked_sub(back).and_then(|at| bytes.get(at));
         if before(1) == Some(&b'.') && before(2) != Some(&b'.') {
-            return Ok(self.members(runtime, (file, text), at, &tree).await);
+            return Ok(self.members(runtime, (file, text), start..end, edition, &tree).await);
         }
-        let Some((segments, prefix)) = qualified(text, at) else {
-            return Ok(self.unqualified(runtime, (file, text), at, &tree).await);
+        let Some((segments, prefix)) = qualified(text, start..end) else {
+            return Ok(self.unqualified(runtime, (file, text), start..end, edition, &tree).await);
         };
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
         let Some(&(unit, index)) = holders.first() else {
@@ -758,6 +759,8 @@ impl Facts {
             .map(|collected| &**collected);
         let (first, rest) = segments.split_first().ok_or_else(|| declined("the path has no name"))?;
         let mut missing = false;
+        let mut enclosing = None;
+        let cursor = || self.cursor(runtime, holders, (file, text), start);
         let holder = match *first {
             "crate" => local.and_then(|local| {
                 let root = (local.definitions.iter())
@@ -765,8 +768,8 @@ impl Facts {
                 Some((root.id, root.path.clone()))
             }),
             "self" | "super" => {
-                let (module, _) = self.cursor(runtime, holders, (file, text), start).await;
-                let module = module.and_then(|module| match *first {
+                (enclosing, _) = cursor().await;
+                let module = enclosing.and_then(|module| match *first {
                     "self" => Some(module),
                     _ => {
                         let (parent, _) = module.path.rsplit_once("::")?;
@@ -821,7 +824,12 @@ impl Facts {
         // The items of the type come from its impls, which check visibility. After a module in a function body: its
         // functions first.
         let mut named = match &ty {
-            Some(ty) => self.type_items(runtime, holders, (file, text), start, ty).await,
+            Some(ty) => {
+                if enclosing.is_none() {
+                    (enclosing, _) = cursor().await;
+                }
+                self.type_items(holders, edition, enclosing, ty)
+            }
             None => Vec::new(),
         };
         let body = bodies(&tree).any(|(_, block)| block.range().start < start && start < block.range().end);
@@ -864,22 +872,18 @@ impl Facts {
         Ok(Answer::Completions(found.collect(), incomplete))
     }
 
-    /// The names that complete the name with no path before byte `at` of `file`, whose open text is `text`, in this
-    /// order: the locals in scope (rsc), `Self` in an `impl` or a `trait`, the names of the module of `at` and the macros
-    /// of its ancestors (the saved facts), the crates of the extern prelude, the prelude of the edition with the macros of its crate, the primitive
-    /// types, then keywords. A name hides each later name of its namespace. Where the name stands selects the names
-    /// ([`Spot`]). The list misses names when no current result holds the file, or when the store lacks the public names
-    /// of the standard library. A new item or import of the open text completes after its save.
+    /// Complete the name at `start..end`. List locals first, then `Self`, module names and macros of ancestor modules.
+    /// Next come the extern and edition preludes, primitive types and keywords. The first name in each namespace wins.
+    /// [`Spot`] selects the names for this position. Missing saved facts or standard library names limit the list.
+    /// New items and imports need a save.
     async fn unqualified(
         &self,
         runtime: &rt::Context,
         (file, text): (&Path, &str),
-        at: usize,
+        Range { start, end }: Range<usize>,
+        edition: Edition,
         tree: &rsc_syntax::SyntaxTree<'_>,
     ) -> Answer {
-        let edition = self.edition(file);
-        let end = at.min(text.len());
-        let start = name_start(text.as_bytes(), end);
         let function = bodies(tree)
             .filter(|(_, block)| block.range().start < start && end < block.range().end)
             .max_by_key(|(_, block)| block.range().start);
@@ -1397,11 +1401,9 @@ fn root<'a>(api: &'a Collected, name: &str) -> Option<&'a Definition> {
     }
 }
 
-/// The names of the path before byte `at` of `text`, and the start of a name at `at`, when a `::` comes between them.
-fn qualified(text: &str, at: usize) -> Option<(Vec<&str>, &str)> {
+/// The path before the current name and its typed prefix, separated by `::`.
+fn qualified(text: &str, Range { start, end }: Range<usize>) -> Option<(Vec<&str>, &str)> {
     let bytes = text.as_bytes();
-    let end = at.min(bytes.len());
-    let start = name_start(bytes, end);
     let mut segments = Vec::new();
     let mut cursor = start;
     while text.get(..cursor)?.ends_with("::") {
