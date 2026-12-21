@@ -1,7 +1,7 @@
 //! The cases that run alone: each case of a libtest binary in its own process, with its own grant and its own trace.
 
 use super::{
-    Alone, Blob, Case, CaseMemory, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, PaidCase, Places, Ready, Room,
+    Alone, Blob, Case, CaseMemory, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, PaidCase, Places, Ready, Recorded, Room,
     Slots, TestAdmission, Tested, Verified, blobs, executed, observed, outcome, outcomes, timed_out, unmarked,
     unstarted,
 };
@@ -53,8 +53,8 @@ pub(super) struct Lone<'s> {
     pub(super) settings: &'s TestSettings,
     pub(super) root: CaseSettings,
     pub(super) cases: Vec<CaseSettings>,
-    /// The microseconds and the peak of each case in the history of the run, by its place, each `None` with no record.
-    pub(super) records: Vec<(Option<u64>, Option<u64>)>,
+    /// One previous result per inventory position, absent when the history has no match.
+    pub(super) records: Vec<Option<&'s Recorded>>,
     pub(super) room: &'s Room,
     pub(super) shown: bool,
     pub(super) halt: Option<Arc<AtomicBool>>,
@@ -84,7 +84,7 @@ impl Lone<'_> {
     fn case<'n>(&'n self, name: &'n str, at: usize, named: &str) -> Lonely<'n> {
         let unit = format!("`{name}` of {named}");
         let first = self.firsts.get(at).copied().flatten();
-        let peak = self.records.get(at).and_then(|&(_, peak)| peak);
+        let peak = self.records[at].and_then(|record| record.peak);
         let seed = self.seeds.get(at).copied().flatten();
         let verified = self.verified.get(at).and_then(Option::as_ref);
         (name, unit, self.of(at), peak, first, seed, verified)
@@ -156,7 +156,7 @@ pub(super) async fn each(
     let (groups, mut own): (Vec<usize>, Vec<usize>) = chosen.into_iter().partition(|&at| lone.of(at).grouped());
     // The own cases start longest first, by their times in the history of the run, so that a long case does not end
     // the run alone. A case with no time sorts last, and the sort keeps the order of the list among equal keys.
-    own.sort_by_key(|&at| Reverse(lone.records.get(at).and_then(|&(micros, _)| micros)));
+    own.sort_by_key(|&at| Reverse(lone.records[at].and_then(|record| record.micros)));
     let queue: super::dispatch::Queue = Rc::new(RefCell::new(
         own.into_iter()
             .map(|at| (at, lone.admission.key(&cases[at].0)))

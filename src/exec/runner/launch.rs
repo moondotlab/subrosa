@@ -470,8 +470,8 @@ struct Chosen {
 
 /// What the check of the cases of a run of case processes gave ([`Launch::checked`]).
 #[derive(Default)]
-struct Checked {
-    records: Vec<(Option<u64>, Option<u64>)>,
+struct Checked<'h> {
+    records: Vec<Option<&'h Recorded>>,
     /// The launch key of each case that needs tracing.
     firsts: Vec<Option<B3>>,
     traced: Option<reuse::Traced>,
@@ -1280,12 +1280,12 @@ impl<'r> Launch<'r> {
     }
 
     /// Match the selected cases to their history once. A complete hit starts no process and writes no history.
-    async fn checked(
+    async fn checked<'h>(
         &mut self,
-        (listed, earlier, missing): (&Listed, Option<&History>, Reason),
+        (listed, earlier, missing): (&Listed, Option<&'h History>, Reason),
         chosen: &mut Chosen,
         started: Instant,
-    ) -> Result<Checked, Done> {
+    ) -> Result<Checked<'h>, Done> {
         let mut checked = Checked::default();
         if !chosen.alone {
             return Ok(checked);
@@ -1297,22 +1297,13 @@ impl<'r> Launch<'r> {
             .flat_map(|history| &history.cases)
             .map(|line| (line.name.as_str(), line))
             .collect();
-        let line = |at: usize| lines.get(cases[at].0.as_str()).copied();
-        let costs = |cases: &[(String, Case)]| {
-            cases
-                .iter()
-                .map(|(name, _)| lines.get(name.as_str()).map(|line| line.cost()).unwrap_or_default())
-                .collect()
-        };
-        let failed = |at| {
-            line(at)
-                .filter(|line| self.failed_only && line.outcome == Case::Failed)?
-                .seed
-        };
-        checked.seeds = (0..cases.len()).map(|at| self.seed.or_else(|| failed(at))).collect();
+        checked.records = cases.iter().map(|(name, _)| lines.get(name.as_str()).copied()).collect();
+        drop(lines);
+        checked.seeds = checked.records.iter().map(|&line| {
+            self.seed.or_else(|| line.filter(|line| self.failed_only && line.outcome == Case::Failed)?.seed)
+        }).collect();
         let tracing = self.reusing || checked.seeds.iter().any(Option::is_some);
         let Some(inventory) = listed.note.as_deref().filter(|_| tracing) else {
-            checked.records = costs(cases);
             return Ok(checked);
         };
         let mut keys = Vec::with_capacity(chosen.chosen.len());
@@ -1324,7 +1315,7 @@ impl<'r> Launch<'r> {
                 let first = reuse::first(&self.context, inventory, &self.args, &args);
                 keys.push(first);
                 let history = if self.reusing {
-                    line(at).ok_or(missing).and_then(|line| line.candidate(self.seed, true))
+                    checked.records[at].ok_or(missing).and_then(|line| line.candidate(self.seed, true))
                 } else {
                     Err(self.tested.decision.execution)
                 };
@@ -1355,7 +1346,7 @@ impl<'r> Launch<'r> {
             if self.reusing {
                 self.tested.decisions[at] = decision;
             }
-            let seed = lines.get(self.tested.cases[at].0.as_str()).and_then(|line| line.seed);
+            let seed = checked.records[at].and_then(|line| line.seed);
             match verdict {
                 Verdict::Reuse(origin) => {
                     self.tested.cases[at].1 = Case::Passed;
@@ -1391,7 +1382,6 @@ impl<'r> Launch<'r> {
             self.tested.duration = rt::elapsed(started);
             return Err(Done);
         }
-        checked.records = costs(&self.tested.cases);
         if !checked.firsts.is_empty() {
             checked.traced = self.tracer(listed.listed, started).await?;
             if checked.traced.is_none() {
@@ -1665,7 +1655,7 @@ impl<'r> Launch<'r> {
     }
 
     /// Runs each chosen case in a process of its own, on `held`.
-    async fn alone(&mut self, (held, chosen, checked): (Grant, Chosen, Checked), started: Instant) {
+    async fn alone(&mut self, (held, chosen, checked): (Grant, Chosen, Checked<'_>), started: Instant) {
         // Remove the overwritten values once, before each case clones the launch.
         self.spec.env.retain(|(name, _)| !reuse::private_variable(name));
         let lone = Lone {

@@ -103,9 +103,9 @@ pub(super) struct Recorded {
     /// Whether it is flaky: it failed, then passed on a retry of its run, or it had two outcomes for one `key`.
     flaky: bool,
     /// The microseconds of its processes, each attempt, when it ran in processes of its own.
-    micros: Option<u64>,
+    pub(super) micros: Option<u64>,
     /// The highest peak footprint in bytes of its processes, when the host observed it.
-    peak: Option<u64>,
+    pub(super) peak: Option<u64>,
     /// Only a saved result binds observed inputs. A launch alone cannot establish flakiness or coverage.
     key: Option<Key>,
     /// The seed of the entropy of its last run.
@@ -131,10 +131,6 @@ impl Recorded {
 
     pub(super) fn ran_alone(&self) -> bool {
         self.own.is_some()
-    }
-
-    pub(super) fn cost(&self) -> (Option<u64>, Option<u64>) {
-        (self.micros, self.peak)
     }
 
     pub(super) fn flaky(&self) -> bool {
