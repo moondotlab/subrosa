@@ -1009,7 +1009,7 @@ impl Exec<'_> {
     /// whose result serves its workspace alone takes its claim in that workspace ([`Exec::bound_key`]).
     pub(super) async fn cached(&mut self, cx: &mut Cx<'_>, index: usize) -> Result<Result<Done, B3>, Failed> {
         let identity = self.identity(index);
-        let slot = self.lowering.slot(self.units, &self.names.read(), index).is_some();
+        let slot = self.lowering.slot_unit(self.units, &self.names.read(), index).is_some();
         let impure = self.impure.contains_key(&identity);
         let mut invocation = self.invocation(index);
         // A ready archive needs no prediction. Reuse a previous metadata result only if its inputs still match.
@@ -1054,7 +1054,7 @@ impl Exec<'_> {
             invocation,
             prediction,
             sets,
-            checked,
+            mut checked,
         } = match earlier {
             Ok(reused) => return Ok(Ok(reused.done)),
             Err(keyed) => keyed,
@@ -1091,14 +1091,6 @@ impl Exec<'_> {
             .collect();
         runs.sort_unstable();
         runs.dedup();
-        // A run gets each variable that its newest set declares, with its exact value now.
-        let mut declared = Vec::new();
-        if let (true, Some(newest)) = (self.lowering.unit(index).1, sets.first()) {
-            for name in newest.env.iter().filter(|name| self.given(name).is_none()) {
-                let now = self.current(cx, index, name, &mut None).await?;
-                declared.extend(now.flatten().map(|value| (name.clone(), value)));
-            }
-        }
         let why = self.why(cx, index, invocation, &checked, (&lines, &consumed)).await;
         // The digests of the newest set are the base of each source that a diagnostic of the run names. A file that
         // changes while the run reads it has another digest, so an edit on that base is refused, never applied wrong.
@@ -1156,6 +1148,12 @@ impl Exec<'_> {
                 )
             })
         };
+        // A script gets the values that keyed its newest set. The host and project already supply their own.
+        let mut declared = Vec::new();
+        if let (true, Some(newest)) = (self.lowering.unit(index).1, checked.first_mut()) {
+            let values = newest.env.drain(..).filter(|(name, _)| self.given(name).is_none());
+            declared.extend(values.filter_map(|(name, value)| Some((name, value?))));
+        }
         let captured = checked
             .into_iter()
             .flat_map(|now| now.paths.into_iter().map(|(path, _, _)| path))
@@ -1212,7 +1210,7 @@ impl Exec<'_> {
         runtime: &'r rt::Context,
         index: usize,
         mut miss: Miss,
-        token: Token,
+        token: &Token,
         disk: store::Budgets,
     ) -> impl Future<Output = (Miss, std::io::Result<()>)> + use<'r> {
         let libraries = match &miss.place {
@@ -1222,7 +1220,6 @@ impl Exec<'_> {
         let (unit, run) = self.lowering.unit(index);
         let stored = run && crate::toolchain::lower::base(&self.units.units[unit]) == Symbol::Store;
         let copy = stored.then(|| self.copy(index, &self.store.path(&miss.dir)));
-        let (store, tokens) = (self.store.clone(), runtime.tokens().clone());
         let relative = miss.place.as_ref().and_then(|(_, plan)| {
             if !plan.seed || !plan.through {
                 return None;
@@ -1243,6 +1240,10 @@ impl Exec<'_> {
             let stable = stable || self.lowering.msvc_debug(self.units, unit);
             stable.then(|| self.root.clone()).zip(self.project.links())
         });
+        let slot = miss
+            .place
+            .take()
+            .map(|(place, plan)| (place, plan, self.store.clone(), token.retained()));
         async move {
             if let Some((tree, package, copy)) = copy {
                 let copied = move || {
@@ -1257,9 +1258,10 @@ impl Exec<'_> {
                     Err(error) => (miss, Err(error)),
                 };
             }
-            let Some((place, plan)) = miss.place.take() else {
+            let Some((place, plan, store, token)) = slot else {
                 return (miss, Ok(()));
             };
+            let tokens = runtime.tokens().clone();
             let (operation, dir) = (Arc::clone(&miss.operation), miss.dir.clone());
             let taken = token
                 .prepare(runtime, move || {

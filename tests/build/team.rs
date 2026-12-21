@@ -401,7 +401,7 @@ fn fresh_builds_verify_team_bytes_and_warm_builds_make_no_requests() {
         if system.to_string() == "b3:0f11d45c417e61aeb5a0f34aa1e8d0eac4a02c7f2e341b797585fe3cf911f7d4" {
             assert_eq!(
                 action,
-                "b3:9664c417e58e6bc23155dad563c053f84d9dd0f2698b2d8498e81474f33fca7d"
+                "b3:92ad626f2ecf933adaa900746ebd7ec8f22a82f5ad2e2d2c7b69fdcd97f11d77"
             );
         } else {
             eprintln!("Team release fixture on {system}: {action} {tree}");

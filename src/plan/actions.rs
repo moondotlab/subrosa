@@ -744,7 +744,7 @@ impl Lowering {
             processes: self.processes(units, names, index),
             uncached: (self.listing(units, index) == Some(Listing::None))
                 .then_some(UNLISTED)
-                .or_else(|| self.slot(units, names, index).map(|_| INCREMENTAL)),
+                .or_else(|| self.slot_unit(units, names, index).map(|_| INCREMENTAL)),
         }
     }
 }

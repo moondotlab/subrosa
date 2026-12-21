@@ -552,8 +552,8 @@ impl Store {
         })
     }
 
-    /// Reserves net growth before publishing a snapshot. A concurrent sweep takes priority. A concurrent reservation
-    /// goes first, and this one waits for it. Each holder of the growth lock holds it for one change of its record.
+    /// Reserves net growth before publishing a snapshot. The caller holds the collection lock.
+    /// Each reservation takes the growth lock for one record change.
     /// A failed publication returns its reservation. A crash can overcount until the next sweep.
     pub(super) fn retain_snapshot(
         &self,
@@ -564,7 +564,6 @@ impl Store {
         state: &Path,
         publish: impl FnOnce(Charge) -> io::Result<()>,
     ) -> io::Result<Charge> {
-        let _guard = self.snapshot_guard()?;
         let lock = self.growth_lock()?;
         crate::sys::fs::wait_lock(&lock)?;
         let mut before = self.read_growth()?;

@@ -203,8 +203,9 @@ impl Operation {
             let links = || fs::hard_link(&held, self.dir.join("links")).is_ok();
             let split = (splits && *self.links.get_or_init(links)).then(|| store.root.join(SPLITS).join(&base));
             let eligible =
-                |id: &str, copy| (this_boot(id) || !cfg!(windows)) && (id == self.id || store.seed_ready(id, copy));
+                |id: &str, copy| (!cfg!(windows) || this_boot(id)) && (id == self.id || store.seed_ready(id, copy));
             let saved = Snapshot::read(bytes);
+            let restore = saved.filter(|s| eligible(s.operation, false));
             let mut paid = None;
             let mut settled = Vec::new();
             let mut copied = false;
@@ -212,9 +213,7 @@ impl Operation {
             // A collection can take priority. The compile still gets its private directory.
             if let Ok(_guard) = store.snapshot_guard()
                 && let Ok(old) = store.sealed_charge(&dir, saved)
-                && saved
-                    .filter(|s| eligible(s.operation, false))
-                    .is_none_or(|s| store.snapshot_room(disk, old.bytes()).is_ok_and(|room| s.bytes <= room))
+                && restore.is_none_or(|s| store.snapshot_room(disk, old.bytes()).is_ok_and(|room| s.bytes <= room))
             {
                 if !bytes.is_empty() {
                     lock.set_len(0).at(&held)?;
@@ -224,7 +223,7 @@ impl Operation {
                     ..Charge::default()
                 };
                 paid = Some(fresh);
-                let restored = if let Some(saved) = saved.filter(|s| eligible(s.operation, false))
+                let restored = if let Some(saved) = restore
                     // A snapshot without the original names cannot restore a reused object's debug file.
                     && (!splits || dir.join(DEBUG_NAMES).is_dir() == split.is_some())
                     && fs::rename(&dir, &state).is_ok()
@@ -352,6 +351,7 @@ impl Operation {
             tokens,
         };
         let (digest, bytes, files) = contents(&slot.state, name, limit, None, Some(&mut physical), known)?;
+        let _guard = slot.store.snapshot_guard()?;
         slot.store
             .retain_snapshot(slot.disk, Some(paid), bytes, physical, &slot.state, |next| {
                 let stat = slot.dir.with_extension("stat");
@@ -704,15 +704,6 @@ struct Walk<'a> {
     settled: Vec<Settled>,
 }
 
-/// One file that [`Walk::ahead`] reads: its place among the entries of its directory, and the place of its copy with
-/// whether the copy is a pinned debug name.
-struct Ahead {
-    at: usize,
-    source: PathBuf,
-    metadata: fs::Metadata,
-    copy: Option<(PathBuf, bool)>,
-}
-
 impl Walk<'_> {
     /// Adds the directory `dir`, at most `depth` levels deep, and copies it to `to`.
     fn dir(&mut self, dir: &Path, to: Option<&Path>, depth: u8) -> io::Result<()> {
@@ -777,13 +768,14 @@ impl Walk<'_> {
         {
             branches.insert(dir.to_owned(), entries.iter().map(|(_, name)| name.clone()).collect());
         }
+        let entries = Arc::new(entries);
         let mut ahead = self.ahead(dir, to, &entries)?.into_iter();
-        for (metadata, name) in entries {
+        for (metadata, name) in entries.iter() {
             let read = ahead.next().flatten();
-            self.hash.bytes(&native::bytes(&name));
-            source.push(&name);
+            self.hash.bytes(&native::bytes(name));
+            source.push(name);
             if let Some(copy) = &mut target {
-                copy.push(&name);
+                copy.push(name);
             }
             if metadata.is_dir() {
                 self.hash.tag(1);
@@ -792,9 +784,9 @@ impl Walk<'_> {
                 let size = metadata.len();
                 self.remaining = self.remaining.checked_sub(size).ok_or(io::ErrorKind::StorageFull)?;
                 self.hash.tag(0);
-                self.hash.bool(super::executable(&metadata));
+                self.hash.bool(super::executable(metadata));
                 self.hash.u64(size);
-                let digest = self.file(&source, target.as_deref(), &metadata, read)?;
+                let digest = self.file(&source, target.as_deref(), metadata, read)?;
                 self.hash.digest(&digest);
             } else {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -906,46 +898,40 @@ impl Walk<'_> {
         &self,
         dir: &Path,
         to: Option<&Path>,
-        entries: &[(fs::Metadata, OsString)],
-    ) -> io::Result<Vec<Option<(Tuple, B3)>>> {
-        let Some(tokens) = (self.tokens).filter(|_| (cfg!(unix) || to.is_some()) && entries.len() > 1) else {
+        entries: &Arc<Vec<(fs::Metadata, OsString)>>,
+    ) -> io::Result<Vec<Option<Settled>>> {
+        let Some(tokens) = self
+            .tokens
+            .filter(|t| (cfg!(unix) || to.is_some()) && t.can_spread(entries.len()))
+        else {
             return Ok(Vec::new());
         };
-        let reads: Vec<Ahead> = (entries.iter().enumerate())
-            .filter(|(_, (metadata, _))| {
-                metadata.is_file()
-                    && (to.is_some() || self.known(Metadata::of(metadata).tuple, metadata.len()).is_none())
-            })
-            .map(|(at, (metadata, name))| {
-                let source = dir.join(name);
-                let copy = to.map(|to| (to.join(name), self.pinned(&source)));
-                Ahead {
-                    at,
-                    source,
-                    metadata: metadata.clone(),
-                    copy,
-                }
-            })
-            .collect();
-        // A tree past the byte limit fails in the walk, before it reads a byte.
-        let bytes = (reads.iter().map(|read| read.metadata.len())).fold(0, u64::saturating_add);
-        if bytes > self.remaining {
-            return Ok(Vec::new());
+        let mut bytes = 0_u64;
+        let mut reads = Vec::new();
+        for (at, (file, _)) in entries.iter().enumerate() {
+            if file.is_file() && (to.is_some() || self.known(Metadata::of(file).tuple, file.len()).is_none()) {
+                bytes = bytes.saturating_add(file.len());
+                reads.push(at);
+            }
         }
         let parts = usize::try_from(bytes.div_ceil(LEAF)).map_or(reads.len(), |parts| parts.min(reads.len()));
-        if parts < 2 {
+        if bytes > self.remaining || !tokens.can_spread(parts) {
             return Ok(Vec::new());
         }
-        let shared = Arc::new((reads, AtomicUsize::new(0)));
+        let files = Arc::clone(entries);
+        let pinned = self.pinned(dir);
+        let (dir, to) = (dir.to_owned(), to.map(Path::to_owned));
+        let next = AtomicUsize::new(0);
         let runs = tokens.spread(parts, move || {
-            let (reads, next) = &*shared;
             let mut done = Vec::new();
-            while let Some(file) = reads.get(next.fetch_add(1, Ordering::Relaxed)) {
-                let read = match &file.copy {
-                    Some((target, pinned)) => copied(&file.source, target, &file.metadata, *pinned),
-                    None => fs::File::open(&file.source).and_then(|input| hash_file(input, file.metadata.len(), None)),
+            while let Some(&at) = reads.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let (file, name) = &files[at];
+                let source = dir.join(name);
+                let read = match &to {
+                    Some(target) => copied(&source, &target.join(name), file, pinned),
+                    None => fs::File::open(source).and_then(|input| hash_file(input, file.len(), None)),
                 };
-                done.push((file.at, read));
+                done.push((at, read));
             }
             done
         });

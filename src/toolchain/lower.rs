@@ -1788,13 +1788,15 @@ impl Lowering {
         self.tests && u.kind == CrateKind::Example && !u.harness
     }
 
-    /// The incremental slot of action `index`, when it is an incremental compile. A run of a build script
-    /// has none. A host library with a twin builds in the slot of its twin.
-    pub(crate) fn slot(&self, units: &Units, names: &Interner, index: usize) -> Option<SlotPlan> {
+    /// Only incremental compiles use a slot. A cache hit needs no output paths or driver digest.
+    pub(crate) fn slot_unit(&self, units: &Units, names: &Interner, index: usize) -> Option<usize> {
         let (unit, run) = self.unit(index);
-        if run || !self.incremental(units, names, unit) {
-            return None;
-        }
+        (!run && self.incremental(units, names, unit)).then_some(unit)
+    }
+
+    /// The slot of action `index`. A host library with a twin builds in the slot of its twin.
+    pub(crate) fn slot(&self, units: &Units, names: &Interner, index: usize) -> Option<SlotPlan> {
+        let unit = self.slot_unit(units, names, index)?;
         let u = &units.units[self.twin(unit)];
         let clippy = self.runs_clippy(unit);
         let (mode, libraries) = match self.checks(unit) {

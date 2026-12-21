@@ -314,7 +314,8 @@ fn a_writer_past_its_budget_fails_and_keeps_the_failure() {
 /// at most 128 results in order. A small job runs on the root thread until the root has spent one turn on inline
 /// jobs. Then it runs on a worker, and the next park of the root starts a new turn. Catches oversized or late inline
 /// work and small work never running inline. Catches parks failing to end turns, eager cloning, shared admission,
-/// early release, and detached shutdown.
+/// early release, and detached shutdown. A compiler with a token must start preparation even when both
+/// file workers have other jobs.
 #[test]
 fn blocking_jobs_retain_capacity_and_root_ownership_after_drop() {
     let (started, starts) = mpsc::channel();
@@ -379,6 +380,12 @@ fn blocking_jobs_retain_capacity_and_root_ownership_after_drop() {
             ];
             running.sort_by_key(|&(value, _)| value);
             assert_eq!([running[0].0, running[1].0], [1, 2]);
+            let token = context.tokens().acquire().await.unwrap();
+            let preparing = token.prepare(context, || thread::current().id());
+            let prepared = tokio::time::timeout(timeout, preparing)
+                .await
+                .expect("a compiler with a token must not wait for a file worker");
+            assert_ne!(prepared, root_thread);
             let (value, compute_thread) = context.compute(|| (17, thread::current().id())).await;
             assert_eq!(value, 17);
             assert_ne!(running[0].1, running[1].1);

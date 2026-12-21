@@ -236,13 +236,21 @@ impl Backing {
 }
 
 impl Token {
-    /// Prepare the private files of a compiler that already holds its token.
+    /// Prepare a compiler slot on its own token. A large copy must leave the file workers
+    /// free for input checks and publication.
     pub(crate) async fn prepare<T: Send + 'static>(
         self,
         runtime: &super::Context,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> T {
-        runtime.blocking(usize::MAX, work).await
+        if super::interrupt::arrived() {
+            super::yield_now().await;
+        }
+        let trace = runtime.trace().cloned();
+        runtime
+            .tokens()
+            .run_admitted(self, move || super::trace::job(trace.as_deref(), "state", work))
+            .await
     }
 
     /// Retains the complete paying owner through native cleanup.
@@ -829,6 +837,11 @@ impl Tokens {
         Ok(self.local_owner(held))
     }
 
+    /// Whether a job has enough parts to request a helper.
+    pub(crate) fn can_spread(&self, parts: usize) -> bool {
+        parts >= if self.machine.get().is_some() { MACHINE_PARTS } else { 2 }
+    }
+
     /// Runs `work` on this thread, and on one more helper thread for each spare token, at most `parts` runs in all.
     /// `work` has `parts` parts, each about one [`LEAF`](crate::digest::LEAF) to hash. A spare token is an idle token. Under machine
     /// admission, it is free local quota and an optional machine slot (`Tokens::optional`), for work of at least
@@ -837,6 +850,9 @@ impl Tokens {
     /// takes its parts from shared state, and a run that starts late takes fewer. Each helper holds its token while it
     /// runs, and gives it back before its result returns. Returns the result of each run, once each run ends.
     pub fn spread<T: Send + 'static>(&self, parts: usize, work: impl Fn() -> T + Send + Sync + 'static) -> Vec<T> {
+        if !self.can_spread(parts) {
+            return vec![work()];
+        }
         let work = Arc::new(work);
         let (done, results) = mpsc::channel();
         // The drop of each sender ends the request of one helper for its machine slot.
@@ -845,7 +861,6 @@ impl Tokens {
         while helpers + 1 < parts {
             let spare = match self.machine.get() {
                 None => self.idle().map(Spare::Held),
-                Some(_) if parts < MACHINE_PARTS => None,
                 Some(client) => self.quota().map(|quota| {
                     let (end, ended) = oneshot::channel::<()>();
                     ends.push(end);

@@ -2245,7 +2245,7 @@ impl<'r> Turn<'_, '_, '_, 'r> {
         if winner.tree != tree
             && !moved
             && (self.exec.lowering)
-                .slot(self.exec.units, &self.exec.names.read(), index)
+                .slot_unit(self.exec.units, &self.exec.names.read(), index)
                 .is_none()
         {
             report(self.cx, |report| report.findings.push((index, winner.tree, tree)));
@@ -2610,13 +2610,9 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.schedule.event(index, Kind::Start);
             let acquired = acquired.with_invocation(miss.claim.as_ref().and_then(|claim| claim.held().lease()));
             self.unpublished.paid[index] = Some(acquired.paid());
-            let ready = self.exec.ready(
-                runtime,
-                index,
-                miss,
-                acquired.retained(),
-                self.floor.budget.unwrap_or_default(),
-            );
+            let ready = self
+                .exec
+                .ready(runtime, index, miss, &acquired, self.floor.budget.unwrap_or_default());
             self.beside.push(
                 Some(index),
                 Box::pin(async move {

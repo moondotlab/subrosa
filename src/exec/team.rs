@@ -426,7 +426,7 @@ impl Exec<'_> {
             && u.set.is_none()
             && self.lowering.run_of[unit].is_none()
             && !self.lowering.expands[unit]
-            && self.lowering.slot(self.units, names, index).is_none()
+            && self.lowering.slot_unit(self.units, names, index).is_none()
             && !self.lowering.runs_clippy(unit)
             && !self.lowering.opaque_backend(self.units, names, unit)
             && self.lowering.backend_library(self.units, names, unit).is_none()
