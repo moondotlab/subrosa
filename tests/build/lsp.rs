@@ -1146,6 +1146,12 @@ fn a_saved_check_answers_navigation_and_hover() {
         let range = Json::parse(&place(&main, line, range));
         assert_eq!(hover.get("result").get("range"), range.get("range"));
     }
+    // A struct shows its fields, with the line ends of Markdown.
+    let point = server.call("textDocument/hover", &at(&lib, 16, 23));
+    assert_eq!(
+        point.get("result").get("contents").get("value").text(),
+        "```rust\nutil\n```\n\n```rust\npub struct Point {\n    pub x: u8,\n}\n```"
+    );
     let symbols = server.call("workspace/symbol", r#"{"query":"mak"}"#);
     let [symbol] = symbols.get("result").items() else {
         panic!("{symbols:?}")

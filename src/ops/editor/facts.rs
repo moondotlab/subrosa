@@ -38,6 +38,8 @@ mod members;
 const SYMBOLS: usize = 128;
 /// A completion list holds at most this number of names. A longer list is incomplete, so the client asks again.
 const COMPLETIONS: usize = 256;
+/// The most bytes of the fields or variants that a hover shows. A longer list shows the head alone.
+const FIELDS: usize = 4096;
 /// A hover shows at most this number of lines of documentation.
 const DOCS: usize = 256;
 /// An engine with this number of computed facts starts again, as the engine of the syntax requests does.
@@ -681,7 +683,13 @@ impl Facts {
         if let Some(head) = definition.head.filter(|_| definition.kind != "module") {
             let place = self.located(holder, head);
             shown = text(&place).await.and_then(|text| {
-                let (head, docs) = (text.get(place.range.clone())?, docs(&text, place.range.start));
+                // A struct, an enum or a union shows its fields or variants, as rust-analyzer does.
+                let end = (matches!(definition.kind, "struct" | "enum" | "union"))
+                    .then(|| fields(&text, place.range.end, self.edition(&place.file)))
+                    .flatten()
+                    .unwrap_or(place.range.end);
+                let head = text.get(place.range.start..end)?.replace("\r\n", "\n");
+                let docs = docs(&text, place.range.start);
                 let docs = if docs.is_empty() {
                     docs
                 } else {
@@ -1642,6 +1650,23 @@ fn bodies<'t>(
                 Element::Node(_) | Element::Token(..) => None,
             })
         })
+}
+
+/// The end of the fields or variants after the head of an item that ends at byte `end` of `text`: the `}` that closes
+/// them, or the `;` of a tuple or unit struct. `None` when they need more than [`FIELDS`] bytes.
+fn fields(text: &str, end: usize, edition: Edition) -> Option<usize> {
+    let rest = text.as_bytes().get(end..)?;
+    let mut depth = 0_usize;
+    for token in rsc_syntax::lex(rest.get(..FIELDS).unwrap_or(rest), project::syntax(edition)) {
+        match token.kind {
+            Kind::Punct(b'{' | b'(') => depth += 1,
+            Kind::Punct(b'}') if depth == 1 => return Some(end + token.range.end),
+            Kind::Punct(b'}' | b')') => depth = depth.checked_sub(1)?,
+            Kind::Punct(b';') if depth == 0 => return Some(end + token.range.end),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The outer documentation comments (`///`) above the line of byte `start` of `text`, over plain comments and over
