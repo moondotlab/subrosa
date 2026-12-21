@@ -549,8 +549,10 @@ fn saved_and_repaired(trial: bool) {
 /// in changed bytes of `other.rs`, an error that stays after the save that removes it, a first document that gets
 /// no result when a second save follows, and a result for saved bytes that differ from the open version.
 /// Catches the loss of the result of a second package with an open document after a save in the first package,
-/// and a result that stays after the last document of the project closes.
-/// Oracle: rustc gives E0308 at bytes 19..24 of the file that holds `false`, read by hand.
+/// and a result that stays after the last document of the project closes. Catches a log of a hidden error that does not
+/// name its crates.
+/// Oracle: rustc gives E0308 at bytes 19..24 of the file that holds `false`, read by hand. The save checks `member` and
+/// the package of the open `second`, each with its library and its test compile, and both hold `false`.
 #[test]
 fn a_save_replaces_the_compiler_result_of_each_file() {
     let root = Scratch(super::scratch::Scratch::new("lsp-save-files").unwrap());
@@ -612,9 +614,11 @@ fn a_save_replaces_the_compiler_result_of_each_file() {
     // The open bytes of `other.rs` differ from the saved file. No file can show its error, and `lib.rs` is not clean.
     server.notify("textDocument/didSave", &doc);
     let hidden = server.pushed("window/logMessage");
+    // The log names the crates with errors as `sr check` does: the library and the test compile of each package.
     assert_eq!(
         hidden.get("message").text(),
-        "SR5003: the build failed with an error that no current file shows"
+        "SR5003: the build failed with an error that no current file shows\n  = note: build failed · 4 crates had errors \
+         (member, member, second, second)"
     );
     // One write of both documents gives the result once, with the version of the open document.
     server.notify("textDocument/didChange", &text(&other, 3, wrong));

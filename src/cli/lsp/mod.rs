@@ -61,6 +61,17 @@ fn failed(errors: &[Diagnostic]) -> Fault {
     }
 }
 
+/// The text of `error` in the log of the client: its code and message, then each note and help on its own line, as
+/// `sr check` prints them. A failed build script or a crash of rustc says its cause only in a note.
+fn logged(error: &Diagnostic) -> String {
+    let mut text = [error.code, ": ", &error.message].concat();
+    let notes = (error.notes.iter().map(|note| ("note", note))).chain(error.help.iter().map(|help| ("help", help)));
+    for (kind, line) in notes {
+        text.extend(["\n  = ", kind, ": ", line]);
+    }
+    text
+}
+
 impl From<Error> for Fault {
     fn from(error: Error) -> Self {
         match error {
@@ -578,12 +589,19 @@ impl<'s> Client<'s> {
         out.extend(cleared.iter().map(|uri| self.published(uri, None, "[]")));
         let passed = build.as_ref().is_ok_and(|build| build.outcome.is_ok());
         if reason.is_none() && !passed {
-            let named = |error: &Diagnostic| failed(std::slice::from_ref(error)).1;
             reason = match (unlisted, &build) {
-                (Some(error), _) => Some(named(error)),
-                (None, Ok(_)) if hidden || !failure => Some(Cow::Borrowed(
-                    "SR5003: the build failed with an error that no current file shows",
-                )),
+                (Some(error), _) => Some(Cow::Owned(logged(error))),
+                // The crates with errors, and what rustc wrote outside its diagnostics, as `sr check` gives them.
+                (None, Ok(build)) if hidden || !failure => {
+                    let mut error =
+                        Diagnostic::error("SR5003", "the build failed with an error that no current file shows");
+                    if let Some(failed) = super::plan::failed_crates(&build.report) {
+                        error.notes = std::iter::once(failed.message.clone())
+                            .chain(failed.notes.clone())
+                            .collect();
+                    }
+                    Some(Cow::Owned(logged(&error)))
+                }
                 _ => None,
             };
         }
