@@ -757,7 +757,7 @@ const EVIDENCE: [Opt; 12] = [
 /// The options of `sr test`: those of a build request but `--kind`, `--plan`, and `--explain`, those of
 /// a candidate, and those of the plans and the shards of `sr ci` for the obligation `test`.
 /// The profile is `test` when none.
-const TEST: [Opt; 32] = [
+const TEST: &[Opt] = &[
     PLAN[0],
     PLAN[1],
     PLAN[3],
@@ -812,6 +812,14 @@ const TEST: [Opt; 32] = [
         values: &[],
         repeatable: false,
         summary: "Seed the entropy of each test with this value of 1 to 16 hex digits",
+    },
+    Opt {
+        long: "fixture",
+        short: None,
+        value: Some("name=package/bin"),
+        values: &[],
+        repeatable: true,
+        summary: "Build a binary with default features and give tests its path in this variable",
     },
     UNSET_ENV,
     VERIFY_REUSE,
@@ -1400,7 +1408,7 @@ pub(super) const COMMANDS: &[Command] = &[
         detail: TRIAL,
         group: Group::Build,
         hidden: false,
-        options: &TEST,
+        options: TEST,
         args: &[
             Arg {
                 name: "selector",

@@ -9,7 +9,7 @@ Pass harness arguments after `--`. The default selection includes library doctes
   `kind:doctest` selects documentation tests. Match any term per key and all keys. Exclusions (`!` prefix) win. Quote shell metacharacters.
 - `--failed` selects failures and tests without recorded outcomes (`SR5028`). `--since REV` selects affected units. `REV...` uses the merge base.
 - `--no-run` builds test binaries without executing tests or compiling doctests.
-  Combining it with `--no-capture`, `--junit`, `--failed`, `--seed`, `--verify-reuse`, `--bless` or `--coverage` gives `SR0005`.
+  Combining it with `--no-capture`, `--junit`, `--failed`, `--seed`, `--fixture`, `--verify-reuse`, `--bless` or `--coverage` gives `SR0005`.
 - `--seed HEX` takes 1–16 hex digits. `--no-capture` shows libtest output. `--junit FILE` writes a report.
   `--coverage` writes `lcov`, `json` or `html` under `target/`.
 - `--edits FILE` evaluates a candidate such as an [async helper](preinstantiate.md). Get write permission for `--accept` (passing edits) and `--bless` (compile-fail expectations).
@@ -22,6 +22,21 @@ Project and runner settings can supply values. Cargo ignores this setting after 
 
 Use nonempty names without `=` or NUL (`SR0004`). Windows ignores case. Omit `--no-run` (`SR0005`).
 Verify with the same options. Read [sr why reuse](why-reuse.md) before the next run.
+
+## Run a fixture
+
+A fixture is a workspace binary that tests run. Repeat `--fixture NAME=PACKAGE/BIN` on `sr test`.
+Supply the exact package and binary names. A selector limits the tests. It leaves the fixtures in the plan.
+
+1. Choose a distinct variable for each binding. Use the same name rules as `--unset-env`.
+   Avoid names that Subrosa controls, including `CARGO_BIN_EXE_*` and `SUBROSA_*` (`SR0004`).
+2. Check each binary against the workspace (`SR4003`). Enable its required features by default (`SR4006`).
+   Subrosa resolves the fixtures together with default features for the test target and profile.
+   Test feature options apply only to the test resolution.
+3. Read the path from the variable at run time. Each binding overrides an inherited value for the tests.
+   Build scripts and compilers get no binding from this option.
+   Run the file at its private path under `target/`. A source edit keeps the path stable. Different build settings can change it.
+4. Keep the bindings when you repeat or verify the run. Omit them for plans, shards and bundles (`SR0005`).
 
 ## Read results
 

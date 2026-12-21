@@ -19,6 +19,69 @@ use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
 
+/// Fixture programs use their own feature resolution. The test harness gets both programs only at run time.
+/// The ordinary app and its fixture have the same name. Only the ordinary app links the full library.
+/// Rebuilding the helper invalidates its reader, but keeps the path stable for a test that only reads the environment.
+#[test]
+fn test_fixtures_keep_their_linked_inputs() {
+    let scratch = Scratch::new("test-fixtures");
+    scratch.write(
+        "util/subrosa.toml",
+        "[package]\nname = \"util\"\n[features]\nfull = []\n",
+    );
+    scratch.write(
+        "util/src/lib.rs",
+        r#"pub fn greet() -> &'static str { if cfg!(feature = "full") { "full" } else { "default" } }"#,
+    );
+    scratch.write("util/src/main.rs", "fn main() { println!(\"helper\"); }");
+    scratch.write("util/src/bin/other.rs", "compile_error!(\"unrequested fixture\");");
+    scratch.write(
+        "app/tests/main.rs",
+        r#"#[test]
+fn environment() {
+    assert!(std::env::vars_os().any(|(key, _)| key == "HELPER"));
+}
+#[test]
+fn programs() {
+    assert_eq!(option_env!("APP_FIXTURE"), None);
+    let run = |name| std::process::Command::new(std::env::var_os(name).unwrap()).output().unwrap().stdout;
+    assert_eq!(run("APP_FIXTURE"), b"default\n");
+    assert_eq!(run("HELPER"), b"helper\n");
+    assert_eq!(run("CARGO_BIN_EXE_app"), b"full\n");
+}
+"#,
+    );
+    age(&scratch.0);
+    let run = || {
+        let output = scratch.sr(&[
+            "--format",
+            "json",
+            "test",
+            "-p",
+            "app",
+            "kind:test",
+            "--features",
+            "util/full",
+            "--fixture",
+            "APP_FIXTURE=app/app",
+            "--fixture",
+            "HELPER=util/util",
+        ]);
+        let text = String::from_utf8(output.stdout).unwrap();
+        let reused = records(&text, "case")
+            .into_iter()
+            .map(Json::parse)
+            .filter(|case| matches!(case.get("reused"), Json::Object(_)))
+            .map(|case| case.get("name").text().to_owned())
+            .collect::<Vec<_>>();
+        (output.status.code(), case_outcomes(&text), reused)
+    };
+    let cases = |outcome| vec!["app environment passed".to_owned(), format!("app programs {outcome}")];
+    assert_eq!(run(), (Some(0), cases("passed"), vec![]));
+    scratch.write("util/src/main.rs", "fn main() { println!(\"changed\"); }");
+    assert_eq!(run(), (Some(1), cases("failed"), vec!["environment".to_owned()]));
+}
+
 /// A doctest uses the target linker. A raw rustc flag for the same program must leave the doctest runnable.
 /// This catches a passing case when the configured linker cannot link its executable.
 #[test]

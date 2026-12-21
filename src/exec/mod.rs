@@ -953,6 +953,8 @@ async fn scope<'p>(
         revisions,
         runners: Vec::new(),
         done: (0..lowering.len()).map(|_| None).collect(),
+        fixtures: runner::fixtures(cx, units)?,
+        fixture_files: std::cell::OnceCell::new(),
         tests: match cx.lent::<Report>().is_some_and(|report| report.tests.is_some()) {
             true => runner::units(units),
             false => Vec::new(),

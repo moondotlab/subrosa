@@ -3633,7 +3633,7 @@ fn dated(text: &str) -> bool {
 /// each name of the build interface of Cargo, the `DEP_*` and `SUBROSA_*` namespaces, and the host variables
 /// that subrosa sets. Clippy gets no `CLIPPY_ARGS`, because its lints come from `[lints]` alone. Windows reads
 /// a name in any case, so the check does too.
-fn reserved(name: &str) -> bool {
+pub(crate) fn reserved(name: &str) -> bool {
     const SET: &[&str] = &[
         "CLIPPY_ARGS",
         "CLIPPY_CONF_DIR",

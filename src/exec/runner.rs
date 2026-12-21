@@ -66,6 +66,8 @@ pub struct Tests {
     /// The environment of subrosa, which each run gets first, as `cargo test` gives it: each value exact, also one
     /// that is not UTF-8.
     pub env: Vec<(String, OsString)>,
+    /// Test-only variables and the qualified names of their fixture binaries.
+    pub fixtures: Vec<(String, String)>,
     /// The admission class of each run unit.
     pub class: Class,
     /// The root test settings, including the environment policy and group limits.
@@ -1115,6 +1117,39 @@ pub(super) fn units(units: &Units) -> Vec<RunUnit> {
         .collect()
 }
 
+/// Bind each test variable to a binary root. A binary with unmet feature requirements has no unit.
+pub(super) fn fixtures(cx: &mut Cx<'_>, units: &Units) -> Result<Vec<(OsString, Id<crate::plan::Unit>)>, Failure> {
+    let names = Arc::clone(cx.names());
+    let Some(tests) = cx.lent::<super::Report>().and_then(|report| report.tests.as_ref()) else {
+        return Ok(Vec::new());
+    };
+    if tests.fixtures.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names = names.read();
+    let bins: FastMap<_, _> = units
+        .roots
+        .iter()
+        .filter_map(|id| {
+            let u = &units.units[id.index()];
+            (u.kind == CrateKind::Bin && !u.harness).then(|| ((names.text(u.package), names.text(u.krate)), *id))
+        })
+        .collect();
+    tests
+        .fixtures
+        .iter()
+        .map(|(name, target)| {
+            let Some(&unit) = target.split_once('/').and_then(|key| bins.get(&key)) else {
+                return Err(vec![Diagnostic::error(
+                    "SR4006",
+                    format!("fixture `{target}` needs features outside the default set"),
+                )]);
+            };
+            Ok((name.into(), unit))
+        })
+        .collect()
+}
+
 /// What the scheduler reads of a run unit: the crate that the log names, the actions that it
 /// needs before it starts, its memory-history identity, and the key of its history note. It holds no other index of
 /// the plan.
@@ -1135,9 +1170,19 @@ pub(super) fn scheduled(exec: &Exec<'_>) -> Vec<Scheduled> {
                 work: crate::format::admission::Work::Test,
             };
             let names = exec.names.read();
+            let mut needs = run_unit.needs(exec.units);
+            for &(_, unit) in &exec.fixtures {
+                let file = Need {
+                    action: unit.raw(),
+                    artifact: Artifact::File,
+                };
+                if !needs.contains(&file) {
+                    needs.push(file);
+                }
+            }
             Scheduled {
                 krate: names.text(exec.units.units[run_unit.unit()].krate).to_owned(),
-                needs: run_unit.needs(exec.units),
+                needs,
                 admission,
                 history: run_unit.history(exec.units, &names, &exec.workspace),
             }
@@ -1377,6 +1422,12 @@ pub(super) fn cap(cx: &mut Cx<'_>, jobs: usize) -> Option<(usize, Arc<tokio::syn
     let libtest = tests.class == Class::Shared && tests.fuzz.is_none();
     let most = threads(&tests.args, &tests.env).filter(|&most| most < jobs && libtest)?;
     Some((most, Arc::new(tokio::sync::Semaphore::new(most))))
+}
+
+/// One command places its fixtures once. Concurrent test launches must not replace the same temporary file.
+pub(super) struct FixtureFiles {
+    programs: Vec<(OsString, FinalFile)>,
+    placed: std::sync::OnceLock<Result<(), Diagnostic>>,
 }
 
 /// A final file of a run unit, which goes to its place before the run unit starts.

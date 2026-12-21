@@ -400,7 +400,7 @@ fn the_reference_pages_hold_each_command_code_key_and_variable() {
     for (page, expected) in [
         (
             "commands",
-            "b3:24a5ce6f1d0dfba73d8095022381d788f1d3ab562c1f11ea2a8abf3b284e136c",
+            "b3:c64f6643ec047412aacbb70fee789bb44caa62bda12042b38509ed5bf36486e9",
         ),
         (
             "codes",

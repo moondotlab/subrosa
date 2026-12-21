@@ -47,7 +47,8 @@ pub struct Request {
     pub kinds: Vec<CrateKind>,
     /// Whether `Lib` takes the library in each of its kinds, as a build does.
     pub each_kind: bool,
-    /// The names of the root crates. Empty takes each crate of the root kinds. `sr run` names one.
+    /// The names of the root crates. Empty takes each crate of the root kinds.
+    /// For tests each `package/bin` names a fixture to build with its own feature resolution.
     pub crates: Vec<String>,
     /// The target triple. `None` builds for the host.
     pub target: Option<String>,
@@ -810,12 +811,15 @@ impl Units {
     }
 
     /// The units that the roots whose IDs `kept` holds need: each such root and its input closure, in plan order, with
-    /// equal contexts.
+    /// equal contexts. Keep fixture roots for every test selection.
     #[must_use]
-    pub(crate) fn pruned(&self, kept: &[B3]) -> Self {
+    fn pruned(&self, kept: &[B3], fixtures: bool) -> Self {
         let kept: FastSet<B3> = kept.iter().copied().collect();
         let roots: Vec<Id<Unit>> = (self.roots.iter().copied())
-            .filter(|root| kept.contains(&self.units[root.index()].id))
+            .filter(|root| {
+                let u = &self.units[root.index()];
+                kept.contains(&u.id) || fixtures && u.kind == CrateKind::Bin && !u.harness
+            })
             .collect();
         // The doctests of a kept library stay, with their inputs.
         let doctests: Vec<_> = (self.doctests.iter()).filter(|(lib, _)| roots.contains(lib)).collect();
@@ -919,7 +923,7 @@ impl Query for Plan {
         if request.selected.is_some() {
             let kept = cx.get::<KeptIds>(key).await?;
             let whole = cx.get::<Self>(&(root.clone(), request.whole())).await?;
-            return Ok(whole.pruned(&kept));
+            return Ok(whole.pruned(&kept, request.tests && !request.crates.is_empty()));
         }
         // A request that names no feature needs no record of the names.
         let features = match request.features.is_empty() {
@@ -927,6 +931,31 @@ impl Query for Plan {
             false => Some(cx.get::<FeatureNames>(key).await?),
         };
         let named = features.as_ref().map_or(&[][..], |names| names.as_slice());
+        // Resolve the fixture binaries as one ordinary build. Start the test graph with its units.
+        // The usual unit identity check shares only compiles with the same settings and linked inputs.
+        let mut tests;
+        let (request, initial) = if request.tests && !request.crates.is_empty() {
+            tests = request.clone();
+            let crates = std::mem::take(&mut tests.crates);
+            let mut packages: Vec<_> = crates
+                .iter()
+                .filter_map(|name| name.split_once('/').map(|(pkg, _)| pkg.to_owned()))
+                .collect();
+            packages.dedup();
+            let bins = Request {
+                packages,
+                crates,
+                kinds: vec![CrateKind::Bin],
+                profile: request.profile.clone(),
+                target: request.target.clone(),
+                sanitizer: request.sanitizer,
+                once: request.once,
+                ..Request::default()
+            };
+            (&tests, Some(cx.get::<Self>(&(root.clone(), bins)).await?))
+        } else {
+            (request, None)
+        };
         let outline = cx.get::<Load>(root).await?;
         let root_packages = request.root_packages(None, outline.settings.default_members.as_deref())?;
         let (base, classes, packages) = profile::resolve(cx.names(), &outline.settings.profiles, &request.profile)
@@ -1026,7 +1055,13 @@ impl Query for Plan {
                         toolchain::portable::configure(cx, &toolchain, name, &mut targets[1]).await?;
                     }
                     let deferred = profile::deferred(&outline.settings.profiles, &request.profile);
-                    let units = walk.units(cx, (&request.profile, &packages, deferred), targets, &roots)?;
+                    let units = walk.units(
+                        cx,
+                        (&request.profile, &packages, deferred),
+                        targets,
+                        &roots,
+                        initial.as_deref(),
+                    )?;
                     return Ok(if request.deps { units.third_party() } else { units });
                 }
                 Err(errors) => errors,
@@ -1722,7 +1757,11 @@ impl Walk {
                 let name = names.text(pkg.package.crates[index].name);
                 let mut named = false;
                 for (wanted, taken) in request.crates.iter().zip(&mut taken) {
-                    if wanted == name {
+                    let matches = match wanted.split_once('/') {
+                        Some((owner, bin)) => owner == names.text(pkg.package.name) && bin == name,
+                        None => wanted == name,
+                    };
+                    if matches {
                         (*taken, named) = (true, true);
                     }
                 }
@@ -3046,13 +3085,14 @@ impl Walk {
         (profile, packages, deferred): (&str, &profile::Packages, bool),
         targets: Vec<[Codegen; 3]>,
         (roots, doctests): &Roots,
+        initial: Option<&Units>,
     ) -> Result<Units, Failure> {
         let profile = cx.intern(profile)?;
         // Tests, benches, test harnesses, and all their linked crates unwind. libtest requires unwinding, and
         // unwinding crates cannot link aborting crates. A binary that a test runs links no harness, so it and its
         // crates keep the panic of the profile, as in Cargo. A crate can then build both ways. Each target thus has
         // six sets: its classes, then its classes unwound.
-        let mut codegen: Vec<Codegen> = Vec::new();
+        let mut codegen = initial.map(|plan| plan.codegen.clone()).unwrap_or_default();
         let settings: Vec<Id<Codegen>> = (targets.into_iter())
             .flat_map(|classes| {
                 let unwound = classes.clone().map(|codegen| Codegen {
@@ -3165,8 +3205,9 @@ impl Walk {
         })?;
         // Equal IDs are one unit: each slot takes the position of the first unit with its ID.
         let mut position = vec![0; variants.len()];
-        let mut seen = FastMap::default();
-        let mut units: Vec<Unit> = Vec::with_capacity(variants.len());
+        let mut units = initial.map(|plan| plan.units.clone()).unwrap_or_default();
+        let mut seen: FastMap<_, _> = units.iter().enumerate().map(|(i, u)| (*u.id.as_bytes(), i)).collect();
+        units.reserve(variants.len());
         for &index in &order {
             let (node, krate, harness) = slots[variants[index].0];
             let state = &self.nodes[node];
@@ -3205,7 +3246,7 @@ impl Walk {
                 units.push(unit);
             }
         }
-        let mut named: Vec<Id<Unit>> = Vec::new();
+        let mut named = initial.map(|plan| plan.roots.clone()).unwrap_or_default();
         let mut rooted = vec![false; units.len()];
         for &(node, krate) in roots {
             if let Some(&index) = slot.get(&(node, krate.0, krate.1)) {

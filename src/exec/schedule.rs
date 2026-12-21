@@ -633,7 +633,7 @@ impl<'p> Schedule<'p> {
                 store: exec.store.root().to_path_buf(),
             });
         }
-        let priority = priorities(weights, fronts, &dependents).map_err(|cycle| {
+        let mut priority = priorities(weights, fronts, &dependents).map_err(|cycle| {
             let names = exec.names.read();
             let crates: Vec<_> = cycle
                 .into_iter()
@@ -641,6 +641,17 @@ impl<'p> Schedule<'p> {
                 .collect();
             Diagnostic::error("SR4002", format!("the actions of {} form a cycle", crates.join(" → ")))
         })?;
+        // Every test waits for every fixture. Put ready fixture work before independent compiles.
+        // Keep the longest path first within each set. Independent work can take every remaining slot.
+        if !exec.built && !exec.fixtures.is_empty() {
+            let fixtures = exec.units.needed(exec.fixtures.iter().map(|&(_, unit)| unit));
+            let longest = priority.iter().copied().max().unwrap_or_default();
+            for (index, score) in priority[..actions].iter_mut().enumerate() {
+                if Id::from_index(exec.lowering.unit(index).0).is_some_and(|unit| fixtures.contains(unit)) {
+                    *score = score.saturating_add(longest);
+                }
+            }
+        }
         let roots = exec.units.root_set();
         let nodes = (dependents.into_iter().zip(waiting).zip(priority).enumerate())
             .map(|(index, ((dependents, needs), priority))| {

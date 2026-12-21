@@ -13,6 +13,22 @@ Try a fix without waiting for the whole workspace.
    If you get `SR5047`, check the spelling or run `sr test --locked -p greet` to widen the selection.
 3. After the fix, repeat the original command. Then run the package's tests.
 
+## Does the test start another program?
+
+A fixture is a workspace binary that a test runs.
+For example, `handles_name` can start the `server` binary of the `tools` package.
+
+1. Read the path with `std::env::var_os("TEST_SERVER")` in the test.
+2. Give Subrosa the variable, package and binary in the same command.
+
+   ```sh
+   sr test --locked -p greet handles_name --fixture TEST_SERVER=tools/server
+   ```
+
+Subrosa can compile the test and the fixture together. The test waits for the program to link.
+The fixture uses default features even when you select other features for the test.
+Repeat `--fixture` for each program.
+
 ## Which tests ran?
 
 The build summary counts compiled and reused units. The test summary counts outcomes.

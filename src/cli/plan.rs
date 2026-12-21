@@ -654,6 +654,7 @@ fn unrun(parsed: &Parsed) -> Result<(), Failed> {
         "failed",
         "seed",
         "unset-env",
+        "fixture",
         "verify-reuse",
         "bless",
         "coverage",
@@ -834,7 +835,7 @@ fn budget(parsed: &Parsed) -> Result<Fuzz, Failed> {
 
 /// The words of each option of `parsed` that changes the binary of a test or a campaign, with each value quoted for the
 /// shell of the host: `--profile`, `--release`, `--features`, `--all-features`, `--no-default-features`, `--target`, and
-/// `--sanitize`. The command of SR5062 and of SR5077 gives them again, so it builds the same binary. Then each word
+/// `--sanitize`. Keep each `--fixture` too, so the command of SR5077 runs with the same programs. Then each word
 /// after `--`, quoted, which the command of SR5077 gives again, so the harness runs the case as it did.
 fn rebuilt(parsed: &Parsed) -> [Vec<String>; 2] {
     let binary = [
@@ -845,6 +846,7 @@ fn rebuilt(parsed: &Parsed) -> [Vec<String>; 2] {
         "no-default-features",
         "target",
         "sanitize",
+        "fixture",
     ];
     let quote = crate::format::response::quote_shell;
     let options = (parsed.options.iter())
@@ -956,7 +958,7 @@ fn seed(parsed: &Parsed) -> Result<Option<u64>, Failed> {
 async fn build(
     runtime: &rt::Context,
     (parsed, ci): (&Parsed, Option<&Ci>),
-    (mode, wanted, after): (Mode, plan::Request, After<'_>),
+    (mode, mut wanted, after): (Mode, plan::Request, After<'_>),
     format: Format,
     environment: Environment,
     (stdout, stderr): (&mut impl Write, &mut String),
@@ -1010,6 +1012,28 @@ async fn build(
         && !parsed.flag("verify-reuse")
         && !parsed.flag("no-capture")
         && parsed.rest.is_empty();
+    let mut fixtures = Vec::<(String, String)>::new();
+    for value in parsed.values("fixture") {
+        let (name, target) = value.split_once('=').unwrap_or_default();
+        let (package, bin) = target.split_once('/').unwrap_or_default();
+        if crate::project::reserved(name)
+            || !crate::project::is_name(package)
+            || !crate::project::is_crate_name(bin, false)
+            || fixtures
+                .iter()
+                .any(|(key, _)| crate::sys::process::same_variable(key, name))
+        {
+            let error = Diagnostic::error("SR0004", "`--fixture` needs a distinct variable and a workspace binary")
+                .help("use `--fixture NAME=PACKAGE/BIN` with a variable that Subrosa does not control");
+            return Err(fail(error, EXIT_USAGE));
+        }
+        fixtures.push((name.to_owned(), target.to_owned()));
+    }
+    if !fixtures.is_empty() {
+        wanted.crates = fixtures.iter().map(|(_, bin)| bin.clone()).collect();
+        wanted.crates.sort_unstable();
+        wanted.crates.dedup();
+    }
     let unset: Vec<_> = parsed.values("unset-env").collect();
     if unset.iter().any(|name| !crate::sys::process::variable_name(name)) {
         let error =
@@ -1038,6 +1062,7 @@ async fn build(
         Tests {
             args: bench.into_iter().chain(parsed.rest.iter().cloned()).collect(),
             env,
+            fixtures,
             class,
             no_capture: parsed.flag("no-capture"),
             no_run: parsed.flag("no-run"),

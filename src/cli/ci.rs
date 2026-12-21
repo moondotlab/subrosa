@@ -90,7 +90,7 @@ const PLANNED: [&str; 4] = ["plan", "partition", "bundle", "run-bundle"];
 /// crate. A bundle holds none of them.
 const COMPILED: &str = "!kind:doctest !kind:ui";
 /// What a plan fixes, so that `sr test --plan` and `sr test --partition` take none of it: its tests and its runs.
-const FIXED: [&str; 4] = ["failed", "since", "bless", "no-run"];
+const FIXED: [&str; 5] = ["fixture", "failed", "since", "bless", "no-run"];
 /// The words of the command of the obligation `fuzz`, `sr test kind:fuzz`, which replays each corpus.
 const FUZZ: &str = "kind:fuzz";
 /// Why `msrv` has nothing to check.

@@ -1,11 +1,11 @@
 //! The launch of a run unit: what it runs, its process, and its list and run of cases.
 
 use super::{
-    Case, Class, Described, Draft, Entropy, FinalFile, Fuzzing, Grant, Harness, History, Lone, Notes, Owned, Places,
-    Ready, Recorded, Replay, Room, RunUnit, Slots, TestAdmission, Tested, Tests, Tree, Verifying, alone_args, attempts,
-    cancelled, compare, corpus, doctest_words, each, ended, exactly, executed, fuzzed, identity_of, kept, lines,
-    list_note, listed_cases, noted, noted_cases, of_case, recorded, remember, replayed, runner_identity, unmarked,
-    unnamed, unstarted, without_threads,
+    Case, Class, Described, Draft, Entropy, FinalFile, FixtureFiles, Fuzzing, Grant, Harness, History, Lone, Notes,
+    Owned, Places, Ready, Recorded, Replay, Room, RunUnit, Slots, TestAdmission, Tested, Tests, Tree, Verifying,
+    alone_args, attempts, cancelled, compare, corpus, doctest_words, each, ended, exactly, executed, fuzzed,
+    identity_of, kept, lines, list_note, listed_cases, noted, noted_cases, of_case, recorded, remember, replayed,
+    runner_identity, unmarked, unnamed, unstarted, without_threads,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -248,6 +248,33 @@ impl Exec<'_> {
         }
     }
 
+    /// Give each fixture a private path by unit ID. A source edit changes its stored file, but only a test
+    /// that reads the file needs to run again. An ordinary package binary can have the same name.
+    fn fixture_files(&self) -> Arc<FixtureFiles> {
+        let names = self.names.read();
+        let programs = self
+            .fixtures
+            .iter()
+            .filter_map(|(variable, unit)| {
+                let u = &self.units.units[unit.index()];
+                let done = self.done[unit.index()].as_ref()?;
+                let (name, _) = done.artifacts.first()?;
+                let dir = self.target.join("deps").join(u.id.hex().digits(16));
+                let file = FinalFile {
+                    source: format!("{}/{name}", done.dir),
+                    path: dir.join(crate::toolchain::lower::final_name(&names, u, name, true)),
+                    program: true,
+                    held: crate::exec::materialize::held(done, name, Holder::Subrosa),
+                };
+                Some((variable.clone(), file))
+            })
+            .collect();
+        Arc::new(FixtureFiles {
+            programs,
+            placed: std::sync::OnceLock::new(),
+        })
+    }
+
     /// Where the binary `name` of `u` runs: in `target/<profile>/deps/`, or `examples/` for an example, by its name in
     /// the store, which holds the first 16 hex digits of the unit ID, as Cargo names a test binary.
     fn placed(&self, u: &Unit, name: &str) -> PathBuf {
@@ -409,6 +436,7 @@ struct Launch<'r> {
     case: Option<(String, CaseRun)>,
     /// What the run places before it starts ([`Launch::place`]).
     places: Vec<FinalFile>,
+    fixtures: Option<Arc<FixtureFiles>>,
     binary: Option<PathBuf>,
     project: Option<(PathBuf, String)>,
     fingerprint: Option<(PathBuf, String)>,
@@ -515,6 +543,13 @@ impl<'r> Launch<'r> {
             .selector
             .as_ref()
             .filter(|selector| !doctest || selector.names_tests() || !selector.takes(&of_case(&identities, None)));
+        let fixtures =
+            (!exec.fixtures.is_empty()).then(|| Arc::clone(exec.fixture_files.get_or_init(|| exec.fixture_files())));
+        if let Some(files) = &fixtures {
+            for (variable, file) in &files.programs {
+                spec.env.push((variable.clone(), file.path.clone().into_os_string()));
+            }
+        }
         spec.env = environment(tests, &run, &mut spec, doctest);
         if runtime.tokens().machine_enabled() {
             // The token replaces these inputs even when a project removes or sets the inherited names.
@@ -575,6 +610,12 @@ impl<'r> Launch<'r> {
             committed,
         });
         let mut tested = Tested::new((package, krate, kind, set, harness), class);
+        if fixtures
+            .as_ref()
+            .is_some_and(|files| files.programs.len() != exec.fixtures.len())
+        {
+            tested.status = Err(Diagnostic::error("SR9001", "a fixture link supplied no executable"));
+        }
         if let Some(reason) = forced {
             tested.decision = Decision::forced(reason);
         }
@@ -624,6 +665,7 @@ impl<'r> Launch<'r> {
             action,
             case,
             places,
+            fixtures,
             binary,
             project,
             fingerprint,
@@ -643,6 +685,9 @@ impl<'r> Launch<'r> {
     /// runs. A case of a group with `threads` or `cores` runs on a grant of its own. A list returns its token before
     /// its body waits. An exclusive run asks for each idle token.
     async fn run(mut self, token: Token) -> Tested {
+        if self.tested.status.is_err() {
+            return self.tested;
+        }
         let started = Instant::now();
         let slot = TestSlot {
             held: Some(token),
@@ -693,7 +738,7 @@ impl<'r> Launch<'r> {
     /// A test that links trybuild finds its features beside it too. The scratch directory of a test or a bench crate
     /// exists before it runs, as Cargo creates it.
     async fn place(&mut self) -> Result<(), Diagnostic> {
-        if self.places.is_empty() && self.scratch.is_none() {
+        if self.places.is_empty() && self.fixtures.is_none() && self.scratch.is_none() {
             return Ok(());
         }
         let (store, places) = (self.store.clone(), std::mem::take(&mut self.places));
@@ -703,14 +748,14 @@ impl<'r> Launch<'r> {
             self.fingerprint.take(),
             self.scratch.take(),
         );
+        let fixtures = self.fixtures.take();
         let place = move || {
-            for FinalFile {
-                source,
-                path,
-                program,
-                held,
-            } in &places
-            {
+            let write = |FinalFile {
+                             source,
+                             path,
+                             program,
+                             held,
+                         }: &FinalFile| {
                 let unplaced = |error| {
                     crate::exec::bundle::unwritten(path, &error).note(format!("the stored test artifact is `{source}`"))
                 };
@@ -727,7 +772,15 @@ impl<'r> Launch<'r> {
                         Err(error) => return Err(unplaced(error)),
                     },
                 }
+                Ok(())
+            };
+            if let Some(files) = fixtures {
+                files
+                    .placed
+                    .get_or_init(|| files.programs.iter().try_for_each(|(_, file)| write(file)))
+                    .clone()?;
             }
+            places.iter().try_for_each(write)?;
             let prepare = || {
                 if let Some(project) = project {
                     crate::exec::cases::create(&project)?;

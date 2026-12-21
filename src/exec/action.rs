@@ -113,6 +113,10 @@ pub(super) struct Exec<'p> {
     /// The runner of each target whose `[target]` entry names one.
     pub(super) runners: Vec<super::runner::Runner>,
     pub(super) done: Vec<Option<Done>>,
+    /// The variable and binary unit of each fixture that test processes need.
+    pub(super) fixtures: Vec<(OsString, Id<Unit>)>,
+    /// All test runs share the same fixture files once the last fixture links.
+    pub(super) fixture_files: std::cell::OnceCell<Arc<super::runner::FixtureFiles>>,
     /// Each run unit of the plan, when the operation runs tests.
     pub(super) tests: Vec<super::runner::RunUnit>,
     /// What the scheduler reads of each run unit of `tests`, in their order, or of `bundled`.

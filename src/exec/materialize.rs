@@ -527,7 +527,9 @@ fn shown(units: &Units, tests: bool) -> Vec<usize> {
     let roots = (units.roots.iter().map(|root| root.index())).filter(|&unit| {
         let u = &units.units[unit];
         let consumed = match u.kind {
-            CrateKind::Bin | CrateKind::Cdylib | CrateKind::Staticlib => true,
+            // Test fixtures have private paths in `deps/`. A package binary can have the same public name.
+            CrateKind::Bin => !tests,
+            CrateKind::Cdylib | CrateKind::Staticlib => true,
             CrateKind::Lib => !tests && !u.crate_types.0.is_empty(),
             CrateKind::Example | CrateKind::Fuzz | CrateKind::ProcMacro => !tests,
             _ => false,

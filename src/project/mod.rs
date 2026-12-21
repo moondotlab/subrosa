@@ -40,7 +40,7 @@ use discover::{Discover, Globbed, Members, Shape};
 pub(crate) use discover::{buffer_settings, format_settings};
 pub(crate) use manifest::{
     BUILTIN_PROFILES, DEBUG, DUPLICATES, LTO, ManifestKey, OPT_LEVEL, PANIC, REQUIRED, ROOT_ONLY, SPLIT_DEBUGINFO,
-    TABLES, THIRD_PARTY, TOP, between, rooted, schema, valid_channel,
+    TABLES, THIRD_PARTY, TOP, between, reserved, rooted, schema, valid_channel,
 };
 use manifest::{CrateDecl, Draft, Fields, PackageDraft, Role, Use, syms};
 pub(crate) use read::{is_crate_name, is_name, refused};
