@@ -2,6 +2,7 @@
 //! action is, by its invocation and the path sets of what it read. `sr fmt` rewrites each crate root that drifts.
 
 use std::{
+    borrow::Borrow,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
@@ -462,27 +463,34 @@ pub(crate) async fn rewrite(
 /// `path`, else one of those in the nearest directory that holds `path`, with the latest edition. So a module takes the
 /// configuration of its crate root, as `sr fmt` formats it from there. SR4003 when no directory of a crate root holds
 /// `path`.
-pub(crate) fn holder<'a>(roots: &'a [Format], (dir, path): (&Path, &Path)) -> Result<&'a Format, Vec<Diagnostic>> {
-    let file = path.strip_prefix(dir).ok().map(slashed);
-    let held = file.and_then(|file| holding(roots, &file));
-    held.ok_or_else(|| {
-        let message = format!("no crate root of the project holds `{}`", path.display());
-        vec![Diagnostic::error("SR4003", message).help("format a file of a crate of a member")]
-    })
-}
-
-fn holding<'a>(roots: &'a [Format], path: &str) -> Option<&'a Format> {
-    fn dir(format: &Format) -> &str {
+pub(crate) fn holder<T: Borrow<Format>>(
+    roots: impl IntoIterator<Item = T>,
+    (dir, path): (&Path, &Path),
+) -> Result<T, Failure> {
+    fn parent(format: &Format) -> &str {
         format.path.rsplit_once('/').map_or("", |(dir, _)| dir)
     }
-    let holds = |dir: &str| {
-        dir.is_empty()
-            || path
-                .strip_prefix(dir)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    (roots.iter().find(|format| format.path == path)).or_else(|| {
-        (roots.iter().filter(|format| holds(dir(format)))).max_by_key(|format| (dir(format).len(), &format.edition))
+    fn rank(format: &Format) -> (usize, &str) {
+        (parent(format).len(), &format.edition)
+    }
+    let mut best: Option<T> = None;
+    if let Ok(relative) = path.strip_prefix(dir) {
+        let file = slashed(relative);
+        for root in roots {
+            let format = root.borrow();
+            if format.path == file {
+                return Ok(root);
+            }
+            let dir = parent(format);
+            let holds = dir.is_empty() || file.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+            if holds && best.as_ref().is_none_or(|old| rank(old.borrow()) <= rank(format)) {
+                best = Some(root);
+            }
+        }
+    }
+    best.ok_or_else(|| {
+        let message = format!("no crate root of the project holds `{}`", path.display());
+        vec![Diagnostic::error("SR4003", message).help("format a file of a crate of a member")]
     })
 }
 

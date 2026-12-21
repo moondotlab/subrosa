@@ -314,10 +314,10 @@ pub(crate) fn for_member(
 type CrateRoot = (PathBuf, PathBuf, Edition, Format);
 
 fn for_roots(root: &Root, path: &Path, roots: Vec<CrateRoot>) -> Result<(Edition, Format), Failure> {
-    let formats: Vec<Format> = roots.into_iter().map(|(.., format)| format).collect();
-    let format = crate::exec::holder(&formats, (&root.dir, path))?;
+    let formats = roots.into_iter().map(|(.., format)| format);
+    let format = crate::exec::holder(formats, (&root.dir, path))?;
     let edition = Edition::parse(&format.edition).expect("the edition of a crate");
-    Ok((edition, format.clone()))
+    Ok((edition, format))
 }
 
 /// The options of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its

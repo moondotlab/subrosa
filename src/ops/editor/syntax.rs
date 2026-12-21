@@ -231,32 +231,24 @@ impl<'s> Document<'s> {
             return Err(Error::Limit("source bytes"));
         }
         let current = self.revision.as_ref().filter(|_| same_version);
-        let digest = if let Some(revision) = current
-            && let Some(tree) = revision.tree()
-        {
+        if let Some(revision) = current && let Some(tree) = revision.tree() {
             if tree.source() != snapshot.bytes {
                 return Err(Error::Version);
             }
-            revision.source.digest
-        } else {
-            B3::of(snapshot.bytes)
-        };
-        let key = Source {
-            digest,
-            edition: snapshot.edition,
-            expression: snapshot.expression,
-        };
-        if let Some(revision) = current {
-            if revision.source.digest != key.digest {
-                return Err(Error::Version);
-            }
-            if revision.source == key && revision.tree().is_some() {
-                if self.project != Some(snapshot.project) {
+            if revision.source.edition == snapshot.edition && revision.source.expression == snapshot.expression {
+                if self.project.replace(snapshot.project) != Some(snapshot.project) {
                     self.changed.send_replace(());
-                    self.project = Some(snapshot.project);
                 }
                 return Ok(());
             }
+        }
+        let key = Source {
+            digest: B3::of(snapshot.bytes),
+            edition: snapshot.edition,
+            expression: snapshot.expression,
+        };
+        if current.is_some_and(|revision| revision.source.digest != key.digest) {
+            return Err(Error::Version);
         }
         self.changed.send_replace(());
         self.version = Some(snapshot.version);
