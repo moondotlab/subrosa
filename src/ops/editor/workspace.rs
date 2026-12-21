@@ -42,14 +42,16 @@ pub(crate) struct Source {
 }
 
 impl Workspace {
-    /// The workspace of `file`. `engine` is the verified engine of an earlier workspace of the client: its machine
-    /// settings, projects and compilers serve this file, so only the package of the file is new.
+    /// Verify a previous engine before using its settings, project and compiler for another file.
     pub(crate) async fn open(
         runtime: &rt::Context,
         request: &Request<'_>,
         file: &Path,
-        engine: Option<Engine>,
+        mut engine: Option<Engine>,
     ) -> Result<Self, Failure> {
+        if let Some(old) = &mut engine && old.drifted(runtime).await?.is_some() {
+            engine = None;
+        }
         let mut engine = match engine {
             Some(engine) => engine,
             None => {
@@ -88,13 +90,11 @@ impl Workspace {
             .map_err(|_| vec![Diagnostic::error("SR4003", "the file is outside the workspace")])?;
         let (package, levels) = lint::for_file(cx, &root, relative).await?;
         let member = &package.dir;
-        let (edition, crate_root, project) = {
+        let holder = project::fmt::for_member(cx, &root, file, &package);
+        let edition = holder.as_ref().map_or(package.edition, |&(edition, _)| edition);
+        let crate_root = holder.as_ref().is_ok_and(|(_, shown)| Path::new(shown) == relative);
+        let project = {
             let names = cx.engine.names().read();
-            let krate = package
-                .crates
-                .iter()
-                .find(|krate| member.join(names.text(krate.path)) == relative);
-            let edition = krate.map_or(package.edition, |krate| krate.edition);
             let mut hash = Writer::into(Hashing::new(Domain::Fingerprint)).with_names(&names);
             hash.bytes(b"sr editor syntax");
             root.encode(&mut hash);
@@ -102,7 +102,11 @@ impl Workspace {
             sysroot.encode(&mut hash);
             rustc.encode(&mut hash);
             package.encode(&mut hash);
-            (edition, krate.is_some(), hash.finish().finish())
+            hash.finish().finish()
+        };
+        let options = match holder {
+            Ok((_, shown)) => project::fmt::settings(cx, &root, &shown, edition).await,
+            Err(errors) => Err(errors),
         };
         // An expression can become a valid item during an edit. The caller still expects an expression.
         let expression = !crate_root
@@ -112,21 +116,6 @@ impl Workspace {
                 .await?
                 .binary_search_by(|path| path.as_path().cmp(file))
                 .is_ok();
-        let options = project::format_settings(
-            cx,
-            dir.ancestors().take_while(|parent| parent.starts_with(&root.dir)),
-            edition,
-        )
-        .await
-        .and_then(|(configured, options)| {
-            if configured != edition {
-                return Err(vec![Diagnostic::error(
-                    "SR8202",
-                    "the format edition differs from the source edition",
-                )]);
-            }
-            Ok(options)
-        });
         let definitions = engine.read(runtime, &root.dir.join(lint::DEFINITIONS)).await?;
         Ok(Self {
             engine,

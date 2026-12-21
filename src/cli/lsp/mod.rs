@@ -150,7 +150,7 @@ impl Coded {
         runtime: &rt::Context,
         facts: &Facts,
         open: &[(&Path, &str)],
-        (file, text): (&Path, &str),
+        (file, text, document): (&Path, &str, Option<&Document<'_>>),
         encoding: Encoding,
     ) -> Result<facts::Answer, Diagnostic> {
         match self {
@@ -163,7 +163,7 @@ impl Coded {
             Self::Complete((line, column)) => {
                 let at = Lines::new(text, encoding).offset(line, column);
                 let at = at.ok_or_else(|| Diagnostic::error("SR0004", "the position is outside the file"))?;
-                facts.complete(runtime, (file, text), at).await
+                facts.complete(runtime, (file, text), at, document).await
             }
         }
     }
@@ -681,12 +681,11 @@ impl<'s> Client<'s> {
         // Take the previous state before validating an update. A broken change must retire the old bytes.
         let previous = self.open.remove(uri.as_ref());
         if call.method == "textDocument/didClose" {
-            if self.open.is_empty()
-                || previous
-                    .as_ref()
-                    .is_some_and(|doc| self.workspace.as_ref().is_some_and(|w| w.file == doc.path))
-            {
+            if self.open.is_empty() {
+                self.facts = None;
                 self.workspace = None;
+            } else if let Some(doc) = previous {
+                self.workspace.take_if(|w| w.file == doc.path);
             }
             return Ok(());
         }
@@ -735,7 +734,7 @@ impl<'s> Client<'s> {
         let open: Vec<_> = (self.open.values())
             .map(|buffer| (buffer.path.as_path(), buffer.text.as_str()))
             .collect();
-        let document = (buffer.path.as_path(), buffer.text.as_str());
+        let document = (buffer.path.as_path(), buffer.text.as_str(), Some(&buffer.document));
         let answer = coded.answer(self.runtime, facts, &open, document, self.encoding).await;
         let answer = answer.map_err(|error| failed(std::slice::from_ref(&error)))?;
         render::coded(&answer, self.encoding)
@@ -755,16 +754,11 @@ impl<'s> Client<'s> {
         // A project input can change during the read. The saved check writes the lock of a new project.
         // One new observation then answers with the current inputs.
         for last in [false, true] {
-            // Keep only a complete observation. A canceled read may leave its engine in a later revision.
-            let old = match self.workspace.take() {
-                // Even a successful verification can extend the input history of a long-lived connection.
-                Some(mut old) if old.engine.work().computed.len() < 65_536 => {
-                    let drifted = old.engine.drifted(self.runtime).await.map_err(|e| failed(&e))?;
-                    drifted.is_none().then_some(old)
-                }
-                _ => None,
-            };
-            // Another document reuses the verified engine, so it reads only its own package.
+            // A repeat verifies once at delivery. Another file needs a verified engine before discovery.
+            let old = self
+                .workspace
+                .take()
+                .filter(|old| old.engine.work().computed.len() < 65_536);
             let mut workspace = match old {
                 Some(old) if old.file == buffer.path => old,
                 old => Workspace::open(self.runtime, &self.request, &buffer.path, old.map(|old| old.engine))
@@ -781,8 +775,13 @@ impl<'s> Client<'s> {
                     false,
                 )
                 .await;
-            if last || !matches!(output, Err(Fault(-32801, _))) {
-                self.workspace = output.is_ok().then_some(workspace);
+            if output.is_ok() {
+                self.workspace = Some(workspace);
+                return output;
+            }
+            // A settings error can precede delivery. A changed project invalidates that error too.
+            if last || (!matches!(output, Err(Fault(-32801, _))) &&
+                workspace.engine.drifted(self.runtime).await.map_err(|e| failed(&e))?.is_none()) {
                 return output;
             }
         }
@@ -928,21 +927,20 @@ pub(super) async fn code(
     };
     let request = inputs.request();
     let work = async {
-        let bytes = match draft {
-            Some(_) => drafted()
-                .await
-                .map_err(|error| vec![Diagnostic::error("SR0012", error.1)])?,
-            None => {
-                let (_, read) = runtime.read(path.clone()).await;
-                let read = read.ok().and_then(|(_, bytes)| Some(bytes?.to_vec()));
-                read.ok_or_else(|| vec![Diagnostic::error("SR0012", "cannot read the Rust file")])?
-            }
+        let (supplied, saved);
+        let bytes: &[u8] = if draft.is_some() {
+            supplied = drafted().await.map_err(|error| vec![Diagnostic::error("SR0012", error.1)])?;
+            &supplied
+        } else {
+            let (_, read) = runtime.read(path.clone()).await;
+            saved = read.ok().and_then(|(_, bytes)| bytes)
+                .ok_or_else(|| vec![Diagnostic::error("SR0012", "cannot read the Rust file")])?;
+            &saved
         };
-        let text =
-            String::from_utf8(bytes).map_err(|_| vec![Diagnostic::error("SR8301", "Rust source must be UTF-8")])?;
+        let text = str::from_utf8(bytes).map_err(|_| vec![Diagnostic::error("SR8301", "Rust source must be UTF-8")])?;
         let facts = Facts::read(None, runtime, &request, (&path, &[])).await?;
         let answer = coded
-            .answer(runtime, &facts, &[(&path, &text)], (&path, &text), encoding)
+            .answer(runtime, &facts, &[(&path, text)], (&path, text, None), encoding)
             .await
             .map_err(|error| vec![error])?;
         let rendered = render::coded(&answer, encoding).map_err(|error| vec![Diagnostic::error("SR8301", error.1)])?;

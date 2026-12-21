@@ -14,11 +14,10 @@ use std::{ops::Range, path::Path};
 use rsc_analysis::{INTEGERS, Locals};
 use rsc_syntax::{Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
-use super::{Answer, COMPLETIONS, Completion, Facts, PRIMITIVES, bodies, common, name_start, rank, root};
+use super::{Answer, COMPLETIONS, Completion, Facts, PRIMITIVES, bodies, name_start, rank, root};
 use crate::{
     evidence::collected::{Collected, Definition, Function, Target, Type},
     model::hash::FastMap,
-    project,
     sys::rt,
 };
 
@@ -911,24 +910,11 @@ impl Facts {
     /// The members of the receiver before the `.` before byte `at` of `file`, whose open text is `text`, in the order of
     /// [`Index::members`], with a better match of the typed letters first. A receiver whose type the facts do not give
     /// lists nothing, and the list misses names.
-    pub(super) async fn members(&self, runtime: &rt::Context, (file, text): (&Path, &str), at: usize) -> Answer {
+    pub(super) async fn members(&self, runtime: &rt::Context, (file, text): (&Path, &str), at: usize, tree: &SyntaxTree<'_>) -> Answer {
         let end = at.min(text.len());
         let start = name_start(text.as_bytes(), end);
         let prefix = text.get(start..end).unwrap_or_default().to_lowercase();
-        let edition = self.edition(file);
-        let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(edition));
-        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
-        let saved = match holders {
-            [] => None,
-            _ => {
-                let (_, read) = runtime.read(file.to_owned()).await;
-                read.ok().and_then(|(_, bytes)| bytes).map(|saved| {
-                    let (head, tail) = common(&saved, text.as_bytes());
-                    (saved.len(), head, tail)
-                })
-            }
-        };
-        let tokens = significant(&tree, start);
+        let tokens = significant(tree, start);
         // A `.` in a comment or a literal, or the point of a number, has no receiver.
         if !dot(&tokens, tokens.len().checked_sub(1)) {
             return Answer::Completions(Vec::new(), false);
@@ -938,30 +924,23 @@ impl Facts {
         };
         let sources = (self.api.values().map(|api| &**api)).chain(self.collected()).collect();
         let index = Index::new(sources);
-        let mut context = Context {
+        let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
+        let (module, saved) = self.cursor(runtime, holders, (file, text), chain.start).await;
+        let (_, prelude) = self.prelude(holders, self.edition(file));
+        let prelude = prelude.and_then(|(_, module)| module);
+        let context = Context {
             text,
-            tree: &tree,
+            tree,
             tokens,
             saved,
             holders,
             scope: Scope {
-                module: None,
-                traits: Vec::new(),
+                module: module.map(|module| module.path.as_str()),
+                traits: self.traits(module, prelude.as_ref()),
             },
-            module: None,
-            prelude: None,
+            module,
+            prelude,
         };
-        // A byte of new text takes the module of the first changed byte.
-        let module = self.cursor(runtime, holders, (file, text), chain.start).await;
-        let (_, prelude) = self.prelude(holders, edition);
-        let prelude = prelude.and_then(|(_, module)| module);
-        let traits = self.traits(module, prelude.as_ref());
-        context.scope = Scope {
-            module: module.map(|module| module.path.as_str()),
-            traits,
-        };
-        context.module = module;
-        context.prelude = prelude;
         let ty = self.receiver(&context, &index, &chain, VALUES);
         if ty == Ty::Unknown {
             return Answer::Completions(Vec::new(), true);
@@ -1011,7 +990,7 @@ impl Facts {
         at: usize,
         ty: &Ty,
     ) -> Vec<(u8, Completion)> {
-        let module = self.cursor(runtime, holders, (file, text), at).await;
+        let (module, _) = self.cursor(runtime, holders, (file, text), at).await;
         let (_, prelude) = self.prelude(holders, self.edition(file));
         let prelude = prelude.and_then(|(_, module)| module);
         let scope = Scope {

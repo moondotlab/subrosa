@@ -160,6 +160,7 @@ pub struct Document<'s> {
 pub struct ResultId {
     path: Arc<Path>,
     version: i32,
+    project: B3,
     revision: Weak<Revision>,
     index: usize,
 }
@@ -168,6 +169,7 @@ impl ResultId {
     fn matches(&self, other: &Self) -> bool {
         self.version == other.version
             && self.path == other.path
+            && self.project == other.project
             && self.index == other.index
             && self.revision.ptr_eq(&other.revision)
     }
@@ -228,16 +230,31 @@ impl<'s> Document<'s> {
             self.version = Some(snapshot.version);
             return Err(Error::Limit("source bytes"));
         }
+        let current = self.revision.as_ref().filter(|_| same_version);
+        let digest = if let Some(revision) = current
+            && let Some(tree) = revision.tree()
+        {
+            if tree.source() != snapshot.bytes {
+                return Err(Error::Version);
+            }
+            revision.source.digest
+        } else {
+            B3::of(snapshot.bytes)
+        };
         let key = Source {
-            digest: B3::of(snapshot.bytes),
+            digest,
             edition: snapshot.edition,
             expression: snapshot.expression,
         };
-        if same_version && let Some(revision) = &self.revision {
+        if let Some(revision) = current {
             if revision.source.digest != key.digest {
                 return Err(Error::Version);
             }
-            if revision.source == key && self.project == Some(snapshot.project) && revision.tree().is_some() {
+            if revision.source == key && revision.tree().is_some() {
+                if self.project != Some(snapshot.project) {
+                    self.changed.send_replace(());
+                    self.project = Some(snapshot.project);
+                }
                 return Ok(());
             }
         }
@@ -247,6 +264,15 @@ impl<'s> Document<'s> {
         let old = self.revision.take();
         self.revision = Some(self.session.revision(key, snapshot.bytes, old)?);
         Ok(())
+    }
+
+    /// Completion can borrow a finished item tree after checking its grammar and the exact open text.
+    pub(crate) fn items(&self, bytes: &[u8], edition: Edition) -> Option<rsc_syntax::SyntaxTree<'_>> {
+        let revision = self.revision.as_ref()?;
+        if revision.source.expression || revision.source.edition != edition {
+            return None;
+        }
+        revision.tree().filter(|tree| tree.source() == bytes)
     }
 
     /// Capture the connection before returning the future. Each reader has its own deadline.
@@ -270,17 +296,17 @@ impl<'s> Document<'s> {
                 .requests
                 .try_acquire()
                 .map_err(|_| Error::Limit("pending requests"))?;
-            let key = Key::new(self.project.ok_or(Error::Stale)?, action)?;
             Ok((
                 slot,
                 Arc::downgrade(revision),
-                key,
+                Key::new(action)?,
+                self.project.ok_or(Error::Stale)?,
                 Arc::clone(&self.path),
                 self.version.ok_or(Error::Stale)?,
             ))
         })();
         async move {
-            let (_slot, weak, key, path, version) = start?;
+            let (_slot, weak, key, project, path, version) = start?;
             if Instant::now() >= deadline {
                 return Err(Error::Deadline);
             }
@@ -303,6 +329,7 @@ impl<'s> Document<'s> {
                 id: ResultId {
                     path,
                     version,
+                    project,
                     revision: weak,
                     index,
                 },
@@ -334,7 +361,7 @@ impl<'s> Document<'s> {
         }
         let tree = revision.tree().ok_or(Error::Stale)?;
         let answer = revision.answer(reply.id.index).ok_or(Error::Stale)?;
-        if tree.source() != now.bytes || answer.key != Key::new(now.project, action)? {
+        if tree.source() != now.bytes || answer.key != Key::new(action)? {
             return Err(Error::Stale);
         }
         inputs.verify(self.session.runtime, now.project, reply.deadline).await?;
@@ -350,7 +377,7 @@ impl<'s> Document<'s> {
             path: &self.path,
             version: now.version,
             digest: source.digest,
-            revision: answer.key.fingerprint(source),
+            revision: answer.key.fingerprint(now.project, source),
             id: &reply.id,
             tree,
             result,

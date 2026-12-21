@@ -1,4 +1,4 @@
-//! The source selects the tree. The verified project and operation select a result on that tree.
+//! One source and grammar select the tree. Each operation keeps only the inputs that affect its result.
 
 use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 
@@ -35,31 +35,31 @@ pub enum Action<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Operation {
+pub(super) enum Key {
     Syntax,
     Format(rsc_fmt::Options),
     Lint(B3),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Key(B3, Operation);
-
 impl Key {
     /// Identify equal answers across invocations. Only a live ResultId authorizes reuse.
-    pub(super) fn fingerprint(self, source: super::Source) -> B3 {
+    pub(super) fn fingerprint(self, project: B3, source: super::Source) -> B3 {
         let mut out = Encoder::new(Domain::Fingerprint);
         out.str("editor analysis");
-        out.digest(&self.0);
+        out.digest(&project);
         out.digest(&source.digest);
         out.str(source.edition.as_str());
         out.bool(source.expression);
-        match self.1 {
-            Operation::Syntax => out.str("syntax"),
-            Operation::Format(options) => {
+        match self {
+            Self::Syntax => out.str("syntax"),
+            Self::Format(options) => {
                 out.str("format");
                 out.u8(options.style_edition as u8);
+                out.u64(options.width.max_width() as u64);
+                out.u8(options.width.heuristics() as u8);
+                out.u8(options.newline_style as u8);
             }
-            Operation::Lint(policy) => {
+            Self::Lint(policy) => {
                 out.str("lint");
                 out.digest(&policy);
             }
@@ -67,10 +67,10 @@ impl Key {
         out.finish()
     }
 
-    pub(super) fn new(project: B3, action: Action<'_>) -> Result<Self, Error> {
-        let operation = match action {
-            Action::Syntax => Operation::Syntax,
-            Action::Format(options) => Operation::Format(options),
+    pub(super) fn new(action: Action<'_>) -> Result<Self, Error> {
+        Ok(match action {
+            Action::Syntax => Self::Syntax,
+            Action::Format(options) => Self::Format(options),
             Action::Lint { definitions, levels } => {
                 if definitions.len() > POLICY_BYTES
                     || levels.len() > LEVELS
@@ -86,10 +86,9 @@ impl Key {
                     out.str(name);
                     out.u8(level as u8);
                 }
-                Operation::Lint(out.finish())
+                Self::Lint(out.finish())
             }
-        };
-        Ok(Self(project, operation))
+        })
     }
 }
 

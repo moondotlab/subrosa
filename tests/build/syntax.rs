@@ -401,13 +401,18 @@ fn invalid_drafts_repair_and_context_changes() {
                 .is_empty()
         );
         let edit = snapshot(7, DRAFT.as_bytes());
+        let format = Action::Format(OPTIONS);
+        left.update(Snapshot { project: changed.project, ..edit }).unwrap();
+        let obsolete = left.request(format, agent()).await.unwrap();
         left.update(edit).unwrap();
-        let formatted = left.request(Action::Format(OPTIONS), editor()).await.unwrap();
-        let result = left
-            .read(&formatted, &mut inputs, edit, Action::Format(OPTIONS), None)
-            .await
-            .unwrap();
+        assert_eq!(left.apply(&obsolete, &mut inputs, edit, OPTIONS).await, Err(Error::Stale));
+        let formatted = left.request(format, editor()).await.unwrap();
+        let result = left.read(&formatted, &mut inputs, edit, format, None).await.unwrap();
         assert!(matches!(result.result, ResultKind::Format(_)));
+        assert_eq!(
+            left.apply(&formatted, &mut inputs, edit, OPTIONS).await.unwrap(),
+            "/*🦀*/\n#[allow(dead_code)]\nfn f() {}\n".as_bytes()
+        );
         fs::write(&generated, b"2").unwrap();
         assert_eq!(
             left.apply(&formatted, &mut inputs, edit, OPTIONS).await,
@@ -419,7 +424,7 @@ fn invalid_drafts_repair_and_context_changes() {
         );
         assert!(runtime.end_trace().is_none());
     });
-    // One invalid check, three edits, two grammars, two editions and one format.
+    // One invalid check, three edits, two grammars, two editions and one layout across both projects.
     let jobs = fs::read_to_string(trace).unwrap();
     assert_eq!(jobs.matches(r#""name":"compute","cat":"job""#).count(), 9, "{jobs}");
 }
@@ -495,4 +500,34 @@ fn machine_lease_syntax_admission_and_cancellation() {
     });
     let jobs = fs::read_to_string(trace).unwrap();
     assert_eq!(jobs.matches(r#""name":"compute","cat":"job""#).count(), 2, "{jobs}");
+}
+
+/// A module takes the line endings of its crate. Its revision must change when those settings change.
+#[test]
+fn module_layout_uses_crate_settings() {
+    let root = Scratch::new("module-settings");
+    root.write(
+        "subrosa.toml",
+        &format!(
+            "[package]\nname='fixture'\nedition='2024'\n[toolchain]\nchannel='{}'\n",
+            super::pinned::channel()
+        ),
+    );
+    root.write("src/lib.rs", "mod nested;\n");
+    root.write("src/nested/rustfmt.toml", "newline_style='Unix'\n");
+    let module = "src/nested/mod.rs";
+    root.write(module, "pub fn answer() -> u8 { 7 }\n");
+    let layout = |style: &str, expected: &str| {
+        root.write("src/rustfmt.toml", &format!("newline_style='{style}'\n"));
+        let args = ["query", "syntax", module, "--operation", "format", "--offline", "--format", "json"];
+        let (status, output) = root.sr_in("query", &args);
+        assert_eq!(status, Some(0), "{output}");
+        let report = super::json::Json::parse(&output);
+        let [edit] = report.get("result").items() else { panic!("{report:?}") };
+        assert_eq!(edit.get("newText").text(), expected);
+        report.get("revision").text().to_owned()
+    };
+    let unix = layout("Unix", "pub fn answer() -> u8 {\n    7\n}\n");
+    let windows = layout("Windows", "pub fn answer() -> u8 {\r\n    7\r\n}\r\n");
+    assert_ne!(unix, windows);
 }

@@ -322,8 +322,10 @@ impl<'a> Policy<'a> {
                 DefinitionProblem::Version => "start the definition with `v1`",
                 DefinitionProblem::Name => "use a name such as `workspace::my_rule`",
                 DefinitionProblem::Duplicate(_) => "this rule already has a definition",
-                DefinitionProblem::Input => "use an attribute pattern",
-                DefinitionProblem::Attribute => "give a valid attribute name",
+                DefinitionProblem::Input => "use an `attribute`, `macro`, `method`, `call` or `path` pattern",
+                DefinitionProblem::Attribute => {
+                    "give an attribute or method name, or a path for a macro, call or path pattern"
+                }
                 DefinitionProblem::Predicate => "use a supported attribute predicate",
                 DefinitionProblem::Message => "give one message after `=>`",
             };

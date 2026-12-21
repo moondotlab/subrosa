@@ -727,15 +727,19 @@ impl Facts {
         runtime: &rt::Context,
         (file, text): (&Path, &str),
         at: usize,
+        document: Option<&super::syntax::Document<'_>>,
     ) -> Result<Answer, Diagnostic> {
         let bytes = text.as_bytes();
+        let edition = self.edition(file);
+        let tree = document.and_then(|doc| doc.items(bytes, edition))
+            .unwrap_or_else(|| rsc_syntax::parse(bytes, project::syntax(edition)));
         let start = name_start(bytes, at.min(bytes.len()));
         let before = |back: usize| start.checked_sub(back).and_then(|at| bytes.get(at));
         if before(1) == Some(&b'.') && before(2) != Some(&b'.') {
-            return Ok(self.members(runtime, (file, text), at).await);
+            return Ok(self.members(runtime, (file, text), at, &tree).await);
         }
         let Some((segments, prefix)) = qualified(text, at) else {
-            return Ok(self.unqualified(runtime, (file, text), at).await);
+            return Ok(self.unqualified(runtime, (file, text), at, &tree).await);
         };
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
         let Some(&(unit, index)) = holders.first() else {
@@ -753,7 +757,6 @@ impl Facts {
             .map(|collected| &**collected);
         let (first, rest) = segments.split_first().ok_or_else(|| declined("the path has no name"))?;
         let mut missing = false;
-        let tree = rsc_syntax::parse(bytes, project::syntax(self.edition(file)));
         let holder = match *first {
             "crate" => local.and_then(|local| {
                 let root = (local.definitions.iter())
@@ -761,7 +764,7 @@ impl Facts {
                 Some((root.id, root.path.clone()))
             }),
             "self" | "super" => {
-                let module = self.cursor(runtime, holders, (file, text), start).await;
+                let (module, _) = self.cursor(runtime, holders, (file, text), start).await;
                 let module = module.and_then(|module| match *first {
                     "self" => Some(module),
                     _ => {
@@ -866,15 +869,14 @@ impl Facts {
     /// types, then keywords. A name hides each later name of its namespace. Where the name stands selects the names
     /// ([`Spot`]). The list misses names when no current result holds the file, or when the store lacks the public names
     /// of the standard library. A new item or import of the open text completes after its save.
-    async fn unqualified(&self, runtime: &rt::Context, (file, text): (&Path, &str), at: usize) -> Answer {
+    async fn unqualified(&self, runtime: &rt::Context, (file, text): (&Path, &str), at: usize, tree: &rsc_syntax::SyntaxTree<'_>) -> Answer {
         let edition = self.edition(file);
-        let tree = rsc_syntax::parse(text.as_bytes(), project::syntax(edition));
         let end = at.min(text.len());
         let start = name_start(text.as_bytes(), end);
-        let function = bodies(&tree)
+        let function = bodies(tree)
             .filter(|(_, block)| block.range().start < start && end < block.range().end)
             .max_by_key(|(_, block)| block.range().start);
-        let spot = spot(&tree, (start, end), function.is_some());
+        let spot = spot(tree, (start, end), function.is_some());
         if spot == Spot::Nothing {
             return Answer::Completions(Vec::new(), false);
         }
@@ -921,7 +923,7 @@ impl Facts {
         let holding =
             move || (holders.iter()).filter_map(move |&(unit, _)| Some(&**self.known.get(unit)?.collected()?));
         let mut missing = holders.is_empty();
-        let module = self.cursor(runtime, holders, (file, text), start).await;
+        let (module, _) = self.cursor(runtime, holders, (file, text), start).await;
         if let Some(module) = module {
             let names = (self.children(&module.id, &module.path).into_iter())
                 .map(|(name, definition)| named(name, definition.kind, &definition.path));
@@ -994,31 +996,29 @@ impl Facts {
         )
     }
 
-    /// The module of the crate that holds byte `at` of `file`, whose open text is `text`, in the saved file that the
-    /// results `holders` hold.
+    /// Map the cursor to its saved module. Member lookup also needs the lengths of the saved file and equal ends.
     async fn cursor(
         &self,
         runtime: &rt::Context,
         holders: &[(usize, u32)],
         (file, text): (&Path, &str),
         at: usize,
-    ) -> Option<&Definition> {
+    ) -> (Option<&Definition>, Option<(usize, usize, usize)>) {
         if holders.is_empty() {
-            return None;
+            return (None, None);
         }
         let (_, read) = runtime.read(file.to_owned()).await;
-        read.ok().and_then(|(_, bytes)| bytes).and_then(|saved| {
-            // A byte in the changed bytes takes the first of them, which the same module holds.
-            let (head, tail) = common(&saved, text.as_bytes());
-            let at = if at <= head {
-                at
-            } else if at >= text.len() - tail {
-                at + saved.len() - text.len()
-            } else {
-                head
-            };
-            self.module(holders, at)
-        })
+        let Ok((_, Some(saved))) = read else { return (None, None) };
+        let (head, tail) = common(&saved, text.as_bytes());
+        // New bytes belong to the module of the first changed byte.
+        let at = if at <= head {
+            at
+        } else if at >= text.len() - tail {
+            at + saved.len() - text.len()
+        } else {
+            head
+        };
+        (self.module(holders, at), Some((saved.len(), head, tail)))
     }
 
     /// Whether the crate of the results `holders` has the `std` that rustc injects, and the root of that crate or of

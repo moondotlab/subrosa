@@ -129,7 +129,7 @@ impl Query for Natively {
             };
             roots.push((format, pending));
         }
-        let checked = check_all(cx, roots.iter().map(|(_, pending)| pending.clone()).collect()).await?;
+        let mut checked = check_all(cx, roots.iter().map(|(_, pending)| pending.clone()).collect()).await?;
         // A file that two crate roots declare drifts once, for the first root, as `cargo fmt` prints it.
         let mut native = Native::default();
         let mut seen = BTreeSet::new();
@@ -141,10 +141,10 @@ impl Query for Natively {
                 if !seen.insert(shown.clone()) {
                     continue;
                 }
-                let (digest, drift, children) = &checked[&pending.key()];
+                let (digest, drift, children) = checked.remove(&pending.key()).expect("each file completed its check");
                 if let Some((text, hunks)) = drift {
-                    diff.push_str(&titled(&shown, hunks));
-                    native.files.push((shown, *digest, text.clone()));
+                    diff.push_str(&titled(&shown, &hunks));
+                    native.files.push((shown, digest, text));
                 }
                 // Declaration order, as rustfmt visits the children.
                 stack.extend(children.iter().rev().map(|child| pending.child(child)));
@@ -177,8 +177,9 @@ async fn check_all(
         }
         let (mut batch, mut bytes) = (Vec::new(), 0);
         for pending in &level {
-            if let Some(saved) = cx.recall::<Checked>(&pending.key(), |_| true).await? {
-                checked.insert(pending.key(), (*saved).clone());
+            let key = pending.key();
+            if let Some(saved) = cx.recall::<Checked>(&key, |_| true).await? {
+                checked.insert(key, (*saved).clone());
                 continue;
             }
             let Some((digest, source)) = cx.take_hashed(&pending.path()).await? else {
@@ -193,7 +194,9 @@ async fn check_all(
                 bytes = 0;
             }
         }
-        format_batch(cx, batch, &mut checked).await?;
+        if !batch.is_empty() {
+            format_batch(cx, batch, &mut checked).await?;
+        }
         level = (level.iter())
             .flat_map(|pending| checked[&pending.key()].2.iter().map(|child| pending.child(child)))
             .collect();
@@ -227,8 +230,9 @@ async fn format_batch(
         cx.get::<FileDigest>(&pending.path()).await?;
         cx.get::<RustSources>(&pending.package).await?;
         let file = (digest, drift, children);
-        cx.remember::<Checked>(&pending.key(), file.clone(), since).await?;
-        checked.insert(pending.key(), file);
+        let key = pending.key();
+        cx.remember::<Checked>(&key, file.clone(), since).await?;
+        checked.insert(key, file);
     }
     Ok(())
 }
@@ -257,9 +261,13 @@ fn format_file(pending: &Pending, source: &[u8], sources: &[(String, PathBuf)]) 
 /// `check` of each item of `work`, on at most `threads` threads that take the next item when they finish one, in the
 /// order of `work`.
 fn parallel<T: Sync, R: Send>(work: &[T], threads: usize, check: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = threads.min(work.len());
+    if threads <= 1 {
+        return work.iter().map(check).collect();
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.max(1).min(work.len()))
+        let workers: Vec<_> = (0..threads)
             .map(|_| {
                 scope.spawn(|| {
                     let mut done = Vec::new();
@@ -286,28 +294,36 @@ pub(crate) async fn held(
     root: &Root,
     path: &Path,
 ) -> Result<(Edition, rsc_fmt::Options), Failure> {
-    let roots = crate_roots(cx, root).await?;
-    for_roots(cx, root, path, roots).await
+    let (edition, shown) = for_roots(root, path, crate_roots(cx, root).await?)?;
+    Ok((edition, settings(cx, root, &shown, edition).await?))
+}
+
+/// Select the same crate as standard input without loading unrelated packages in an editor.
+#[cfg(feature = "editor")]
+pub(crate) fn for_member(
+    cx: &impl Reads,
+    root: &Root,
+    path: &Path,
+    package: &project::Package,
+) -> Result<(Edition, String), Failure> {
+    let mut roots = Vec::new();
+    append_roots(cx, package, &mut roots);
+    for_roots(root, path, roots)
 }
 
 type CrateRoot = (PathBuf, PathBuf, Edition, Format);
 
-async fn for_roots(
-    cx: &mut impl Reads,
-    root: &Root,
-    path: &Path,
-    roots: Vec<CrateRoot>,
-) -> Result<(Edition, rsc_fmt::Options), Failure> {
+fn for_roots(root: &Root, path: &Path, roots: Vec<CrateRoot>) -> Result<(Edition, String), Failure> {
     let formats: Vec<Format> = roots.into_iter().map(|(.., format)| format).collect();
     let format = crate::exec::holder(&formats, (&root.dir, path))?;
     let edition = Edition::parse(&format.edition).expect("the edition of a crate");
-    Ok((edition, settings(cx, root, &format.path, edition).await?))
+    Ok((edition, format.path.clone()))
 }
 
 /// The options of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its
 /// directory up to the root, as the editor reads it. SR8202 for an edition outside launch, or a configuration whose
 /// `edition` differs from that of the crate.
-async fn settings(
+pub(crate) async fn settings(
     cx: &mut impl Reads,
     root: &Root,
     shown: &str,
