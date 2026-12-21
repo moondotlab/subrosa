@@ -2610,9 +2610,13 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             self.schedule.event(index, Kind::Start);
             let acquired = acquired.with_invocation(miss.claim.as_ref().and_then(|claim| claim.held().lease()));
             self.unpublished.paid[index] = Some(acquired.paid());
-            let ready = self
-                .exec
-                .ready(runtime, index, miss, self.floor.budget.unwrap_or_default());
+            let ready = self.exec.ready(
+                runtime,
+                index,
+                miss,
+                acquired.retained(),
+                self.floor.budget.unwrap_or_default(),
+            );
             self.beside.push(
                 Some(index),
                 Box::pin(async move {

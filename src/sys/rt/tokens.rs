@@ -236,6 +236,15 @@ impl Backing {
 }
 
 impl Token {
+    /// Prepare the private files of a compiler that already holds its token.
+    pub(crate) async fn prepare<T: Send + 'static>(
+        self,
+        runtime: &super::Context,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        runtime.blocking(usize::MAX, work).await
+    }
+
     /// Retains the complete paying owner through native cleanup.
     pub(crate) fn retained(&self) -> Self {
         Self {
@@ -888,6 +897,11 @@ impl Tokens {
     /// Returns a host admission error before `work` runs.
     pub async fn run<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> io::Result<T> {
         let token = self.request(self.demand(0), |_| {}).await?;
+        Ok(self.run_admitted(token, work).await)
+    }
+
+    /// Keep admission until the helper finishes, even if the caller cancels its wait.
+    async fn run_admitted<T: Send + 'static>(&self, token: Token, work: impl FnOnce() -> T + Send + 'static) -> T {
         let (done, result) = tokio::sync::oneshot::channel();
         let job: Job = Box::new(move || {
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
@@ -899,7 +913,7 @@ impl Tokens {
             job();
         }
         let ran = result.await.expect("a run sends its result");
-        Ok(ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     /// A token that is free now, with no wait, or none. A waiter takes each token that becomes free, so a free token is

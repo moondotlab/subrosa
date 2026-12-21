@@ -1212,6 +1212,7 @@ impl Exec<'_> {
         runtime: &'r rt::Context,
         index: usize,
         mut miss: Miss,
+        token: Token,
         disk: store::Budgets,
     ) -> impl Future<Output = (Miss, std::io::Result<()>)> + use<'r> {
         let libraries = match &miss.place {
@@ -1260,8 +1261,8 @@ impl Exec<'_> {
                 return (miss, Ok(()));
             };
             let (operation, dir) = (Arc::clone(&miss.operation), miss.dir.clone());
-            let taken = runtime
-                .blocking(usize::MAX, move || {
+            let taken = token
+                .prepare(runtime, move || {
                     let out = plan.through.then_some(dir.as_str());
                     let slot = operation.slot(
                         store,
