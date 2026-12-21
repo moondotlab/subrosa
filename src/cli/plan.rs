@@ -1483,7 +1483,12 @@ fn finished(
     }
     let ran_tests = runs(report);
     let mut reuse = query::reuse::Summary::default();
-    for case in ran_tests.iter().flat_map(|tested| tested.reports()) {
+    for case in report
+        .tests
+        .iter()
+        .flat_map(|tests| &tests.ran)
+        .flat_map(|(_, tested)| tested.reports())
+    {
         reuse.add(&case);
     }
     let reused_passes = |detail: &mut String| {
@@ -1602,13 +1607,7 @@ fn finished(
             }
         }
         Format::Json if report.tests.is_some() => {
-            let mut line = Writer::new();
             for tested in &ran_tests {
-                for case in tested.reports() {
-                    drop(records::line(stdout, &mut line, |w| {
-                        records::case(w, tested, case, verifying, &reuse)
-                    }));
-                }
                 super::emit(stdout, records::test(tested).as_bytes());
             }
             if let Some(merged) = merged {

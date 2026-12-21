@@ -88,6 +88,8 @@ struct Queue {
     candidate_ready: bool,
     /// Each diagnostic that the reader has not taken.
     rendered: Vec<Given>,
+    /// One reference per completed run unit, only for a reader of JSON cases.
+    suites: Option<Vec<(Arc<super::Tested>, bool)>>,
     /// Each test that ended, which the reader has not taken.
     tests: Vec<Ended>,
     /// The last progress of each action that gave one since the reader took them.
@@ -206,6 +208,31 @@ impl Feed {
         self.arrived.notify_one();
     }
 
+    /// Subscribe before the first run. GitHub annotations also use JSON diagnostics but need no cases.
+    pub(crate) fn stream_cases(&self) {
+        self.queue.lock().suites = Some(Vec::new());
+    }
+
+    pub(super) fn suite(&self, tested: &Arc<super::Tested>, verifying: bool) {
+        if !tested.cases.is_empty()
+            && let Some(suites) = &mut self.queue.lock().suites
+        {
+            suites.push((Arc::clone(tested), verifying));
+            if suites.len() == 1 {
+                self.records.notify_one();
+            }
+        }
+    }
+
+    pub(crate) fn suites(&self, into: &mut Vec<(Arc<super::Tested>, bool)>) {
+        let mut queue = self.queue.lock();
+        if !self.pending_candidate(&queue)
+            && let Some(suites) = &mut queue.suites
+        {
+            into.append(suites);
+        }
+    }
+
     /// Gives `ended`, a test that ended, to the reader of human output.
     pub(crate) fn ended(&self, ended: Ended) {
         self.queue.lock().tests.push(ended);
@@ -238,6 +265,9 @@ impl Feed {
         if !valid {
             queue.rendered.clear();
             queue.tests.clear();
+            if let Some(suites) = &mut queue.suites {
+                suites.clear();
+            }
         }
         queue.candidate_ready = true;
         self.records.notify_one();
@@ -257,12 +287,13 @@ impl Feed {
     }
 
     /// Moves each record in the queue into `into`, with its sequence. With `wait`, it first waits until a record or a
-    /// diagnostic comes, or the feed ends. Returns whether the feed ended.
+    /// diagnostic or a completed suite comes, or the feed ends. Returns whether the feed ended.
     pub fn take(&self, into: &mut Vec<(u64, Event)>, wait: bool) -> bool {
         let mut queue = self.queue.lock();
         while wait
             && queue.records.is_empty()
-            && (queue.rendered.is_empty() || self.pending_candidate(&queue))
+            && ((queue.rendered.is_empty() && queue.suites.as_ref().is_none_or(Vec::is_empty))
+                || self.pending_candidate(&queue))
             && !queue.ended
         {
             queue = self.records.wait(queue).unwrap_or_else(PoisonError::into_inner);

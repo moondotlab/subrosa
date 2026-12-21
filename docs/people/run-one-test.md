@@ -41,6 +41,8 @@ This gives the path to all selected tests.
 
 The build summary counts compiled and reused units. The test summary counts outcomes.
 Subrosa can reuse the binary and still run a test again.
+With `sr --format json test`, you can read cases as each test binary finishes.
+Wait for the exit status. Another test or a build step can still fail.
 
 Use `sr test --locked -p greet --failed` to revisit failures and tests with no recorded outcome.
 To compare saved passes with fresh runs, [verify test reuse](verify-test-reuse.md).

@@ -2141,7 +2141,11 @@ pub(super) async fn note_sets(cx: &mut Cx<'_>, exec: &Exec<'_>, from: usize) {
 pub(super) fn keep(cx: &mut Cx<'_>, test: usize, tested: Tested) {
     report(cx, |report| {
         if let Some(tests) = &mut report.tests {
-            tests.ran.push((test, Arc::new(tested)));
+            let tested = Arc::new(tested);
+            if let Some(feed) = &report.feed {
+                feed.suite(&tested, tests.verify_reuse);
+            }
+            tests.ran.push((test, tested));
         }
     });
 }

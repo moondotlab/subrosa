@@ -24,8 +24,12 @@ use crate::{
     diagnostic::Diagnostic,
     engine::Counts,
     exec::{Ended, Feed, Header},
-    format::events::{Event, Kind, Wait},
+    format::{
+        events::{Event, Kind, Wait},
+        json::Writer,
+    },
     model::hash::FastMap,
+    ops::query::reuse,
 };
 
 /// Time between redraws.
@@ -441,6 +445,7 @@ pub(super) struct Stream {
 impl Stream {
     /// Writes the records of `feed` until it ends.
     pub(super) fn start(feed: Arc<Feed>) -> Self {
+        feed.stream_cases();
         let reader = Arc::clone(&feed);
         let thread = thread::Builder::new()
             .name("sr-events".to_owned())
@@ -454,9 +459,11 @@ impl Stream {
 /// diagnostic of each unit has a record, also one that an earlier unit gave.
 fn write(feed: &Feed) {
     let (mut batch, mut diagnostics, mut starts) = (Vec::new(), Vec::new(), None);
+    let (mut suites, mut line, mut groups) = (Vec::new(), Writer::new(), reuse::Summary::default());
     loop {
         let ended = feed.take(&mut batch, true);
         feed.diagnostics(&mut diagnostics, Duration::ZERO);
+        feed.suites(&mut suites);
         let mut out = io::stdout().lock();
         if let Some(header) = feed.header.get() {
             // The record of the actions comes first, so a stream names each action that it does not end.
@@ -469,6 +476,22 @@ fn write(feed: &Feed) {
                 super::emit(&mut out, records::diagnostic(header, &given).as_bytes());
             }
             super::emit(&mut out, events(header, batch.drain(..), starts).as_bytes());
+        }
+        for (tested, verifying) in suites.drain(..) {
+            for case in tested.reports() {
+                // The summary assigns environment group IDs in the same completion order.
+                if case.decision.changes.is_some() {
+                    groups.add(&case);
+                }
+                if records::line(&mut out, &mut line, |w| {
+                    records::case(w, &tested, case, verifying, &groups)
+                })
+                .is_err()
+                {
+                    // A closed pipe cannot receive further records. It does not change the test result.
+                    return;
+                }
+            }
         }
         // A write failure leaves the result of the build unchanged.
         drop(out.flush());
