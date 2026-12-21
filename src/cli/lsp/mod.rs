@@ -13,7 +13,7 @@ mod transport;
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read, Write},
     ops::Range,
     path::{Path, PathBuf},
@@ -187,7 +187,7 @@ struct Buffer<'s> {
     charge: rt::Reservation,
 }
 
-/// The root, the build or the errors of its request, and the saved bytes of the document and of each file that a
+/// The root, the build or the errors of its request, and the saved bytes of the documents and of each file that a
 /// diagnostic names. The root is empty when the request fails before its discovery.
 type Checked = (PathBuf, Result<Build, Vec<Diagnostic>>, BTreeMap<PathBuf, rt::Bytes>);
 
@@ -202,9 +202,9 @@ fn coded(build: &Result<Build, Vec<Diagnostic>>) -> &[Diagnostic] {
     }
 }
 
-/// The saved project check of one document version. A new revision of that document drops it.
+/// A fresh check serves each pending save with the same starting directory and set of open packages.
 struct Saved<'s> {
-    uri: String,
+    start: PathBuf,
     work: Pin<Box<dyn Future<Output = Checked> + 's>>,
     done: Option<Checked>,
     /// The root of the project, as the editor names it, from the discovery of the check.
@@ -300,7 +300,7 @@ struct Client<'s> {
     workspace: Option<Workspace>,
     open: BTreeMap<String, Buffer<'s>>,
     /// The open documents that wait for the result of a save, in the order of their saves.
-    saved: VecDeque<String>,
+    saved: Vec<String>,
     shown: BTreeMap<PathBuf, Shown>,
     /// The compiler facts of the last request for them.
     facts: Option<Facts>,
@@ -317,7 +317,7 @@ impl<'s> Client<'s> {
             pulls: true,
             workspace: None,
             open: BTreeMap::new(),
-            saved: VecDeque::new(),
+            saved: Vec::new(),
             shown: BTreeMap::new(),
             facts: None,
         }
@@ -366,12 +366,21 @@ impl<'s> Client<'s> {
         Some(self.published(uri, Some(version), shown.map_or("[]", |shown| &shown.items)))
     }
 
-    /// Writes the public names that the store lacks for the saved check of the open document `uri` that just ended, with
-    /// the facts of that check (task 14a, D2 step 2). Completion then lists them.
-    async fn publish(&mut self, uri: &str) {
-        let Some(buffer) = self.open.get(uri) else { return };
+    /// A save replaces the running check. Only a change or close can remove a reader before delivery.
+    fn saving<'a>(&'a self, start: &'a Path) -> impl Iterator<Item = &'a Path> {
+        self.saved
+            .iter()
+            .filter_map(|uri| self.open.get(uri))
+            .map(|doc| doc.path.as_path())
+            .filter(move |file| file.parent() == Some(start))
+    }
+
+    /// Publish the public names of this check once for completion.
+    async fn publish(&mut self, start: &Path) {
+        let held = self.facts.take();
+        let Some(file) = self.saving(start).next() else { return };
         let others = dirs(&self.open);
-        let read = Facts::read(self.facts.take(), self.runtime, &self.request, (&buffer.path, &others)).await;
+        let read = Facts::read(held, self.runtime, &self.request, (file, &others)).await;
         if let Ok(mut facts) = read {
             facts.publish(self.runtime, &self.request.env.vars).await;
             self.facts = Some(facts);
@@ -381,8 +390,8 @@ impl<'s> Client<'s> {
     /// Starts `sr check` for the packages of the open documents, from the first saved document.
     /// The connection advances it beside its requests.
     fn check(&self) -> Option<Saved<'s>> {
-        let uri = self.saved.front()?;
-        let path = self.open.get(uri)?.path.clone();
+        let start = self.open.get(self.saved.first()?)?.path.parent()?;
+        let paths: BTreeSet<_> = self.saving(start).map(Path::to_owned).collect();
         let others = dirs(&self.open);
         let runtime = self.runtime;
         let request = Request {
@@ -391,9 +400,12 @@ impl<'s> Client<'s> {
         };
         let (root, feed) = (Arc::new(OnceLock::new()), Arc::new(Feed::new(false)));
         let early = (Arc::clone(&root), Arc::clone(&feed));
+        let directory = start.to_owned();
         let work = async move {
-            let start = path.parent().unwrap_or(&path);
-            let request = Request { start, ..request };
+            let request = Request {
+                start: &directory,
+                ..request
+            };
             let (root, answer) = crate::ops::editor::saved(runtime, &request, &others, (&early.0, early.1)).await;
             // A changed input gives no verdict.
             let build = answer.result.and_then(|mut build| match build.stale.take() {
@@ -404,9 +416,9 @@ impl<'s> Client<'s> {
                 .filter_map(|given| Some(root.join(given.reported.primary()?.file)));
             let sources = (coded(&build).iter()).filter_map(|error| Some(root.join(&error.source.as_ref()?.name)));
             let mut named: BTreeSet<PathBuf> = located.chain(sources).collect();
-            named.remove(&path);
+            named.retain(|file| !paths.contains(file));
             let mut files = BTreeMap::new();
-            for file in std::iter::once(path).chain(named.into_iter().take(FILES)) {
+            for file in paths.into_iter().chain(named.into_iter().take(FILES)) {
                 // A name with no root is no file of the project.
                 if !file.is_absolute() {
                     continue;
@@ -421,7 +433,7 @@ impl<'s> Client<'s> {
             (root, build, files)
         };
         Some(Saved {
-            uri: uri.clone(),
+            start: start.to_owned(),
             work: Box::pin(work),
             done: None,
             root,
@@ -533,11 +545,11 @@ impl<'s> Client<'s> {
         true
     }
 
-    /// The messages of a finished check for the document `uri`. Each file that a diagnostic names gets its list:
+    /// The messages of a finished check from `start`. Each file that a diagnostic names gets its list:
     /// the diagnostics of rustc, and the coded errors of the project with their ranges.
     /// The lists replace the earlier result of the project. A document with other bytes than the saved file gets no
     /// list, and a failed check gives no clean result.
-    fn checked(&mut self, uri: &str, (root, build, files): Checked) -> Vec<String> {
+    fn checked(&mut self, start: &Path, (root, build, files): Checked) -> Vec<String> {
         let (mut named, mut failure) = self.located(&root, build.iter().flat_map(|build| &build.report.rendered));
         // The first coded error that no file lists gives the reason of a failure.
         let mut unlisted = None;
@@ -561,14 +573,18 @@ impl<'s> Client<'s> {
             }
         }
         let mut reason = None;
-        if let Ok(build) = &build
-            && let Some(doc) = self.open.get(uri)
-        {
+        for uri in std::mem::take(&mut self.saved) {
+            let Some(doc) = self.open.get(&uri) else { continue };
+            if doc.path.parent() != Some(start) {
+                self.saved.push(uri);
+                continue;
+            }
+            let Ok(build) = &build else { continue };
             if files.get(&doc.path).is_none_or(|bytes| **bytes != *doc.text.as_bytes()) {
                 reason = Some(Cow::Borrowed("SR5038: the saved file differs from the open document"));
             } else if build.outcome.is_ok() && !named.contains_key(&doc.path) {
                 self.shown.remove(&doc.path);
-                out.push(self.published(uri, Some(doc.version), "[]"));
+                out.push(self.published(&uri, Some(doc.version), "[]"));
             }
         }
         // A result with no known project goes at the next check, because no later check can name its project.

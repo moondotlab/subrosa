@@ -261,13 +261,10 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                         facts.checked();
                     }
                     // The progress of the check also covers the public names that completion reads.
-                    if let Some(saved) = &check {
-                        client.publish(&saved.uri).await;
-                    }
-                    let texts = check.take().map(|saved| client.checked(&saved.uri, outcome));
-                    client.saved.pop_front();
+                    client.publish(&saved.start).await;
+                    let texts = client.checked(&saved.start, outcome);
                     check = client.check();
-                    for text in texts.into_iter().flatten() {
+                    for text in texts {
                         send(&writer, text).await?;
                     }
                     continue;
@@ -299,10 +296,10 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                     // Each other save changes the files of the pending check, so the check starts again.
                     if let Some(saved) = call.saved()
                         && let Some(uri) = client.reader(&saved)
-                        && (uri != saved || check.as_ref().is_none_or(|pending| pending.uri != uri))
+                        && (uri != saved || client.saved.first() != Some(&uri))
                     {
                         if !client.saved.contains(&uri) {
-                            client.saved.push_back(uri);
+                            client.saved.push(uri);
                         }
                         check = client.check();
                     }
@@ -310,10 +307,10 @@ async fn run(client: &mut Client<'_>) -> io::Result<()> {
                 "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
                     if matches!(phase, Phase::Ready) =>
                 {
-                    // A new revision cancels the check of the old bytes and clears their compiler diagnostics.
+                    // Retire just this reader. Another document can still need the pending check.
                     let uri = call.uri();
                     client.saved.retain(|saved| Some(saved.as_str()) != uri.as_deref());
-                    check.take_if(|saved| Some(saved.uri.as_str()) == uri.as_deref());
+                    check.take_if(|saved| client.saving(&saved.start).next().is_none());
                     let synchronized = client.synchronize(&call);
                     if let Err(error) = &synchronized {
                         send(&writer, log(format_args!("SR8301: {}", error.1))).await?;
