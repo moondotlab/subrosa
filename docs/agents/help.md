@@ -15,3 +15,4 @@ Use `sr help cargo` for the [Cargo interface](cargo.md). Bare [sr query](query.m
 - `--set KEY=VALUE` overrides [configuration](query-config.md) for one request. `-j N` or `--jobs N` limits parallel work.
 - `--offline` limits Subrosa downloads. A child process can still use the network.
 - `--trace FILE` writes a Chrome trace. Choose a private output path and review before sharing.
+  A `trace read` job shows when a file worker reads the records of a process tree.

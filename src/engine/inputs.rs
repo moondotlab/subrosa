@@ -1543,7 +1543,7 @@ pub(crate) async fn probe(
         .map_err(|error| failed(error.to_string()))?;
     let result = process::run(runtime, &spec, &token, future::pending(), |_| {}).await;
     if let Some(traced) = traced {
-        runtime.blocking(0, move || traced.give()).await;
+        runtime.read_trace(move || traced.give()).await;
     }
     let result = result.map_err(|error| failed(error.to_string()))?;
     let reason = match result.status {

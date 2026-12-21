@@ -2695,6 +2695,7 @@ fn a_consumer_starts_at_the_metadata_of_its_producer() {
 
 /// A library test can start at metadata. A generated import after an edit must see the new library value.
 /// Hold the producer until the first test waits to publish. The second test must link the current archive.
+/// The last process runs the case. Its trace must show a file worker reading the tree without blocking the root.
 #[test]
 fn machine_lease_a_generated_test_can_start_using_its_own_library() {
     let mut scratch = Scratch::new();
@@ -2746,6 +2747,18 @@ fn machine_lease_a_generated_test_can_start_using_its_own_library() {
         assert_eq!(cases, [&(name.to_owned(), super::Case::Passed)]);
     };
     passed(&scratch.limited(&root, Mode::Build, Some(2), false).0, "local");
+    let spans = rt::tests::spans(&fs::read(scratch.dir.join("trace.json")).unwrap());
+    let read = spans
+        .iter()
+        .rev()
+        .take_while(|span| span.category != "process")
+        .find(|span| span.category == "job" && span.name == "trace read")
+        .expect("a fresh case needs its process tree");
+    let thread = spans
+        .iter()
+        .find(|span| span.name == "thread_name" && span.lane == read.lane)
+        .unwrap();
+    assert_eq!(thread.args, [("name".to_owned(), "sr-worker".to_owned())]);
     scratch.feed = Some(Arc::default());
     let scratch = Arc::new(scratch);
     let write = |case| fs::write(root.join("case"), case).unwrap();
@@ -7824,7 +7837,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (511, "d0d739ce640e9933a2618be1b7269cffa8889a7f85ce70886f31aed0cd7c7237");
+    const PINNED: (u32, &str) = (512, "f844f01d3d68b8022b40324c742d8e1869f82e7a9bc4c1a92f489462c0611c0d");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),

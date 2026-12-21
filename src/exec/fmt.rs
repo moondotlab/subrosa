@@ -254,7 +254,7 @@ async fn check(
                         },
                     )
                 };
-                let mut trace = runtime.blocking(0, read).await;
+                let mut trace = runtime.read_trace(read).await;
                 let mut paths = Vec::with_capacity(trace.paths.len());
                 for (name, look) in std::mem::take(&mut trace.paths) {
                     let digest = observed_digest(cx, (real, root), &name, look, Some(&trace)).await?;

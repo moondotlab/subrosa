@@ -947,7 +947,7 @@ async fn observed_tree(runtime: &rt::Context, traced: &reuse::Traced, prefix: &P
             trace::Scope::Test,
         )
     };
-    runtime.blocking(0, read).await
+    runtime.read_trace(read).await
 }
 
 /// Compare at most one failure with its preceding runnable case. A comparison never publishes a result.

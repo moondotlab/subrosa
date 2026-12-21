@@ -81,7 +81,7 @@ impl Draft {
             let ruled = action::refused(&paths, &writes, &keeps);
             (ruled.into_iter().next(), paths.len() == trace::REFUSED)
         };
-        let message = match runtime.blocking(0, read).await {
+        let message = match runtime.read_trace(read).await {
             (Some(path), _) => format!("a run of {} could not write `{}`", self.unit, path.display()),
             (None, true) => format!(
                 "the draft cannot check each write that the host refused a run of {}",

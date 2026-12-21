@@ -2911,7 +2911,7 @@ impl Exec<'_> {
                 {
                     let keeps = spec.keeps;
                     let refused = runtime
-                        .blocking(0, move || {
+                        .read_trace(move || {
                             let mut refused = None;
                             let trace = trace::read(
                                 &tracer,
@@ -2972,7 +2972,7 @@ impl Exec<'_> {
                         };
                         (paths, missing.into_iter().collect())
                     };
-                    runtime.blocking(0, read).await
+                    runtime.read_trace(read).await
                 }
                 _ => (Vec::new(), Vec::new()),
             };
@@ -3347,7 +3347,7 @@ impl Exec<'_> {
         });
         let component = self.known_backend(&self.names.read(), index);
         let trace = (cx.runtime())
-            .blocking(0, move || {
+            .read_trace(move || {
                 let place = (root.as_path(), top.as_deref());
                 let scope = match run {
                     true => trace::Scope::Action,

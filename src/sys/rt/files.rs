@@ -187,6 +187,11 @@ impl Context {
             .await
     }
 
+    /// A process tree can add records after the first header. Read the entire tree on one file worker.
+    pub(crate) async fn read_trace<T: Send + 'static>(&self, read: impl FnOnce() -> T + Send + 'static) -> T {
+        self.submit(&self.slots, "trace read", false, read).await
+    }
+
     /// Reads an owned state stream to its end under state admission.
     pub(crate) async fn read_state(&self, source: impl io::Read + Send + 'static, size: u64) -> io::Result<Bytes> {
         let budget = self.state.clone();
