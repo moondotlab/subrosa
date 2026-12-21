@@ -42,20 +42,33 @@ pub(crate) struct Source {
 }
 
 impl Workspace {
-    pub(crate) async fn open(runtime: &rt::Context, request: &Request<'_>, file: &Path) -> Result<Self, Failure> {
-        let mut engine = Engine::new(runtime, request.env.without_tokens());
-        if let Some(settings) = config::file(&request.env.vars) {
-            engine
-                .get::<crate::engine::inputs::FileDigest>(runtime, &settings)
-                .await?;
-        }
-        let mut machine = machine_of(runtime, request).await?;
-        // The existing store shares verified compiler digests and Cargo probes across clients.
-        if let Some(store) = machine.store {
-            engine.share(store);
-        }
-        machine.settings.retain(|setting| setting.key != "dist");
-        engine.lend(config::Settings(machine.settings));
+    /// The workspace of `file`. `engine` is the verified engine of an earlier workspace of the client: its machine
+    /// settings, projects and compilers serve this file, so only the package of the file is new.
+    pub(crate) async fn open(
+        runtime: &rt::Context,
+        request: &Request<'_>,
+        file: &Path,
+        engine: Option<Engine>,
+    ) -> Result<Self, Failure> {
+        let mut engine = match engine {
+            Some(engine) => engine,
+            None => {
+                let mut engine = Engine::new(runtime, request.env.without_tokens());
+                if let Some(settings) = config::file(&request.env.vars) {
+                    engine
+                        .get::<crate::engine::inputs::FileDigest>(runtime, &settings)
+                        .await?;
+                }
+                let mut machine = machine_of(runtime, request).await?;
+                // The existing store shares verified compiler digests and Cargo probes across clients.
+                if let Some(store) = machine.store {
+                    engine.share(store);
+                }
+                machine.settings.retain(|setting| setting.key != "dist");
+                engine.lend(config::Settings(machine.settings));
+                engine
+            }
+        };
         let dir = file
             .parent()
             .ok_or_else(|| vec![Diagnostic::error("SR0004", "give a Rust file path")])?;

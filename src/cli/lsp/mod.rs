@@ -738,22 +738,20 @@ impl<'s> Client<'s> {
         // One new observation then answers with the current inputs.
         for last in [false, true] {
             // Keep only a complete observation. A canceled read may leave its engine in a later revision.
-            let mut workspace = if let Some(mut old) = self.workspace.take()
-                && old.file == buffer.path
+            let old = match self.workspace.take() {
                 // Even a successful verification can extend the input history of a long-lived connection.
-                && old.engine.work().computed.len() < 65_536
-                && old
-                    .engine
-                    .drifted(self.runtime)
+                Some(mut old) if old.engine.work().computed.len() < 65_536 => {
+                    let drifted = old.engine.drifted(self.runtime).await.map_err(|e| failed(&e))?;
+                    drifted.is_none().then_some(old)
+                }
+                _ => None,
+            };
+            // Another document reuses the verified engine, so it reads only its own package.
+            let mut workspace = match old {
+                Some(old) if old.file == buffer.path => old,
+                old => Workspace::open(self.runtime, &self.request, &buffer.path, old.map(|old| old.engine))
                     .await
-                    .map_err(|e| failed(&e))?
-                    .is_none()
-            {
-                old
-            } else {
-                Workspace::open(self.runtime, &self.request, &buffer.path)
-                    .await
-                    .map_err(|e| failed(&e))?
+                    .map_err(|e| failed(&e))?,
             };
             let output = buffer
                 .read(
@@ -999,7 +997,7 @@ pub(super) async fn query(
     };
     let deadline = Instant::now() + limit;
     let work = async {
-        let mut workspace = Workspace::open(runtime, &client.request, &path)
+        let mut workspace = Workspace::open(runtime, &client.request, &path, None)
             .await
             .map_err(|e| failed(&e))?;
         let (version, bytes) = if let Some(draft) = draft {
