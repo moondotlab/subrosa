@@ -231,7 +231,9 @@ impl<'s> Document<'s> {
             return Err(Error::Limit("source bytes"));
         }
         let current = self.revision.as_ref().filter(|_| same_version);
-        if let Some(revision) = current && let Some(tree) = revision.tree() {
+        if let Some(revision) = current
+            && let Some(tree) = revision.tree()
+        {
             if tree.source() != snapshot.bytes {
                 return Err(Error::Version);
             }

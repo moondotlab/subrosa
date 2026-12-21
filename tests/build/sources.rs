@@ -2268,7 +2268,12 @@ fn a_git_dependency_builds_from_the_tree_of_its_locked_revision() {
     drop(subrosa::sys::fs::remove_protected(&store));
     let alias = format!("store={}", scratch.0.join("app/../store").display());
     let fetched = scratch.sr(&["--set", &alias, "fetch", "--locked"]);
-    assert_eq!(fetched.status.code(), Some(0), "{}", String::from_utf8_lossy(&fetched.stderr));
+    assert_eq!(
+        fetched.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
     assert!(store.join("src/lib.rs").is_file(), "the tree of the locked revision");
     let offline = scratch.sr(&["--trace", trace.to_str().unwrap(), "--offline", "build"]);
     assert_eq!(

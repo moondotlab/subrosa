@@ -976,7 +976,10 @@ impl Facts {
         }
         traits.sort_unstable();
         traits.dedup();
-        Scope { module: module.map(|module| module.path.as_str()), traits }
+        Scope {
+            module: module.map(|module| module.path.as_str()),
+            traits,
+        }
     }
 
     /// List visible items of `ty`. Constructors come first, then constants, other functions and methods.

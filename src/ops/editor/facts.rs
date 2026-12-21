@@ -741,7 +741,9 @@ impl Facts {
             return Ok(self.members(runtime, (file, text), start..end, edition, &tree).await);
         }
         let Some((segments, prefix)) = qualified(text, start..end) else {
-            return Ok(self.unqualified(runtime, (file, text), start..end, edition, &tree).await);
+            return Ok(self
+                .unqualified(runtime, (file, text), start..end, edition, &tree)
+                .await);
         };
         let holders = self.files.get(file).map_or(&[][..], Vec::as_slice);
         let Some(&(unit, index)) = holders.first() else {

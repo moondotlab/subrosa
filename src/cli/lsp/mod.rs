@@ -154,7 +154,8 @@ impl Coded {
         encoding: Encoding,
     ) -> Result<facts::Answer, Diagnostic> {
         let offset = |(line, column)| {
-            Lines::new(text, encoding).offset(line, column)
+            Lines::new(text, encoding)
+                .offset(line, column)
                 .ok_or_else(|| Diagnostic::error("SR0004", "the position is outside the file"))
         };
         match self {

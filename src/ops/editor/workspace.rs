@@ -238,6 +238,12 @@ impl Rustfmt {
 
     pub(crate) async fn format(&self, runtime: &rt::Context, source: &[u8]) -> Result<rt::Bytes, Failure> {
         let shared = Arc::new(exec::Shared::new(Store::new(self.store.clone())));
-        exec::text(runtime, (&self.binary, &self.format), (&self.real, &shared), source.to_vec()).await
+        exec::text(
+            runtime,
+            (&self.binary, &self.format),
+            (&self.real, &shared),
+            source.to_vec(),
+        )
+        .await
     }
 }

@@ -480,7 +480,9 @@ pub(crate) fn holder<T: Borrow<Format>>(
             if relative == Path::new(&format.path) {
                 return Ok(root);
             }
-            if relative.starts_with(parent(format)) && best.as_ref().is_none_or(|old| rank(old.borrow()) <= rank(format)) {
+            if relative.starts_with(parent(format))
+                && best.as_ref().is_none_or(|old| rank(old.borrow()) <= rank(format))
+            {
                 best = Some(root);
             }
         }
