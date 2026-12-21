@@ -910,7 +910,13 @@ impl Facts {
     /// The members of the receiver before the `.` before byte `at` of `file`, whose open text is `text`, in the order of
     /// [`Index::members`], with a better match of the typed letters first. A receiver whose type the facts do not give
     /// lists nothing, and the list misses names.
-    pub(super) async fn members(&self, runtime: &rt::Context, (file, text): (&Path, &str), at: usize, tree: &SyntaxTree<'_>) -> Answer {
+    pub(super) async fn members(
+        &self,
+        runtime: &rt::Context,
+        (file, text): (&Path, &str),
+        at: usize,
+        tree: &SyntaxTree<'_>,
+    ) -> Answer {
         let end = at.min(text.len());
         let start = name_start(text.as_bytes(), end);
         let prefix = text.get(start..end).unwrap_or_default().to_lowercase();

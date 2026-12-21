@@ -59,7 +59,7 @@ impl<'e> Inputs<'e> {
         }
     }
 
-    async fn verify(&mut self, runtime: &rt::Context, project: B3, deadline: Instant) -> Result<(), Error> {
+    pub(crate) async fn verify(&mut self, runtime: &rt::Context, project: B3, deadline: Instant) -> Result<(), Error> {
         if project != self.project {
             return Err(Error::Stale);
         }

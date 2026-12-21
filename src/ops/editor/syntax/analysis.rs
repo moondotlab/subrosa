@@ -226,7 +226,7 @@ pub struct Changes<'a> {
 }
 
 impl<'a> Changes<'a> {
-    pub(super) fn new(source: &'a [u8], text: Option<&'a [u8]>) -> Self {
+    pub(crate) fn new(source: &'a [u8], text: Option<&'a [u8]>) -> Self {
         Self {
             source,
             text: text.unwrap_or(source),

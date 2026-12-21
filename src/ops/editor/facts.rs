@@ -731,7 +731,8 @@ impl Facts {
     ) -> Result<Answer, Diagnostic> {
         let bytes = text.as_bytes();
         let edition = self.edition(file);
-        let tree = document.and_then(|doc| doc.items(bytes, edition))
+        let tree = document
+            .and_then(|doc| doc.items(bytes, edition))
             .unwrap_or_else(|| rsc_syntax::parse(bytes, project::syntax(edition)));
         let start = name_start(bytes, at.min(bytes.len()));
         let before = |back: usize| start.checked_sub(back).and_then(|at| bytes.get(at));
@@ -869,7 +870,13 @@ impl Facts {
     /// types, then keywords. A name hides each later name of its namespace. Where the name stands selects the names
     /// ([`Spot`]). The list misses names when no current result holds the file, or when the store lacks the public names
     /// of the standard library. A new item or import of the open text completes after its save.
-    async fn unqualified(&self, runtime: &rt::Context, (file, text): (&Path, &str), at: usize, tree: &rsc_syntax::SyntaxTree<'_>) -> Answer {
+    async fn unqualified(
+        &self,
+        runtime: &rt::Context,
+        (file, text): (&Path, &str),
+        at: usize,
+        tree: &rsc_syntax::SyntaxTree<'_>,
+    ) -> Answer {
         let edition = self.edition(file);
         let end = at.min(text.len());
         let start = name_start(text.as_bytes(), end);
@@ -1008,7 +1015,9 @@ impl Facts {
             return (None, None);
         }
         let (_, read) = runtime.read(file.to_owned()).await;
-        let Ok((_, Some(saved))) = read else { return (None, None) };
+        let Ok((_, Some(saved))) = read else {
+            return (None, None);
+        };
         let (head, tail) = common(&saved, text.as_bytes());
         // New bytes belong to the module of the first changed byte.
         let at = if at <= head {

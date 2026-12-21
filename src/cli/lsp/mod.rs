@@ -34,7 +34,7 @@ use crate::{
         editor::{
             facts::{self, Asked, Facts},
             syntax::{Action, Document, Error, ResultId, ResultKind, SOURCE_BYTES, Session},
-            workspace::Workspace,
+            workspace::{Formatter, Workspace},
         },
         query::{Build, Request},
     },
@@ -767,7 +767,7 @@ impl<'s> Client<'s> {
             };
             let output = buffer
                 .read(
-                    &mut workspace,
+                    (self.runtime, &mut workspace),
                     self.encoding,
                     &method,
                     prior.as_deref(),
@@ -780,8 +780,15 @@ impl<'s> Client<'s> {
                 return output;
             }
             // A settings error can precede delivery. A changed project invalidates that error too.
-            if last || (!matches!(output, Err(Fault(-32801, _))) &&
-                workspace.engine.drifted(self.runtime).await.map_err(|e| failed(&e))?.is_none()) {
+            if last
+                || (!matches!(output, Err(Fault(-32801, _)))
+                    && workspace
+                        .engine
+                        .drifted(self.runtime)
+                        .await
+                        .map_err(|e| failed(&e))?
+                        .is_none())
+            {
                 return output;
             }
         }
@@ -792,27 +799,42 @@ impl<'s> Client<'s> {
 impl Buffer<'_> {
     async fn read(
         &mut self,
-        workspace: &mut Workspace,
+        (runtime, workspace): (&rt::Context, &mut Workspace),
         encoding: Encoding,
         method: &Method,
         prior: Option<&str>,
         deadline: Instant,
         direct: bool,
     ) -> Result<String, Fault> {
-        let (source, mut inputs) = workspace.parts();
+        let (source, mut inputs, formatter) = workspace.parts();
         let snapshot = source.snapshot(self.version, self.text.as_bytes());
         self.document.update(snapshot)?;
+        let mut reference = None;
         let action = match method {
             Method::Diagnostics => source.lint(),
-            Method::Format => Action::Format(*source.options.as_ref().map_err(|e| failed(e))?),
+            Method::Format => match formatter.as_mut().map_err(|errors| failed(errors))? {
+                Formatter::Native(options) => Action::Format(*options),
+                Formatter::Rustfmt(tool) => {
+                    reference = Some(tool);
+                    Action::Syntax
+                }
+            },
             _ => Action::Syntax,
         };
         let reply = self.document.request(action, deadline).await?;
         let previous = self.prior.as_ref().filter(|(id, _)| Some(id.as_str()) == prior);
-        let report = self
+        let mut report = self
             .document
             .read(&reply, &mut inputs, snapshot, action, previous.map(|(_, id)| id))
             .await?;
+        if let Some(tool) = reference
+            && tool
+                .format(runtime, &mut report)
+                .await
+                .map_err(|errors| failed(&errors))?
+        {
+            inputs.verify(runtime, source.project, deadline).await?;
+        }
         let id = match (&report.result, previous) {
             (ResultKind::Unchanged, Some((id, _))) => id.clone(),
             _ if !direct && matches!(method, Method::Diagnostics) => fs::operation_id(),
@@ -929,11 +951,15 @@ pub(super) async fn code(
     let work = async {
         let (supplied, saved);
         let bytes: &[u8] = if draft.is_some() {
-            supplied = drafted().await.map_err(|error| vec![Diagnostic::error("SR0012", error.1)])?;
+            supplied = drafted()
+                .await
+                .map_err(|error| vec![Diagnostic::error("SR0012", error.1)])?;
             &supplied
         } else {
             let (_, read) = runtime.read(path.clone()).await;
-            saved = read.ok().and_then(|(_, bytes)| bytes)
+            saved = read
+                .ok()
+                .and_then(|(_, bytes)| bytes)
                 .ok_or_else(|| vec![Diagnostic::error("SR0012", "cannot read the Rust file")])?;
             &saved
         };
@@ -1033,7 +1059,7 @@ pub(super) async fn query(
         let text = String::from_utf8(bytes).map_err(|_| Fault::failed("SR8301: Rust source must be UTF-8"))?;
         let mut buffer = client.buffer(path, version, text)?;
         buffer
-            .read(&mut workspace, encoding, &method, None, deadline, true)
+            .read((runtime, &mut workspace), encoding, &method, None, deadline, true)
             .await
     };
     let output = rt::until(rt::sleep(limit), work)

@@ -906,7 +906,7 @@ impl Cx<'_> {
 
     /// The root of the store that the engine shares across workspaces, when one is configured.
     pub(crate) fn store(&self) -> Option<&Path> {
-        self.engine.shared.as_deref()
+        self.engine.shared_store()
     }
 
     /// The engine's names, for work that interns or resolves many of them.
@@ -1009,6 +1009,10 @@ impl Engine {
     /// The variables of this capture, also used when reading other workspace states during a store sweep.
     pub(crate) fn environment(&self) -> &inputs::Variables {
         &self.env
+    }
+
+    pub(crate) fn shared_store(&self) -> Option<&Path> {
+        self.shared.as_deref()
     }
 
     /// Reads large-file digests and probe outputs from notes in `store`. Stores a note for each one it computes.

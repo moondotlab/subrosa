@@ -1211,7 +1211,12 @@ impl ToolConfig {
     /// The nearest directory from `dir` up to the root `real`, the root excluded, that holds a configuration of the tool,
     /// relative to `real` with `/`. `dir` is relative to `real`. Clippy searches so from the directory of a package, and
     /// rustfmt from the directory of a crate root.
-    pub(crate) async fn nearest(&self, cx: &mut impl Reads, real: &Path, dir: &Path) -> Result<Option<String>, Failure> {
+    pub(crate) async fn nearest(
+        &self,
+        cx: &mut impl Reads,
+        real: &Path,
+        dir: &Path,
+    ) -> Result<Option<String>, Failure> {
         for at in dir.ancestors().filter(|at| !at.as_os_str().is_empty()) {
             if self.at_root(cx, &real.join(at)).await?.is_some() {
                 return Ok(Some(slashed(at)));

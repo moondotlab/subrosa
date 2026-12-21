@@ -294,8 +294,8 @@ pub(crate) async fn held(
     root: &Root,
     path: &Path,
 ) -> Result<(Edition, rsc_fmt::Options), Failure> {
-    let (edition, shown) = for_roots(root, path, crate_roots(cx, root).await?)?;
-    Ok((edition, settings(cx, root, &shown, edition).await?))
+    let (edition, format) = for_roots(root, path, crate_roots(cx, root).await?)?;
+    Ok((edition, settings(cx, root, &format.path, edition).await?))
 }
 
 /// Select the same crate as standard input without loading unrelated packages in an editor.
@@ -305,7 +305,7 @@ pub(crate) fn for_member(
     root: &Root,
     path: &Path,
     package: &project::Package,
-) -> Result<(Edition, String), Failure> {
+) -> Result<(Edition, Format), Failure> {
     let mut roots = Vec::new();
     append_roots(cx, package, &mut roots);
     for_roots(root, path, roots)
@@ -313,11 +313,11 @@ pub(crate) fn for_member(
 
 type CrateRoot = (PathBuf, PathBuf, Edition, Format);
 
-fn for_roots(root: &Root, path: &Path, roots: Vec<CrateRoot>) -> Result<(Edition, String), Failure> {
+fn for_roots(root: &Root, path: &Path, roots: Vec<CrateRoot>) -> Result<(Edition, Format), Failure> {
     let formats: Vec<Format> = roots.into_iter().map(|(.., format)| format).collect();
     let format = crate::exec::holder(&formats, (&root.dir, path))?;
     let edition = Edition::parse(&format.edition).expect("the edition of a crate");
-    Ok((edition, format.path.clone()))
+    Ok((edition, format.clone()))
 }
 
 /// The options of the crate root `shown`, relative to the root, with `/`: the nearest rustfmt configuration from its
