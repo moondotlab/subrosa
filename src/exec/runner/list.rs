@@ -8,8 +8,7 @@ use crate::{
     model::hash::FastMap,
     sys::process::{self, Capture, Status},
 };
-use std::io::BufRead;
-use std::io::BufReader;
+use std::io::{BufRead, BufReader};
 
 /// The key of the note of the list of the libtest binary whose digest is `binary`: its [`identity_of`].
 pub(in crate::exec) fn inventory(binary: &B3) -> String {
@@ -114,10 +113,16 @@ pub(super) fn gave(
 /// A failed process must report a failure even when it gives no named result.
 /// Return true only if the harness explicitly reported each requested case.
 pub(super) fn outcomes(cases: &mut [(String, Case)], result: &process::ProcessResult) -> bool {
-    let index: FastMap<String, usize> = (cases.iter().enumerate())
-        .map(|(at, (name, _))| (unmarked(name).to_owned(), at))
-        .collect();
-    let mut given: Vec<Option<Case>> = vec![None; cases.len()];
+    // Each caller starts with a filtered inventory. A case in its own process needs no name index.
+    let mut index = FastMap::default();
+    if cases.len() > 1 {
+        index.extend(
+            cases
+                .iter()
+                .enumerate()
+                .map(|(at, (name, _))| (unmarked(name).to_owned(), at)),
+        );
+    }
     let lines = result.stdout.reader().ok().map(|reader| BufReader::new(reader).lines());
     let mut known = lines.is_some();
     let mut single = None;
@@ -160,29 +165,30 @@ pub(super) fn outcomes(cases: &mut [(String, Case)], result: &process::ProcessRe
                 break;
             }
         };
-        match index.get(unmarked(name)) {
-            Some(&at) if given[at].is_none() => {
-                given[at] = Some(case);
-                if cases[at].0 != name {
-                    cases[at].0 = name.to_owned();
-                }
-            }
-            _ => {
-                known = false;
-                break;
-            }
+        let entry = match cases {
+            [only] => (unmarked(&only.0) == unmarked(name)).then_some(only),
+            _ => index.get(unmarked(name)).map(|&at| &mut cases[at]),
+        };
+        let Some((listed, outcome)) = entry.filter(|(_, outcome)| *outcome == Case::Filtered) else {
+            known = false;
+            break;
+        };
+        *outcome = case;
+        if listed != name {
+            name.clone_into(listed);
         }
     }
     let passed = result.status == Status::Exited(0);
     let ended = matches!(result.status, Status::Exited(0 | 101));
-    let explicit = known && given.iter().all(Option::is_some);
-    if !passed && (cases.len() == 1 || ended && !given.contains(&Some(Case::Failed))) {
+    let explicit = known && cases.iter().all(|(_, case)| *case != Case::Filtered);
+    if !passed && (cases.len() == 1 || ended && !cases.iter().any(|(_, case)| *case == Case::Failed)) {
         known = false;
     }
-    for ((_, case), given) in cases.iter_mut().zip(given) {
-        *case = match (known, given) {
-            (true, Some(given)) => given,
-            (true, None) if ended => single.unwrap_or(Case::Filtered),
+    for (_, case) in cases {
+        *case = match (known, *case) {
+            (true, Case::Filtered) if ended => single.unwrap_or(Case::Filtered),
+            (true, Case::Filtered) => Case::Failed,
+            (true, given) => given,
             (false, _) if passed => Case::Passed,
             _ => Case::Failed,
         };

@@ -1781,7 +1781,7 @@ fn machine_lease_a_final_case_precedes_an_independent_failure() {
         for line in output.lines() {
             let line = line.unwrap();
             if line.starts_with(r#"{"type":"case","#) && Json::parse(&line).get("name").text() == "ready" {
-                pass.send(Json::parse(&line).get("outcome").text().to_owned()).unwrap();
+                pass.try_send(()).unwrap();
             }
             lines.push_str(&line);
             lines.push('\n');
@@ -1791,11 +1791,11 @@ fn machine_lease_a_final_case_precedes_an_independent_failure() {
     let mut guard = super::reaped::Reaped(Some(child));
     let waiting = scratch.0.join("util/waiting");
     super::await_file(&waiting, guard.0.as_mut().unwrap(), &waiting);
-    let outcome = first.recv_timeout(Duration::from_secs(15));
+    let ready = first.recv_timeout(Duration::from_secs(15));
     drop(gate);
     let status = super::exit_of(guard.0.take().unwrap(), "test feedback");
     let text = reader.join().unwrap();
-    assert_eq!(outcome.as_deref(), Ok("passed"), "{text}");
+    assert_eq!(ready, Ok(()), "{text}");
     assert_eq!(status.code(), Some(1), "{text}");
     assert_eq!(
         super::case_outcomes(&text),
