@@ -25,6 +25,7 @@ const LIBC: [(&str, &[&str]); 6] = [
             "environ",
             "fcntl",
             "fileno",
+            "flock",
             "ftruncate",
             "getcwd",
             "getpeername",

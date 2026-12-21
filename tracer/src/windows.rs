@@ -4404,6 +4404,11 @@ unsafe fn initialize(
     document: Option<Identity>,
     reader: Option<super::metadata::DraftReader>,
 ) -> u32 {
+    // A copy of sr can already have the trace that its parent started. Its own startup must
+    // leave that record in place. No hook may read STATE while another initializer replaces it.
+    if ACTIVE.load(Acquire) {
+        return 0;
+    }
     let init = || -> Option<()> {
         let mut source = settings.cast_const().cast::<u8>();
         // SAFETY: the injector supplies these seven terminated UTF-8 fields and keeps them live through this call.

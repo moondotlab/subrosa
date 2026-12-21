@@ -23,6 +23,10 @@ The causes can differ. Observation and storage errors do not count.
 A seed, verification, affected selection or a changed launch requires tracing again.
 Neither rule supplies a pass.
 
+For `process-leak`, wait for each child to exit before the test returns.
+For `unobserved-child`, check the child trace. A missing trace prevents reuse even after the process exits.
+For `external-write`, include writes from nested commands when you check the paths outside the private directory.
+
 ## Environment changes
 
 For `variable-changed`, check `input`. For `environment-changed`, a process could read the whole environment.

@@ -20,7 +20,7 @@ pub(in crate::sys) fn prepare_fork() {
 }
 
 /// Darwin has one PID space. Only ESRCH proves that the process no longer exists.
-pub(super) fn gone(pid: u32) -> bool {
+pub(crate) fn gone(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;
     };

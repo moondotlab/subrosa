@@ -740,7 +740,7 @@ pub(super) enum Scope<'a> {
         #[cfg(windows)]
         draft: Option<&'a crate::sys::process::DraftSource>,
     },
-    Test(crate::sys::process::Exits),
+    Test,
     /// A draft: its view, its write rule (the directories that it writes, and those that the kernel keeps), the
     /// refusal that the read finds, and whether the action is a compile ([`Scope::Compile`]), with its known backend.
     Candidate(
@@ -755,11 +755,17 @@ pub(super) enum Scope<'a> {
 impl Scope<'_> {
     /// Only tests accept a missing end on proof of process exit. Build scripts still distinguish a crash
     /// from a supervisor kill. A completed frame survives a kill. An unfinished write intent still sets `missed`.
-    /// Linux checks the case cgroup before this read. On other hosts the process could exit during the read,
-    /// so require the same bytes after the PID check. A live child in another process group can still write.
+    /// The writer can exit during the first read. Check the bytes again after the last writer leaves.
     fn finished(&self, pid: u32, path: &Path, bytes: &[u8], budget: &rt::Budget) -> bool {
-        matches!(self, Self::Test(exits) if exits.gone(pid))
-            && (cfg!(target_os = "linux") || record(path, budget).is_ok_and(|last| &*last == bytes))
+        if !matches!(self, Self::Test) || pid == 0 {
+            return false;
+        }
+        let unchanged = || record(path, budget).is_ok_and(|last| &*last == bytes);
+        // A Linux PID can belong to another namespace. Keep the mapping locked out through the second read.
+        #[cfg(target_os = "linux")]
+        return std::fs::File::open(path).is_ok_and(|file| file.try_lock().is_ok() && unchanged());
+        #[cfg(not(target_os = "linux"))]
+        return crate::sys::process::gone(pid) && unchanged();
     }
 
     /// Whether the action is a compile, whose tools key only the kind of a path from a metadata reply.
@@ -843,7 +849,7 @@ pub(super) fn read(
                 };
                 let known = match &scope {
                     Scope::Compile { backend, .. } | Scope::Candidate(_, _, _, (_, backend), ..) => *backend,
-                    Scope::Action | Scope::Test(_) => None,
+                    Scope::Action | Scope::Test => None,
                 };
                 !(token == b"0" && known.is_some() && native::name(path).as_deref().map(Path::new) == known)
             });
@@ -1046,7 +1052,7 @@ pub(super) fn read(
                 // No action gets a variable whose name is not UTF-8 (`Variables`), so a read of one finds it unset in
                 // each run. The test launch decides which variables the jobserver supplies.
                 Event::Variable(name)
-                    if matches!(scope, Scope::Test(_))
+                    if matches!(scope, Scope::Test)
                         || (name != trace::JOBSERVER_VARIABLE.as_bytes()
                             && name != crate::sys::rt::ADMISSION_ROOT.as_bytes()) =>
                 {
@@ -1134,7 +1140,7 @@ pub(super) fn read(
     if draft.is_some() && seen.projected.is_none() {
         seen.missed("the compiler did not finish its protected source read".to_owned());
     }
-    let case = matches!(scope, Scope::Test(_));
+    let case = matches!(scope, Scope::Test);
     let (trace, delegated) = seen.finish(tracer, place, needed, (&skipped, served), scope);
     if let Some(events) = delegated {
         delegate(prefix, &trace, &events, case);
@@ -1598,7 +1604,7 @@ impl Seen {
         } else if developer {
             self.missed(format!("`{name}` of the developer directory wrote no record"));
         } else if own
-            || matches!(scope, Scope::Action | Scope::Test(_))
+            || matches!(scope, Scope::Action | Scope::Test)
             || program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("git"))
         {
             self.missed(format!("`{name}` wrote no record"));

@@ -282,15 +282,6 @@ impl Tree {
         false
     }
 
-    /// An empty memory group covers all descendant groups, even in another PID namespace.
-    #[cfg(target_os = "linux")]
-    pub(super) fn memory_group_empty(&self) -> bool {
-        self.memory.path().is_some_and(|path| {
-            std::fs::read_to_string(path.join("cgroup.events"))
-                .is_ok_and(|state| state.lines().any(|line| line == "populated 0"))
-        })
-    }
-
     /// The peak of the memory of the tree up to now, in the measure of [`Tree::memory`].
     pub(super) fn footprint(&self) -> u64 {
         self.memory.peak()

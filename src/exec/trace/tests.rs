@@ -416,7 +416,7 @@ fn the_clock_read_of_gnu_ld_under_collect2_keeps_a_test_run_reusable() {
     ];
     for (parent, program, clock) in cases {
         assert_eq!(
-            traced(&link(parent, program), false, super::Scope::Test(Default::default())).clock,
+            traced(&link(parent, program), false, super::Scope::Test).clock,
             clock,
             "{program} under {parent}"
         );
@@ -480,5 +480,5 @@ fn only_an_sdk_query_of_the_host_xcrun_leaves_no_gap_in_a_build_script() {
             "{program} {args:?}"
         );
     }
-    assert_eq!(asked(host, &version, true, Scope::Test(Default::default())), gap);
+    assert_eq!(asked(host, &version, true, Scope::Test), gap);
 }

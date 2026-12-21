@@ -52,7 +52,7 @@ use windows_sys::Win32::{
 
 /// A process can leave the job. Check the PID even when the job is empty.
 #[expect(unsafe_code, reason = "open a process for an immediate wait")]
-pub(super) fn gone(pid: u32) -> bool {
+pub(crate) fn gone(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
     // SAFETY: OpenProcess takes a numeric ID. A non-null result gives ownership of the handle.
     let mut process = unsafe {

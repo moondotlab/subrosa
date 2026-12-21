@@ -14,6 +14,11 @@ It also skips tracing when two consecutive traced runs pass without a saved resu
 The causes can differ. A new SSH session alone does not cancel this second rule.
 Use `sr test --verify-reuse` to trace these tests again.
 
+## Check child processes and nested builds
+
+Wait for each child process before the test returns.
+If you stop a child, wait for it to exit. A nested build that writes outside the test's private directory also prevents reuse.
+
 ## Keep a session change out of a test
 
 Remove a variable only if the test and its child processes can run without it.

@@ -186,6 +186,8 @@ unsafe extern "C" {
     fn mmap(address: *mut c_void, len: usize, protection: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
     #[cfg(target_os = "linux")]
     fn madvise(address: *mut c_void, len: usize, advice: c_int) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn flock(fd: c_int, operation: c_int) -> c_int;
     fn munmap(address: *mut c_void, len: usize) -> c_int;
     fn ftruncate(fd: c_int, len: i64) -> c_int;
     fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
@@ -573,9 +575,17 @@ fn mapped(fd: c_int, new: bool) -> Option<(*mut u8, usize)> {
         }
     };
     #[cfg(target_os = "linux")]
-    let size = match new && size > 0 && !allocate_in(fd, 0, page()) {
-        true => 0,
-        false => size,
+    let size = {
+        // The mapping retains the open file description and its shared lock until the last unmap.
+        // A reader can then verify an unfinished record even if this image left its process group.
+        const LOCK_SH: c_int = 1;
+        const LOCK_NB: c_int = 4;
+        // SAFETY: the descriptor stays open through mmap. A failed lock leaves no usable mapping.
+        if size > 0 && unsafe { flock(fd, LOCK_SH | LOCK_NB) } == 0 && (!new || allocate_in(fd, 0, page())) {
+            size
+        } else {
+            0
+        }
     };
     // SAFETY: the call maps `size` bytes of the open file, which stay mapped after it closes.
     let base = unsafe {

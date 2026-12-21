@@ -96,6 +96,8 @@ impl Tree {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use macos::gone;
 #[cfg(unix)]
 pub(crate) use unix::end_by;
 #[cfg(unix)]
@@ -105,7 +107,7 @@ pub(crate) use unix::{Completion, completion_info, trees};
 #[cfg(target_os = "linux")]
 pub(crate) use unix::{receive_descriptor, send_descriptor};
 #[cfg(windows)]
-pub(crate) use windows::{Completion, DraftSource, completion_info, trees};
+pub(crate) use windows::{Completion, DraftSource, completion_info, gone, trees};
 
 static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -773,31 +775,6 @@ pub struct ProcessResult {
     pub memory: Memory,
     /// Whether a process of the tree still ran 100 ms after the child exited, so that the tree killed it.
     pub leaked: bool,
-    /// What the kernel can prove about a test process outside its original group.
-    pub(crate) exits: Exits,
-}
-
-/// Linux PIDs in the trace can belong to another PID namespace. Only the delegated memory group
-/// covers the whole case there, including children that started a new session. Other hosts can check each PID.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Exits {
-    #[cfg(target_os = "linux")]
-    empty: bool,
-}
-
-impl Exits {
-    /// A missing group, an inaccessible PID or a live replacement for a PID proves nothing.
-    pub(crate) fn gone(self, pid: u32) -> bool {
-        if pid == 0 {
-            return false;
-        }
-        #[cfg(target_os = "linux")]
-        return self.empty;
-        #[cfg(target_os = "macos")]
-        return macos::gone(pid);
-        #[cfg(windows)]
-        return windows::gone(pid);
-    }
 }
 
 /// Native process-tree memory observations. A sample is a lower bound, not a kernel high-water mark.
@@ -1665,10 +1642,6 @@ impl<S: Future<Output = ()>, L: FnMut(&[u8])> Child<'_, S, L> {
             return Err(io::Error::other("cannot confirm that the process tree is empty"));
         }
         settled?;
-        let exits = Exits {
-            #[cfg(target_os = "linux")]
-            empty: spec.observation.is_some() && token.test_memory() && tree.memory_group_empty(),
-        };
         held.tree = None;
         if supervisor.admission_failed {
             return Err(io::Error::new(
@@ -1690,7 +1663,6 @@ impl<S: Future<Output = ()>, L: FnMut(&[u8])> Child<'_, S, L> {
             cpu,
             memory,
             leaked: supervisor.leaked,
-            exits,
         })
     }
 }
