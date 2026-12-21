@@ -27,8 +27,15 @@ of Subrosa.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `subrosa.rust.server.path` | `sr` | The `sr` program that serves the editor. Give a path when `sr` is not on the `PATH` of VS Code. |
+| `subrosa.rust.server.path` | `sr` | The `sr` program that serves the editor. Give a path when `sr` is not on the `PATH` of VS Code. Only user settings can set it. |
 | `subrosa.rust.provider` | `sr` | The provider of Rust support. With another value, or with the rust-analyzer extension active, this extension starts no server. |
+
+## Trust, privacy and updates
+
+- The extension runs only in a trusted workspace. Each save starts the compiler check, which runs the build scripts and
+  procedural macros of the project. In Restricted Mode, the extension stays off.
+- The extension and `sr` send no telemetry.
+- VS Code updates the extension. Run `sr self update` to update `sr`, which gives most of the improvements.
 
 ## Known limits of the preview
 

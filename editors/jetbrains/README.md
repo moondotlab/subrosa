@@ -7,5 +7,5 @@ This template starts `sr lsp`, the Subrosa editor preview, through the LSP4IJ pl
 3. In **Template**, select **Import from custom template** and select this directory.
 4. Open a Rust file of the project.
 
-RustRover and the Rust plugin have their own Rust analysis, so they show each finding a second time.
-Use an IDE without that analysis, or turn it off for the project.
+Use the template in an IDE without Rust analysis, such as IntelliJ IDEA without the Rust plugin.
+Subrosa does not support RustRover or the Rust plugin. Their own analysis shows each finding and completion a second time.

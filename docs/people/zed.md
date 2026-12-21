@@ -29,3 +29,5 @@ Run Subrosa on save in a native workspace that rust-analyzer already loads.
 Other rust-analyzer tasks can still invoke Cargo.
 
 If checks stop working, restore the previous setting. Run `sr editor check` with the same path to inspect the error.
+
+To replace rust-analyzer with the Subrosa editor, follow [Use the Subrosa editor (preview)](use-the-editor.md).

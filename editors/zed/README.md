@@ -14,4 +14,5 @@ This extension starts `sr lsp`, the editor preview of Subrosa, for Rust files. I
    `rustc-dev` to `components` in the `[toolchain]` table of `subrosa.toml`.
 
 To use another `sr`, set `lsp.subrosa.binary.path` in `settings.json`. A missing `sr` shows where to get it.
+Zed updates the extension. Run `sr self update` to update `sr`, which gives most of the improvements.
 Report problems in the [Subrosa issues](https://github.com/rebasedinc/subrosa/issues).

@@ -1,0 +1,9 @@
+# Changelog
+
+## 0.1.0
+
+The first preview. The extension starts `sr lsp` from `sr` 0.4.0 or later for Rust files.
+
+- Syntax errors, highlighting, folding, selection ranges, document symbols and formatting while you type.
+- The compiler check of each save, with rustc and Clippy diagnostics and their quick fixes.
+- Go to definition, find references, workspace symbols, hover and completion from the facts of the saved check.

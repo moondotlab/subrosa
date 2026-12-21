@@ -1,5 +1,5 @@
 // VS Code client of the Subrosa editor preview, `sr lsp`. It uses the extension API and no npm package. To try a change,
-// link this directory as `~/.vscode/extensions/subrosa.subrosa-rust-0.1.0`, then reload VS Code.
+// link this directory as `~/.vscode/extensions/rebasedinc.subrosa-rust-0.1.0`, then reload VS Code.
 // The first Rust file starts the server. The client declares no pull diagnostics, so the server pushes each list.
 'use strict';
 const vscode = require('vscode');
