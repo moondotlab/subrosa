@@ -9,7 +9,7 @@ use crate::{
     diagnostic::Diagnostic,
     digest::B3,
     exec::{
-        Ended, Feed,
+        Feed,
         action::Stop,
         reuse::{self, Origin, Reason},
         trace,
@@ -294,12 +294,12 @@ pub(super) async fn each(
                         halt.store(true, Ordering::Relaxed);
                     }
                     if let Some(feed) = &lone.feed {
-                        feed.ended(Ended {
-                            suite: suite.clone(),
-                            name: cases[done.0].0.clone(),
-                            outcome: outcome(done.1.case, done.1.flaky.is_some()),
-                            micros: Some(crate::sys::rt::micros(done.1.duration)),
-                        });
+                        feed.ended(
+                            || suite.clone(),
+                            &cases[done.0].0,
+                            outcome(done.1.case, done.1.flaky.is_some()),
+                            Some(crate::sys::rt::micros(done.1.duration)),
+                        );
                     }
                     ran.push(done);
                     false

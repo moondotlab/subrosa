@@ -83,6 +83,11 @@ impl Live {
         (environment, format): (Environment, Format),
         feed: Option<Arc<Feed>>,
     ) -> Option<Self> {
+        if environment.cases
+            && let Some(reader) = feed.as_ref().filter(|feed| !feed.json)
+        {
+            reader.stream_cases();
+        }
         let done = Arc::new(AtomicBool::new(false));
         let (stop, reader) = (Arc::clone(&done), feed.clone());
         let started = Instant::now();
@@ -91,7 +96,6 @@ impl Live {
             .spawn(move || {
                 let (mut drawn, mut sent) = (false, None);
                 let mut seen = Seen::default();
-                let mut completed_tests = 0_usize;
                 let mut next_checkpoint = started + FIRST_CHECKPOINT;
                 let mut last_checkpoint = String::new();
                 let (mut rendered, mut ended) = (Vec::new(), Vec::new());
@@ -107,17 +111,7 @@ impl Live {
                         None if !stopped => thread::park_timeout(FRAME),
                         None => {}
                     }
-                    if let Some(feed) = &reader {
-                        feed.tests(&mut ended);
-                        let completed = ended
-                            .iter()
-                            .filter(|test| matches!(test.outcome, "passed" | "failed" | "flaky" | "reused"))
-                            .count();
-                        completed_tests = completed_tests.saturating_add(completed);
-                        if !environment.cases {
-                            ended.clear();
-                        }
-                    }
+                    let completed_tests = reader.as_ref().map_or(0, |feed| feed.tests(&mut ended));
                     if format == Format::Human {
                         let ready = counts.installed.load(Ordering::Acquire);
                         let total = counts.installing.load(Ordering::Relaxed);

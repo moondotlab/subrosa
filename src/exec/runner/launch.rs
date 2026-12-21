@@ -11,7 +11,7 @@ use crate::{
     diagnostic::Diagnostic,
     digest::B3,
     exec::{
-        Ended, Feed, Run,
+        Feed, Run,
         action::{Exec, Stop},
         cases::CaseRun,
         reuse::{self, Check, Decision, Origin, Reason, Verdict},
@@ -1366,12 +1366,7 @@ impl<'r> Launch<'r> {
                     self.tested.cases[at].1 = Case::Passed;
                     self.tested.reused.push((at, origin, seed));
                     if let Some(feed) = &self.feed {
-                        feed.ended(Ended {
-                            suite: self.tested.suite(),
-                            name: self.tested.cases[at].0.clone(),
-                            outcome: "reused",
-                            micros: None,
-                        });
+                        feed.ended(|| self.tested.suite(), &self.tested.cases[at].0, "reused", None);
                     }
                     continue;
                 }
@@ -1554,15 +1549,15 @@ impl<'r> Launch<'r> {
                         self.tested.reused.push((at, origin, line.seed));
                     }
                     if let Some(feed) = &self.feed {
-                        feed.ended(Ended {
-                            suite: self.tested.suite(),
-                            name: self.tested.cases[at].0.clone(),
-                            outcome: match line.outcome {
+                        feed.ended(
+                            || self.tested.suite(),
+                            &self.tested.cases[at].0,
+                            match line.outcome {
                                 Case::Passed => "reused",
                                 outcome => outcome.as_str(),
                             },
-                            micros: None,
-                        });
+                            None,
+                        );
                     }
                 }
                 self.tested.duration = rt::elapsed(started);

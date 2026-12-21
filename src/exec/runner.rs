@@ -32,7 +32,7 @@ use std::{
 };
 
 use super::{
-    Built, Ended, Feed, Run,
+    Built, Feed, Run,
     action::{Exec, Stop},
     executor, report,
     reuse::{Decision, Origin, Reason},
@@ -1691,12 +1691,7 @@ async fn ended(
 fn lines(feed: &Feed, tested: &Tested) {
     for (name, case) in tested.cases.iter().filter(|(_, case)| *case != Case::Filtered) {
         let flaky = tested.flaky.iter().any(|(flaky, ..)| flaky == name);
-        feed.ended(Ended {
-            suite: tested.suite(),
-            name: name.clone(),
-            outcome: outcome(*case, flaky),
-            micros: None,
-        });
+        feed.ended(|| tested.suite(), name, outcome(*case, flaky), None);
     }
 }
 

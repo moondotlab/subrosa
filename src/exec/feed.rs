@@ -89,7 +89,10 @@ struct Queue {
     /// Each diagnostic that the reader has not taken.
     rendered: Vec<Given>,
     /// One reference per completed run unit, only for a reader of JSON cases.
-    suites: Option<Vec<(Arc<super::Tested>, bool)>>,
+    suites: Vec<(Arc<super::Tested>, bool)>,
+    /// Only JSON and `--no-capture` need names. Ordinary progress needs a count.
+    cases: bool,
+    completed: usize,
     /// Each test that ended, which the reader has not taken.
     tests: Vec<Ended>,
     /// The last progress of each action that gave one since the reader took them.
@@ -208,43 +211,55 @@ impl Feed {
         self.arrived.notify_one();
     }
 
-    /// Subscribe before the first run. GitHub annotations also use JSON diagnostics but need no cases.
+    /// Subscribe before the first run.
     pub(crate) fn stream_cases(&self) {
-        self.queue.lock().suites = Some(Vec::new());
+        self.queue.lock().cases = true;
     }
 
     pub(super) fn suite(&self, tested: &Arc<super::Tested>, verifying: bool) {
-        if !tested.cases.is_empty()
-            && let Some(suites) = &mut self.queue.lock().suites
-        {
-            suites.push((Arc::clone(tested), verifying));
-            if suites.len() == 1 {
-                self.records.notify_one();
+        if self.json && !tested.cases.is_empty() {
+            let mut queue = self.queue.lock();
+            if queue.cases {
+                queue.suites.push((Arc::clone(tested), verifying));
+                if queue.suites.len() == 1 {
+                    self.records.notify_one();
+                }
             }
         }
     }
 
     pub(crate) fn suites(&self, into: &mut Vec<(Arc<super::Tested>, bool)>) {
         let mut queue = self.queue.lock();
-        if !self.pending_candidate(&queue)
-            && let Some(suites) = &mut queue.suites
-        {
-            into.append(suites);
-        }
-    }
-
-    /// Gives `ended`, a test that ended, to the reader of human output.
-    pub(crate) fn ended(&self, ended: Ended) {
-        self.queue.lock().tests.push(ended);
-        self.rendered.notify_one();
-    }
-
-    /// Moves each test that ended into `into`.
-    pub fn tests(&self, into: &mut Vec<Ended>) {
-        let mut queue = self.queue.lock();
         if !self.pending_candidate(&queue) {
-            into.append(&mut queue.tests);
+            into.append(&mut queue.suites);
         }
+    }
+
+    /// Count each completion. Build the line only for a reader that shows it.
+    pub(crate) fn ended(&self, suite: impl FnOnce() -> String, name: &str, outcome: &'static str, micros: Option<u64>) {
+        let mut queue = self.queue.lock();
+        if matches!(outcome, "passed" | "failed" | "flaky" | "reused") {
+            queue.completed += 1;
+        }
+        if queue.cases {
+            queue.tests.push(Ended {
+                suite: suite(),
+                name: name.to_owned(),
+                outcome,
+                micros,
+            });
+            self.rendered.notify_one();
+        }
+    }
+
+    /// Take each new line and the total count of completed tests.
+    pub fn tests(&self, into: &mut Vec<Ended>) -> usize {
+        let mut queue = self.queue.lock();
+        if self.pending_candidate(&queue) {
+            return 0;
+        }
+        into.append(&mut queue.tests);
+        queue.completed
     }
 
     /// Gives `text`, the progress of the action `action` that runs, to the reader of human output: the last status
@@ -265,9 +280,8 @@ impl Feed {
         if !valid {
             queue.rendered.clear();
             queue.tests.clear();
-            if let Some(suites) = &mut queue.suites {
-                suites.clear();
-            }
+            queue.suites.clear();
+            queue.completed = 0;
         }
         queue.candidate_ready = true;
         self.records.notify_one();
@@ -292,8 +306,7 @@ impl Feed {
         let mut queue = self.queue.lock();
         while wait
             && queue.records.is_empty()
-            && ((queue.rendered.is_empty() && queue.suites.as_ref().is_none_or(Vec::is_empty))
-                || self.pending_candidate(&queue))
+            && ((queue.rendered.is_empty() && queue.suites.is_empty()) || self.pending_candidate(&queue))
             && !queue.ended
         {
             queue = self.records.wait(queue).unwrap_or_else(PoisonError::into_inner);
