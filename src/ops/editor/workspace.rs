@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use super::syntax::{Action, Changes, Inputs, Report, ResultKind, Snapshot};
+use super::syntax::{Action, Inputs, Snapshot};
 use crate::{
     diagnostic::Diagnostic,
     digest::{B3, Domain, Encoder, Hashing},
@@ -28,7 +28,6 @@ pub(crate) struct Workspace {
     pub(crate) engine: Engine,
     pub(crate) file: PathBuf,
     source: Source,
-    formatter: Result<Formatter, Failure>,
 }
 
 pub(crate) struct Source {
@@ -41,6 +40,7 @@ pub(crate) struct Source {
     pub(crate) project: B3,
     definitions: Option<Arc<rt::Bytes>>,
     levels: BTreeMap<String, rsc_lint::Level>,
+    pub(crate) formatter: Result<Formatter, Failure>,
 }
 
 impl Workspace {
@@ -143,17 +143,13 @@ impl Workspace {
                 project,
                 definitions,
                 levels,
+                formatter,
             },
-            formatter,
         })
     }
 
-    pub(crate) fn parts(&mut self) -> (&Source, Inputs<'_>, &mut Result<Formatter, Failure>) {
-        (
-            &self.source,
-            Inputs::new(&mut self.engine, self.source.project),
-            &mut self.formatter,
-        )
+    pub(crate) fn parts(&mut self) -> (&Source, Inputs<'_>) {
+        (&self.source, Inputs::new(&mut self.engine, self.source.project))
     }
 }
 
@@ -180,14 +176,13 @@ pub(crate) enum Formatter {
     Rustfmt(Box<Rustfmt>),
 }
 
-/// Only an explicit selection runs rustfmt. Keep one charged output until this observation expires.
+/// Use the installed rustfmt only when the root selects it explicitly.
 pub(crate) struct Rustfmt {
     real: PathBuf,
     binary: PathBuf,
     store: PathBuf,
     format: Format,
     identity: B3,
-    output: Option<(B3, rt::Bytes)>,
 }
 
 impl Rustfmt {
@@ -213,8 +208,12 @@ impl Rustfmt {
         let mut key = Encoder::new(Domain::Fingerprint);
         key.str("editor rustfmt");
         key.digest(&digest);
+        key.bytes(binary.as_os_str().as_encoded_bytes());
+        key.bytes(real.as_os_str().as_encoded_bytes());
         key.str(&format.path);
+        key.str(&format.edition);
         if let Some(config) = &format.config {
+            key.bytes(config.as_os_str().as_encoded_bytes());
             key.option((*cx.get::<Digest>(config).await?).as_ref(), Encoder::digest);
         }
         let store = cx
@@ -227,35 +226,18 @@ impl Rustfmt {
             store: store.to_owned(),
             format,
             identity: key.finish(),
-            output: None,
         }))
     }
 
-    /// Return true after a process. The caller must then verify the inputs again.
-    pub(crate) async fn format<'a>(
-        &'a mut self,
-        runtime: &rt::Context,
-        report: &mut Report<'a>,
-    ) -> Result<bool, Failure> {
-        let source = report.tree.source();
-        let run = self.output.as_ref().is_none_or(|(digest, _)| *digest != report.digest);
-        if run {
-            let shared = Arc::new(exec::Shared::new(Store::new(self.store.clone())));
-            let bytes = exec::text(
-                runtime,
-                (&self.binary, &self.format),
-                (&self.real, &shared),
-                source.to_vec(),
-            )
-            .await?;
-            self.output = Some((report.digest, bytes));
-        }
-        let (_, bytes) = self.output.as_ref().expect("a completed format has output");
-        let mut revision = Encoder::new(Domain::Fingerprint);
-        revision.digest(&report.revision);
-        revision.digest(&self.identity);
-        report.revision = revision.finish();
-        report.result = ResultKind::Format(Changes::new(source, Some(bytes)));
-        Ok(run)
+    pub(crate) fn key(&self, input: &B3) -> B3 {
+        let mut key = Encoder::new(Domain::Fingerprint);
+        key.digest(&self.identity);
+        key.digest(input);
+        key.finish()
+    }
+
+    pub(crate) async fn format(&self, runtime: &rt::Context, source: &[u8]) -> Result<rt::Bytes, Failure> {
+        let shared = Arc::new(exec::Shared::new(Store::new(self.store.clone())));
+        exec::text(runtime, (&self.binary, &self.format), (&self.real, &shared), source.to_vec()).await
     }
 }

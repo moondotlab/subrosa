@@ -33,7 +33,7 @@ use crate::{
     ops::{
         editor::{
             facts::{self, Asked, Facts},
-            syntax::{Action, Document, Error, ResultId, ResultKind, SOURCE_BYTES, Session},
+            syntax::{Action, Changes, Document, Error, ResultId, ResultKind, SOURCE_BYTES, Session},
             workspace::{Formatter, Workspace},
         },
         query::{Build, Request},
@@ -153,18 +153,14 @@ impl Coded {
         (file, text, document): (&Path, &str, Option<&Document<'_>>),
         encoding: Encoding,
     ) -> Result<facts::Answer, Diagnostic> {
+        let offset = |(line, column)| {
+            Lines::new(text, encoding).offset(line, column)
+                .ok_or_else(|| Diagnostic::error("SR0004", "the position is outside the file"))
+        };
         match self {
             Self::Symbols(query) => Ok(facts.symbols(runtime, open, &query).await),
-            Self::At(asked, (line, column)) => {
-                let at = Lines::new(text, encoding).offset(line, column);
-                let at = at.ok_or_else(|| Diagnostic::error("SR0004", "the position is outside the file"))?;
-                facts.answer(runtime, open, (file, at), asked).await
-            }
-            Self::Complete((line, column)) => {
-                let at = Lines::new(text, encoding).offset(line, column);
-                let at = at.ok_or_else(|| Diagnostic::error("SR0004", "the position is outside the file"))?;
-                facts.complete(runtime, (file, text), at, document).await
-            }
+            Self::At(asked, position) => facts.answer(runtime, open, (file, offset(position)?), asked).await,
+            Self::Complete(position) => facts.complete(runtime, (file, text), offset(position)?, document).await,
         }
     }
 }
@@ -185,6 +181,8 @@ struct Buffer<'s> {
     version: i32,
     document: Document<'s>,
     prior: Option<(String, ResultId)>,
+    /// One charged rustfmt output. A policy change invalidates delivery but can keep this layout.
+    layout: Option<(B3, rt::Bytes)>,
     /// The client has the syntax diagnostics of this version, and rsc rejects its bytes.
     rejected: bool,
     /// The syntax diagnostics of this version that the server pushes to a client that does not pull.
@@ -344,6 +342,7 @@ impl<'s> Client<'s> {
             version,
             document,
             prior: None,
+            layout: None,
             rejected: false,
             pushed: None,
             charge: bytes,
@@ -806,13 +805,13 @@ impl Buffer<'_> {
         deadline: Instant,
         direct: bool,
     ) -> Result<String, Fault> {
-        let (source, mut inputs, formatter) = workspace.parts();
+        let (source, mut inputs) = workspace.parts();
         let snapshot = source.snapshot(self.version, self.text.as_bytes());
         self.document.update(snapshot)?;
         let mut reference = None;
         let action = match method {
             Method::Diagnostics => source.lint(),
-            Method::Format => match formatter.as_mut().map_err(|errors| failed(errors))? {
+            Method::Format => match source.formatter.as_ref().map_err(|errors| failed(errors))? {
                 Formatter::Native(options) => Action::Format(*options),
                 Formatter::Rustfmt(tool) => {
                     reference = Some(tool);
@@ -827,13 +826,16 @@ impl Buffer<'_> {
             .document
             .read(&reply, &mut inputs, snapshot, action, previous.map(|(_, id)| id))
             .await?;
-        if let Some(tool) = reference
-            && tool
-                .format(runtime, &mut report)
-                .await
-                .map_err(|errors| failed(&errors))?
-        {
-            inputs.verify(runtime, source.project, deadline).await?;
+        if let Some(tool) = reference {
+            let key = tool.key(&report.digest);
+            if self.layout.as_ref().is_none_or(|(id, _)| *id != key) {
+                let bytes = tool.format(runtime, snapshot.bytes).await.map_err(|e| failed(&e))?;
+                inputs.verify(runtime, source.project, deadline).await?;
+                self.layout = Some((key, bytes));
+            }
+            let (_, bytes) = self.layout.as_ref().expect("a completed format has output");
+            report.revision = tool.key(&report.revision);
+            report.result = ResultKind::Format(Changes::new(snapshot.bytes, Some(bytes)));
         }
         let id = match (&report.result, previous) {
             (ResultKind::Unchanged, Some((id, _))) => id.clone(),
