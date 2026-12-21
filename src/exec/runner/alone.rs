@@ -1,9 +1,9 @@
 //! The cases that run alone: each case of a libtest binary in its own process, with its own grant and its own trace.
 
 use super::{
-    Alone, Blob, Case, CaseMemory, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, PaidCase, Places, Ready, Recorded, Room,
-    Slots, TestAdmission, Tested, Verified, blobs, executed, observed, outcome, outcomes, timed_out, unmarked,
-    unstarted,
+    Alone, Blob, Case, CaseMemory, Differed, Draft, Entropy, Fresh, Grant, LaunchResult, PaidCase, Places, Ready,
+    Recorded, Room, Slots, TestAdmission, Tested, Verified, blobs, executed, observed, outcome, outcomes, timed_out,
+    unmarked, unstarted,
 };
 use crate::{
     diagnostic::Diagnostic,
@@ -154,9 +154,17 @@ pub(super) async fn each(
     let (named, suite) = (tested.named(), tested.suite());
     let cases = &tested.cases;
     let (groups, mut own): (Vec<usize>, Vec<usize>) = chosen.into_iter().partition(|&at| lone.of(at).grouped());
-    // The own cases start longest first, by their times in the history of the run, so that a long case does not end
-    // the run alone. A case with no time sorts last, and the sort keeps the order of the list among equal keys.
-    own.sort_by_key(|&at| Reverse(lone.records[at].and_then(|record| record.micros)));
+    // Give the first places to previous failures and then to cases with a changed input.
+    // Start the longest remaining work first. Equal keys keep inventory order.
+    own.sort_by_key(|&at| {
+        let record = lone.records[at];
+        let failed = record.is_some_and(|line| line.outcome == Case::Failed);
+        let changed = tested
+            .decisions
+            .get(at)
+            .is_some_and(|decision| decision.input.is_some());
+        Reverse((failed, changed, record.and_then(|line| line.micros)))
+    });
     let queue: super::dispatch::Queue = Rc::new(RefCell::new(
         own.into_iter()
             .map(|at| (at, lone.admission.key(&cases[at].0)))
@@ -335,50 +343,53 @@ pub(super) async fn each(
         tested.cases[at].1 = if stopped.get() { Case::Failed } else { Case::Unstarted };
     }
     ran.sort_unstable_by_key(|(at, _)| *at);
-    for (at, ran) in ran {
-        tested.cases[at].1 = ran.case;
-        if let Some(decision) = tested.decisions.get_mut(at) {
-            if ran.flaky.is_some() {
-                decision.result = Reason::Flaky;
-            } else if let Some(reason) = ran.reason {
-                decision.result = reason;
-                if ran.key.is_none() && ran.case == Case::Passed && matches!(ran.status, Ok(Status::Exited(0))) {
-                    decision.launch = lone.firsts[at];
+    tested.alone = ran
+        .into_iter()
+        .map(|(at, ran)| {
+            tested.cases[at].1 = ran.case;
+            if let Some(decision) = tested.decisions.get_mut(at) {
+                if ran.flaky.is_some() {
+                    decision.result = Reason::Flaky;
+                } else if let Some(reason) = ran.reason {
+                    decision.result = reason;
+                    if ran.key.is_none() && ran.case == Case::Passed && matches!(ran.status, Ok(Status::Exited(0))) {
+                        decision.launch = lone.firsts[at];
+                    }
                 }
             }
-        }
-        let settings = lone.of(at);
-        if let Some(attempt) = ran.flaky {
-            // A verification can run a case once more than its settings allow.
-            let total = settings.retries.saturating_add(1).max(attempt);
-            tested.flaky.push((tested.cases[at].0.clone(), attempt, total));
-        }
-        let slow = (settings.slow)
-            .filter(|&(slow, _)| ran.slowest > Duration::from_secs(slow.into()))
-            .map(|(slow, group)| (slow, lone.settings.table(group), ran.slowest));
-        let [stdout, stderr] = ran.output;
-        if let Some((origin, differed)) = ran.verified {
-            tested.verified.push(Verified {
+            let settings = lone.of(at);
+            if let Some(attempt) = ran.flaky {
+                // A verification can run a case once more than its settings allow.
+                let total = settings.retries.saturating_add(1).max(attempt);
+                tested.flaky.push((tested.cases[at].0.clone(), attempt, total));
+            }
+            let slow = (settings.slow)
+                .filter(|&(slow, _)| ran.slowest > Duration::from_secs(slow.into()))
+                .map(|(slow, group)| (slow, lone.settings.table(group), ran.slowest));
+            let [stdout, stderr] = ran.output;
+            if let Some((origin, differed)) = ran.verified {
+                tested.verified.push(Verified {
+                    case: at,
+                    origin,
+                    differed,
+                });
+            }
+            Alone {
                 case: at,
-                origin,
-                differed,
-            });
-        }
-        tested.alone.push(Alone {
-            case: at,
-            status: ran.status,
-            duration: crate::sys::rt::micros(ran.duration),
-            peak: ran.peak,
-            own: !settings.grouped(),
-            oom: ran.oom,
-            slow,
-            leaked: ran.leaked,
-            key: ran.key,
-            entropy: ran.entropy,
-            stdout,
-            stderr,
-        });
-    }
+                status: ran.status,
+                duration: crate::sys::rt::micros(ran.duration),
+                peak: ran.peak,
+                own: !settings.grouped(),
+                oom: ran.oom,
+                slow,
+                leaked: ran.leaked,
+                key: ran.key,
+                entropy: ran.entropy,
+                stdout,
+                stderr,
+            }
+        })
+        .collect();
     let stopped =
         (tested.alone.iter()).find(|alone| matches!(alone.status, Ok(Status::Cancelled | Status::CaptureFailed)));
     let failed = (tested.alone.iter()).find(|alone| tested.cases[alone.case].1 == Case::Failed);

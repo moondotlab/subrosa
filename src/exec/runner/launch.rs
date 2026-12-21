@@ -1297,11 +1297,23 @@ impl<'r> Launch<'r> {
             .flat_map(|history| &history.cases)
             .map(|line| (line.name.as_str(), line))
             .collect();
-        checked.records = cases.iter().map(|(name, _)| lines.get(name.as_str()).copied()).collect();
+        checked.records = cases
+            .iter()
+            .map(|(name, _)| lines.get(name.as_str()).copied())
+            .collect();
         drop(lines);
-        checked.seeds = checked.records.iter().map(|&line| {
-            self.seed.or_else(|| line.filter(|line| self.failed_only && line.outcome == Case::Failed)?.seed)
-        }).collect();
+        if self.seed.is_some() || self.failed_only || self.verifying {
+            checked.seeds = checked
+                .records
+                .iter()
+                .map(|&line| {
+                    self.seed.or_else(|| {
+                        line.filter(|line| self.failed_only && line.outcome == Case::Failed)?
+                            .seed
+                    })
+                })
+                .collect();
+        }
         let tracing = self.reusing || checked.seeds.iter().any(Option::is_some);
         let Some(inventory) = listed.note.as_deref().filter(|_| tracing) else {
             return Ok(checked);
@@ -1315,7 +1327,9 @@ impl<'r> Launch<'r> {
                 let first = reuse::first(&self.context, inventory, &self.args, &args);
                 keys.push(first);
                 let history = if self.reusing {
-                    checked.records[at].ok_or(missing).and_then(|line| line.candidate(self.seed, true))
+                    checked.records[at]
+                        .ok_or(missing)
+                        .and_then(|line| line.candidate(self.seed, true))
                 } else {
                     Err(self.tested.decision.execution)
                 };
