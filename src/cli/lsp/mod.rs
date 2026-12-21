@@ -168,12 +168,8 @@ impl Coded {
 
 /// The directory of each open document, once: the packages of a saved check.
 fn dirs(open: &BTreeMap<String, Buffer<'_>>) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = (open.values())
-        .filter_map(|doc| Some(doc.path.parent()?.to_owned()))
-        .collect();
-    dirs.sort_unstable();
-    dirs.dedup();
-    dirs
+    let dirs: BTreeSet<_> = open.values().filter_map(|doc| doc.path.parent()).collect();
+    dirs.into_iter().map(Path::to_owned).collect()
 }
 
 struct Buffer<'s> {
@@ -683,10 +679,9 @@ impl<'s> Client<'s> {
         if call.method == "textDocument/didClose" {
             if self.open.is_empty() {
                 self.facts = None;
-                self.workspace = None;
-            } else if let Some(doc) = previous {
-                self.workspace.take_if(|w| w.file == doc.path);
             }
+            self.workspace
+                .take_if(|w| !self.open.values().any(|doc| doc.path.starts_with(&w.source.root)));
             return Ok(());
         }
         let version: i32 = version.and_then(|v| v.parse().ok()).ok_or(Fault::PARAMS)?;

@@ -27,7 +27,7 @@ use crate::{
 pub(crate) struct Workspace {
     pub(crate) engine: Engine,
     pub(crate) file: PathBuf,
-    source: Source,
+    pub(crate) source: Source,
 }
 
 pub(crate) struct Source {

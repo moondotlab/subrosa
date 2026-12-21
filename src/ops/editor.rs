@@ -19,6 +19,7 @@ use crate::{
     diagnostic::Diagnostic,
     engine::{Engine, Value, inputs::Candidate},
     exec::{Editor, Feed, Given},
+    model::hash::FastMap,
     plan,
     project::{self, CrateKind, Root, Target},
     sys::rt,
@@ -221,8 +222,16 @@ async fn request(
     others: &[PathBuf],
 ) -> Result<(plan::Request, PathBuf, Editions), Vec<Diagnostic>> {
     let (project, _) = project::load_in(runtime, engine, root).await?;
-    let dir = start.strip_prefix(&root.dir).unwrap_or_else(|_| Path::new(""));
-    let Some(index) = project.member_of(dir)? else {
+    // A stored package decodes on every read. Use the same value for all open directories and dependencies.
+    let mut packages = FastMap::with_capacity_and_hasher(project.packages.len(), Default::default());
+    let mut editions = Vec::with_capacity(project.packages.len());
+    for encoded in &project.packages {
+        let package = encoded.decode()?;
+        editions.push((root.dir.join(&package.dir), package.edition));
+        packages.insert(package.name, package);
+    }
+    let member = |dir: &Path| project::owner(packages.values().map(|p| (p.dir.as_path(), p)), dir);
+    let Some(first) = member(start.strip_prefix(&root.dir).unwrap_or_else(|_| Path::new(""))) else {
         let error = Diagnostic::error(
             "SR4003",
             format!("no package of the project holds `{}`", start.display()),
@@ -231,42 +240,32 @@ async fn request(
             error.help("open a file of a member, or add its directory to `members`"),
         ]);
     };
-    let mut packages = Vec::with_capacity(project.packages.len());
-    for package in &project.packages {
-        packages.push(package.decode()?);
-    }
-    let dir = packages[index].dir.clone();
-    let editions = (packages.iter())
-        .map(|package| (root.dir.join(&package.dir), package.edition))
-        .collect();
-    let mut roots = vec![packages[index].name];
+    let dir = first.dir.clone();
+    let mut pending = vec![first.name];
     for other in others {
-        if let Ok(dir) = other.strip_prefix(&*root.dir)
-            && let Some(index) = project.member_of(dir)?
-            && !roots.contains(&packages[index].name)
+        if other != start
+            && let Ok(dir) = other.strip_prefix(&*root.dir)
+            && let Some(package) = member(dir)
         {
-            roots.push(packages[index].name);
-        }
-    }
-    let mut next = 0;
-    while let Some(&name) = roots.get(next) {
-        next += 1;
-        let Some(package) = packages.iter().find(|package| package.name == name) else {
-            continue;
-        };
-        for dep in &package.deps {
-            if let Target::Member(member) = dep.target
-                && !roots.contains(&member)
-            {
-                roots.push(member);
-            }
+            pending.push(package.name);
         }
     }
     let names = project.names.read();
-    let mut packages: Vec<String> = roots.into_iter().map(|name| names.text(name).to_owned()).collect();
-    packages.sort_unstable();
+    let mut roots = Vec::new();
+    while let Some(name) = pending.pop() {
+        let Some(package) = packages.remove(&name) else {
+            continue;
+        };
+        roots.push(names.text(name).to_owned());
+        for dep in &package.deps {
+            if let Target::Member(member) = dep.target {
+                pending.push(member);
+            }
+        }
+    }
+    roots.sort_unstable();
     let request = plan::Request {
-        packages,
+        packages: roots,
         kinds: KINDS.to_vec(),
         ..plan::Request::default()
     };

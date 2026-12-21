@@ -290,7 +290,7 @@ fn draft_and_saved_bytes_follow_the_negotiated_encoding() {
 
 /// Contract: each document reads the settings of its own package, also when the server reuses the verified engine of
 /// the document before it, so a new file reads only its package (task 14a). Catches the edition of one member applied
-/// to a document of another member.
+/// to a document of another member and a second load when one document closes.
 /// Oracle: `async` is a keyword from Rust 2018 on, so `let async = 1;` is a syntax error in a 2024 member and valid in
 /// a 2015 member (the Rust reference, Keywords).
 #[test]
@@ -302,7 +302,8 @@ fn each_document_reads_the_settings_of_its_package() {
     );
     root.write("subrosa.toml", &workspace);
     let text = "fn f() { let async = 1; }\n";
-    let mut server = Server::new(&root);
+    let trace = root.0.join("members.trace");
+    let mut server = Server::with(&root, &["--trace", trace.to_str().unwrap()]);
     server.initialize("utf-8");
     for (member, edition) in [("new", 2024), ("old", 2015)] {
         root.write(
@@ -319,14 +320,17 @@ fn each_document_reads_the_settings_of_its_package() {
     }
     for member in ["new", "old", "new"] {
         let uri = uri(&root, &format!("{member}/src/lib.rs"));
-        let report = server.call(
-            "textDocument/diagnostic",
-            &format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#),
-        );
+        let doc = format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#);
+        let report = server.call("textDocument/diagnostic", &doc);
         let items = report.get("result").get("items").items();
         assert_eq!(items.is_empty(), member == "old", "{member}: {report:?}");
+        if member == "old" {
+            server.notify("textDocument/didClose", &doc);
+        }
     }
     server.close();
+    let log = fs::read_to_string(trace).unwrap();
+    assert_eq!(log.matches(r#""name":"Load","cat":"query""#).count(), 1);
 }
 
 /// A malformed request must not consume the next frame. A closed draft cannot supply diagnostics to a new caller.
