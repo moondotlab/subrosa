@@ -2167,23 +2167,17 @@ fn a_cold_build_downloads_only_the_trees_that_the_domain_of_its_scope_reads() {
     );
 }
 
-/// Contract (the plan, and the views): members build and run with git-tree-root packages
-/// and their subdirectory path dependencies. Locks hold revisions without `dir`. New-store `--locked` builds acquire
-/// locked revision trees alongside walks. Cold builds use four Git commands and one version probe. Warm builds start no Git process.
-/// `sr fetch` restores missing trees from store-checked locks. Later offline builds start no git process.
-/// A stored tree whose manifest does not parse is SR1001 for a build and for `sr fetch`, and neither acquires the tree
-/// again. Catches git records
-/// without packages, SR4001 for acquirable trees, and branch acquisition replacing locked revisions. Also catches git
-/// processes for stored trees and fetches omitting revision trees. Catches a walk that acquires a stored tree again
-/// for an error that is not SR4001, which never ends. Oracle: the output of the program, which prints the text of the
-/// git package, and the spans of the category `process` of the trace.
+/// A git dependency keeps its locked revision and inherits its workspace edition through a store path with `..`.
+/// A cold build acquires the tree once. A warm build starts no Git. A fetch restores a missing tree.
+/// A damaged manifest must return SR1001 without another acquisition. Check the program output and process trace.
 #[test]
 fn a_git_dependency_builds_from_the_tree_of_its_locked_revision() {
     let scratch = Scratch::new("git");
     let up = scratch.0.join("up");
     scratch.write(
         "up/Cargo.toml",
-        "[package]\nname = \"gitdep\"\nversion = \"0.2.0\"\nedition = \"2021\"\n\n[dependencies]\ngitinner = { path = \"crates/inner\" }\n",
+        "[package]\nname = \"gitdep\"\nversion = \"0.2.0\"\nedition = \"2021\"\n\n[dependencies]\ngitinner = { path = \"crates/inner\" }\n\
+         [workspace]\nmembers = [\"crates/inner\"]\n[workspace.package]\nedition = \"2021\"\n",
     );
     scratch.write(
         "up/src/lib.rs",
@@ -2191,7 +2185,7 @@ fn a_git_dependency_builds_from_the_tree_of_its_locked_revision() {
     );
     scratch.write(
         "up/crates/inner/Cargo.toml",
-        "[package]\nname = \"gitinner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "[package]\nname = \"gitinner\"\nversion = \"0.1.0\"\nedition.workspace = true\n",
     );
     scratch.write("up/crates/inner/src/lib.rs", "pub const WORD: &str = \"git\";\n");
     git::run(&up, &["init", "-q"]);
@@ -2272,8 +2266,9 @@ fn a_git_dependency_builds_from_the_tree_of_its_locked_revision() {
     let checked = scratch.sr(&["lock", "--locked"]);
     assert!(checked.status.success());
     drop(subrosa::sys::fs::remove_protected(&store));
-    let fetched = scratch.sr(&["fetch", "--locked"]);
-    assert!(fetched.status.success());
+    let alias = format!("store={}", scratch.0.join("app/../store").display());
+    let fetched = scratch.sr(&["--set", &alias, "fetch", "--locked"]);
+    assert_eq!(fetched.status.code(), Some(0), "{}", String::from_utf8_lossy(&fetched.stderr));
     assert!(store.join("src/lib.rs").is_file(), "the tree of the locked revision");
     let offline = scratch.sr(&["--trace", trace.to_str().unwrap(), "--offline", "build"]);
     assert_eq!(

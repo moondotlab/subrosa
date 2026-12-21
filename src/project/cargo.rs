@@ -2406,7 +2406,11 @@ pub(super) async fn workspace_above(
     relative: &Path,
     top: Option<&Path>,
 ) -> Result<Option<(PathBuf, CargoWorkspace)>, Failure> {
-    let dir = crate::sys::fs::normal(&root.join(relative));
+    // Keep the store path intact. A symlink before `..` can change which tree it names.
+    let dir = match top {
+        Some(_) => root.join(crate::sys::fs::normal(relative)),
+        None => crate::sys::fs::normal(&root.join(relative)),
+    };
     let top = top.map(|top| root.join(top));
     for (up, above) in dir.ancestors().skip(1).enumerate() {
         if top.as_ref().is_some_and(|top| !above.starts_with(top)) {
