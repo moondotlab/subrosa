@@ -88,8 +88,9 @@ struct Queue {
     candidate_ready: bool,
     /// Each diagnostic that the reader has not taken.
     rendered: Vec<Given>,
-    /// One reference per completed run unit, only for a reader of JSON cases.
-    suites: Vec<(Arc<super::Tested>, bool)>,
+    /// JSON reports by plan position. An empty suite also releases the next position.
+    suites: Vec<Option<(Arc<super::Tested>, bool)>>,
+    next_suite: usize,
     /// Only JSON and `--no-capture` need names. Ordinary progress needs a count.
     cases: bool,
     completed: usize,
@@ -216,12 +217,15 @@ impl Feed {
         self.queue.lock().cases = true;
     }
 
-    pub(super) fn suite(&self, tested: &Arc<super::Tested>, verifying: bool) {
-        if self.json && !tested.cases.is_empty() {
+    pub(super) fn suite(&self, at: usize, tested: &Arc<super::Tested>, verifying: bool) {
+        if self.json {
             let mut queue = self.queue.lock();
             if queue.cases {
-                queue.suites.push((Arc::clone(tested), verifying));
-                if queue.suites.len() == 1 {
+                if at >= queue.suites.len() {
+                    queue.suites.resize(at + 1, None);
+                }
+                queue.suites[at] = Some((Arc::clone(tested), verifying));
+                if at == queue.next_suite {
                     self.records.notify_one();
                 }
             }
@@ -230,8 +234,18 @@ impl Feed {
 
     pub(crate) fn suites(&self, into: &mut Vec<(Arc<super::Tested>, bool)>) {
         let mut queue = self.queue.lock();
-        if !self.pending_candidate(&queue) {
-            into.append(&mut queue.suites);
+        if self.pending_candidate(&queue) {
+            return;
+        }
+        // A failed build can leave gaps. Only the end proves that a missing run will never start.
+        while queue.next_suite < queue.suites.len() {
+            let at = queue.next_suite;
+            if let Some(suite) = queue.suites[at].take() {
+                into.push(suite);
+            } else if !queue.ended {
+                break;
+            }
+            queue.next_suite += 1;
         }
     }
 
@@ -306,7 +320,8 @@ impl Feed {
         let mut queue = self.queue.lock();
         while wait
             && queue.records.is_empty()
-            && ((queue.rendered.is_empty() && queue.suites.is_empty()) || self.pending_candidate(&queue))
+            && ((queue.rendered.is_empty() && queue.suites.get(queue.next_suite).is_none_or(Option::is_none))
+                || self.pending_candidate(&queue))
             && !queue.ended
         {
             queue = self.records.wait(queue).unwrap_or_else(PoisonError::into_inner);

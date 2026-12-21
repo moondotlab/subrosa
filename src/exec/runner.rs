@@ -2138,7 +2138,7 @@ pub(super) fn keep(cx: &mut Cx<'_>, test: usize, tested: Tested) {
         if let Some(tests) = &mut report.tests {
             let tested = Arc::new(tested);
             if let Some(feed) = &report.feed {
-                feed.suite(&tested, tests.verify_reuse);
+                feed.suite(test, &tested, tests.verify_reuse);
             }
             tests.ran.push((test, tested));
         }

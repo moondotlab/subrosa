@@ -1486,12 +1486,7 @@ fn finished(
     }
     let ran_tests = runs(report);
     let mut reuse = query::reuse::Summary::default();
-    for case in report
-        .tests
-        .iter()
-        .flat_map(|tests| &tests.ran)
-        .flat_map(|(_, tested)| tested.reports())
-    {
+    for case in ran_tests.iter().flat_map(|tested| tested.reports()) {
         reuse.add(&case);
     }
     let reused_passes = |detail: &mut String| {

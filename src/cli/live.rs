@@ -473,7 +473,7 @@ fn write(feed: &Feed) {
         }
         for (tested, verifying) in suites.drain(..) {
             for case in tested.reports() {
-                // The summary assigns environment group IDs in the same completion order.
+                // The summary assigns environment group IDs in the same plan order.
                 if case.decision.changes.is_some() {
                     groups.add(&case);
                 }
