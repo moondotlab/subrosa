@@ -5,7 +5,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
-    io::{self, Read, Seek},
+    io::{self, Read},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -760,12 +760,28 @@ impl Scope<'_> {
         if !matches!(self, Self::Test) || pid == 0 {
             return false;
         }
-        let unchanged = || record(path, budget).is_ok_and(|last| &*last == bytes);
-        // A Linux PID can belong to another namespace. Keep the mapping locked out through the second read.
-        #[cfg(target_os = "linux")]
-        return std::fs::File::open(path).is_ok_and(|file| file.try_lock().is_ok() && unchanged());
         #[cfg(not(target_os = "linux"))]
-        return crate::sys::process::gone(pid) && unchanged();
+        return crate::sys::process::gone(pid) && record(path, budget).is_ok_and(|last| &*last == bytes);
+
+        // A Linux PID can belong to another namespace. Compare through the locked file itself.
+        // The parsed bytes include the length. Any new reservation changes the header.
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(mut file) = std::fs::File::open(path) else {
+                return false;
+            };
+            if file.try_lock().is_err() {
+                return false;
+            }
+            let mut block = [0; 8192];
+            let Ok(_held) = budget.reserve(bytes.len().min(block.len())) else {
+                return false;
+            };
+            bytes.chunks(block.len()).all(|part| {
+                let buf = &mut block[..part.len()];
+                file.read_exact(buf).is_ok() && buf == part
+            })
+        }
     }
 
     /// Whether the action is a compile, whose tools key only the kind of a path from a metadata reply.
@@ -1259,11 +1275,15 @@ pub(super) const REFUSED: usize = 16;
 /// process that left the job still maps the record. On Unix a process that left its group can still map its record,
 /// and a shorter file would end it at its next event, so the sparse file keeps its size there.
 fn record(path: &Path, budget: &rt::Budget) -> io::Result<rt::Bytes> {
-    let mut file = std::fs::File::options().read(true).write(cfg!(windows)).open(path)?;
+    let file = std::fs::File::options().read(true).write(cfg!(windows)).open(path)?;
     let mut header = [0; trace::HEADER];
-    file.read_exact(&mut header)?;
+    #[cfg(unix)]
+    std::os::unix::fs::FileExt::read_exact_at(&file, &mut header, 0)?;
+    #[cfg(not(unix))]
+    (&file).read_exact(&mut header)?;
     let length = trace::length(&header).ok_or_else(|| io::Error::other("its header is not that of a record"))?;
-    file.seek(io::SeekFrom::Start(0))?;
+    #[cfg(not(unix))]
+    std::io::Seek::rewind(&mut &file)?;
     let bytes = budget.read((&file).take(length as u64), length as u64)?;
     // A record that keeps its size keeps the disk of its pages until its operation ends, and it reads as whole. While
     // a process that left the job maps the record, the new length fails, and the record keeps its size.
