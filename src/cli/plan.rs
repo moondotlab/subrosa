@@ -1195,10 +1195,15 @@ async fn build(
         _ => Vec::new(),
     };
     // `--minimize` counts the inputs of each corpus that it wrote. Only a command that passes writes them.
-    let corpora: String = (runs(&run.report).into_iter())
-        .filter_map(|tested| Some((tested.named(), corpus_counts(tested.minimized.as_ref()?))))
-        .map(|(named, counts)| format!("Minimized the corpus of {named}{counts}\n"))
-        .collect();
+    let mut corpora = String::new();
+    if format == Format::Human && parsed.flag("minimize") {
+        for tested in runs(&run.report) {
+            if let Some(result) = &tested.minimized {
+                let counts = corpus_counts(result);
+                writeln!(corpora, "Minimized the corpus of {}{counts}", tested.named()).unwrap_or_default();
+            }
+        }
+    }
     let page = run.page.clone();
     let name = match after {
         After::Program(..) | After::Bundle(_) => "build",
@@ -1263,9 +1268,7 @@ async fn build(
     }
     match (reported, unwritten.is_empty()) {
         (Ok(()), true) => {
-            if format == Format::Human {
-                stderr.push_str(&corpora);
-            }
+            stderr.push_str(&corpora);
             Ok(program)
         }
         (Ok(()), false) => Err((unwritten, EXIT_FAILED)),
