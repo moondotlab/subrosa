@@ -97,6 +97,14 @@ pub struct Project {
     pub settings: Settings,
 }
 
+/// The deepest member that contains `path`. Each caller supplies its own view of the member directories.
+pub(crate) fn owner<'a, T>(members: impl Iterator<Item = (&'a Path, T)>, path: &Path) -> Option<T> {
+    members
+        .filter(|(dir, _)| path.starts_with(dir))
+        .max_by_key(|(dir, _)| dir.components().count())
+        .map(|(_, member)| member)
+}
+
 impl Project {
     /// The index of the package whose directory holds `dir`, relative to the root: the deepest one, so a member below
     /// another member wins. The root package holds each directory that no member holds. `None` when no package holds

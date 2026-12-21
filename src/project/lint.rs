@@ -161,11 +161,8 @@ impl Members {
     }
 }
 
-pub(super) fn owner<'a>(dirs: &[&'a Path], path: &Path) -> Option<&'a Path> {
-    dirs.iter()
-        .copied()
-        .filter(|dir| path.starts_with(dir))
-        .max_by_key(|dir| dir.components().count())
+fn owner<'a>(dirs: &[&'a Path], path: &Path) -> Option<&'a Path> {
+    super::owner(dirs.iter().map(|&dir| (dir, dir)), path)
 }
 
 pub(super) async fn package(cx: &mut impl Reads, root: &Root, dir: &Path) -> Result<Value<super::Package>, Failure> {
