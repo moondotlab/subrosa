@@ -287,7 +287,18 @@ pub(crate) async fn held(
     path: &Path,
 ) -> Result<(Edition, rsc_fmt::Options), Failure> {
     let roots = crate_roots(cx, root).await?;
-    let formats: Vec<Format> = roots.iter().map(|(.., format)| format.clone()).collect();
+    for_roots(cx, root, path, roots).await
+}
+
+type CrateRoot = (PathBuf, PathBuf, Edition, Format);
+
+async fn for_roots(
+    cx: &mut impl Reads,
+    root: &Root,
+    path: &Path,
+    roots: Vec<CrateRoot>,
+) -> Result<(Edition, rsc_fmt::Options), Failure> {
+    let formats: Vec<Format> = roots.into_iter().map(|(.., format)| format).collect();
     let format = crate::exec::holder(&formats, (&root.dir, path))?;
     let edition = Edition::parse(&format.edition).expect("the edition of a crate");
     Ok((edition, settings(cx, root, &format.path, edition).await?))
@@ -322,34 +333,36 @@ async fn settings(
 
 /// The root file of each crate of each member of the project at `root`, once for each file: its package directory
 /// relative to the root, its path from there, its edition, and its check with no drift.
-pub(crate) async fn crate_roots(
-    cx: &mut impl Reads,
-    root: &Root,
-) -> Result<Vec<(PathBuf, PathBuf, Edition, Format)>, Failure> {
+pub(crate) async fn crate_roots(cx: &mut impl Reads, root: &Root) -> Result<Vec<CrateRoot>, Failure> {
     let outline = cx.get::<Load>(root).await?;
-    let mut roots: Vec<(PathBuf, PathBuf, Edition, Format)> = Vec::new();
+    let mut roots = Vec::new();
     for dir in outline.packages.iter() {
         let package = cx.get::<Resolve>(&(root.clone(), dir.to_path_buf())).await?;
-        let names = cx.names().read();
-        for krate in &package.crates {
-            let file = PathBuf::from(names.text(krate.path));
-            let path = slashed(&dir.join(&file));
-            if roots.iter().any(|(.., known)| known.path == path) {
-                continue;
-            }
-            let format = Format {
-                package: names.text(package.name).to_owned(),
-                krate: names.text(krate.name).to_owned(),
-                kind: krate.kind,
-                path,
-                edition: krate.edition.as_str().to_owned(),
-                config: None,
-                drift: None,
-            };
-            roots.push((dir.to_path_buf(), file, krate.edition, format));
-        }
+        append_roots(cx, &package, &mut roots);
     }
     Ok(roots)
+}
+
+fn append_roots(cx: &impl Reads, package: &project::Package, roots: &mut Vec<CrateRoot>) {
+    let dir = &package.dir;
+    let names = cx.names().read();
+    for krate in &package.crates {
+        let file = PathBuf::from(names.text(krate.path));
+        let path = slashed(&dir.join(&file));
+        if roots.iter().any(|(.., known)| known.path == path) {
+            continue;
+        }
+        let format = Format {
+            package: names.text(package.name).to_owned(),
+            krate: names.text(krate.name).to_owned(),
+            kind: krate.kind,
+            path,
+            edition: krate.edition.as_str().to_owned(),
+            config: None,
+            drift: None,
+        };
+        roots.push((dir.to_path_buf(), file, krate.edition, format));
+    }
 }
 
 /// The bytes of `source`, formatted with its Rust edition and `options` on the compute worker, with no store and no
