@@ -66,6 +66,19 @@ pub struct Format {
     pub drift: Option<B3>,
 }
 
+impl Format {
+    /// Resolve the configuration of this crate from its directory up to the real project root.
+    pub(crate) async fn configure(&mut self, cx: &mut impl crate::engine::Reads, real: &Path) -> Result<(), Failure> {
+        let dir = Path::new(&self.path).parent().unwrap_or_else(|| Path::new(""));
+        let nearest = match project::RUSTFMT.nearest(cx, real, dir).await? {
+            Some(dir) => real.join(dir),
+            None => real.to_owned(),
+        };
+        self.config = project::RUSTFMT.at_root(cx, &nearest).await?;
+        Ok(())
+    }
+}
+
 impl Query for Configured {
     const NAME: &'static str = "Configured";
     type Key = Root;
@@ -80,12 +93,7 @@ impl Query for Configured {
             .map(|(.., format)| format)
             .collect();
         for format in &mut roots {
-            let dir = Path::new(&format.path).parent().unwrap_or_else(|| Path::new(""));
-            let nearest = match project::RUSTFMT.nearest(cx, &real, dir).await? {
-                Some(dir) => real.join(dir),
-                None => real.clone(),
-            };
-            format.config = project::RUSTFMT.at_root(cx, &nearest).await?;
+            format.configure(cx, &real).await?;
         }
         Ok(Formats { rustfmt, roots })
     }

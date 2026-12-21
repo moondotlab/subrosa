@@ -1557,7 +1557,7 @@ pub async fn load_in(
 }
 
 /// The real path of the project at `root`: the working directory of each action.
-pub(crate) async fn real(cx: &mut Cx<'_>, root: &Root) -> Result<PathBuf, Failure> {
+pub(crate) async fn real(cx: &mut impl crate::engine::Reads, root: &Root) -> Result<PathBuf, Failure> {
     let manifest = cx.get::<RealPath>(&root.anchor()).await?;
     Ok(real_of(root, (*manifest).as_deref()))
 }
