@@ -2,7 +2,7 @@ id = "subrosa-lsp"
 name = "Subrosa Rust (Preview)"
 version = "0.1.0"
 schema_version = 1
-authors = ["Rebased, Inc."]
+authors = ["Rebased Inc"]
 description = "Rust from sr: the Subrosa editor preview, sr lsp. Beta."
 repository = "https://github.com/rebasedinc/subrosa"
 

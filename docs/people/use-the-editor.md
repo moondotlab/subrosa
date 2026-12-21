@@ -16,7 +16,7 @@ completion from the facts of the saved check. It is a preview. Expect gaps, and 
 
    | Editor | Setup |
    | --- | --- |
-   | VS Code | Install the extension **Subrosa Rust (Preview)** of Rebased, Inc., ID `rebasedinc.subrosa-rust`. Disable the rust-analyzer extension for the workspace. |
+   | VS Code | Install the extension **Subrosa Rust (Preview)** of Rebased Inc, ID `rebasedinc.subrosa-rust`. Disable the rust-analyzer extension for the workspace. |
    | Cursor | Install `rebasedinc.subrosa-rust` from the Open VSX extensions. Disable rust-analyzer for the workspace. |
    | Zed | Install the extension **Subrosa Rust (Preview)**. Set `"languages": {"Rust": {"language_servers": ["subrosa", "!rust-analyzer", "..."]}}`. |
    | IntelliJ IDEA without the Rust plugin | Install the LSP4IJ plugin. Add a language server from the template in `editors/jetbrains` of the Subrosa repository. |
