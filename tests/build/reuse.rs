@@ -1906,6 +1906,7 @@ fn allowlist() {
 
 /// A grandchild inherits only caller settings and reads the only variable input.
 /// A missing grandchild record either defeats warm reuse or hides the changed input.
+/// An empty entry in the macOS startup block hides all later settings from process readers.
 #[test]
 fn a_cleared_child_keeps_the_grandchild_in_the_key() {
     let scratch = reuse_cases(
@@ -1915,6 +1916,24 @@ use std::{env, process::Command};
 
 #[test]
 fn tree() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn sysctl(key: *const i32, n: u32, out: *mut u8, len: *mut usize, new: *const u8, size: usize) -> i32;
+        }
+        let key = [1, 49, std::process::id() as i32]; // CTL_KERN, KERN_PROCARGS2, pid
+        let mut block = vec![0; 1024 * 1024];
+        let mut len = block.len();
+        // SAFETY: the key names this process. The output holds len bytes.
+        assert_eq!(unsafe { sysctl(key.as_ptr(), 3, block.as_mut_ptr(), &mut len, std::ptr::null(), 0) }, 0);
+        let mut strings = block[4..len].split(|&b| b == 0).skip(1).skip_while(|s| s.is_empty());
+        for arg in env::args_os() {
+            assert_eq!(strings.next(), Some(arg.as_encoded_bytes()));
+        }
+        let name = if env::var_os("SUBROSA_TRACE").is_some() { "SUBROSA_TRACE" } else { "PATH" };
+        let expected = [name.as_bytes(), b"=", env::var_os(name).unwrap().as_encoded_bytes()].concat();
+        assert!(strings.take_while(|s| !s.is_empty()).any(|s| s == expected), "{name}");
+    }
     let loader = if cfg!(target_os = "macos") { "DYLD_INSERT_LIBRARIES" } else { "LD_PRELOAD" };
     let mut next = Command::new(env::current_exe().unwrap());
     next.args(["--exact", "tree"]);

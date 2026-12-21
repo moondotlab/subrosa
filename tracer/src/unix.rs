@@ -372,15 +372,35 @@ fn restore(env: *const *const c_char, index: usize, len: usize, kept: Option<usi
     // vector. The retained suffix lies inside the original value. Moves can overlap.
     unsafe {
         let entry = (*env.add(index)).cast_mut();
-        if let Some(bytes) = kept {
+        let used = if let Some(bytes) = kept {
             let head = PRELOAD.len() + 1;
-            ptr::copy(entry.add(len - bytes), entry.add(head), bytes);
-            ptr::write_bytes(entry.add(head + bytes), 0, len - head - bytes);
+            ptr::copy(entry.add(len - bytes), entry.add(head), bytes + 1);
+            head + bytes + 1
         } else {
-            ptr::write_bytes(entry, 0, len);
             let tail = env.add(index + 1);
             ptr::copy(tail, env.add(index), entries(tail).count() + 1);
-        }
+            0
+        };
+        let gap = len + 1 - used;
+        let end = entry.add(used);
+        // KERN_PROCARGS2 readers stop at the first empty string. Close the gap in the startup
+        // block. A pointer outside that block can belong to an earlier initializer.
+        #[cfg(target_os = "macos")]
+        let end = {
+            let tail = env.add(index + usize::from(kept.is_some()));
+            let src = entry.add(len + 1);
+            let mut size = 0;
+            for (i, next) in entries(tail).enumerate() {
+                if next != src.wrapping_add(size) {
+                    break;
+                }
+                *tail.add(i) = end.add(size);
+                size += CStr::from_ptr(next).to_bytes_with_nul().len();
+            }
+            ptr::copy(src, end, size);
+            end.add(size)
+        };
+        ptr::write_bytes(end, 0, gap);
     }
 }
 
