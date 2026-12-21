@@ -780,6 +780,10 @@ const TEST: &[ManifestKey] = &[
 /// The keys of a group of the root `[test]`.
 const GROUP: &[ManifestKey] = &[
     key("tests", "The selectors of the tests that the group takes."),
+    key(
+        "fixtures",
+        "Runtime programs for whole test binaries. Give each as `NAME=PACKAGE/BIN`.",
+    ),
     key("threads", "The most tests of the group that run at once."),
     key(
         "cores",
@@ -1723,8 +1727,7 @@ impl<'d, 'a> Cx<'d, 'a> {
                 default_features: None,
                 spec: DepSpec::default(),
             };
-            // An array of tables gives the dependency an entry for each platform. As in Cargo, they take one package from
-            // one source, and each holds its own requirement.
+            // An array of tables gives the dependency a requirement for each platform.
             let variants = match &node.value {
                 Value::Array(array) => {
                     let items: Vec<&Node<'a>> = self.read.document.items(array).collect();
@@ -1741,11 +1744,18 @@ impl<'d, 'a> Cx<'d, 'a> {
                 .into_iter()
                 .filter_map(|item| self.entry(item, dep.clone()))
                 .collect();
-            // An entry that writes no requirement takes a shared one, which resolution compares with the others.
+            // A condition that never holds can add a package to the lock without binding the name in Rust.
+            // All entries still need one source. Resolution checks shared requirements too.
+            let mut active = entries
+                .iter()
+                .filter(|entry| !entry.spec.condition().is_some_and(Condition::never));
             let mut written = entries.iter().filter_map(|entry| entry.requirement.as_ref());
-            let first = written.next();
-            if entries.windows(2).any(|pair| pair[0].lookup != pair[1].lookup)
-                || written.any(|other| first.is_some_and(|first| first.source != other.source))
+            if active
+                .next()
+                .is_some_and(|first| active.any(|other| first.lookup != other.lookup))
+                || written
+                    .next()
+                    .is_some_and(|first| written.any(|other| first.source != other.source))
             {
                 let message = format!("the entries of `{}` name more than one source", key.name);
                 self.read.push(
@@ -3011,9 +3021,8 @@ impl<'d, 'a> Cx<'d, 'a> {
     }
 
     /// `[test.groups.<name>]`: `tests`, an array of selectors, and at least one of `threads`,
-    /// `cores`, `timeout`, `slow`, `retries`, and `process`. SR1004 for a group with no selector or no setting, and
-    /// SR1003 for another value, also a selector that does not parse. A group that sets `process` decides for each test
-    /// binary, so a selector of it that names a test is SR1003.
+    /// `cores`, `timeout`, `slow`, `retries`, `fixtures`, and `process`. SR1004 for a group with no selector or no setting.
+    /// SR1003 for an invalid value, including a case selector for `process` or `fixtures`.
     fn groups(&mut self, node: &'d Node<'a>) -> Vec<TestGroup> {
         let mut groups = Vec::new();
         let Some(table) = self.read.table(node, "groups") else {
@@ -3027,6 +3036,7 @@ impl<'d, 'a> Cx<'d, 'a> {
             let mut group = TestGroup {
                 name: key.name.to_string(),
                 tests: Vec::new(),
+                fixtures: Vec::new(),
                 threads: None,
                 cores: None,
                 timeout: None,
@@ -3060,6 +3070,21 @@ impl<'d, 'a> Cx<'d, 'a> {
                             }
                         }
                         continue;
+                    }
+                    "fixtures" => {
+                        let bindings = self.read.strings(node, "fixtures").unwrap_or_default();
+                        if bindings.is_empty() {
+                            continue;
+                        }
+                        for (text, span) in bindings {
+                            if let Some((name, bin)) = fixture(&text) {
+                                group.fixtures.push((name.to_owned(), bin.to_owned()));
+                            } else {
+                                let message = "a fixture needs `NAME=PACKAGE/BIN` with a free variable name".to_owned();
+                                self.read
+                                    .push(self.read.error("SR1003", span, message, "invalid fixture"));
+                            }
+                        }
                     }
                     "cores" => {
                         group.cores = match &node.value {
@@ -3104,8 +3129,14 @@ impl<'d, 'a> Cx<'d, 'a> {
                 }
                 settings += 1;
             }
-            if group.process.is_some() {
+            if group.process.is_some() || !group.fixtures.is_empty() {
                 for (text, span) in named {
+                    if !group.fixtures.is_empty() {
+                        let message =
+                            format!("the selector `{text}` of `{context}` must select whole binaries for `fixtures`");
+                        self.read.push(self.read.error("SR1003", span, message, "names a test"));
+                        continue;
+                    }
                     let message = format!(
                         "the selector `{text}` of `{context}` names a test, and `process` sets how each case of a test \
                          binary runs"
@@ -3124,7 +3155,7 @@ impl<'d, 'a> Cx<'d, 'a> {
             }
             if settings == 0 {
                 let message = format!(
-                    "`{context}` sets nothing: give it `threads`, `cores`, `timeout`, `slow`, `retries`, or `process`"
+                    "`{context}` sets nothing: give it `threads`, `cores`, `timeout`, `slow`, `retries`, `fixtures`, or `process`"
                 );
                 self.read
                     .push(self.read.error("SR1004", key.span, message, "no setting"));
@@ -3629,11 +3660,18 @@ fn dated(text: &str) -> bool {
     })
 }
 
+/// Parse one runtime fixture binding from the manifest or the command line.
+pub(crate) fn fixture(value: &str) -> Option<(&str, &str)> {
+    let (name, target) = value.split_once('=')?;
+    let (package, bin) = target.split_once('/')?;
+    (!reserved(name) && is_name(package) && read::is_crate_name(bin, false)).then_some((name, target))
+}
+
 /// Whether subrosa controls the variable `name` for an action or a program, or no host can hold it:
 /// each name of the build interface of Cargo, the `DEP_*` and `SUBROSA_*` namespaces, and the host variables
 /// that subrosa sets. Clippy gets no `CLIPPY_ARGS`, because its lints come from `[lints]` alone. Windows reads
 /// a name in any case, so the check does too.
-pub(crate) fn reserved(name: &str) -> bool {
+fn reserved(name: &str) -> bool {
     const SET: &[&str] = &[
         "CLIPPY_ARGS",
         "CLIPPY_CONF_DIR",

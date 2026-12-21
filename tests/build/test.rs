@@ -19,12 +19,25 @@ use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
 
+/// A test group supplies its program only to selected readers. A broken fixture of another group must stay out.
 /// Fixture programs use their own feature resolution. The test harness gets both programs only at run time.
 /// The ordinary app and its fixture have the same name. Only the ordinary app links the full library.
 /// Rebuilding the helper invalidates its reader, but keeps the path stable for a test that only reads the environment.
 #[test]
 fn test_fixtures_keep_their_linked_inputs() {
     let scratch = Scratch::new("test-fixtures");
+    scratch.root(
+        &["app", "util"],
+        r#"
+[test.groups.client]
+tests = ["package:app kind:test"]
+fixtures = ["HELPER=util/util"]
+
+[test.groups.other]
+tests = ["package:app kind:bin"]
+fixtures = ["OTHER=util/other"]
+"#,
+    );
     scratch.write(
         "util/subrosa.toml",
         "[package]\nname = \"util\"\n[features]\nfull = []\n",
@@ -34,7 +47,7 @@ fn test_fixtures_keep_their_linked_inputs() {
         r#"pub fn greet() -> &'static str { if cfg!(feature = "full") { "full" } else { "default" } }"#,
     );
     scratch.write("util/src/main.rs", "fn main() { println!(\"helper\"); }");
-    scratch.write("util/src/bin/other.rs", "compile_error!(\"unrequested fixture\");");
+    scratch.write("util/src/bin/other.rs", "compile_error!(\"broken fixture\");");
     scratch.write(
         "app/tests/main.rs",
         r#"#[test]
@@ -44,6 +57,7 @@ fn environment() {
 #[test]
 fn programs() {
     assert_eq!(option_env!("APP_FIXTURE"), None);
+    assert_eq!(option_env!("HELPER"), None);
     let run = |name| std::process::Command::new(std::env::var_os(name).unwrap()).output().unwrap().stdout;
     assert_eq!(run("APP_FIXTURE"), b"default\n");
     assert_eq!(run("HELPER"), b"helper\n");
@@ -64,8 +78,6 @@ fn programs() {
             "util/full",
             "--fixture",
             "APP_FIXTURE=app/app",
-            "--fixture",
-            "HELPER=util/util",
         ]);
         let text = String::from_utf8(output.stdout).unwrap();
         let reused = records(&text, "case")
@@ -80,6 +92,15 @@ fn programs() {
     assert_eq!(run(), (Some(0), cases("passed"), vec![]));
     scratch.write("util/src/main.rs", "fn main() { println!(\"changed\"); }");
     assert_eq!(run(), (Some(1), cases("failed"), vec!["environment".to_owned()]));
+    scratch.write(
+        "app/src/main.rs",
+        "fn main() {}\n#[test] fn consumer() { panic!(\"started\"); }",
+    );
+    let blocked = scratch.sr(&["--format", "json", "test", "-p", "app", "kind:bin"]);
+    let text = String::from_utf8(blocked.stdout).unwrap();
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(text.contains("broken fixture"));
+    assert!(case_outcomes(&text).is_empty());
 }
 
 /// A doctest uses the target linker. A raw rustc flag for the same program must leave the doctest runnable.

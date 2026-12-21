@@ -953,12 +953,7 @@ async fn scope<'p>(
         revisions,
         runners: Vec::new(),
         done: (0..lowering.len()).map(|_| None).collect(),
-        fixtures: runner::fixtures(cx, units)?,
-        fixture_files: std::cell::OnceCell::new(),
-        tests: match cx.lent::<Report>().is_some_and(|report| report.tests.is_some()) {
-            true => runner::units(units),
-            false => Vec::new(),
-        },
+        tests: Vec::new(),
         scheduled: Vec::new(),
         bundled: Vec::new(),
         corpora: FastMap::default(),
@@ -992,7 +987,10 @@ async fn scope<'p>(
         cases: FastMap::default(),
         docs: None,
     };
-    exec.scheduled = runner::scheduled(&exec);
+    if let Some(tests) = cx.lent::<Report>().and_then(|report| report.tests.as_ref()) {
+        exec.tests = runner::units(units);
+        exec.scheduled = runner::scheduled(&exec, tests)?;
+    }
     Ok(exec)
 }
 

@@ -63,6 +63,26 @@ Check the options of the installed release and compare the old and new results b
 | maturin, Tauri, trunk, wasm-pack, cargo-leptos, cargo-component, cargo-lambda, cbindgen, UniFFI | Check the tool's Cargo calls and the import report. | Keep Cargo for unsupported invocations, packaging, bindings, and post-build steps. |
 | rust-analyzer and editors | Use `sr editor project`, `sr editor check`, and `sr fmt --stdin <path>` where the editor supports them. | Verify project loading and a diagnostic through the team's editor settings. |
 
+## Map test programs
+
+1. Inspect Nextest setup scripts, wrappers and test helpers. Follow each fallback to its build command.
+2. Match each variable to its workspace package, binary, features, target, profile and test binaries.
+   Check callers outside the setup filters. Keep other setup work and incompatible builds.
+3. For default-feature programs that use the test target and profile, declare each binding once after import.
+   Select whole test binaries in the root `subrosa.toml`.
+
+   ```toml
+   [test.groups.requests]
+   tests = ["package:greet kind:test crate:requests"]
+   fixtures = ["TEST_SERVER=tools/server"]
+   ```
+
+4. Run `sr test` from a clean checkout. Check case outcomes, fixture paths and child processes.
+   Check that no test calls Cargo to build the program.
+5. Select an unrelated test binary. Check that Subrosa omits the program.
+   Change the program and verify that its readers run again.
+   Keep archive jobs that need these programs. Test bundles cannot supply them.
+
 ## Inspect machine settings
 
 1. Trace the wrappers, runners, tool paths, mirrors, and credential provider names that can affect this project.

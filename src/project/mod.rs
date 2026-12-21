@@ -40,7 +40,7 @@ use discover::{Discover, Globbed, Members, Shape};
 pub(crate) use discover::{buffer_settings, format_settings};
 pub(crate) use manifest::{
     BUILTIN_PROFILES, DEBUG, DUPLICATES, LTO, ManifestKey, OPT_LEVEL, PANIC, REQUIRED, ROOT_ONLY, SPLIT_DEBUGINFO,
-    TABLES, THIRD_PARTY, TOP, between, reserved, rooted, schema, valid_channel,
+    TABLES, THIRD_PARTY, TOP, between, fixture, rooted, schema, valid_channel,
 };
 use manifest::{CrateDecl, Draft, Fields, PackageDraft, Role, Use, syms};
 pub(crate) use read::{is_crate_name, is_name, refused};
@@ -985,6 +985,8 @@ pub struct TestGroup {
     pub name: String,
     /// `tests`: the group takes each test that one of them takes.
     pub tests: Vec<Selector>,
+    /// Runtime variables and the workspace binaries that supply them.
+    pub fixtures: Vec<(String, String)>,
     /// `threads`: the places of the group, the most of its cases that run at once in a run.
     pub threads: Option<u32>,
     /// `cores`: the tokens of one case of the group.
@@ -1943,7 +1945,7 @@ impl Query for CommandDefaults {
     }
 }
 
-/// The root `[test]`. It is small, and only the runs of `sr test` read it.
+/// The root `[test]`. Test execution and changes to the test layout read it.
 #[derive(Debug)]
 pub(crate) struct TestTable;
 
@@ -3538,11 +3540,10 @@ fn missing_feature(draft: &Draft, names: &Interner, member: &Offers, feature: &s
     })
 }
 
-/// Whether two entries for one dependency name share a source. Matches the same crate or member, or one package from
-/// one source. Either entry may be shared.
+/// The manifest checks the package name of each active entry. Here the shared sources are known too.
 fn same_source(a: &Target, b: &Target) -> bool {
     match (a, b) {
-        (Target::External(a), Target::External(b)) => (&a.name, &a.source) == (&b.name, &b.source),
+        (Target::External(a), Target::External(b)) => a.source == b.source,
         _ => a == b,
     }
 }

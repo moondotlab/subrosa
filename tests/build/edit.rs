@@ -2210,14 +2210,19 @@ fn sr_fix_writes_no_file_above_the_root() {
 /// Contract: `sr fix` moves the test layout of Cargo (SR1018) into the native layout:
 /// one test crate, `tests/main.rs`, with a `#[path]` module for each test crate of `tests/`, so each file keeps its own
 /// `mod common;`. A crate that a module cannot hold stays declared, with its kind and its path: `gamma` has a crate
-/// attribute, and `delta` runs with no harness. Then `test-layout` goes, the repeated required check has no SR1018, and
+/// attribute, `delta` runs with no harness, and `theta` has its own fixture.
+/// A merge would leave `theta` without its program. The repeated required check has no SR1018, and
 /// `sr test` runs each test. Catches a `mod` that loses the module of its file, a converted crate attribute or `main`,
 /// a module name with `-`, a lost test, and a layout that stays. Oracle: the fixture, by hand, and the Rust reference
 /// (Modules, the `path` attribute): a module that `path` names resolves its own `mod` items as a `mod.rs` file does.
 #[test]
 fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
     let scratch = Scratch::new("fix-layout");
-    scratch.root(&["layered"], "");
+    scratch.root(
+        &["layered"],
+        "[test.groups.client]\ntests = [\"crate:theta kind:test\"]\nfixtures = [\"CLIENT=layered/client\"]\n",
+    );
+    scratch.write("layered/src/bin/client.rs", "fn main() {}\n");
     scratch.write(
         "layered/subrosa.toml",
         "[package]\nname = \"layered\"\ntest-layout = \"cargo\"\n\n[crates.delta]\nharness = false\n",
@@ -2246,6 +2251,13 @@ fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
             "fn main() {\n    assert_eq!(layered::two(), 2);\n}\n".to_owned(),
         ),
         ("my-epsilon.rs", test("dashes", "layered::two(), 2")),
+        (
+            "theta.rs",
+            test(
+                "reads",
+                r#"std::path::PathBuf::from(std::env::var_os("CLIENT").unwrap()).file_stem().unwrap(), "client""#,
+            ),
+        ),
     ];
     for (file, text) in &files {
         scratch.write(&format!("layered/tests/{file}"), text);
@@ -2258,7 +2270,8 @@ fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
                 my_epsilon;\n";
     assert_eq!(read("layered/tests/main.rs"), main);
     let manifest = "[package]\nname = \"layered\"\n\n[crates.delta]\nharness = false\nkind = \"test\"\npath = \
-                    \"tests/delta.rs\"\n\n[crates.gamma]\nkind = \"test\"\npath = \"tests/gamma.rs\"\n";
+                    \"tests/delta.rs\"\n\n[crates.gamma]\nkind = \"test\"\npath = \"tests/gamma.rs\"\n\n\
+                    [crates.theta]\nkind = \"test\"\npath = \"tests/theta.rs\"\n";
     assert_eq!(read("layered/subrosa.toml"), manifest);
     for (file, text) in &files {
         assert_eq!(&read(&format!("layered/tests/{file}")), text);
@@ -2275,6 +2288,8 @@ fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
                 "SR1018 layered/subrosa.toml set crates.delta.path = \"tests/delta.rs\"".to_owned(),
                 "SR1018 layered/subrosa.toml set crates.gamma.kind = \"test\"".to_owned(),
                 "SR1018 layered/subrosa.toml set crates.gamma.path = \"tests/gamma.rs\"".to_owned(),
+                "SR1018 layered/subrosa.toml set crates.theta.kind = \"test\"".to_owned(),
+                "SR1018 layered/subrosa.toml set crates.theta.path = \"tests/theta.rs\"".to_owned(),
                 "SR1018 layered/tests/main.rs made it with the modules `alpha`, `beta`, `my_epsilon`".to_owned(),
             ]
         )
@@ -2299,6 +2314,7 @@ fn sr_fix_moves_the_test_layout_of_cargo_into_one_test_crate() {
             "layered alpha::adds passed",
             "layered beta::halves passed",
             "layered my_epsilon::dashes passed",
+            "theta reads passed",
         ]
     );
 }

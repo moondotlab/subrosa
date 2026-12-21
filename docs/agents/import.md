@@ -18,4 +18,14 @@ Import one Cargo workspace. Start with a trusted checkout, its Cargo build and n
 5. Require `written=true` after import. Compare `import.file` records, `manifests`, `locks`, `cargo` and `exported` with the actual changes.
 6. Repeat the baseline scope with Subrosa. Compare artifacts and individual outcomes. Check the export with stock Cargo before accepting the migration.
 
+Keep dependencies under conditions that never hold, such as `cfg(any())`. They still contribute to the lock.
+An inactive entry can name a different package from the same source. All entries that can build must agree on the package.
+
+For Nextest setup scripts, inspect each command and the test code that uses its output (`SR3002`).
+Declare [workspace fixtures](test.md#run-a-fixture) in the root manifest after import.
+Keep other setup steps until you verify equivalent behavior.
+A repeated import refuses existing native manifests (`SR3001`).
+
+A top-level preview uses the same job limit as an ordinary build.
+A preview inside a build script or test shares its caller's reservation.
 A successful preview establishes no test parity. Preserve the diff and stop on any unexplained change.

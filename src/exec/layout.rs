@@ -23,8 +23,7 @@ pub(crate) const CARGO_TESTS: Legacy = Legacy {
     form: "`test-layout = \"cargo\"`",
     code: "SR1018",
     since: "0.1.0",
-    way: "run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: \
-          one test crate links once, in place of one link for each file",
+    way: "run `sr fix` to remove `test-layout` and combine compatible tests in `tests/main.rs`",
 };
 
 /// The warnings about the test crates of a plan, after its build. It is a query apart from `Built`, so a warm no-op

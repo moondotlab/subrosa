@@ -808,7 +808,7 @@ async fn child(
         let message = format!("`sr {command}` cannot start in the copy: {error}");
         (None, vec![Diagnostic::error("SR5004", message)])
     };
-    let token = runtime.tokens().acquire().await.map_err(failed)?;
+    let token = runtime.tokens().preview().await.map_err(failed)?;
     let started = Instant::now();
     let ran = process::run(runtime, &spec, &token, std::future::pending(), |_| {}).await;
     let wall = started.elapsed();

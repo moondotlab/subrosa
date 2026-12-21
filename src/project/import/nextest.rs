@@ -601,7 +601,13 @@ fn other(name: &str, value: &Val, path: &str, context: (&str, &[Target]), report
                 }
             }
         }
-        "global-timeout" | "archive" | "bench" | "scripts" => report.push("SR3002", path, NO_HOME),
+        "scripts" => report.push(
+            "SR3002",
+            path,
+            "check each setup script and its callers. For a workspace binary, set `fixtures = [\"NAME=PACKAGE/BIN\"]` \
+             in the root `[test.groups.NAME]` with `tests` selectors for each consuming test binary",
+        ),
+        "global-timeout" | "archive" | "bench" => report.push("SR3002", path, NO_HOME),
         "priority" => report.push("SR3008", path, "subrosa orders the tests by their recorded runs"),
         "platform" => report.push("SR3003", path, "the group applies on each platform"),
         _ => report.push("SR3002", path, "nextest reads no such key"),

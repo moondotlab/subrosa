@@ -1093,7 +1093,9 @@ fn lines(view: &View, built: &View, inputs: &Inputs<'_>) -> Vec<Diagnostic> {
         lines.push(left_out(
             root,
             "`[test]`",
-            if inputs.test.unset_env.is_empty() {
+            if inputs.test.groups.iter().any(|group| !group.fixtures.is_empty()) {
+                "Cargo ignores these test settings. It supplies no fixture variables."
+            } else if inputs.test.unset_env.is_empty() {
                 "Cargo has no timeout, slow test, retry, or test group."
             } else {
                 "Cargo ignores these test settings and inherits the variables in `unset-env`."

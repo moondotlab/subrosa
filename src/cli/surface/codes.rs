@@ -257,12 +257,11 @@ pub(super) const CODES: &[Code] = &[
     Code {
         code: "SR1018",
         summary: "the test layout of Cargo",
-        explanation: "The package keeps the test layout of Cargo with `test-layout = \"cargo\"`, a legacy form: each \
-                      file of `tests/` is its own test crate, so each one links the test dependencies again. The \
-                      message gives the number of links. Native discovery builds one test crate, `tests/main.rs`, \
-                      with each other file of `tests/` as a module. Run `sr fix` to move each file into a module and \
-                      remove `test-layout`. A file with crate attributes, `harness = false`, or `fn main` stays a \
-                      declared crate.",
+        explanation: "With `test-layout = \"cargo\"`, each test crate links the test dependencies separately. The \
+                      message gives the number of links. Run `sr fix` to combine compatible tests in \
+                      `tests/main.rs`. A test crate stays separate if the move would change which groups select \
+                      its binary. Files with crate-only attributes, `harness = false` or `fn main` also stay \
+                      separate.",
     },
     Code {
         code: "SR1020",

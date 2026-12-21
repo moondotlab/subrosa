@@ -111,6 +111,13 @@ pub struct Tests {
     pub skipped: Vec<Skipped>,
 }
 
+fn bundle_fixture() -> Failure {
+    vec![Diagnostic::error(
+        "SR0005",
+        "a test bundle cannot supply fixture programs",
+    )]
+}
+
 impl Tests {
     /// Apply the root policy once, before thread selection, inventory and execution.
     pub(crate) fn configure(&mut self, settings: &TestSettings) {
@@ -119,6 +126,48 @@ impl Tests {
                 .retain(|(name, _)| !settings.unset_env.iter().any(|key| same_variable(name, key)));
         }
         self.settings.clone_from(settings);
+    }
+
+    /// Whether the project declares a runtime program for any test binary.
+    pub(crate) fn has_fixtures(&self) -> bool {
+        self.settings.groups.iter().any(|group| !group.fixtures.is_empty())
+    }
+
+    /// The programs of the groups that take this test binary. Fixtures always select whole binaries.
+    fn declared(&self, ids: &[TestIdentity<'_>]) -> impl Iterator<Item = &(String, String)> {
+        self.settings
+            .candidates(ids)
+            .into_iter()
+            .flat_map(|at| &self.settings.groups[at].fixtures)
+    }
+
+    /// A bundle carries no fixture programs. Refuse a selected consumer before running it.
+    pub(crate) fn check_bundle(&self) -> Result<(), Failure> {
+        if self.has_fixtures()
+            && let Some(runnable) = &self.bundled
+            && runnable
+                .bundle
+                .units
+                .iter()
+                .any(|u| self.declared(&of_case(&u.identities, None)).next().is_some())
+        {
+            return Err(bundle_fixture());
+        }
+        Ok(())
+    }
+
+    /// The ordinary binary roots to add after selection, before feature resolution for the fixtures.
+    pub(crate) fn fixture_targets(&self, plan: &Units, names: &Interner) -> Result<Vec<String>, Failure> {
+        let mut bins = Vec::new();
+        for run in units(plan) {
+            for (_, bin) in self.declared(&run.identities(plan, names)) {
+                if self.bundle.is_some() {
+                    return Err(bundle_fixture());
+                }
+                bins.push(bin.clone());
+            }
+        }
+        Ok(bins)
     }
 
     /// Whether this request can omit a verified compile-fail comparison on a qualified host.
@@ -1117,75 +1166,82 @@ pub(super) fn units(units: &Units) -> Vec<RunUnit> {
         .collect()
 }
 
-/// Bind each test variable to a binary root. A binary with unmet feature requirements has no unit.
-pub(super) fn fixtures(cx: &mut Cx<'_>, units: &Units) -> Result<Vec<(OsString, Id<crate::plan::Unit>)>, Failure> {
-    let names = Arc::clone(cx.names());
-    let Some(tests) = cx.lent::<super::Report>().and_then(|report| report.tests.as_ref()) else {
-        return Ok(Vec::new());
-    };
-    if tests.fixtures.is_empty() {
-        return Ok(Vec::new());
-    }
-    let names = names.read();
-    let bins: FastMap<_, _> = units
-        .roots
-        .iter()
-        .filter_map(|id| {
-            let u = &units.units[id.index()];
-            (u.kind == CrateKind::Bin && !u.harness).then(|| ((names.text(u.package), names.text(u.krate)), *id))
-        })
-        .collect();
-    tests
-        .fixtures
-        .iter()
-        .map(|(name, target)| {
-            let Some(&unit) = target.split_once('/').and_then(|key| bins.get(&key)) else {
-                return Err(vec![Diagnostic::error(
-                    "SR4006",
-                    format!("fixture `{target}` needs features outside the default set"),
-                )]);
-            };
-            Ok((name.into(), unit))
-        })
-        .collect()
+/// Resolve a fixture once per link, even when several groups use it under different names.
+#[derive(Debug)]
+pub(super) struct Fixture {
+    pub(super) unit: Id<crate::plan::Unit>,
+    placed: std::sync::OnceLock<Result<(), Diagnostic>>,
 }
 
-/// What the scheduler reads of a run unit: the crate that the log names, the actions that it
-/// needs before it starts, its memory-history identity, and the key of its history note. It holds no other index of
-/// the plan.
+/// The links and runtime programs that one run needs, with its keys for memory admission and history.
 #[derive(Debug)]
 pub(super) struct Scheduled {
     pub(super) krate: String,
     pub(super) needs: Vec<Need>,
+    pub(super) fixtures: Vec<(String, Arc<Fixture>)>,
     pub(super) admission: crate::format::admission::Unit,
     pub(super) history: String,
 }
 
 /// What the scheduler reads of each run unit of `exec`, in their order.
-pub(super) fn scheduled(exec: &Exec<'_>) -> Vec<Scheduled> {
+pub(super) fn scheduled(exec: &Exec<'_>, tests: &Tests) -> Result<Vec<Scheduled>, Failure> {
+    let names = exec.names.read();
+    let mut bins = FastMap::default();
+    let declared = tests.has_fixtures();
+    if !tests.fixtures.is_empty() || declared {
+        for &unit in &exec.units.roots {
+            let u = &exec.units.units[unit.index()];
+            if u.kind == CrateKind::Bin && !u.harness {
+                bins.insert(
+                    (names.text(u.package), names.text(u.krate)),
+                    Arc::new(Fixture {
+                        unit,
+                        placed: std::sync::OnceLock::new(),
+                    }),
+                );
+            }
+        }
+    }
     (exec.tests.iter())
-        .map(|&run_unit| {
+        .map(|&run| {
+            let u = &exec.units.units[run.unit()];
             let admission = crate::format::admission::Unit {
-                key: exec.units.units[run_unit.unit()].id,
+                key: u.id,
                 work: crate::format::admission::Work::Test,
             };
-            let names = exec.names.read();
-            let mut needs = run_unit.needs(exec.units);
-            for &(_, unit) in &exec.fixtures {
+            let mut needs = run.needs(exec.units);
+            let mut fixtures = Vec::<(String, Arc<Fixture>)>::new();
+            let ids = declared.then(|| run.identities(exec.units, &names));
+            let declared = ids.iter().flat_map(|ids| tests.declared(ids));
+            for (name, target) in tests.fixtures.iter().chain(declared) {
+                let Some(program) = target.split_once('/').and_then(|key| bins.get(&key)) else {
+                    return Err(vec![Diagnostic::error(
+                        "SR4006",
+                        format!("fixture `{target}` needs features outside the default set"),
+                    )]);
+                };
+                if fixtures.iter().any(|(key, _)| same_variable(key, name)) {
+                    return Err(vec![Diagnostic::error(
+                        "SR1003",
+                        format!("two fixtures set `{name}` for the same test binary"),
+                    )]);
+                }
+                fixtures.push((name.clone(), Arc::clone(program)));
                 let file = Need {
-                    action: unit.raw(),
+                    action: program.unit.raw(),
                     artifact: Artifact::File,
                 };
                 if !needs.contains(&file) {
                     needs.push(file);
                 }
             }
-            Scheduled {
-                krate: names.text(exec.units.units[run_unit.unit()].krate).to_owned(),
+            Ok(Scheduled {
+                krate: names.text(u.krate).to_owned(),
                 needs,
+                fixtures,
                 admission,
-                history: run_unit.history(exec.units, &names, &exec.workspace),
-            }
+                history: run.history(exec.units, &names, &exec.workspace),
+            })
         })
         .collect()
 }
@@ -1422,12 +1478,6 @@ pub(super) fn cap(cx: &mut Cx<'_>, jobs: usize) -> Option<(usize, Arc<tokio::syn
     let libtest = tests.class == Class::Shared && tests.fuzz.is_none();
     let most = threads(&tests.args, &tests.env).filter(|&most| most < jobs && libtest)?;
     Some((most, Arc::new(tokio::sync::Semaphore::new(most))))
-}
-
-/// One command places its fixtures once. Concurrent test launches must not replace the same temporary file.
-pub(super) struct FixtureFiles {
-    programs: Vec<(OsString, FinalFile)>,
-    placed: std::sync::OnceLock<Result<(), Diagnostic>>,
 }
 
 /// A final file of a run unit, which goes to its place before the run unit starts.

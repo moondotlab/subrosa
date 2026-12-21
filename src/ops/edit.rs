@@ -1937,7 +1937,7 @@ async fn fixes(
         let Some((_, document, codes)) = documents.iter_mut().find(|(known, ..)| known == package) else {
             continue;
         };
-        match layout(runtime, session, (root, dir), tests, document).await? {
+        match layout(runtime, session, (root, dir, package), tests, document).await? {
             Ok(Some((path, main, modules))) => {
                 let file = slashed(path.strip_prefix(&root.dir).unwrap_or(&path));
                 let modules: Vec<String> = modules.iter().map(|module| format!("`{module}`")).collect();
@@ -2053,16 +2053,15 @@ const KEYWORDS: &[&str] = &[
     "become", "box", "do", "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "yield",
 ];
 
-/// The native test layout of the package in `dir` in its manifest `document`: one test crate, `tests/main.rs`, with a
-/// module for each crate of `tests`, the test crates of the test layout of Cargo. Its `#[path]` names the file, which
-/// then resolves its own `mod` items as a crate root does. A crate stays a declared crate when `[crates]` names it,
-/// its name is no module name, or its source has `fn main`, a path of `crate::`, or an inner attribute that a module
-/// does not take. Then `test-layout` goes. Gives the path, the text, and the modules of `tests/main.rs`, `None` with
-/// no module, and SR1031 when `tests/main.rs` is a test crate of its own.
+/// Combine compatible test crates in `tests/main.rs`. A `#[path]` module keeps the file's own module lookup.
+/// Keep a crate separate if its groups change, the manifest names it, or its name cannot name a module.
+/// A source with `fn main`, a `crate::` path or a crate-only attribute also stays separate.
+/// Remove `test-layout`. Return the new file and modules, or `None` when no module moved.
+/// Report SR1031 if `tests/main.rs` already has its own crate.
 async fn layout(
     runtime: &rt::Context,
     session: &mut Session,
-    (root, dir): (&Root, &Path),
+    (root, dir, package): (&Root, &Path, &str),
     tests: &[(String, String)],
     document: &mut Document,
 ) -> Result<Result<Option<(PathBuf, String, Vec<String>)>, Diagnostic>, Vec<Diagnostic>> {
@@ -2073,6 +2072,9 @@ async fn layout(
             warning.help("move `tests/main.rs` into a module of the test crate by hand")
         ));
     }
+    let settings = session.engine.get::<project::TestTable>(runtime, root).await?;
+    let groups = |krate: &str| settings.candidates(&[((package, krate, "test"), None)]);
+    let merged = groups(package);
     let (mut main, mut modules) = (String::new(), Vec::new());
     for (name, path) in tests {
         let source = session.engine.read(runtime, &root.dir.join(dir).join(path)).await?;
@@ -2101,7 +2103,7 @@ async fn layout(
             })
         };
         let held = text.is_some_and(|text| !text.contains("fn main") && !text.contains("crate::") && inner(text));
-        if named && held && !declared {
+        if named && held && !declared && groups(name) == merged {
             let file = path.strip_prefix("tests/").unwrap_or(path);
             writeln!(main, "#[path = {file:?}]\nmod {module};").unwrap_or_default();
             modules.push(module);

@@ -19,15 +19,23 @@ A fixture is a workspace binary that a test runs.
 For example, `handles_name` can start the `server` binary of the `tools` package.
 
 1. Read the path with `std::env::var_os("TEST_SERVER")` in the test.
-2. Give Subrosa the variable, package and binary in the same command.
+2. Name the test binary and its fixture in the root `subrosa.toml`.
+   This example selects the integration test `requests`.
 
-   ```sh
-   sr test --locked -p greet handles_name --fixture TEST_SERVER=tools/server
+   ```toml
+   [test.groups.requests]
+   tests = ["package:greet kind:test crate:requests"]
+   fixtures = ["TEST_SERVER=tools/server"]
    ```
 
-Subrosa can compile the test and the fixture together. The test waits for the program to link.
+3. Run `sr test` or select a test as before.
+
+Subrosa builds the fixture when you select its test binary.
+Other test binaries can start before the fixture links.
 The fixture uses default features even when you select other features for the test.
-Repeat `--fixture` for each program.
+
+For a single run, omit the declaration and use `sr test --locked -p greet handles_name --fixture TEST_SERVER=tools/server`.
+This gives the path to all selected tests.
 
 ## Which tests ran?
 

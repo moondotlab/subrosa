@@ -641,10 +641,13 @@ impl<'p> Schedule<'p> {
                 .collect();
             Diagnostic::error("SR4002", format!("the actions of {} form a cycle", crates.join(" → ")))
         })?;
-        // Every test waits for every fixture. Put ready fixture work before independent compiles.
-        // Keep the longest path first within each set. Independent work can take every remaining slot.
-        if !exec.built && !exec.fixtures.is_empty() {
-            let fixtures = exec.units.needed(exec.fixtures.iter().map(|&(_, unit)| unit));
+        // Keep ready fixture work ahead of independent compiles when a test needs it.
+        if !exec.built && exec.scheduled.iter().any(|run| !run.fixtures.is_empty()) {
+            let fixtures = exec.units.needed(
+                exec.scheduled
+                    .iter()
+                    .flat_map(|run| run.fixtures.iter().map(|(_, file)| file.unit)),
+            );
             let longest = priority.iter().copied().max().unwrap_or_default();
             for (index, score) in priority[..actions].iter_mut().enumerate() {
                 if Id::from_index(exec.lowering.unit(index).0).is_some_and(|unit| fixtures.contains(unit)) {

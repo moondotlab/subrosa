@@ -11,5 +11,8 @@ Match `--target TRIPLE` and `--profile NAME` or `--release`.
 Inspect each `fix.round`, `edits[]` by `path`, `base` and `digest`, and `fixes[]` by `code`, `file` and `change`.
 Count changes only when `kept` is true. Check [lock changes](lock.md).
 
+`sr fix` can merge test files into `tests/main.rs`. It keeps a separate crate when the new name changes which groups select the binary.
+Check the [fixture bindings](test.md#run-a-fixture) and case selectors after the move.
+
 Require exit 0 for success. Review the diff even if the command fails. Verify affected contexts, tests and any [Cargo export](export.md).
 Stop on unapproved changes. Preserve unrelated edits.

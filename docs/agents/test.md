@@ -25,18 +25,29 @@ Verify with the same options. Read [sr why reuse](why-reuse.md) before the next 
 
 ## Run a fixture
 
-A fixture is a workspace binary that tests run. Repeat `--fixture NAME=PACKAGE/BIN` on `sr test`.
-Supply the exact package and binary names. A selector limits the tests. It leaves the fixtures in the plan.
+A fixture is a workspace binary that tests run. Declare its consumers in the root `subrosa.toml`.
+
+```toml
+[test.groups.requests]
+tests = ["package:greet kind:test crate:requests"]
+fixtures = ["TEST_SERVER=tools/server"]
+```
+
+Use whole test binaries in `tests`. Case selectors and invalid bindings give `SR1003`.
+Subrosa combines bindings from all matching groups. Two bindings for one variable in one binary give `SR1003`.
+Only selected consumers need the program. Filtering case names still requires the program for a matching binary.
+For a single run, repeat `--fixture NAME=PACKAGE/BIN` to add programs for all selected tests.
 
 1. Choose a distinct variable for each binding. Use the same name rules as `--unset-env`.
-   Avoid names that Subrosa controls, including `CARGO_BIN_EXE_*` and `SUBROSA_*` (`SR0004`).
+   Avoid names that Subrosa controls, including `CARGO_BIN_EXE_*` and `SUBROSA_*`. Invalid command bindings give `SR0004`.
 2. Check each binary against the workspace (`SR4003`). Enable its required features by default (`SR4006`).
    Subrosa resolves the fixtures together with default features for the test target and profile.
    Test feature options apply only to the test resolution.
 3. Read the path from the variable at run time. Each binding overrides an inherited value for the tests.
-   Build scripts and compilers get no binding from this option.
+   Build scripts and compilers get no fixture binding. A failed link blocks its consumers.
    Run the file at its private path under `target/`. A source edit keeps the path stable. Different build settings can change it.
-4. Keep the bindings when you repeat or verify the run. Omit them for plans, shards and bundles (`SR0005`).
+4. Keep the bindings when you repeat or verify the run. Omit `--fixture` for plans, shards and bundles (`SR0005`).
+   `--no-run` skips declared fixtures. Bundles cannot supply declared fixtures (`SR0005`).
 
 ## Read results
 

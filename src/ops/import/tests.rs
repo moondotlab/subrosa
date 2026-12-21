@@ -423,9 +423,7 @@ fn cargo_test_layout_and_failed_imports_keep_existing_manifests() {
         .map(|line| (line.message.as_str(), &line.notes[..]))
         .collect();
     let notes = [
-        "run `sr fix`, which moves each file of `tests/` into a module of `tests/main.rs` and removes `test-layout`: \
-         one test crate links once, in place of one link for each file"
-            .to_owned(),
+        "run `sr fix` to remove `test-layout` and combine compatible tests in `tests/main.rs`".to_owned(),
         "the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = \"cargo\"`".to_owned(),
     ];
     let message = "crates/app/Cargo.toml: the test layout of `app` is not imported as written";
@@ -2743,9 +2741,9 @@ fn the_import_writes_a_ui_crate_for_each_trybuild_test_that_it_reads() {
     };
     let layout = |member: &str| {
         format!(
-            "SR3010 | {member}/Cargo.toml: the test layout of `{member}` {tail} | run `sr fix`, which moves each file of \
-             `tests/` into a module of `tests/main.rs` and removes `test-layout`: one test crate links once, in place of \
-             one link for each file | the first release 12 months after subrosa 0.1.0 removes the legacy form `test-layout = \"cargo\"`"
+            "SR3010 | {member}/Cargo.toml: the test layout of `{member}` {tail} | run `sr fix` to remove \
+             `test-layout` and combine compatible tests in `tests/main.rs` | the first release 12 months after \
+             subrosa 0.1.0 removes the legacy form `test-layout = \"cargo\"`"
         )
     };
     let kept = |krate: &str, test: &str, why: &str| {

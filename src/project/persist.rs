@@ -646,6 +646,7 @@ impl Persist for TestGroup {
             e.allocation(selector.text.len());
             e.str(&selector.text);
         });
+        self.fixtures.encode(e);
         self.threads.encode(e);
         match self.cores {
             None => e.u8(0),
@@ -671,6 +672,7 @@ impl Persist for TestGroup {
         let tests = (texts.iter())
             .map(|text| Selector::parse(text).ok())
             .collect::<Option<_>>()?;
+        let fixtures = Persist::decode(d)?;
         let threads = Persist::decode(d)?;
         let cores = match d.u8()? {
             0 => None,
@@ -681,6 +683,7 @@ impl Persist for TestGroup {
         Some(Self {
             name,
             tests,
+            fixtures,
             threads,
             cores,
             timeout: Persist::decode(d)?,

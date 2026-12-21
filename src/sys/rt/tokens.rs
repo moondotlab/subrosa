@@ -770,6 +770,28 @@ impl Tokens {
 
     /// Waits for local job quota, then machine capacity. A wait owns no native machine slot.
     pub(crate) async fn request(&self, demand: Demand, wait: impl FnMut(Wait)) -> io::Result<Token> {
+        let mut token = self.local_slot().await?;
+        if let Some(client) = self.machine.get() {
+            token.admission = Some(match self.inherited.get() {
+                Some(parent) => Backing::Inherited(Arc::clone(parent), Arc::clone(client)),
+                None => Backing::Machine(Arc::new(client.acquire(demand, wait).await?)),
+            });
+        }
+        Ok(Token { owner: Arc::new(token) })
+    }
+
+    /// A preview runs a complete `sr` command. It takes its own machine leases for its actions.
+    /// An import inside an action must still pass that action's reservation to the preview.
+    pub(crate) async fn preview(&self) -> io::Result<Token> {
+        if self.inherited().is_some() {
+            return self.acquire().await;
+        }
+        Ok(Token {
+            owner: Arc::new(self.local_slot().await?),
+        })
+    }
+
+    async fn local_slot(&self) -> io::Result<Owner> {
         if self.machine_enabled() && self.machine.get().is_none() {
             return Err(io::Error::other("machine admission is not initialized"));
         }
@@ -795,20 +817,7 @@ impl Tokens {
                 break Held::Permit(Some(permit), Arc::clone(&self.served));
             }
         };
-        let mut token = Owner {
-            paying: Paying::new(held),
-            admission: None,
-            reservation: None,
-            invocation: None,
-            root: self.clone(),
-        };
-        if let Some(client) = self.machine.get() {
-            token.admission = Some(match self.inherited.get() {
-                Some(parent) => Backing::Inherited(Arc::clone(parent), Arc::clone(client)),
-                None => Backing::Machine(Arc::new(client.acquire(demand, wait).await?)),
-            });
-        }
-        Ok(Token { owner: Arc::new(token) })
+        Ok(self.local_owner(held))
     }
 
     /// Runs `work` on this thread, and on one more helper thread for each spare token, at most `parts` runs in all.

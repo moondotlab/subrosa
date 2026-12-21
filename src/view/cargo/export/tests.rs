@@ -193,6 +193,7 @@ fn the_export_names_each_native_item_with_no_cargo_form() {
             groups: vec![TestGroup {
                 name: "serial".to_owned(),
                 tests: Vec::new(),
+                fixtures: Vec::new(),
                 threads: Some(1),
                 cores: None,
                 timeout: None,

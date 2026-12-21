@@ -929,6 +929,7 @@ fn scheduled(exec: &Exec<'_>, bundle: &bundle::Bundle, unit: &bundle::RunUnit) -
     runner::Scheduled {
         krate: unit.krate.clone(),
         needs: Vec::new(),
+        fixtures: Vec::new(),
         admission: crate::format::admission::Unit {
             key: unit.unit,
             work: crate::format::admission::Work::Test,

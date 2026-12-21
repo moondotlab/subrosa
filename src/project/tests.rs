@@ -130,6 +130,7 @@ fn package(project: &Project, name: &str) -> crate::engine::Value<super::Package
 /// Also catches missing defaults and defaults that override member values. Catches missed conventional crates and
 /// `tests/` files other than `main.rs` treated as crates instead of modules. Catches requirements rejected or made
 /// ambiguous by example names (tracing). Catches shared entries or repeated member entries counted as second sources.
+/// An inactive alias still needs its lock entry. Rejecting it prevents the import of semver.
 #[test]
 fn workspace_names_resolve_to_members_crates_and_requirements() {
     let scratch = Scratch::new(&[
@@ -150,6 +151,8 @@ fn workspace_names_resolve_to_members_crates_and_requirements() {
              vendored = true\nown = { path = \"./../../../vendor/x\" }\n\n\
              [build-deps]\nrandom = { package = \"rand\", public = true }\n\n\
              [test-deps]\nserde = [{ version = \"1.0.219\", when = \"cfg(unix)\" }, { when = \"cfg(windows)\" }]\n\
+             data = [{ version = \"1\", package = \"serde_core\" }, \
+                     { version = \"1\", package = \"serde\", when = \"cfg(any())\" }]\n\
              core = [{ when = \"cfg(unix)\" }, { when = \"cfg(windows)\" }]\n",
         ),
         ("crates/engine/src/lib.rs", ""),
@@ -210,6 +213,8 @@ fn workspace_names_resolve_to_members_crates_and_requirements() {
         ("random", DepClass::Build, "rand ^0.9"),
         ("serde", DepClass::Test, "serde ^1.0.219"),
         ("serde", DepClass::Test, "serde ^1.0.219"),
+        ("data", DepClass::Test, "serde_core ^1"),
+        ("data", DepClass::Test, "serde ^1"),
         ("core", DepClass::Test, "member core"),
         ("core", DepClass::Test, "member core"),
     ];
@@ -575,7 +580,17 @@ fn rule_violations_are_coded() {
         (
             "[test.groups.db]\ntests = [\"crate:x\"]\n",
             "SR1004",
-            "`[test.groups.db]` sets nothing: give it `threads`, `cores`, `timeout`, `slow`, `retries`, or `process`",
+            "`[test.groups.db]` sets nothing: give it `threads`, `cores`, `timeout`, `slow`, `retries`, `fixtures`, or `process`",
+        ),
+        (
+            "[test.groups.db]\ntests = [\"test:one\"]\nfixtures = [\"SERVER=m/server\"]\n",
+            "SR1003",
+            "the selector `test:one` of `[test.groups.db]` must select whole binaries for `fixtures`",
+        ),
+        (
+            "[test.groups.db]\ntests = [\"crate:x\"]\nfixtures = [\"PATH=m/server\"]\n",
+            "SR1003",
+            "a fixture needs `NAME=PACKAGE/BIN` with a free variable name",
         ),
         (
             "[test.groups.db]\ntests = [\"crate:x\"]\nprocess = \"one\"\n",

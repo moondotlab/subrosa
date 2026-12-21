@@ -537,7 +537,8 @@ fn an_import_check_writes_nothing_and_builds_a_private_copy() {
     );
 }
 
-/// Contract: the report of `sr import --check` gives one SR3008 line for each package
+/// The preview must give build scripts the normal job count. Treating the build as one action forced it to one job.
+/// The report of `sr import --check` gives one SR3008 line for each package
 /// and question of the build-time code of its cold build, which subrosa answers from the facts of the build. Catches a
 /// build that gives no `asked` record, and one line for each action in place of each package: the build script of
 /// `util` runs twice, for the host of the build script of `tool` and for the target. Oracle: the Cargo view gives the
@@ -549,6 +550,8 @@ fn an_import_check_names_each_question_of_build_time_code() {
     let (root, store) = (dir.join("ws"), dir.join("store"));
     let toolchain = format!("[toolchain]\nchannel = \"{}\"\n", pinned::channel());
     let script = "fn main() {\n    \
+                  let jobs = std::thread::available_parallelism().unwrap();\n    \
+                  assert_eq!(std::env::var(\"NUM_JOBS\").unwrap(), jobs.to_string());\n    \
                   let cargo = std::env::var_os(\"CARGO\").unwrap();\n    \
                   let output = std::process::Command::new(cargo)\n        \
                   .args([\"metadata\", \"--format-version\", \"1\", \"--no-deps\"])\n        \

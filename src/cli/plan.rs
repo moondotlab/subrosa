@@ -1014,19 +1014,15 @@ async fn build(
         && parsed.rest.is_empty();
     let mut fixtures = Vec::<(String, String)>::new();
     for value in parsed.values("fixture") {
-        let (name, target) = value.split_once('=').unwrap_or_default();
-        let (package, bin) = target.split_once('/').unwrap_or_default();
-        if crate::project::reserved(name)
-            || !crate::project::is_name(package)
-            || !crate::project::is_crate_name(bin, false)
-            || fixtures
+        let Some((name, target)) = crate::project::fixture(value).filter(|(name, _)| {
+            !fixtures
                 .iter()
                 .any(|(key, _)| crate::sys::process::same_variable(key, name))
-        {
+        }) else {
             let error = Diagnostic::error("SR0004", "`--fixture` needs a distinct variable and a workspace binary")
                 .help("use `--fixture NAME=PACKAGE/BIN` with a variable that Subrosa does not control");
             return Err(fail(error, EXIT_USAGE));
-        }
+        };
         fixtures.push((name.to_owned(), target.to_owned()));
     }
     if !fixtures.is_empty() {

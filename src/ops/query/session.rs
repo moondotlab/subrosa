@@ -265,6 +265,37 @@ impl Session {
         (plan, mode, store): (&crate::plan::Request, crate::toolchain::Mode, PathBuf),
         (fail_fast, feed, mut tests): RunOptions,
     ) -> Result<Build, Vec<Diagnostic>> {
+        let mut with_fixtures = None;
+        // The root `[test]` configures each run of `sr test`. A campaign of `sr fuzz` takes
+        // none of it, because its budget bounds it.
+        if let Some(tests) =
+            (tests.as_mut()).filter(|tests| tests.class == crate::exec::Class::Shared && tests.fuzz.is_none())
+        {
+            tests.configure(&*self.engine.get::<project::TestTable>(runtime, root).await?);
+            if tests
+                .settings
+                .groups
+                .iter()
+                .any(|group| group.process == Some(project::Process::Shared))
+            {
+                tests.case_files.clear();
+            }
+            // Match only the roots left after package, change and test selection.
+            if !tests.no_run && tests.has_fixtures() {
+                let units = self
+                    .engine
+                    .get::<crate::plan::Plan>(runtime, &crate::plan::Plan::key(root, plan))
+                    .await?;
+                let bins = tests.fixture_targets(&units, &self.engine.names().read())?;
+                if !bins.is_empty() {
+                    let request = with_fixtures.insert(plan.clone());
+                    request.crates.extend(bins);
+                    request.crates.sort_unstable();
+                    request.crates.dedup();
+                }
+            }
+        }
+        let plan = with_fixtures.as_ref().unwrap_or(plan);
         let warnings = crate::ops::ci::supply::admit(self, runtime, request, root, plan).await?;
         // A trial whose input changes while it builds, such as the `Cargo.lock` that a `cargo build` beside it writes,
         // lowers again and builds again, once (task 05-2, acceptance 5). A trial runs no bundle, so its tests come
@@ -668,6 +699,7 @@ impl Session {
         (fail_fast, feed, mut tests): (bool, Option<Arc<crate::exec::Feed>>, crate::exec::Tests),
     ) -> Result<Build, Vec<Diagnostic>> {
         tests.configure(&*self.engine.get::<project::TestTable>(runtime, root).await?);
+        tests.check_bundle()?;
         self.hold_target(runtime, root, true).await?;
         let dir = store.join("state").join(crate::store::workspace(&root.dir));
         self.hold_state(runtime, &dir)
@@ -737,7 +769,7 @@ impl Session {
         request: &Request<'_>,
         root: &Root,
         (plan, mode, store): (&crate::plan::Request, crate::toolchain::Mode, PathBuf),
-        ((fail_fast, feed, mut tests), shared): Options,
+        ((fail_fast, feed, tests), shared): Options,
     ) -> Result<Build, Vec<Diagnostic>> {
         let key = crate::plan::Plan::key(root, plan);
         // The lint severity and the lowering of the plan have this one key.
@@ -746,21 +778,6 @@ impl Session {
         self.engine.encoded::<crate::plan::Plan>(runtime, &key).await?;
         let severity = self.engine.get::<crate::exec::Severity>(runtime, &lowered).await?;
         let testing = tests.as_ref().is_some_and(|tests| !tests.no_run);
-        // The root `[test]` configures each run of `sr test`. A campaign of `sr fuzz` takes
-        // none of it, because its budget bounds it.
-        if let Some(tests) =
-            (tests.as_mut()).filter(|tests| tests.class == crate::exec::Class::Shared && tests.fuzz.is_none())
-        {
-            tests.configure(&*self.engine.get::<project::TestTable>(runtime, root).await?);
-            if tests
-                .settings
-                .groups
-                .iter()
-                .any(|group| group.process == Some(project::Process::Shared))
-            {
-                tests.case_files.clear();
-            }
-        }
         self.hold_target(
             runtime,
             root,
