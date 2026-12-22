@@ -542,8 +542,8 @@ impl Scratch {
             (fs::read(&program).unwrap(), fs::metadata(&program).unwrap().permissions())
         });
         let sysroot = self.dir.join("toolchain");
-        fs::create_dir_all(sysroot.join("lib/rustlib")).unwrap();
-        fs::create_dir_all(sysroot.join("bin")).unwrap();
+        let bin = sysroot.join("bin");
+        fs::create_dir_all(&bin).unwrap();
         // Store cleanup can run between the test releasing the lock and the compiler opening it.
         let path = sysroot.join("producer.lock");
         let gate = fs::File::create(&path).unwrap();
@@ -554,15 +554,17 @@ impl Scratch {
             hold.unwrap_or_default().to_owned(),
             path.display().to_string(),
         ];
-        fs::write(sysroot.join("bin/gate"), settings.join("\n")).unwrap();
-        let rustc = sysroot
-            .join("bin")
-            .join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
-        fs::write(&rustc, &fixture.0).unwrap();
-        fs::set_permissions(&rustc, fixture.1.clone()).unwrap();
-        writable(&rustc);
-        age(&sysroot);
-        self.sysroot = sysroot;
+        fs::write(bin.join("gate"), settings.join("\n")).unwrap();
+        // Reopening the compiler for writes can invalidate its signature on macOS. Set its time only once.
+        if self.sysroot != sysroot {
+            fs::create_dir_all(sysroot.join("lib/rustlib")).unwrap();
+            let rustc = bin.join(crate::toolchain::RUSTC);
+            fs::write(&rustc, &fixture.0).unwrap();
+            fs::set_permissions(&rustc, fixture.1.clone()).unwrap();
+            writable(&rustc);
+            age(&sysroot);
+            self.sysroot = sysroot;
+        }
         self.feed = Some(Arc::default());
         gate
     }
@@ -4778,8 +4780,8 @@ fn main() {
 /// ones `hello again`, and a mix `hi again`. With one token, `mid` starts after `util` publishes, and `app` starts
 /// after the gate releases `mid`. A first build reads the file of `app` only after its compile, which waits for the
 /// gate. A build takes its start from the clock of file changes, which runs up to one tick behind: the coarse clock on
-/// Linux, and 15.625 ms on Windows. So each build starts a tick after the last write before it, which includes the
-/// compiler that a gate writes, and each read of an edit waits for a later tick.
+/// Linux, and 15.625 ms on Windows. Each build starts a tick after the gate writes its settings.
+/// Each read of an edit waits for a later tick.
 #[test]
 fn a_build_that_reads_two_states_of_its_sources_places_nothing() {
     let mut scratch = Scratch::new();
