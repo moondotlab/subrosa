@@ -82,7 +82,7 @@ While a command waits for that result, independent work can continue. Each workt
 
 ![Worktree A compiles and links an executable. Worktree B checks the inputs and reuses it. The last row shows separate source tools.](assets/subrosa-architecture.svg)
 
-The top two rows show `sr build` in 0.3.0. The source tools in the last row are under development on `main`.
+The top two rows show `sr build` in 0.3.0. The last row shows the formatter, linter and [editor preview](docs/people/use-the-editor.md) on `main`.
 
 Unrelated projects can [share a dependency](docs/people/parallel-work.md) when the compiler, backend, target, profile, features, and observed inputs match.
 A build script that reads the checkout path can run again. A check can stop after producing metadata. A build still needs code to link.

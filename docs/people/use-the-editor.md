@@ -1,17 +1,15 @@
 # Use the Subrosa editor (preview)
 
-`sr lsp` serves Rust to your editor: syntax while you type, the compiler check of each save, and navigation, hover and
-completion from the facts of the saved check. It is a preview. Expect gaps, and report them.
+`sr lsp` checks Rust syntax as you type. When you save, it checks the saved files with the compiler.
+Pending saves in the same directory can share one check.
 
-1. Install Subrosa 0.4.0 or later. [Install Subrosa](install.md) gives the steps. An earlier `sr` has no editor:
-   run `sr self update`.
-2. Give the compiler facts their component. Navigation, hover and completion need rustc 1.100 or later with
-   `rustc-dev`.
-   - For a toolchain of rustup, run `rustup component add rustc-dev` for the toolchain of the project.
-   - For a toolchain that Subrosa installs, add `rustc-dev` to `components` in the `[toolchain]` table of
-     `subrosa.toml`.
+1. Use a [Subrosa installation](install.md) with the editor preview (0.4.0 or later).
+   Run `sr lsp --help` in your editor's terminal to check availability.
+2. For navigation, hover and completion, use rustc 1.100 or later with `rustc-dev`.
+   - With rustup, run `rustup component add rustc-dev` for the project toolchain.
+   - With Subrosa, add `rustc-dev` to `components` under `[toolchain]` in `subrosa.toml`.
 
-   Without it, syntax and the save check still work.
+   Syntax and save checks work without `rustc-dev`.
 3. Set up your editor.
 
    | Editor | Setup |
@@ -24,23 +22,25 @@ completion from the facts of the saved check. It is a preview. Expect gaps, and 
    | Helix | In `languages.toml`, add a language server `sr` with `command = "sr"` and `args = ["lsp"]`, and select it for Rust. |
    | Vim 9 | Start `sr lsp` from an LSP plugin for Rust files, or use the plugin in the Subrosa repository at `editors/vim`. |
 
-4. Open the project and save a Rust file once. The first saved check gives the facts. Then go to the definition of a
-   name to confirm the setup.
-   Each save runs the build scripts and procedural macros of the project, so open only a project that you trust.
-   In an untrusted VS Code or Cursor workspace, the extension stays off.
+4. Open a trusted project and save a Rust file. A save can run build scripts and procedural macros.
+   VS Code and Cursor disable the extension in untrusted workspaces.
+5. With `rustc-dev`, go to a definition to confirm the setup.
 
-If nothing answers, run `sr lsp --help` in the terminal of the editor. An error there names the cause.
-The output channel or log of the language client shows each message of `sr`.
+Check the language client's output or log for errors.
+Your editor updates the extension. Run `sr self update` to update the server.
 
-Your editor updates its extension. Run `sr self update` to update the server, which gives most of the improvements.
+## Format Rust files
+
+The native formatter accepts `max_width` from 10 through 250 in `rustfmt.toml`.
+In a Subrosa project, the editor and `sr fmt` use the same formatter settings for each crate.
+To use rustfmt, set `engine = "rustfmt"` under `[format]` in the root `subrosa.toml`.
 
 ## Limits of the preview
 
 - Navigation and hover come from the last saved check. After an edit outside one function body, they decline until the
   next save. A new item or import completes after its save.
-- Type errors show on save, not while you type.
+- Type errors appear when you save.
 - Rename, auto-import, signature help and inlay hints are not available yet.
-- Formatting declines when `rustfmt.toml` sets `max_width`.
 - RustRover and the JetBrains Rust plugin are not supported. Their own analysis shows each finding and completion a
   second time.
 
