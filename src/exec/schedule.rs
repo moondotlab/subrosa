@@ -2631,7 +2631,14 @@ impl<'r> Turn<'_, '_, '_, 'r> {
             && !self.schedule.queue.is_empty()
             && let Some(operation) = self.exec.operation.clone()
         {
-            match (self.runtime.serve(operation.dir(), operation.id(), self.exec.jobs)).at(operation.dir()) {
+            // Only a top-level test command dispatches independent cases. A nested command
+            // stays within its inherited grant and an exclusive benchmark keeps its CPU cap.
+            let serve = if self.shared.dispatch.is_some() && !self.exclusive && !self.exec.scheduled.is_empty() {
+                rt::Context::serve_quota
+            } else {
+                rt::Context::serve
+            };
+            match serve(self.runtime, operation.dir(), operation.id(), self.exec.jobs).at(operation.dir()) {
                 Ok(served) => self.serving = Some(served),
                 Err(error) => {
                     self.errors.push(store_error(&error));

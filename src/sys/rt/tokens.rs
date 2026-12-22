@@ -971,12 +971,22 @@ impl super::Context {
     /// The fifo or semaphore cannot be created.
     pub fn serve(&self, dir: &Path, name: &str, tokens: usize) -> io::Result<Serving<'_>> {
         let root = &self.tokens;
+        self.serve_quota(
+            dir,
+            name,
+            if root.machine_enabled() {
+                tokens.min(root.count())
+            } else {
+                tokens
+            },
+        )
+    }
+
+    /// The command owns the local quota for independent cases. Each case still requests memory
+    /// from the machine. Compilation and optional child threads still need machine CPU leases.
+    pub(crate) fn serve_quota(&self, dir: &Path, name: &str, tokens: usize) -> io::Result<Serving<'_>> {
+        let root = &self.tokens;
         let tokens = tokens.clamp(1, MOST_TOKENS);
-        let tokens = if root.machine_enabled() {
-            tokens.min(root.count())
-        } else {
-            tokens
-        };
         // No token of the pool returns while this holds the slot of the jobserver.
         let mut served = root.served.lock();
         let permits = loop {

@@ -1223,6 +1223,45 @@ fn the_token_pool_has_one_token_for_each_core() {
     });
 }
 
+/// Four independent case grants fit a four-job command on a two-core host. An ordinary
+/// build keeps the CPU limit. All places return after the command.
+#[test]
+fn independent_case_quota_can_exceed_the_machine_cpu_count() {
+    let name = format!("sr-case-quota-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut runtime = Runtime::new().unwrap();
+    runtime.context.tokens = super::Tokens::new(2, Arc::clone(&runtime.context.jobs), runtime.context.handle.clone());
+    runtime.run(async |context| {
+        let tokens = context.tokens();
+        tokens.enable_machine();
+        for (cases, expected) in [(false, 2), (true, 4)] {
+            let serving = if cases {
+                context.serve_quota(&dir, &name, 4)
+            } else {
+                context.serve(&dir, &name, 4)
+            }
+            .unwrap();
+            let grant = || tokens.grant((1, true), tokens.demand(0), |_| {}, std::future::ready(Ok(None)));
+            let mut held = Vec::new();
+            for _ in 0..expected {
+                let Poll::Ready(Ok(one)) = poll_fn(|cx| Poll::Ready(std::pin::pin!(grant()).poll(cx))).await else {
+                    panic!("a free place must be available");
+                };
+                held.push(one);
+            }
+            let mut next = Box::pin(grant());
+            assert!(poll_fn(|cx| Poll::Ready(next.as_mut().poll(cx).is_pending())).await);
+            held.pop();
+            assert!(next.await.is_ok());
+            drop(held);
+            drop(serving);
+        }
+        assert_eq!(tokens.count(), 2);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Contract: with no give-back, a retained test-thread token keeps the whole quota of its grant through native cleanup.
 /// Catches one owner per token of a grant, which returns other local slots before the retained tree ends.
 /// Oracle: the configured grant has no idle slot until its last owner drops. It then returns each slot once.
