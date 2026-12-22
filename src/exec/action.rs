@@ -3675,10 +3675,10 @@ impl Exec<'_> {
     pub(super) fn program(&self, unit: usize, doctest: Option<&[Input]>) -> (Vec<(OsString, OsString)>, Vec<PathBuf>) {
         let names = self.names.read();
         let mut resolved = self.resolved(&names, (Path::new(""), None), self.entries.clone());
-        self.lowering.program(self.units, &names, unit, &mut resolved);
         let u = &self.units.units[unit];
         let triple = names.text(u.triple);
         let inputs = doctest.unwrap_or(&u.inputs);
+        self.lowering.program(self.units, &names, (unit, inputs), &mut resolved);
         let macros = doctest.map_or_else(Vec::new, |inputs| self.host_libraries(inputs, false));
         let host =
             (!macros.is_empty() && triple != self.toolchain_host).then(|| self.sysroot_libraries(&self.toolchain_host));
