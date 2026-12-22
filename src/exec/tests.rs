@@ -7839,7 +7839,7 @@ fn the_tracer_copy_of_the_blake3_text_is_that_of_rscrypto() {
 /// comment keeps it. On a change, raise `OBSERVATION` and pin the new digest here.
 #[test]
 fn the_observation_version_pins_its_sources() {
-    const PINNED: (u32, &str) = (518, "b0a28db4797a3b6ec6ab603c28bf7ede02d7d755c46d712ddec617ff7ff5305d");
+    const PINNED: (u32, &str) = (519, "46952828ce635b255818c2ec00dd9103c649f9e98f5c301e9e4fb2076bc74444");
     let sources = [
         include_str!("../../tracer/src/lib.rs"),
         include_str!("../../tracer/src/blake3.rs"),
@@ -9658,4 +9658,66 @@ fn the_starts_of_a_command_hold_at_most_its_memory() {
             "a start of four tokens with no record waits in an empty room"
         );
     });
+}
+
+/// Each test loads the directories of its own native dependencies, never those of a sibling.
+#[test]
+fn tests_search_only_reachable_native_directories() {
+    let mut scratch = Scratch::new();
+    scratch.tests = true;
+    scratch.request.tests = true;
+    scratch.request.kinds = vec![crate::project::CrateKind::Test];
+    scratch.request.packages = vec!["consumer".to_owned(), "sibling".to_owned()];
+    let build = r#"fn main() {
+        let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        let dir = dir.join(std::env::var("CARGO_PKG_NAME").unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        println!("cargo::rustc-link-search=native={}", dir.display());
+    }"#;
+    let test = r#"#[test]
+    fn search() {
+        let key = if cfg!(windows) { "PATH" } else if cfg!(target_os = "macos") {
+            "DYLD_FALLBACK_LIBRARY_PATH"
+        } else { "LD_LIBRARY_PATH" };
+        let paths = std::env::var_os(key).unwrap();
+        let has = |name: &str| std::env::split_paths(&paths).any(|path| path.ends_with(name));
+        let consumer = env!("CARGO_PKG_NAME") == "consumer";
+        assert_eq!(has("native_dep"), consumer, "{paths:?}");
+        assert_eq!(has("sibling"), !consumer, "{paths:?}");
+    }"#;
+    let root = scratch.write(
+        "search",
+        &[
+            (
+                "subrosa.toml",
+                "[workspace]\nmembers = [\"native_dep\", \"middle\", \"consumer\", \"sibling\"]\n",
+            ),
+            ("native_dep/subrosa.toml", "[package]\nname = \"native_dep\"\n"),
+            ("native_dep/build.rs", build),
+            ("native_dep/src/lib.rs", ""),
+            (
+                "middle/subrosa.toml",
+                "[package]\nname = \"middle\"\n[deps]\nnative_dep = true\n",
+            ),
+            ("middle/src/lib.rs", ""),
+            (
+                "consumer/subrosa.toml",
+                "[package]\nname = \"consumer\"\n[test-deps]\nmiddle = true\n",
+            ),
+            ("consumer/src/lib.rs", test),
+            ("sibling/subrosa.toml", "[package]\nname = \"sibling\"\n"),
+            ("sibling/build.rs", build),
+            ("sibling/src/lib.rs", test),
+        ],
+    );
+    let report = scratch.run(&root, Mode::Build).0.report;
+    let cases: Vec<_> = report
+        .tests
+        .as_ref()
+        .unwrap()
+        .ran
+        .iter()
+        .flat_map(|(_, run)| run.cases.iter())
+        .collect();
+    assert_eq!(cases, [&("search".to_owned(), super::Case::Passed); 2]);
 }

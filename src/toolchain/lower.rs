@@ -1030,9 +1030,14 @@ impl Lowering {
     /// Includes `CARGO`, the cargo of the toolchain, compile package variables, build-script compile variables, the `OUT_DIR` of the build script of its
     /// package, and the artifact variables of its compile. A test crate also gets the binaries of its
     /// package (`CARGO_BIN_EXE_<name>`), as `cargo test` gives them. Each argument names a dynamic-library directory.
-    /// That is a search path of a run at or below the profile directory of its output directory. Cargo gives each one
-    /// below `target/<profile>`.
-    pub(crate) fn program(&self, units: &Units, names: &Interner, unit: usize, sink: &mut impl Sink) {
+    /// Only reachable runs contribute paths below `target/<profile>`, in plan order.
+    pub(crate) fn program(
+        &self,
+        units: &Units,
+        names: &Interner,
+        (unit, inputs): (usize, &[Input]),
+        sink: &mut impl Sink,
+    ) {
         let mut out = Parts {
             sink,
             text: String::new(),
@@ -1054,8 +1059,7 @@ impl Lowering {
         out.var_at("RUSTUP_TOOLCHAIN", Symbol::Sysroot, &[]);
         // Cargo gives a program each search path at or below `target/<profile>` (`filter_dynamic_search_path`).
         let profile = ["/", self.profile()].concat();
-        for run in (self.package.len()..self.package.len() + self.runs.len()).filter_map(|run| u32::try_from(run).ok())
-        {
+        for run in self.runtime_runs(units, unit, inputs) {
             let Some(found) = out.sink.found(run) else {
                 continue;
             };
@@ -1067,6 +1071,21 @@ impl Lowering {
                 out.arg_at(&[], Symbol::Output(run), &[after]);
             }
         }
+    }
+
+    /// Search only the native outputs reachable by this program and its executable fixtures.
+    /// Keep plan order so that a shared library still resolves to the same first matching directory.
+    fn runtime_runs(&self, units: &Units, unit: usize, inputs: &[Input]) -> Vec<u32> {
+        if self.runs.is_empty() {
+            return Vec::new();
+        }
+        // Include artifact dependencies: a build script can pass a helper path through rustc-env.
+        let needed = units.needed(inputs.iter().map(Input::unit));
+        let mut runs: Vec<_> = needed.iter().filter_map(|id| self.run_of[id.index()]).collect();
+        runs.extend(self.run_of[unit]);
+        runs.sort_unstable();
+        runs.dedup();
+        runs
     }
 
     /// The `rustdoc --test` of the doctests of the library `lib`, which link `lib` and each library of
