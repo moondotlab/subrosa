@@ -131,7 +131,17 @@ impl Exec<'_> {
                     }
                 }
                 Directive::Metadata(key, value) => said.found.metadata.push((key, part(value))),
-                Directive::Warning(message) => said.warnings.push(self.warning(index, &message)),
+                Directive::Warning(mut message) => {
+                    // A dependency can print its temporary probe paths. Keeping that random directory
+                    // pins even byte-identical trees to distinct runtime library paths (action::names).
+                    // Keep member diagnostics and every directive used by the compiler untouched.
+                    if !self.units.units[self.lowering.unit(index).0].member()
+                        && let Some(prefix) = out.to_str()
+                    {
+                        message = message.replace(prefix, "<sr-output>");
+                    }
+                    said.warnings.push(self.warning(index, &message));
+                }
                 Directive::Error(message) => errors.push(message),
                 Directive::Changed(path) => said.changed.push(path),
                 Directive::EnvChanged(name) => said.declared.push(name),

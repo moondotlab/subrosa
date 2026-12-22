@@ -4676,6 +4676,55 @@ fn the_runs_of_a_build_script_with_equal_trees_give_one_directory() {
     printed("three", "{out}|{out}");
 }
 
+/// An external compiler probe prints a file under OUT_DIR. A warning must not split identical
+/// runtime library trees. Different bytes must still give the test a different directory.
+#[test]
+fn dependency_script_warnings_keep_identical_native_paths() {
+    let scratch = Scratch::new();
+    let root = scratch.write(
+        "probe",
+        &[
+            ("subrosa.toml", "[workspace]\nmembers = [\"app\"]\n"),
+            (
+                "app/subrosa.toml",
+                "[package]\nname = \"app\"\n[deps]\nprobe = { path = \"../probe\" }\n",
+            ),
+            ("app/src/lib.rs", ""),
+            (
+                "probe/Cargo.toml",
+                "[package]\nname = \"probe\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+            ),
+            ("probe/src/lib.rs", ""),
+            ("probe/input", "a1"),
+            (
+                "probe/build.rs",
+                r#"fn main() {
+    let out = std::env::var("OUT_DIR").unwrap();
+    let input = std::fs::read("input").unwrap();
+    std::fs::write(format!("{out}/data"), &input[..1]).unwrap();
+    println!("cargo::rerun-if-changed=input");
+    println!("cargo::rustc-link-search=native={out}");
+    println!("cargo::warning=probe in {out}/data");
+}"#,
+            ),
+        ],
+    );
+    let build = |input: &str| {
+        fs::write(root.join("probe/input"), input).unwrap();
+        let (build, processes) = scratch.run(&root, Mode::Build);
+        let built = build.outcome.unwrap();
+        assert!(build.report.rendered.iter().any(|warning| {
+            let text = warning.reported.rendered().replace('\\', "/");
+            text.contains("probe in <sr-output>/debug/build/") && text.contains("/out/data")
+        }));
+        assert!(processes.iter().any(|name| name.starts_with("build_script_build")));
+        built.done().find(|done| done.run).unwrap().dir.clone()
+    };
+    let first = build("a1");
+    assert_eq!(first, build("a2"));
+    assert_ne!(first, build("b3"));
+}
+
 /// A generated `file!()` identifies the source that rustc read. Equal file trees can occupy different directories
 /// when a build script reports its directory. Reusing the earlier compile would give the new executable the old name.
 /// Each retained executable must also read the data of its own generation.

@@ -628,7 +628,8 @@ fn source_errors(diagnostics: &[Reported], observed: &Observed) -> bool {
 }
 
 /// Whether a discovered value or a warning of the run of a build script holds the name of its output directory `dir`.
-/// Only the first occurrence of the directory in a value becomes a symbol (`run::part`), and a warning keeps its text.
+/// Only the first occurrence of the directory in a value becomes a symbol (`run::part`), and member warnings keep their text.
+/// Dependency warnings have already replaced the full output path with a placeholder.
 fn names(found: &Found, diagnostics: &[Reported], dir: &str) -> bool {
     let mut text = Writer::into(Vec::new());
     found.encode(&mut text);
