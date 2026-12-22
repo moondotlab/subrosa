@@ -9721,3 +9721,47 @@ fn tests_search_only_reachable_native_directories() {
         .collect();
     assert_eq!(cases, [&("search".to_owned(), super::Case::Passed); 2]);
 }
+
+/// An external compiler probe prints a file under OUT_DIR. A warning must not split identical
+/// runtime library trees. Different bytes must still give the test a different directory.
+#[test]
+fn dependency_script_warnings_keep_identical_native_paths() {
+    let scratch = Scratch::new();
+    let root = scratch.write(
+        "probe",
+        &[
+            ("subrosa.toml", "[workspace]\nmembers = [\"app\"]\n"),
+            (
+                "app/subrosa.toml",
+                "[package]\nname = \"app\"\n[deps]\nprobe = { path = \"../probe\" }\n",
+            ),
+            ("app/src/lib.rs", ""),
+            (
+                "probe/Cargo.toml",
+                "[package]\nname = \"probe\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+            ),
+            ("probe/src/lib.rs", ""),
+            ("probe/input", "a1"),
+            (
+                "probe/build.rs",
+                r#"fn main() {
+    let out = std::env::var("OUT_DIR").unwrap();
+    let input = std::fs::read("input").unwrap();
+    std::fs::write(format!("{out}/data"), &input[..1]).unwrap();
+    println!("cargo::rerun-if-changed=input");
+    println!("cargo::rustc-link-search=native={out}");
+    println!("cargo::warning=probe in {out}/data");
+}"#,
+            ),
+        ],
+    );
+    let build = |input: &str| {
+        fs::write(root.join("probe/input"), input).unwrap();
+        let (built, processes) = scratch.build(&root);
+        assert!(processes.iter().any(|name| name.starts_with("build_script_build")));
+        built.done().find(|done| done.run).unwrap().dir.clone()
+    };
+    let first = build("a1");
+    assert_eq!(first, build("a2"));
+    assert_ne!(first, build("b3"));
+}
