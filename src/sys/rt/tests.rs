@@ -1253,7 +1253,7 @@ fn independent_case_quota_can_exceed_the_machine_cpu_count() {
             let mut next = Box::pin(grant());
             assert!(poll_fn(|cx| Poll::Ready(next.as_mut().poll(cx).is_pending())).await);
             held.pop();
-            assert!(next.await.is_ok());
+            next.await.expect("the next grant takes the released place");
             drop(held);
             drop(serving);
         }
