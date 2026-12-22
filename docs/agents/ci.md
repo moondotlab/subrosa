@@ -5,7 +5,7 @@ Run `sr --format json ci --locked` at the trusted workspace root. Require curren
 - A [Cargo trial](cargo-trial.md) checks and tests all members. Native `[policy] required` accepts `check`, `test`, `fuzz`, `features`, `msrv`, `fmt` and `supply-chain`.
   Absent or empty selects `check` and `test`. Native CI also checks [tracked Cargo exports](export.md).
 - `--since REV` selects affected work. `REV...` uses the merge base. Keep full scope for release checks.
-  `--verify-reuse` [compares eligible passes](verify-test-reuse.md) when testing. Repeat `--unset-env NAME` using the [test environment rules](test.md).
+  `--verify-reuse` [compares eligible passes](verify-test-reuse.md) when testing. Repeat `--inherit-env NAME` or `--unset-env NAME` using the [test environment rules](test.md).
 - Require exit 0 and `obligation.status=passed` for every required `name`. Inspect warnings and [case outcomes](test.md).
   Stop on `failed`, `missing`, `SR5030` or incomplete output. A comparison job must match the original targets, cases, reports and artifacts.
 

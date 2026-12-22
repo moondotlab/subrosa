@@ -1614,6 +1614,64 @@ fn reads_environment() {
     assert!(!text.contains("before") && !text.contains("after"), "{text}");
 }
 
+/// Removing a CI identifier from the actual process is what makes its change safe to ignore.
+/// A change to an inherited input must still rerun the test.
+#[test]
+fn only_selected_test_variables_reach_the_process_and_its_pass() {
+    let scratch = reuse_cases(
+        "inherit-env",
+        r#"
+#[test] fn selected() {
+    assert_eq!(std::env::var_os("GITHUB_RUN_ID"), None);
+    assert_eq!(std::env::var_os("EXCLUDED"), None);
+    assert_eq!(std::env::var("ALSO_KEEP").unwrap(), "present");
+    assert!(matches!(std::env::var("KEEP").unwrap().as_str(), "a" | "b"));
+}
+"#,
+    );
+    age(&scratch.0);
+    let run = |id: &str, value: &str| {
+        let output = scratch
+            .command(&[
+                "--format",
+                "json",
+                "test",
+                "--inherit-env",
+                "KEEP",
+                "--inherit-env",
+                "ALSO_KEEP",
+                "--inherit-env",
+                "EXCLUDED",
+                "--unset-env",
+                "EXCLUDED",
+            ])
+            .env("GITHUB_RUN_ID", id)
+            .env("KEEP", value)
+            .env("ALSO_KEEP", "present")
+            .env("EXCLUDED", "private")
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Json::parse(records(&text, "tests")[0])
+    };
+    assert_eq!(*run("100", "a").get("executed"), Json::Number(1));
+    assert_eq!(*run("101", "a").get("reused"), Json::Number(1));
+    assert_eq!(*run("101", "b").get("executed"), Json::Number(1));
+    for args in [
+        &["test", "--inherit-env", "INVALID=VALUE"][..],
+        &["test", "--no-run", "--inherit-env", "KEEP"],
+    ] {
+        let output = scratch.command(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--inherit-env"));
+    }
+}
+
 /// The manifest and CLI together remove inherited values before launch. No case can see one through enumeration.
 /// A changed native value must invalidate both passes. The last report explains the change even after the notes go.
 #[test]

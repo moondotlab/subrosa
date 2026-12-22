@@ -14,7 +14,19 @@ Pass harness arguments after `--`. The default selection includes library doctes
   `--coverage` writes `lcov`, `json` or `html` under `target/`.
 - `--edits FILE` evaluates a candidate such as an [async helper](preinstantiate.md). Get write permission for `--accept` (passing edits) and `--bless` (compile-fail expectations).
 
+## Test concurrency
+
+For independent cases that spend time waiting on I/O, set `sr test --jobs 16` even on a four-core runner.
+By default the command uses the available parallelism. The machine still limits compilation and admits
+each case according to available memory. Nested builds and exclusive benchmarks retain their CPU limits.
+A lower `--test-threads` harness setting or a test group limit still applies.
+
 ## Test environment
+
+With `sr test` or `sr ci`, repeat `--inherit-env NAME` to allow only those inherited variables into tests.
+For example, `sr test --locked --jobs 16 --inherit-env PATH --inherit-env HOME` drops inherited CI run
+identifiers. Include every variable the tests and their children need. Without this option the tests
+inherit the usual environment. Explicit removals take precedence over the list.
 
 Repeat `--unset-env NAME` on `sr test` or `sr ci` to remove inherited test variables.
 The names add to `[test] unset-env` in the root `subrosa.toml`. Builds keep their inputs.

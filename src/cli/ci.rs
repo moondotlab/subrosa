@@ -74,7 +74,8 @@ const UNRUN: [&str; 18] = [
 ];
 /// The options that `--bundle` does not take: those of a shard, `--coverage`, whose report needs the tools of a
 /// toolchain where the tests run, and those of an edit.
-const UNBUNDLED: [&str; 8] = [
+const UNBUNDLED: [&str; 9] = [
+    "inherit-env",
     "unset-env",
     "plan",
     "partition",

@@ -653,6 +653,7 @@ fn unrun(parsed: &Parsed) -> Result<(), Failed> {
         "junit",
         "failed",
         "seed",
+        "inherit-env",
         "unset-env",
         "fixture",
         "verify-reuse",
@@ -1030,11 +1031,14 @@ async fn build(
         wanted.crates.sort_unstable();
         wanted.crates.dedup();
     }
+    let inherit: Vec<_> = parsed.values("inherit-env").collect();
     let unset: Vec<_> = parsed.values("unset-env").collect();
-    if unset.iter().any(|name| !crate::sys::process::variable_name(name)) {
-        let error =
-            Diagnostic::error("SR0004", "`--unset-env` takes a variable name").help("give a name such as `SSH_CLIENT`");
-        return Err(fail(error, EXIT_USAGE));
+    for (flag, names) in [("inherit-env", &inherit), ("unset-env", &unset)] {
+        if names.iter().any(|name| !crate::sys::process::variable_name(name)) {
+            let error = Diagnostic::error("SR0004", format!("`--{flag}` takes a variable name"))
+                .help("give a name such as `SSH_CLIENT`");
+            return Err(fail(error, EXIT_USAGE));
+        }
     }
     let tests = |class| {
         let text = inputs
@@ -1049,7 +1053,10 @@ async fn build(
             .map(|(name, value)| (name, value.as_os_str()));
         let env = text
             .chain(native)
-            .filter(|(name, _)| !unset.iter().any(|key| crate::sys::process::same_variable(name, key)))
+            .filter(|(name, _)| {
+                let matches = |key: &&str| crate::sys::process::same_variable(name, key);
+                (inherit.is_empty() || inherit.iter().any(matches)) && !unset.iter().any(matches)
+            })
             .map(|(name, value)| (name.clone(), value.to_owned()))
             .collect();
         // `cargo bench` gives each bench `--bench` first, and criterion reads it.

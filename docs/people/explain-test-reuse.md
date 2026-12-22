@@ -19,6 +19,20 @@ Use `sr test --verify-reuse` to trace these tests again.
 Wait for each child process before the test returns.
 If you stop a child, wait for it to exit. A nested build that writes outside the test's private directory also prevents reuse.
 
+## Keep CI run identifiers out of tests
+
+When the inherited inputs are known, pass the same list to each run. For example, a suite that
+only needs the search path and home directory can use this command in a Cargo or native project.
+
+```sh
+sr test --locked --inherit-env PATH --inherit-env HOME
+```
+
+This removes other inherited values from the test process itself, including `GITHUB_RUN_ID`.
+The build keeps its inputs. Project and runner settings can still add variables.
+Keep each required test input on the list so that changes to it invalidate saved passes.
+Use the same options with `--verify-reuse` to check the results. The list also works with `sr ci`.
+
 ## Keep a session change out of a test
 
 Remove a variable only if the test and its child processes can run without it.

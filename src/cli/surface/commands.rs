@@ -323,7 +323,7 @@ const RUST_TARGET: Opt = Opt {
 };
 
 /// The options of `sr ci`.
-const CI: [Opt; 10] = [
+const CI: [Opt; 11] = [
     LOCKED,
     Opt {
         long: "plan",
@@ -373,10 +373,20 @@ const CI: [Opt; 10] = [
         repeatable: false,
         summary: "Also write the shard record of `--partition` to this file",
     },
+    INHERIT_ENV,
     UNSET_ENV,
     VERIFY_REUSE,
     SINCE,
 ];
+
+const INHERIT_ENV: Opt = Opt {
+    long: "inherit-env",
+    short: None,
+    value: Some("name"),
+    values: &[],
+    repeatable: true,
+    summary: "Inherit only the named variables for tests. Repeat for each name. Unset names take precedence",
+};
 
 const UNSET_ENV: Opt = Opt {
     long: "unset-env",
@@ -821,6 +831,7 @@ const TEST: &[Opt] = &[
         repeatable: true,
         summary: "Build a binary with default features and give tests its path in this variable",
     },
+    INHERIT_ENV,
     UNSET_ENV,
     VERIFY_REUSE,
     CANDIDATE[0],
