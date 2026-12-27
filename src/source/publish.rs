@@ -127,7 +127,8 @@ impl Api {
     ///
     /// # Errors
     ///
-    /// SR7008 for an index with no `api`, or in a directory. The errors of its `config.json`.
+    /// SR7008 for a directory index, an index with no API, or an HTTPS index with an HTTP API. The errors of its
+    /// `config.json`.
     pub(crate) async fn of(
         runtime: &rt::Context,
         origins: &Origins,
@@ -154,6 +155,11 @@ impl Api {
             }
         };
         let (home, config) = Home::of(runtime, origins, (registry, url)).await?;
+        Self::from_config(home, config)
+    }
+
+    fn from_config(home: Home, config: index::Config) -> Result<Self, Diagnostic> {
+        let registry = &home.registry;
         let Some(api) = config.api else {
             return Err(Diagnostic::error(
                 "SR7008",
@@ -164,6 +170,17 @@ impl Api {
             )
             .help("a registry that takes a publish names the root of its web API in the `api` of its `config.json`"));
         };
+        let uses_scheme = |url: &str, scheme: &str| {
+            url.split_once("://")
+                .is_some_and(|(actual, _)| actual.eq_ignore_ascii_case(scheme))
+        };
+        if uses_scheme(&home.url, "https") && uses_scheme(&api, "http") {
+            return Err(Diagnostic::error(
+                "SR7008",
+                format!("the registry `{registry}` has an HTTPS index but names an HTTP API in its `config.json`"),
+            )
+            .help("set the registry's `api` URL to HTTPS"));
+        }
         Ok(Self {
             home,
             api: api.trim_end_matches('/').to_owned(),
@@ -362,5 +379,49 @@ fn items(reader: &mut Reader<'_>, key: Option<&str>) -> Option<Vec<String>> {
             }
             _ => return None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Api, Home, index};
+
+    #[test]
+    fn an_https_index_cannot_configure_a_plaintext_api() {
+        let configure = |url: &str, api: &str| {
+            let json = format!(r#"{{"dl":"https://downloads.example","api":{api}}}"#);
+            let config = index::config(json.as_bytes()).unwrap();
+            let home = Home {
+                registry: "example".to_owned(),
+                url: url.to_owned(),
+                read: None,
+            };
+            Api::from_config(home, config)
+        };
+        for (index, api) in [
+            ("https://index.example", r#""http://api.example""#),
+            ("HTTPS://index.example", r#""HtTp://api.example""#),
+            ("https://index.example", r#""http://localhost:8001""#),
+            ("https://index.example", r#""http://127.0.0.1:8001""#),
+            ("https://index.example", r#""http://[::1]:8001""#),
+        ] {
+            let error = configure(index, api).unwrap_err();
+            assert_eq!(error.code, "SR7008");
+            assert!(error.message.contains("has an HTTPS index but names an HTTP API"));
+        }
+        for (index, api) in [
+            ("https://index.example", "https://api.example"),
+            ("http://localhost:8000", "http://localhost:8001"),
+            ("http://127.0.0.1:8000", "http://127.0.0.1:8001"),
+            ("http://[::1]:8000", "http://[::1]:8001"),
+            ("http://index.example", "https://api.example"),
+        ] {
+            let api = configure(index, &format!(r#""{api}/""#)).unwrap();
+            assert_eq!(api.home.url, index);
+            assert!(!api.api.ends_with('/'));
+        }
+        let error = configure("https://index.example", "null").unwrap_err();
+        assert_eq!(error.code, "SR7008");
+        assert!(error.message.contains("names no `api`"));
     }
 }
