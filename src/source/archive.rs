@@ -565,6 +565,9 @@ impl Writer {
                     return Err(refuse("links to no earlier file of the tree"));
                 };
                 let source = self.root().join(link);
+                if !fs::symlink_metadata(&source).map_err(Refused::Io)?.is_file() {
+                    return Err(refuse("links to no earlier file of the tree"));
+                }
                 self.replace(&target, || fs::hard_link(&source, &target))
                     .map_err(Refused::Io)?;
                 self.nodes.insert(path, file);
@@ -630,8 +633,6 @@ impl Writer {
     ) -> Result<PathBuf, Refused> {
         self.close()?;
         self.check_links()?;
-        #[cfg(windows)]
-        self.link()?;
         let prepared = prepare(&self);
         let root = (self.root.take()).ok_or_else(|| Refused::Io(io::Error::other("no tree")))?;
         match fs::rename(&root, tree) {
@@ -776,71 +777,94 @@ impl Writer {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn check_links(&self) -> Result<(), Refused> {
-        #[cfg(unix)]
         for (path, node) in &self.nodes {
             if matches!(node, Node::Symlink(_)) {
                 match fs::read_link(self.root().join(path)) {
-                    Ok(link) => self.check_link(path, link_text(&link).map_err(Refused::Io)?)?,
+                    Ok(link) => {
+                        self.check_link(path, link_text(&link).map_err(Refused::Io)?)?;
+                    }
                     // A differently cased entry can replace the link on a case-folding volume.
                     Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
                     Err(error) => return Err(Refused::Io(error)),
                 }
             }
         }
-        #[cfg(windows)]
-        for (path, link) in &self.links {
-            self.check_link(path, link)?;
-        }
         Ok(())
     }
 
-    fn check_link(&self, path: &str, link: &str) -> Result<(), Refused> {
-        let at = &mut PathBuf::from(split(path).0);
-        let stayed = resolve_link(
+    fn check_link(
+        &self,
+        path: &str,
+        link: &str,
+        #[cfg(windows)] links: &FastMap<&Path, &str>,
+    ) -> Result<Option<PathBuf>, Refused> {
+        let mut at = PathBuf::from(split(path).0);
+        match resolve_link(
             self.root(),
-            at,
+            &mut at,
             link,
-            #[cfg(unix)]
             &mut 0,
+            #[cfg(windows)]
+            links,
         )
-        .map_err(Refused::Io)?;
-        if stayed == Some(false) {
-            return Err(Refused::Entry {
+        .map_err(Refused::Io)?
+        {
+            Resolution::Outside => Err(Refused::Entry {
                 path: format!("{}{path}", self.prefix),
                 rule: "links outside the tree",
-            });
+            }),
+            Resolution::Missing => Ok(None),
+            Resolution::Directory | Resolution::File => Ok(Some(at)),
         }
-        Ok(())
     }
 
     /// Creates Windows symbolic links after all files and directories, in reverse order. Uses each
-    /// target's kind. Copies targets when the host refuses links. A link whose target the tree lacks, or that ends in
-    /// a loop, is no entry. A later entry of a name that differs only in case holds the name, and stays.
+    /// target's kind. Copies targets when the host refuses links. A link whose target the tree lacks is no entry.
+    /// A later entry of a name that differs only in case holds the name, and stays.
     #[cfg(windows)]
-    fn link(&mut self) -> Result<(), Refused> {
+    fn check_links(&mut self) -> Result<(), Refused> {
         use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
         crate::sys::fs::flush_open(&mut self.pending).map_err(Refused::Io)?;
         let links = std::mem::take(&mut self.links);
-        let root = self.root();
+        let pending: FastMap<&Path, &str> = links
+            .iter()
+            .map(|(path, link)| (Path::new(path), link.as_str()))
+            .collect();
+        let mut resolved = Vec::new();
         for (path, link) in links.iter().rev() {
+            if fs::symlink_metadata(self.root().join(path)).is_ok() {
+                continue;
+            }
+            if let Some(real) = self.check_link(path, link, &pending)? {
+                self.metadata.grow(real.capacity()).map_err(Refused::Io)?;
+                resolved.push((Path::new(path), real));
+            }
+        }
+        let root = self.root();
+        for (path, real) in &resolved {
             let at = root.join(path);
             if fs::symlink_metadata(&at).is_ok() {
                 continue;
             }
-            let Some(real) = resolved(root, &links, path, link) else {
-                continue;
+            let source = root.join(real);
+            let directory = fs::metadata(&source).map_err(Refused::Io)?.is_dir();
+            let parent = at.parent().unwrap_or(root);
+            let written = crate::sys::fs::relative(parent, &source);
+            let written = if written.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                &written
             };
-            let directory = fs::metadata(root.join(&real)).map_err(Refused::Io)?.is_dir();
-            let written = link.replace('/', "\\");
             let made = match directory {
-                true => std::os::windows::fs::symlink_dir(&written, &at),
-                false => std::os::windows::fs::symlink_file(&written, &at),
+                true => std::os::windows::fs::symlink_dir(written, &at),
+                false => std::os::windows::fs::symlink_file(written, &at),
             };
             match made {
                 Ok(()) => {}
                 Err(error) if error.raw_os_error() == i32::try_from(ERROR_PRIVILEGE_NOT_HELD).ok() => {
-                    copy(root, &links, &real, &at, &mut Vec::new()).map_err(Refused::Io)?;
+                    copy(root, &resolved, real, &at, &mut Vec::new()).map_err(Refused::Io)?;
                 }
                 Err(error) => return Err(Refused::Io(error)),
             }
@@ -860,8 +884,6 @@ impl Writer {
     ) -> Result<(), Refused> {
         self.close()?;
         self.check_links()?;
-        #[cfg(windows)]
-        self.link()?;
         let root = self.root();
         (self.nodes.iter()).try_for_each(|(path, node)| take(path, node, &root.join(path)))
     }
@@ -957,16 +979,23 @@ fn inside(path: &str, link: &str) -> bool {
     true
 }
 
-/// Walks one component at a time, expanding links before interpreting the rest of the path. `None` means the
-/// path cannot be traversed. Windows has not installed its links yet: a parent step can only undo a real directory.
+enum Resolution {
+    Directory,
+    File,
+    Missing,
+    Outside,
+}
+
+/// Walks one component at a time, expanding links before interpreting the rest of the path.
 fn resolve_link(
     root: &Path,
     at: &mut PathBuf,
     link: &str,
-    #[cfg(unix)] followed: &mut u32,
-) -> io::Result<Option<bool>> {
+    followed: &mut u32,
+    #[cfg(windows)] links: &FastMap<&Path, &str>,
+) -> io::Result<Resolution> {
     if link.starts_with('/') || link.contains('\\') {
-        return Ok(Some(false));
+        return Ok(Resolution::Outside);
     }
     let mut parts = link.split('/');
     while let Some(part) = parts.next() {
@@ -974,37 +1003,57 @@ fn resolve_link(
             "" | "." => {}
             ".." => {
                 if !at.pop() {
-                    return Ok(Some(false));
+                    return Ok(Resolution::Outside);
                 }
             }
             name => {
-                let next = root.join(&*at).join(name);
-                match fs::symlink_metadata(&next) {
-                    Ok(meta) if meta.is_dir() => at.push(name),
+                let relative = at.join(name);
+                let next = root.join(&relative);
+                let target = match fs::symlink_metadata(&next) {
+                    Ok(meta) if meta.is_dir() => {
+                        at.push(name);
+                        continue;
+                    }
                     #[cfg(unix)]
-                    Ok(meta) if meta.is_symlink() => {
-                        if *followed == 40 {
-                            return Err(io::Error::new(io::ErrorKind::InvalidData, "too many symbolic links"));
-                        }
-                        *followed += 1;
-                        let target = fs::read_link(next)?;
-                        match resolve_link(root, at, link_text(&target)?, followed)? {
-                            Some(true) => {}
-                            other => return Ok(other),
+                    Ok(meta) if meta.is_symlink() => fs::read_link(next)?,
+                    Ok(meta) if meta.is_file() && parts.next().is_none() => {
+                        *at = relative;
+                        return Ok(Resolution::File);
+                    }
+                    Ok(_) => return Ok(Resolution::Missing),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        #[cfg(unix)]
+                        return Ok(Resolution::Missing);
+                        #[cfg(windows)]
+                        match links.get(relative.as_path()) {
+                            Some(&target) => target,
+                            None => return Ok(Resolution::Missing),
                         }
                     }
-                    Ok(_) => return Ok(unresolved_link(parts)),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(unresolved_link(parts)),
                     Err(error) => return Err(error),
+                };
+                if *followed == 40 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "too many symbolic links"));
+                }
+                *followed += 1;
+                #[cfg(unix)]
+                let target = link_text(&target)?;
+                match resolve_link(
+                    root,
+                    at,
+                    target,
+                    followed,
+                    #[cfg(windows)]
+                    links,
+                )? {
+                    Resolution::Directory => {}
+                    Resolution::File if parts.next().is_some() => return Ok(Resolution::Missing),
+                    other => return Ok(other),
                 }
             }
         }
     }
-    Ok(Some(true))
-}
-
-fn unresolved_link(mut parts: std::str::Split<'_, char>) -> Option<bool> {
-    (cfg!(windows) && parts.any(|part| part == "..")).then_some(false)
+    Ok(Resolution::Directory)
 }
 
 #[cfg(unix)]
@@ -1014,30 +1063,11 @@ fn link_text(target: &Path) -> io::Result<&str> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the link target is not UTF-8"))
 }
 
-/// The tree path named by entry `path`'s `link`, resolved through encountered links in `links`. That map holds each
-/// link's path and target. `None` for a loop, and for a target that the tree in `root` lacks.
-#[cfg(windows)]
-fn resolved(root: &Path, links: &[(String, String)], path: &str, link: &str) -> Option<String> {
-    let mut at = crate::project::rooted(Path::new(split(path).0), link);
-    // Each step takes the target of one link, so a path that meets more links than the tree holds is in a loop.
-    for _ in 0..=links.len() {
-        let met = links.iter().find_map(|(held, target)| {
-            let rest = at.strip_prefix(held)?;
-            (rest.is_empty() || rest.starts_with('/')).then_some((held, target, rest))
-        });
-        let Some((held, target, rest)) = met else {
-            return root.join(&at).exists().then_some(at);
-        };
-        at = crate::project::rooted(Path::new(split(held).0), target) + rest;
-    }
-    None
-}
-
 /// Copies tree file or directory `from` to `to` under `root`. Replaces directory links from `links` with copies of
 /// their targets. `within` holds each directory that the copy is inside, so a link to one of them, or a directory
 /// that holds `to`, copies nothing.
 #[cfg(windows)]
-fn copy(root: &Path, links: &[(String, String)], from: &str, to: &Path, within: &mut Vec<String>) -> io::Result<()> {
+fn copy(root: &Path, links: &[(&Path, PathBuf)], from: &Path, to: &Path, within: &mut Vec<PathBuf>) -> io::Result<()> {
     let source = root.join(from);
     if !fs::metadata(&source)?.is_dir() {
         fs::copy(&source, to)?;
@@ -1047,23 +1077,19 @@ fn copy(root: &Path, links: &[(String, String)], from: &str, to: &Path, within: 
     if within.iter().any(|held| held == from) || to.starts_with(&source) {
         return Ok(());
     }
-    within.push(from.to_owned());
+    within.push(from.to_path_buf());
     fs::create_dir(to)?;
-    let child = |name: &str| match from {
-        "" => name.to_owned(),
-        from => format!("{from}/{name}"),
-    };
     for entry in fs::read_dir(&source)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        copy(root, links, &child(&name), &to.join(&name), within)?;
+        let name = entry?.file_name();
+        copy(root, links, &from.join(&name), &to.join(&name), within)?;
     }
     // Each link of the directory that the end of the tree has not made yet.
-    for (path, link) in links.iter().filter(|(path, _)| split(path).0 == from) {
-        let name = split(path).1;
-        if !to.join(name).exists()
-            && let Some(real) = resolved(root, links, path, link)
+    for &(path, ref real) in links {
+        if path.parent() == Some(from)
+            && let Some(name) = path.file_name()
+            && !to.join(name).exists()
         {
-            copy(root, links, &real, &to.join(name), within)?;
+            copy(root, links, real, &to.join(name), within)?;
         }
     }
     within.pop();
@@ -1547,13 +1573,22 @@ fn resolves_nested_links_within_the_tree() {
     symlink("first/..", &root.join("second")).unwrap();
 
     let mut at = PathBuf::new();
-    assert_eq!(resolve_link(&root, &mut at, "second/sub", &mut 0).unwrap(), Some(true));
+    assert!(matches!(
+        resolve_link(&root, &mut at, "second/sub", &mut 0).unwrap(),
+        Resolution::Directory
+    ));
     assert_eq!(at, Path::new("dir/sub"));
-    assert_eq!(resolve_link(&root, &mut at, "", &mut 0).unwrap(), Some(true));
-    assert_eq!(resolve_link(&root, &mut at, "absent", &mut 0).unwrap(), None);
-    assert_eq!(
+    assert!(matches!(
+        resolve_link(&root, &mut at, "", &mut 0).unwrap(),
+        Resolution::Directory
+    ));
+    assert!(matches!(
+        resolve_link(&root, &mut at, "absent", &mut 0).unwrap(),
+        Resolution::Missing
+    ));
+    assert!(matches!(
         resolve_link(&root, &mut PathBuf::new(), "..", &mut 0).unwrap(),
-        Some(false)
-    );
+        Resolution::Outside
+    ));
     drop(fs::remove_dir_all(root));
 }

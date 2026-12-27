@@ -393,6 +393,101 @@ fn a_link_reads_as_its_target_and_the_digest_holds_the_link() {
     drop(fs::remove_dir_all(&store));
 }
 
+#[test]
+fn a_relative_chain_through_a_directory_link_publishes() {
+    let store = store("relative-chain");
+    let archive = gzip(&tar(&[
+        ("p-1.0.0/first", b'2', b"", "dir/sub"),
+        ("p-1.0.0/second", b'2', b"", "first/../sub/file"),
+        ("p-1.0.0/dir/sub/file", b'0', b"contained", ""),
+    ]));
+    let tree = unpack(&store, ("p", "1.0.0"), Sha256::of(&archive), &archive, 100).unwrap();
+    assert_eq!(fs::read(tree.join("first/file")).unwrap(), b"contained");
+    assert_eq!(fs::read(tree.join("second")).unwrap(), b"contained");
+    assert_eq!(listed(&store), [tree.file_name().unwrap().to_string_lossy()]);
+    fs::remove_dir_all(&store).unwrap();
+}
+
+#[test]
+fn a_link_cycle_publishes_nothing() {
+    let store = store("link-cycle");
+    let archive = gzip(&tar(&[("p-1.0.0/a", b'2', b"", "b"), ("p-1.0.0/b", b'2', b"", "a")]));
+    let error = unpack(&store, ("p", "1.0.0"), Sha256::of(&archive), &archive, 100).unwrap_err();
+    assert!(matches!(
+        error,
+        Refused::Io(error) if error.kind() == std::io::ErrorKind::InvalidData
+            && error.to_string() == "too many symbolic links"
+    ));
+    assert!(listed(&store).is_empty());
+    fs::remove_dir_all(&store).unwrap();
+}
+
+#[test]
+fn a_directory_link_cannot_be_an_entry_parent() {
+    let store = store("link-parent");
+    for path in ["p-1.0.0/dir/file", "p-1.0.0/dir/nested/file"] {
+        let archive = gzip(&tar(&[
+            ("p-1.0.0/sub", b'5', b"", ""),
+            ("p-1.0.0/dir", b'2', b"", "sub"),
+            (path, b'0', b"contained", ""),
+        ]));
+        let error = unpack(&store, ("p", "1.0.0"), Sha256::of(&archive), &archive, 100).unwrap_err();
+        assert!(matches!(
+            error,
+            Refused::Entry { path: found, rule: "has the path of another kind of entry, or differs from it only in case" }
+                if found == path
+        ));
+        assert!(listed(&store).is_empty());
+    }
+    fs::remove_dir_all(&store).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hardlink_requires_a_physical_regular_file() {
+    use super::{Entry, Writer};
+
+    let store = store("hardlink-file");
+    let budget = crate::sys::rt::Runtime::new()
+        .unwrap()
+        .run(async |context| context.buffers().clone());
+    let mut writer = Writer::new(budget, &store, "draft", String::new(), 0).unwrap();
+    writer
+        .entry(Entry::File {
+            path: b"first",
+            size: 0,
+            executable: false,
+        })
+        .unwrap();
+    writer.entry(Entry::Directory { path: b"dir" }).unwrap();
+    writer
+        .entry(Entry::Hardlink {
+            path: b"kept",
+            target: b"first",
+        })
+        .unwrap();
+    let first = writer.root().join("first");
+    fs::remove_file(&first).unwrap();
+    super::symlink("kept", &first).unwrap();
+
+    let error = writer
+        .entry(Entry::Hardlink {
+            path: b"second",
+            target: b"first",
+        })
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        Refused::Entry {
+            rule: "links to no earlier file of the tree",
+            ..
+        }
+    ));
+    assert!(!writer.root().join("second").exists());
+    drop(writer);
+    fs::remove_dir_all(&store).unwrap();
+}
+
 /// Contract: rejects archives absent from the lock, truncated or altered archives, tree escapes, declared
 /// bombs, and names that differ between hosts. Reports the cause and publishes nothing. Interrupted extraction leaves
 /// nothing. Catches publication before checks, escaping paths or links, disk-filling archives, host-dependent trees,
