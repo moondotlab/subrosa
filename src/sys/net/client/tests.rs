@@ -1845,7 +1845,19 @@ fn a_download_that_stops_resumes_from_its_offset() {
             let range = |start: usize| format!("bytes {start}-{}/{length}", length - 1);
             match (path, from) {
                 ("/plain", _) => stopped("200 OK", None, 0, cut),
+                ("/fallback-length", None) => {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\netag: \"a\"\r\nconnection: close\r\n\r\n{cut:x}\r\n"
+                    );
+                    [head.as_bytes(), &served[..cut]].concat()
+                }
                 (_, None) => stopped("200 OK", Some("\"a\""), 0, cut),
+                ("/fallback-length", Some(start)) if start == cut => stopped("200 OK", Some("\"a\""), 0, cut + 1),
+                ("/fallback-length", Some(start)) => response(
+                    206,
+                    &[("content-range", &format!("bytes {start}-{start}/{}", start + 1))],
+                    &served[start..=start],
+                ),
                 ("/cut", Some(start)) => response(
                     206,
                     &[("etag", "\"a\""), ("content-range", &range(start))],
@@ -1884,6 +1896,7 @@ fn a_download_that_stops_resumes_from_its_offset() {
         let paths = [
             (small, "/cut"),
             (small, "/whole"),
+            (small, "/fallback-length"),
             (small, "/changed"),
             (small, "/plain"),
             (small, "/shifted"),
@@ -1920,6 +1933,7 @@ fn a_download_that_stops_resumes_from_its_offset() {
     for (heads, path, requests) in [
         (&small_heads, "/cut", 2),
         (&small_heads, "/whole", 2),
+        (&small_heads, "/fallback-length", 3),
         (&small_heads, "/changed", 2),
         (&small_heads, "/plain", 1),
         (&small_heads, "/shifted", 2),

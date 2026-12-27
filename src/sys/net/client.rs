@@ -1782,13 +1782,21 @@ impl Service {
         let Some(pending) = self.pending(id) else {
             return;
         };
-        if status == 206
-            && let Some(length) = resumed_length(fields, pending.received, pending.length)
-        {
-            pending.length = Some(length);
-            pending.skip = 0;
-        } else if status == 200 && pending.validator.is_some() && validator(fields) == pending.validator {
-            pending.skip = pending.received;
+        let resumed = match status {
+            206 => resumed_length(fields, pending.received, pending.length).map(|length| (Some(length), 0)),
+            200 if pending.validator.is_some() && validator(fields) == pending.validator => {
+                let length = body_length(fields);
+                length
+                    .is_none_or(|length| {
+                        length >= pending.received && pending.length.is_none_or(|known| known == length)
+                    })
+                    .then_some((length.or(pending.length), pending.received))
+            }
+            _ => None,
+        };
+        if let Some((length, skip)) = resumed {
+            pending.length = length;
+            pending.skip = skip;
         } else {
             let error = pending.cause.take().unwrap_or(Error::Closed(None));
             self.withdraw(id);
@@ -1905,7 +1913,12 @@ fn body_length(fields: &Fields) -> Option<u64> {
 
 /// The total length of a partial response that covers exactly the remaining bytes of the original body.
 fn resumed_length(fields: &Fields, received: u64, length: Option<u64>) -> Option<u64> {
-    let range = std::str::from_utf8(fields.get(b"content-range")?).ok()?;
+    let mut ranges = fields.iter().filter(|&(name, _)| name == b"content-range");
+    let (_, range) = ranges.next()?;
+    if ranges.next().is_some() {
+        return None;
+    }
+    let range = std::str::from_utf8(range).ok()?;
     let (unit, range) = range.split_once(' ')?;
     let (start, rest) = range.split_once('-')?;
     let (end, total) = rest.split_once('/')?;
@@ -2038,4 +2051,10 @@ fn a_resume_range_must_cover_the_entire_remainder() {
     assert_eq!(total("bytes 20-99/*", Some(100)), None);
     assert_eq!(total("bytes 20-19/20", Some(20)), None);
     assert_eq!(resumed_length(&Fields::default(), 20, Some(100)), None);
+    for second in [b"bytes 20-99/100".as_slice(), b"bytes 20-49/100"] {
+        let mut fields = Fields::default();
+        fields.push(b"content-range", b"bytes 20-99/100");
+        fields.push(b"content-range", second);
+        assert_eq!(resumed_length(&fields, 20, Some(100)), None);
+    }
 }
