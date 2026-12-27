@@ -127,7 +127,8 @@ impl Api {
     ///
     /// # Errors
     ///
-    /// SR7008 for an index with no API, or an HTTPS index with an HTTP API. The errors of its `config.json`.
+    /// SR7008 for a directory index, an index with no API, or an HTTPS index with an HTTP API. The errors of its
+    /// `config.json`.
     pub(crate) async fn of(
         runtime: &rt::Context,
         origins: &Origins,
@@ -400,6 +401,9 @@ mod tests {
         for (index, api) in [
             ("https://index.example", r#""http://api.example""#),
             ("HTTPS://index.example", r#""HtTp://api.example""#),
+            ("https://index.example", r#""http://localhost:8001""#),
+            ("https://index.example", r#""http://127.0.0.1:8001""#),
+            ("https://index.example", r#""http://[::1]:8001""#),
         ] {
             let error = configure(index, api).unwrap_err();
             assert_eq!(error.code, "SR7008");
@@ -408,6 +412,9 @@ mod tests {
         for (index, api) in [
             ("https://index.example", "https://api.example"),
             ("http://localhost:8000", "http://localhost:8001"),
+            ("http://127.0.0.1:8000", "http://127.0.0.1:8001"),
+            ("http://[::1]:8000", "http://[::1]:8001"),
+            ("http://index.example", "https://api.example"),
         ] {
             let api = configure(index, &format!(r#""{api}/""#)).unwrap();
             assert_eq!(api.home.url, index);
