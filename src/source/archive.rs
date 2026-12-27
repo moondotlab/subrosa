@@ -629,6 +629,7 @@ impl Writer {
         receipt: impl FnOnce(T, Vec<PathBuf>),
     ) -> Result<PathBuf, Refused> {
         self.close()?;
+        self.check_links()?;
         #[cfg(windows)]
         self.link()?;
         let prepared = prepare(&self);
@@ -705,17 +706,29 @@ impl Writer {
         if dir.is_empty() || self.dirs.contains(dir) {
             return Ok(());
         }
-        let mut made = dir;
-        while self.dirs.insert(made.to_owned()) {
+        let mut missing = Vec::new();
+        let mut at = dir;
+        while !at.is_empty() && !self.dirs.contains(at) {
+            missing.push(at);
+            at = split(at).0;
+        }
+        for made in missing.into_iter().rev() {
             if let Some(rule) = self.claim(made, true) {
                 return Err(refuse(rule));
             }
-            match made.rsplit_once('/') {
-                Some((up, _)) => made = up,
-                None => break,
+            let at = self.root().join(made);
+            match fs::create_dir(&at) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if !fs::symlink_metadata(&at).map_err(Refused::Io)?.is_dir() {
+                        return Err(refuse("has a parent that is not a directory"));
+                    }
+                }
+                Err(error) => return Err(Refused::Io(error)),
             }
+            self.dirs.insert(made.to_owned());
         }
-        fs::create_dir_all(self.root().join(dir)).map_err(Refused::Io)
+        Ok(())
     }
 
     /// Takes `path` for a directory, or for a file or a link, or gives the rule that it breaks. A directory can repeat,
@@ -760,6 +773,44 @@ impl Writer {
         }
         let node = Node::File(file.executable, file.len, file.content.digest());
         self.nodes.insert(file.path, node);
+        Ok(())
+    }
+
+    fn check_links(&self) -> Result<(), Refused> {
+        #[cfg(unix)]
+        for (path, node) in &self.nodes {
+            if matches!(node, Node::Symlink(_)) {
+                match fs::read_link(self.root().join(path)) {
+                    Ok(link) => self.check_link(path, link_text(&link).map_err(Refused::Io)?)?,
+                    // A differently cased entry can replace the link on a case-folding volume.
+                    Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
+                    Err(error) => return Err(Refused::Io(error)),
+                }
+            }
+        }
+        #[cfg(windows)]
+        for (path, link) in &self.links {
+            self.check_link(path, link)?;
+        }
+        Ok(())
+    }
+
+    fn check_link(&self, path: &str, link: &str) -> Result<(), Refused> {
+        let at = &mut PathBuf::from(split(path).0);
+        let stayed = resolve_link(
+            self.root(),
+            at,
+            link,
+            #[cfg(unix)]
+            &mut 0,
+        )
+        .map_err(Refused::Io)?;
+        if stayed == Some(false) {
+            return Err(Refused::Entry {
+                path: format!("{}{path}", self.prefix),
+                rule: "links outside the tree",
+            });
+        }
         Ok(())
     }
 
@@ -808,6 +859,7 @@ impl Writer {
         mut take: impl FnMut(&str, &Node, &Path) -> Result<(), Refused>,
     ) -> Result<(), Refused> {
         self.close()?;
+        self.check_links()?;
         #[cfg(windows)]
         self.link()?;
         let root = self.root();
@@ -894,10 +946,72 @@ fn inside(path: &str, link: &str) -> bool {
                 Some(up) => depth = up,
                 None => return false,
             },
-            _ => depth += 1,
+            name => {
+                if cfg!(windows) && differs(name, true).is_some() {
+                    return false;
+                }
+                depth += 1;
+            }
         }
     }
     true
+}
+
+/// Walks one component at a time, expanding links before interpreting the rest of the path. `None` means the
+/// path cannot be traversed. Windows has not installed its links yet: a parent step can only undo a real directory.
+fn resolve_link(
+    root: &Path,
+    at: &mut PathBuf,
+    link: &str,
+    #[cfg(unix)] followed: &mut u32,
+) -> io::Result<Option<bool>> {
+    if link.starts_with('/') || link.contains('\\') {
+        return Ok(Some(false));
+    }
+    let mut parts = link.split('/');
+    while let Some(part) = parts.next() {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if !at.pop() {
+                    return Ok(Some(false));
+                }
+            }
+            name => {
+                let next = root.join(&*at).join(name);
+                match fs::symlink_metadata(&next) {
+                    Ok(meta) if meta.is_dir() => at.push(name),
+                    #[cfg(unix)]
+                    Ok(meta) if meta.is_symlink() => {
+                        if *followed == 40 {
+                            return Err(io::Error::new(io::ErrorKind::InvalidData, "too many symbolic links"));
+                        }
+                        *followed += 1;
+                        let target = fs::read_link(next)?;
+                        match resolve_link(root, at, link_text(&target)?, followed)? {
+                            Some(true) => {}
+                            other => return Ok(other),
+                        }
+                    }
+                    Ok(_) => return Ok(unresolved_link(parts)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(unresolved_link(parts)),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(Some(true))
+}
+
+fn unresolved_link(mut parts: std::str::Split<'_, char>) -> Option<bool> {
+    (cfg!(windows) && parts.any(|part| part == "..")).then_some(false)
+}
+
+#[cfg(unix)]
+fn link_text(target: &Path) -> io::Result<&str> {
+    target
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the link target is not UTF-8"))
 }
 
 /// The tree path named by entry `path`'s `link`, resolved through encountered links in `links`. That map holds each
@@ -1423,3 +1537,23 @@ pub(crate) async fn exclusive(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[test]
+fn resolves_nested_links_within_the_tree() {
+    let root = tests::store("nested-links");
+    fs::create_dir_all(root.join("dir/sub")).unwrap();
+    symlink("dir/sub", &root.join("first")).unwrap();
+    symlink("first/..", &root.join("second")).unwrap();
+
+    let mut at = PathBuf::new();
+    assert_eq!(resolve_link(&root, &mut at, "second/sub", &mut 0).unwrap(), Some(true));
+    assert_eq!(at, Path::new("dir/sub"));
+    assert_eq!(resolve_link(&root, &mut at, "", &mut 0).unwrap(), Some(true));
+    assert_eq!(resolve_link(&root, &mut at, "absent", &mut 0).unwrap(), None);
+    assert_eq!(
+        resolve_link(&root, &mut PathBuf::new(), "..", &mut 0).unwrap(),
+        Some(false)
+    );
+    drop(fs::remove_dir_all(root));
+}

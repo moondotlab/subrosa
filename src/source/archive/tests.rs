@@ -13,7 +13,7 @@ use crate::{
 /// The checksum of `cfg-if-1.0.4.crate`, as the index of crates.io holds it.
 const CFG_IF: &str = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801";
 
-fn store(name: &str) -> PathBuf {
+pub(super) fn store(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sr-archive-{name}-{}", std::process::id()));
     drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).unwrap();
