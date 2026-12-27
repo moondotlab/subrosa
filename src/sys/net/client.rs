@@ -726,6 +726,8 @@ struct Pending {
     redirects: u8,
     /// The body bytes that its consumer was given, from which a resume asks for the rest.
     received: u64,
+    /// The full body length, when known from the original head or a validated resume.
+    length: Option<u64>,
     /// What `if-range` names in a resume: the strong `etag` of its head, else its `last-modified`.
     validator: Option<Vec<u8>>,
     /// The resumes in a row, and the bytes since the last one.
@@ -963,6 +965,7 @@ impl Service {
                 wait: None,
                 redirects: 0,
                 received: 0,
+                length: None,
                 validator: None,
                 resumes: 0,
                 since: 0,
@@ -1755,37 +1758,49 @@ impl Service {
                 if let Some(pending) = self.pending(id) {
                     if let Part::Head { fields, .. } = &head {
                         pending.validator = validator(fields);
+                        pending.length = body_length(fields);
                     }
                     pending.head = true;
                     pending.parts.send(Ok(head));
                 }
             }
-            Delivery::End(id) => self.finish(id, Ok(())),
+            Delivery::End(id) => {
+                let error = self.pending(id).and_then(|pending| {
+                    let wrong_length =
+                        pending.skip != 0 || pending.length.is_some_and(|length| length != pending.received);
+                    pending.cause.take().filter(|_| wrong_length)
+                });
+                self.finish(id, error.map_or(Ok(()), Err));
+            }
             Delivery::Failed(id, error, safe) => self.retry(id, error, safe),
         }
     }
 
-    /// Takes the head of a resume of request `id`. Continues on 206 at the requested offset. Also accepts 200 with
-    /// the same validator, skipping bytes already delivered. Each other head ends the request with the error that
-    /// stopped it.
+    /// Takes the head of a resume of request `id`. Continues on 206 covering the entire remainder. Also accepts 200
+    /// with the same validator, skipping bytes already delivered. Each other head returns the error that stopped it.
     fn resumed(&mut self, id: u64, status: u16, fields: &Fields) {
         let Some(pending) = self.pending(id) else {
             return;
         };
-        let start = (fields.get(b"content-range")).and_then(|range| {
-            let range = std::str::from_utf8(range.strip_prefix(b"bytes ")?).ok()?;
-            range.split_once('-')?.0.parse::<u64>().ok()
-        });
-        match status {
-            206 if start == Some(pending.received) => {}
+        let resumed = match status {
+            206 => resumed_length(fields, pending.received, pending.length).map(|length| (Some(length), 0)),
             200 if pending.validator.is_some() && validator(fields) == pending.validator => {
-                pending.skip = pending.received;
+                let length = body_length(fields);
+                length
+                    .is_none_or(|length| {
+                        length >= pending.received && pending.length.is_none_or(|known| known == length)
+                    })
+                    .then_some((length.or(pending.length), pending.received))
             }
-            _ => {
-                let error = pending.cause.take().unwrap_or(Error::Closed(None));
-                self.withdraw(id);
-                self.finish(id, Err(error));
-            }
+            _ => None,
+        };
+        if let Some((length, skip)) = resumed {
+            pending.length = length;
+            pending.skip = skip;
+        } else {
+            let error = pending.cause.take().unwrap_or(Error::Closed(None));
+            self.withdraw(id);
+            self.finish(id, Err(error));
         }
     }
 
@@ -1886,6 +1901,43 @@ fn resume(pending: &Pending) -> Option<(String, &[u8])> {
     Some((format!("bytes={}-", pending.received), validator))
 }
 
+/// The length of the original body, if given. HTTP/1.1 transfer coding overrides length, and the HTTP parsers have
+/// checked the framing before giving its head.
+fn body_length(fields: &Fields) -> Option<u64> {
+    if fields.get(b"transfer-encoding").is_some() {
+        return None;
+    }
+    let value = fields.get(b"content-length")?.split(|&byte| byte == b',').next()?;
+    decimal(std::str::from_utf8(value.trim_ascii()).ok()?)
+}
+
+/// The total length of a partial response that covers exactly the remaining bytes of the original body.
+fn resumed_length(fields: &Fields, received: u64, length: Option<u64>) -> Option<u64> {
+    let mut ranges = fields.iter().filter(|&(name, _)| name == b"content-range");
+    let (_, range) = ranges.next()?;
+    if ranges.next().is_some() {
+        return None;
+    }
+    let range = std::str::from_utf8(range).ok()?;
+    let (unit, range) = range.split_once(' ')?;
+    let (start, rest) = range.split_once('-')?;
+    let (end, total) = rest.split_once('/')?;
+    let (start, end, total) = (decimal(start)?, decimal(end)?, decimal(total)?);
+    (unit.eq_ignore_ascii_case("bytes")
+        && start == received
+        && start <= end
+        && end.checked_add(1) == Some(total)
+        && length.is_none_or(|known| known == total))
+    .then_some(total)
+}
+
+fn decimal(value: &str) -> Option<u64> {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| value.parse().ok())?
+}
+
 /// What `if-range` takes from a head (RFC 9110, Section 13.1.5): its strong `etag`, else its `last-modified`.
 fn validator(fields: &Fields) -> Option<Vec<u8>> {
     let strong = fields.get(b"etag").filter(|tag| !tag.starts_with(b"W/"));
@@ -1983,3 +2035,26 @@ mod proxy;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn a_resume_range_must_cover_the_entire_remainder() {
+    let total = |range: &str, length| {
+        let mut fields = Fields::default();
+        fields.push(b"content-range", range.as_bytes());
+        resumed_length(&fields, 20, length)
+    };
+    assert_eq!(total("bytes 20-99/100", Some(100)), Some(100));
+    assert_eq!(total("bytes 20-99/100", None), Some(100));
+    assert_eq!(total("bytes 20-49/100", Some(100)), None);
+    assert_eq!(total("bytes 20-49/50", Some(100)), None);
+    assert_eq!(total("bytes 20-99/*", Some(100)), None);
+    assert_eq!(total("bytes 20-19/20", Some(20)), None);
+    assert_eq!(resumed_length(&Fields::default(), 20, Some(100)), None);
+    for second in [b"bytes 20-99/100".as_slice(), b"bytes 20-49/100"] {
+        let mut fields = Fields::default();
+        fields.push(b"content-range", b"bytes 20-99/100");
+        fields.push(b"content-range", second);
+        assert_eq!(resumed_length(&fields, 20, Some(100)), None);
+    }
+}
