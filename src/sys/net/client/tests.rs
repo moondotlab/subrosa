@@ -1852,6 +1852,19 @@ fn a_download_that_stops_resumes_from_its_offset() {
                     &served[start..],
                 ),
                 ("/shifted", Some(_)) => response(206, &[("etag", "\"a\""), ("content-range", &range(0))], &served),
+                ("/short-range", Some(start)) => response(
+                    206,
+                    &[
+                        ("etag", "\"a\""),
+                        ("content-range", &format!("bytes {start}-{start}/{length}")),
+                    ],
+                    &served[start..=start],
+                ),
+                ("/short-body", Some(start)) => response(
+                    206,
+                    &[("etag", "\"a\""), ("content-range", &range(start))],
+                    &served[start..=start],
+                ),
                 ("/whole", Some(_)) => response(200, &[("etag", "\"a\"")], &served),
                 ("/changed", Some(_)) => response(200, &[("etag", "\"b\"")], &served),
                 ("/steady", Some(start)) => {
@@ -1874,6 +1887,8 @@ fn a_download_that_stops_resumes_from_its_offset() {
             (small, "/changed"),
             (small, "/plain"),
             (small, "/shifted"),
+            (small, "/short-range"),
+            (small, "/short-body"),
             (small, "/flaky"),
             (large, "/whole"),
             (large, "/steady"),
@@ -1908,6 +1923,8 @@ fn a_download_that_stops_resumes_from_its_offset() {
         (&small_heads, "/changed", 2),
         (&small_heads, "/plain", 1),
         (&small_heads, "/shifted", 2),
+        (&small_heads, "/short-range", 2),
+        (&small_heads, "/short-body", 2),
         (&small_heads, "/flaky", 4),
         (&large_heads, "/whole", 2),
         (&large_heads, "/steady", 5),
